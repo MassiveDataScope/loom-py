@@ -23,15 +23,20 @@ class TestValidateMergeSpec:
     @pytest.mark.parametrize(
         "spec",
         [
-            pytest.param(AppendSpec(table_ref=_REF), id="not-a-merge"),
             pytest.param(_UPSERT, id="upsert"),
             pytest.param(replace(_UPSERT, exclude=("created_at",)), id="upsert-with-exclude"),
             pytest.param(replace(_UPSERT, include=("amount",)), id="upsert-with-include"),
+            pytest.param(replace(_UPSERT, include=("id",)), id="upsert-include-absorbed"),
+            pytest.param(replace(_UPSERT, delete_flag="_deleted"), id="upsert-with-free-flag"),
             pytest.param(_UPDATE, id="update"),
+            pytest.param(replace(_UPDATE, include=("id", "status")), id="update-writing-a-column"),
         ],
     )
-    def test_a_valid_spec_passes(self, spec: TargetSpec) -> None:
+    def test_a_valid_merge_spec_passes(self, spec: TargetSpec) -> None:
         validate_merge_spec(AppendOutStep, spec)
+
+    def test_a_spec_that_is_not_a_merge_passes_unchecked(self) -> None:
+        validate_merge_spec(AppendOutStep, AppendSpec(table_ref=_REF))
 
     @pytest.mark.parametrize(
         ("spec", "code", "match"),
