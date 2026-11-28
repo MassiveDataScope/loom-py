@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,47 +57,83 @@ class TestSparkDeltaJarResolution:
         assert all(path.exists() for path in jars)
 
 
-class _PlainType:
-    @staticmethod
-    def typeName() -> str:
-        return "long"
-
-
-def _plain_schema(columns: list[str]) -> SimpleNamespace:
+def _field(name: str, type_name: str = "long", *fields: SimpleNamespace) -> SimpleNamespace:
     return SimpleNamespace(
-        fields=[SimpleNamespace(name=name, dataType=_PlainType()) for name in columns]
+        name=name, dataType=SimpleNamespace(typeName=lambda: type_name, fields=list(fields))
     )
 
 
+def _plain_schema(columns: list[str]) -> SimpleNamespace:
+    return SimpleNamespace(fields=[_field(name) for name in columns])
+
+
+class _Row:
+    """A collected Spark row; ``asDict(recursive=True)`` turns nested rows into dicts."""
+
+    def __init__(self, values: dict[str, Any]) -> None:
+        self._values = values
+
+    def asDict(self, recursive: bool = False) -> dict[str, Any]:
+        return {
+            name: value.asDict(recursive=True) if recursive and isinstance(value, _Row) else value
+            for name, value in self._values.items()
+        }
+
+
+@dataclass(frozen=True)
+class _Frame:
+    schema: SimpleNamespace
+    rows: list[_Row]
+
+    @property
+    def columns(self) -> list[str]:
+        return [field.name for field in self.schema.fields]
+
+    def collect(self) -> list[_Row]:
+        return self.rows
+
+
+_CUSTOMER = _field("customer", "struct", _field("name", "string"))
+
+
+class TestRowsInUtc:
+    @pytest.mark.parametrize(
+        ("frame", "expected"),
+        [
+            pytest.param(
+                _Frame(_plain_schema(["id", "amount"]), [_Row({"id": 1, "amount": 10.0})]),
+                [{"id": 1, "amount": 10.0}],
+                id="flat",
+            ),
+            pytest.param(
+                _Frame(
+                    SimpleNamespace(fields=[_field("id"), _CUSTOMER]),
+                    [_Row({"id": 1, "customer": _Row({"name": "Ada"})})],
+                ),
+                [{"id": 1, "customer": {"name": "Ada"}}],
+                id="struct-without-timestamp-as-dict",
+            ),
+        ],
+    )
+    def test_rows_come_out_as_dicts(self, frame: _Frame, expected: list[dict[str, Any]]) -> None:
+        assert spark_testing.rows_in_utc(frame) == expected
+
+    def test_a_timestamp_comes_out_as_the_same_instant_in_utc(self) -> None:
+        placed = datetime(2026, 11, 28, 12, tzinfo=timezone(timedelta(hours=2)))
+        frame = _Frame(
+            SimpleNamespace(fields=[_field("placed", "timestamp")]), [_Row({"placed": placed})]
+        )
+
+        rows = spark_testing.rows_in_utc(frame)
+
+        assert repr(rows) == repr([{"placed": datetime(2026, 11, 28, 10, tzinfo=UTC)}])
+
+
 class TestSparkFrameConversionsAndStubs:
-    def test_spark_frame_to_polars_handles_empty_and_rows(self) -> None:
-        class _Row:
-            def __init__(self, data: dict[str, Any]) -> None:
-                self._data = data
+    def test_an_empty_frame_converts_to_polars_keeping_its_columns(self) -> None:
+        empty = spark_testing._spark_frame_to_polars(_Frame(_plain_schema(["id"]), []))
 
-            def asDict(self, recursive: bool = False) -> dict[str, Any]:
-                return self._data
-
-        class _Frame:
-            columns = ["id", "amount"]
-            schema = _plain_schema(["id", "amount"])
-
-            def collect(self) -> list[_Row]:
-                return [_Row({"id": 1, "amount": 10.0}), _Row({"id": 2, "amount": 20.0})]
-
-        df = spark_testing._spark_frame_to_polars(_Frame())
-        assert df.to_dict(as_series=False) == {"id": [1, 2], "amount": [10.0, 20.0]}
-
-        class _EmptyFrame:
-            columns = ["id"]
-            schema = _plain_schema(["id"])
-
-            def collect(self) -> list[Any]:
-                return []
-
-        empty = spark_testing._spark_frame_to_polars(_EmptyFrame())
-        assert empty.columns == ["id"]
-        assert empty.is_empty()
+        assert (empty.columns, empty.height) == (["id"], 0)
 
     def test_spark_stub_reader_and_writer_store_and_return_values(self) -> None:
         frame = object()
@@ -115,24 +153,10 @@ class TestSparkStepRunner:
     def test_target_spec_guard_and_run_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _Spark:
             def _create_dataframe(self, data: list[tuple[Any, ...]], columns: list[str]) -> Any:
-                class _Row:
-                    def __init__(self, d: dict[str, Any]) -> None:
-                        self._d = d
-
-                    def asDict(self, recursive: bool = False) -> dict[str, Any]:
-                        return self._d
-
-                class _Frame:
-                    def __init__(self, records: list[dict[str, Any]]) -> None:
-                        self.columns = list(records[0].keys()) if records else list(columns)
-                        self._records = records
-                        self.schema = _plain_schema(self.columns)
-
-                    def collect(self) -> list[Any]:
-                        return [_Row(rec) for rec in self._records]
-
-                records = [dict(zip(columns, row, strict=True)) for row in data]
-                return _Frame(records)
+                return _Frame(
+                    _plain_schema(columns),
+                    [_Row(dict(zip(columns, row, strict=True))) for row in data],
+                )
 
             def __getattr__(self, name: str) -> Any:
                 if name == "createDataFrame":
@@ -190,25 +214,12 @@ class TestSparkStepRunner:
         class _Params(ETLParams):  # type: ignore[misc]
             pass
 
-        class _Frame:
-            def __init__(self, token: str) -> None:
-                self.columns = ["token"]
-                self.schema = _plain_schema(self.columns)
-                self._token = token
-
-            def collect(self) -> list[Any]:
-                return [
-                    type(
-                        "_Row", (), {"asDict": lambda _, recursive=False: {"token": self._token}}
-                    )()
-                ]
-
         class _Step(ETLStep[_Params]):
             api_token = FromConfig("respondio.api_token")
             target = IntoTable("staging.out").replace()
 
             def execute(self, params: _Params, *, api_token: str) -> Any:  # type: ignore[override]
-                return _Frame(api_token)
+                return _Frame(_plain_schema(["token"]), [_Row({"token": api_token})])
 
         runner = spark_testing.SparkStepRunner(cast(Any, object()))
         runner.with_config({"respondio": {"api_token": "fake"}})
