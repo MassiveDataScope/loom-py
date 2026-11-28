@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,10 +59,19 @@ class TestSparkDeltaJarResolution:
         assert all(path.exists() for path in jars)
 
 
-def _field(name: str, type_name: str = "long", *fields: SimpleNamespace) -> SimpleNamespace:
+def _type(
+    type_name: str,
+    *fields: SimpleNamespace,
+    element: SimpleNamespace | None = None,
+    value: SimpleNamespace | None = None,
+) -> SimpleNamespace:
     return SimpleNamespace(
-        name=name, dataType=SimpleNamespace(typeName=lambda: type_name, fields=list(fields))
+        typeName=lambda: type_name, fields=list(fields), elementType=element, valueType=value
     )
+
+
+def _field(name: str, data_type: SimpleNamespace | None = None) -> SimpleNamespace:
+    return SimpleNamespace(name=name, dataType=data_type or _type("long"))
 
 
 def _plain_schema(columns: list[str]) -> SimpleNamespace:
@@ -93,7 +104,23 @@ class _Frame:
         return self.rows
 
 
-_CUSTOMER = _field("customer", "struct", _field("name", "string"))
+def _one_value(field: SimpleNamespace, value: Any) -> _Frame:
+    return _Frame(SimpleNamespace(fields=[field]), [_Row({field.name: value})])
+
+
+_CUSTOMER = _field("customer", _type("struct", _field("name", _type("string"))))
+_TIMESTAMP = _type("timestamp")
+_NOON_IN_PROCESS_ZONE = datetime(2026, 11, 28, 12)
+_TEN_UTC = datetime(2026, 11, 28, 10, tzinfo=UTC)
+
+
+@pytest.fixture
+def process_zone_two_hours_east(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("TZ", "Etc/GMT-2")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
 
 
 class TestRowsInUtc:
@@ -118,15 +145,57 @@ class TestRowsInUtc:
     def test_rows_come_out_as_dicts(self, frame: _Frame, expected: list[dict[str, Any]]) -> None:
         assert spark_testing.rows_in_utc(frame) == expected
 
+    @pytest.mark.usefixtures("process_zone_two_hours_east")
     def test_a_timestamp_comes_out_as_the_same_instant_in_utc(self) -> None:
-        placed = datetime(2026, 11, 28, 12, tzinfo=timezone(timedelta(hours=2)))
-        frame = _Frame(
-            SimpleNamespace(fields=[_field("placed", "timestamp")]), [_Row({"placed": placed})]
-        )
+        frame = _one_value(_field("placed", _TIMESTAMP), _NOON_IN_PROCESS_ZONE)
 
-        rows = spark_testing.rows_in_utc(frame)
+        (row,) = spark_testing.rows_in_utc(frame)
 
-        assert repr(rows) == repr([{"placed": datetime(2026, 11, 28, 10, tzinfo=UTC)}])
+        assert (row["placed"], row["placed"].tzinfo) == (_TEN_UTC, UTC)
+
+    @pytest.mark.usefixtures("process_zone_two_hours_east")
+    @pytest.mark.parametrize(
+        ("frame", "expected"),
+        [
+            pytest.param(
+                _one_value(
+                    _field("visit", _type("struct", _field("at", _TIMESTAMP))),
+                    _Row({"at": _NOON_IN_PROCESS_ZONE}),
+                ),
+                {"visit": {"at": _TEN_UTC}},
+                id="inside-a-struct",
+            ),
+            pytest.param(
+                _one_value(
+                    _field("visits", _type("array", element=_TIMESTAMP)),
+                    [_NOON_IN_PROCESS_ZONE],
+                ),
+                {"visits": [_TEN_UTC]},
+                id="inside-an-array",
+            ),
+            pytest.param(
+                _one_value(
+                    _field("visits", _type("map", value=_TIMESTAMP)),
+                    {"first": _NOON_IN_PROCESS_ZONE},
+                ),
+                {"visits": {"first": _TEN_UTC}},
+                id="inside-a-map",
+            ),
+            pytest.param(
+                _one_value(_field("placed", _TIMESTAMP), None), {"placed": None}, id="null"
+            ),
+        ],
+    )
+    def test_every_timestamp_in_a_row_comes_out_in_utc(
+        self, frame: _Frame, expected: dict[str, Any]
+    ) -> None:
+        assert spark_testing.rows_in_utc(frame) == [expected]
+
+    @pytest.mark.usefixtures("process_zone_two_hours_east")
+    def test_a_wall_clock_timestamp_stays_naive(self) -> None:
+        frame = _one_value(_field("opens", _type("timestamp_ntz")), _NOON_IN_PROCESS_ZONE)
+
+        assert spark_testing.rows_in_utc(frame) == [{"opens": _NOON_IN_PROCESS_ZONE}]
 
 
 class TestSparkFrameConversionsAndStubs:
@@ -215,14 +284,14 @@ class TestSparkStepRunner:
             pass
 
         class _Step(ETLStep[_Params]):
-            api_token = FromConfig("respondio.api_token")
+            api_token = FromConfig("billing.api_token")
             target = IntoTable("staging.out").replace()
 
             def execute(self, params: _Params, *, api_token: str) -> Any:  # type: ignore[override]
                 return _Frame(_plain_schema(["token"]), [_Row({"token": api_token})])
 
         runner = spark_testing.SparkStepRunner(cast(Any, object()))
-        runner.with_config({"respondio": {"api_token": "fake"}})
+        runner.with_config({"billing": {"api_token": "fake"}})
 
         result = runner.run(_Step, _Params())
 

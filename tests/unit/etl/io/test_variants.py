@@ -117,18 +117,6 @@ class TestMergeSpec:
                 id="all-but-partitions",
             ),
             pytest.param(
-                UpsertSpec(table_ref=_REF, declared_keys=("id",), exclude=("created_at",)),
-                ("id", "name", "created_at"),
-                ("name",),
-                id="exclude",
-            ),
-            pytest.param(
-                UpsertSpec(table_ref=_REF, declared_keys=("id",), include=("value", "name")),
-                ("id", "name", "value", "created_at"),
-                ("value", "name"),
-                id="include-in-its-order",
-            ),
-            pytest.param(
                 UpsertSpec(table_ref=_REF, declared_keys=("id",), include=("id", "name")),
                 ("id", "name", "value"),
                 ("name",),
@@ -140,6 +128,16 @@ class TestMergeSpec:
         self, spec: MergeSpec, columns: tuple[str, ...], expected: tuple[str, ...]
     ) -> None:
         assert spec.update_columns(columns) == expected
+
+    def test_update_columns_leave_out_the_excluded_columns(self) -> None:
+        spec = UpsertSpec(table_ref=_REF, declared_keys=("id",), exclude=("created_at",))
+
+        assert spec.update_columns(("id", "name", "created_at")) == ("name",)
+
+    def test_update_columns_are_the_included_columns_in_their_order(self) -> None:
+        spec = UpsertSpec(table_ref=_REF, declared_keys=("id",), include=("value", "name"))
+
+        assert spec.update_columns(("id", "name", "value", "created_at")) == ("value", "name")
 
     def test_match_columns_are_the_keys_and_the_partitions(self) -> None:
         spec = UpdateSpec(table_ref=_REF, declared_keys=("id",), partition_cols=("year",))

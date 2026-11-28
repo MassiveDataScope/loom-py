@@ -80,18 +80,26 @@ class TestJoinClause:
 
 class TestPartitionFiltering:
     @pytest.mark.parametrize(
-        "rows,partition_cols,alias,expected",
+        ("rows", "partition_cols", "alias", "expected"),
         [
-            ([{"year": 2023}], ("year",), "t", "(t.year = 2023)"),
-            (
+            pytest.param([{"year": 2023}], ("year",), "t", "(t.year = 2023)", id="one-column"),
+            pytest.param(
                 [{"year": 2023, "month": 1}],
                 ("year", "month"),
                 "t",
                 "(t.year = 2023 AND t.month = 1)",
+                id="two-columns",
             ),
-            ([{"region": "eu-west"}], ("region",), "t", "(t.region = 'eu-west')"),
-            # no alias — replaceWhere style
-            ([{"year": 2024, "month": 1}], ("year", "month"), "", "(year = 2024 AND month = 1)"),
+            pytest.param(
+                [{"region": "eu-west"}], ("region",), "t", "(t.region = 'eu-west')", id="text"
+            ),
+            pytest.param(
+                [{"year": 2024, "month": 1}],
+                ("year", "month"),
+                "",
+                "(year = 2024 AND month = 1)",
+                id="without-alias",
+            ),
         ],
     )
     def test_build_partition_predicate_aliased(
