@@ -1,4 +1,4 @@
-"""Unit tests for compiler._upsert_validator — direct function coverage."""
+"""Tests for validate_merge_spec: the checks an upsert() or update() target must pass."""
 
 from __future__ import annotations
 
@@ -18,11 +18,6 @@ def _spec(step_type: type[ETLStep[Any]]):  # type: ignore[return]
     return step_type.target._to_spec()  # type: ignore[union-attr]
 
 
-# ---------------------------------------------------------------------------
-# Non-UPSERT specs are always valid
-# ---------------------------------------------------------------------------
-
-
 class _AppendStep(ETLStep[NoParams]):
     target = IntoTable("t.out").append()
 
@@ -30,14 +25,9 @@ class _AppendStep(ETLStep[NoParams]):
         return None
 
 
-class TestNonUpsertSpecSkipped:
-    def test_non_upsert_spec_skipped(self) -> None:
+class TestNonMergeSpecSkipped:
+    def test_a_spec_that_is_not_a_merge_passes_unchecked(self) -> None:
         validate_merge_spec(_AppendStep, _spec(_AppendStep))
-
-
-# ---------------------------------------------------------------------------
-# Valid UPSERT
-# ---------------------------------------------------------------------------
 
 
 class IdValidUpsert(ETLStep[NoParams]):
@@ -76,11 +66,6 @@ class TestValidUpsertWithInclude:
         validate_merge_spec(IdUpsertIncludingAmount, _spec(IdUpsertIncludingAmount))
 
 
-# ---------------------------------------------------------------------------
-# Error: empty keys
-# ---------------------------------------------------------------------------
-
-
 class _NoKeys(ETLStep[NoParams]):
     target = IntoTable("t.out").upsert(keys=())
 
@@ -93,11 +78,6 @@ class TestEmptyUpsertKeys:
         spec = _spec(_NoKeys)
         with pytest.raises(ETLCompilationError, match="at least one key"):
             validate_merge_spec(_NoKeys, spec)
-
-
-# ---------------------------------------------------------------------------
-# Error: both exclude and include
-# ---------------------------------------------------------------------------
 
 
 class _BothExcludeInclude(ETLStep[NoParams]):
@@ -114,11 +94,6 @@ class TestUpsertExcludeAndInclude:
             validate_merge_spec(_BothExcludeInclude, spec)
 
 
-# ---------------------------------------------------------------------------
-# Error: exclude overlaps keys
-# ---------------------------------------------------------------------------
-
-
 class _ExcludeOverlapsKey(ETLStep[NoParams]):
     target = IntoTable("t.out").upsert(keys=("id",), exclude=("id", "amount"))
 
@@ -131,11 +106,6 @@ class TestUpsertExcludeOverlapsKey:
         spec = _spec(_ExcludeOverlapsKey)
         with pytest.raises(ETLCompilationError, match="id"):
             validate_merge_spec(_ExcludeOverlapsKey, spec)
-
-
-# ---------------------------------------------------------------------------
-# update() shares the merge checks and names itself in errors
-# ---------------------------------------------------------------------------
 
 
 class _ValidUpdate(ETLStep[NoParams]):
@@ -217,7 +187,6 @@ class TestUpdateIncludeWithRealColumn:
 
 
 class _UpsertIncludeAbsorbed(ETLStep[NoParams]):
-    # upsert still inserts unmatched rows, so an absorbed include is not a no-op.
     target = IntoTable("t.out").upsert(keys=("id",), include=("id",))
 
     def execute(self, params: NoParams) -> Any:

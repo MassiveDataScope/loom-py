@@ -153,42 +153,6 @@ class TestMergePredicate:
         assert _build_merge_predicate(combos, spec, TARGET_ALIAS, SOURCE_ALIAS) == expected
 
 
-class TestUpdateColumns:
-    @pytest.mark.parametrize(
-        "spec,columns,expected",
-        [
-            (_upsert_spec(keys=("id",)), ("id", "name", "value"), ("name", "value")),
-            (
-                _upsert_spec(keys=("id",), partition_cols=("year", "month")),
-                ("id", "year", "month", "name"),
-                ("name",),
-            ),
-            (
-                _upsert_spec(keys=("id",), exclude=("created_at",)),
-                ("id", "name", "created_at", "updated_at"),
-                ("name", "updated_at"),
-            ),
-            (
-                _upsert_spec(keys=("id",), include=("name", "value")),
-                ("id", "name", "value", "created_at"),
-                ("name", "value"),
-            ),
-            (
-                _upsert_spec(keys=("id",), include=("id", "name")),
-                ("id", "name", "value"),
-                ("name",),
-            ),
-        ],
-    )
-    def test_update_columns(
-        self,
-        spec: UpsertSpec,
-        columns: tuple[str, ...],
-        expected: tuple[str, ...],
-    ) -> None:
-        assert spec.update_columns(columns) == expected
-
-
 class TestInsertAndUpdateMaps:
     @pytest.mark.parametrize(
         "columns,alias,builder,expected",

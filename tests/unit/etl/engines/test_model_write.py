@@ -70,13 +70,16 @@ class TestModelAlignTarget:
     @pytest.mark.parametrize(
         ("target", "seeding"),
         [
-            (_REPLACE, _REPLACE),
-            (_REPLACE_PARTITIONS, _REPLACE_PARTITIONS),
-            (_REPLACE_PARTITIONS_STREAMING, _REPLACE_PARTITIONS_STREAMING),
-            (_ORDER_UPSERT, _ORDER_UPSERT),
-            (IntoTable(Order).update(keys=_ORDER_ID), _ORDER_UPSERT),
+            pytest.param(_REPLACE, _REPLACE, id="replace"),
+            pytest.param(_REPLACE_PARTITIONS, _REPLACE_PARTITIONS, id="replace-partitions"),
+            pytest.param(
+                _REPLACE_PARTITIONS_STREAMING,
+                _REPLACE_PARTITIONS_STREAMING,
+                id="replace-partitions-streaming",
+            ),
+            pytest.param(_ORDER_UPSERT, _ORDER_UPSERT, id="upsert"),
+            pytest.param(IntoTable(Order).update(keys=_ORDER_ID), _ORDER_UPSERT, id="update"),
         ],
-        ids=["replace", "replace-partitions", "replace-partitions-streaming", "upsert", "update"],
     )
     def test_every_path_writes_the_model_types_on_create_and_on_an_existing_table(
         self, polars_engine: PolarsEngine, target: IntoTable, seeding: IntoTable

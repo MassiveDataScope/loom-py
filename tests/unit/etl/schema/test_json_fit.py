@@ -70,3 +70,12 @@ class TestJsonFit:
         self, frame_type: FrameType, document: str, expected: object
     ) -> None:
         assert JsonFit.of(frame_type, JsonMismatch.FAIL).document(document) == expected
+
+
+class TestJsonMismatch:
+    def test_fail_refuses_a_misfit_naming_its_path(self) -> None:
+        with pytest.raises(JsonRefusal, match=re.escape("$.quantity expected an integer")):
+            JsonMismatch.FAIL.on_misfit("$.quantity", "an integer")
+
+    def test_null_lets_a_misfit_fit_to_null(self) -> None:
+        assert JsonMismatch.NULL.on_misfit("$.quantity", "an integer") is None
