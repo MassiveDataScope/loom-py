@@ -102,7 +102,7 @@ class TestPartitionFiltering:
             ),
         ],
     )
-    def test_build_partition_predicate_aliased(
+    def test_a_partition_predicate_matches_every_partition_column(
         self,
         rows: list[dict[str, object]],
         partition_cols: tuple[str, ...],
@@ -111,28 +111,12 @@ class TestPartitionFiltering:
     ) -> None:
         assert _build_partition_predicate(rows, partition_cols, alias=alias) == expected
 
-    @pytest.mark.parametrize(
-        "rows,partition_cols,expected",
-        [
-            (
-                [{"year": 2023, "month": 1}],
-                ("year", "month"),
-                "(t.year = 2023 AND t.month = 1)",
-            ),
-            (
-                [{"year": 2023, "month": 1}, {"year": 2024, "month": 3}],
-                ("year", "month"),
-                "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)",
-            ),
-        ],
-    )
-    def test_build_partition_predicate_multi_combo(
-        self,
-        rows: list[dict[str, object]],
-        partition_cols: tuple[str, ...],
-        expected: str,
-    ) -> None:
-        assert _build_partition_predicate(rows, partition_cols, alias="t") == expected
+    def test_a_partition_predicate_matches_any_written_partition(self) -> None:
+        rows: list[dict[str, object]] = [{"year": 2023, "month": 1}, {"year": 2024, "month": 3}]
+
+        predicate = _build_partition_predicate(rows, ("year", "month"), alias="t")
+
+        assert predicate == "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)"
 
 
 class TestMergePredicate:

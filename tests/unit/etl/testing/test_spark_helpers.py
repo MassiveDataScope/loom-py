@@ -123,6 +123,7 @@ def process_zone_two_hours_east(monkeypatch: pytest.MonkeyPatch) -> Iterator[Non
     time.tzset()
 
 
+@pytest.mark.usefixtures("process_zone_two_hours_east")
 class TestRowsInUtc:
     @pytest.mark.parametrize(
         ("frame", "expected"),
@@ -145,7 +146,6 @@ class TestRowsInUtc:
     def test_rows_come_out_as_dicts(self, frame: _Frame, expected: list[dict[str, Any]]) -> None:
         assert spark_testing.rows_in_utc(frame) == expected
 
-    @pytest.mark.usefixtures("process_zone_two_hours_east")
     def test_a_timestamp_comes_out_as_the_same_instant_in_utc(self) -> None:
         frame = _one_value(_field("placed", _TIMESTAMP), _NOON_IN_PROCESS_ZONE)
 
@@ -153,7 +153,6 @@ class TestRowsInUtc:
 
         assert (row["placed"], row["placed"].tzinfo) == (_TEN_UTC, UTC)
 
-    @pytest.mark.usefixtures("process_zone_two_hours_east")
     @pytest.mark.parametrize(
         ("frame", "expected"),
         [
@@ -191,7 +190,6 @@ class TestRowsInUtc:
     ) -> None:
         assert spark_testing.rows_in_utc(frame) == [expected]
 
-    @pytest.mark.usefixtures("process_zone_two_hours_east")
     def test_a_wall_clock_timestamp_stays_naive(self) -> None:
         frame = _one_value(_field("opens", _type("timestamp_ntz")), _NOON_IN_PROCESS_ZONE)
 

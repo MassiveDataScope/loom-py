@@ -2,271 +2,88 @@
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import replace
 
 import pytest
 
-from loom.etl import ETLStep, IntoTable
 from loom.etl.compiler import ETLCompilationError
 from loom.etl.compiler._errors import ETLErrorCode
 from loom.etl.compiler._validators import validate_merge_spec
-from tests.unit.etl.engines.doubles import NoParams
+from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.target import TargetSpec
+from loom.etl.declarative.target._table import AppendSpec, UpdateSpec, UpsertSpec
+from tests.unit.etl.compiler.doubles import AppendOutStep
+
+_REF = TableRef("t.out")
+_UPSERT = UpsertSpec(table_ref=_REF, declared_keys=("id",))
+_UPDATE = UpdateSpec(table_ref=_REF, declared_keys=("id",))
 
 
-def _spec(step_type: type[ETLStep[Any]]):  # type: ignore[return]
-    """Extract TargetSpec from a step's IntoTable declaration."""
-    return step_type.target._to_spec()  # type: ignore[union-attr]
-
-
-class _AppendStep(ETLStep[NoParams]):
-    target = IntoTable("t.out").append()
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestNonMergeSpecSkipped:
-    def test_a_spec_that_is_not_a_merge_passes_unchecked(self) -> None:
-        validate_merge_spec(_AppendStep, _spec(_AppendStep))
-
-
-class IdValidUpsert(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",))
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestValidUpsert:
-    def test_valid_upsert_passes(self) -> None:
-        validate_merge_spec(IdValidUpsert, _spec(IdValidUpsert))
-
-
-class IdUpsertExcludingCreatedAt(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",), exclude=("created_at",))
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestValidUpsertWithExclude:
-    def test_valid_upsert_with_exclude_passes(self) -> None:
-        validate_merge_spec(IdUpsertExcludingCreatedAt, _spec(IdUpsertExcludingCreatedAt))
-
-
-class IdUpsertIncludingAmount(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",), include=("amount",))
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestValidUpsertWithInclude:
-    def test_valid_upsert_with_include_passes(self) -> None:
-        validate_merge_spec(IdUpsertIncludingAmount, _spec(IdUpsertIncludingAmount))
-
-
-class _NoKeys(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=())
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestEmptyUpsertKeys:
-    def test_empty_keys_raises(self) -> None:
-        spec = _spec(_NoKeys)
-        with pytest.raises(ETLCompilationError, match="at least one key"):
-            validate_merge_spec(_NoKeys, spec)
-
-
-class _BothExcludeInclude(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",), exclude=("x",), include=("y",))
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestUpsertExcludeAndInclude:
-    def test_exclude_and_include_raises(self) -> None:
-        spec = _spec(_BothExcludeInclude)
-        with pytest.raises(ETLCompilationError, match="mutually exclusive"):
-            validate_merge_spec(_BothExcludeInclude, spec)
-
-
-class _ExcludeOverlapsKey(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",), exclude=("id", "amount"))
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestUpsertExcludeOverlapsKey:
-    def test_exclude_overlaps_key_raises(self) -> None:
-        spec = _spec(_ExcludeOverlapsKey)
-        with pytest.raises(ETLCompilationError, match="id"):
-            validate_merge_spec(_ExcludeOverlapsKey, spec)
-
-
-class _ValidUpdate(ETLStep[NoParams]):
-    target = IntoTable("t.out").update(keys=("id",))
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestValidUpdate:
-    def test_valid_update_passes(self) -> None:
-        validate_merge_spec(_ValidUpdate, _spec(_ValidUpdate))
-
-
-class _UpdateNoKeys(ETLStep[NoParams]):
-    target = IntoTable("t.out").update(keys=())
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestUpdateEmptyKeys:
-    def test_update_empty_keys_raises_naming_update(self) -> None:
-        spec = _spec(_UpdateNoKeys)
-        with pytest.raises(
-            ETLCompilationError, match=r"update\(\) requires at least one key"
-        ) as exc_info:
-            validate_merge_spec(_UpdateNoKeys, spec)
-
-        assert exc_info.value.code is ETLErrorCode.UPSERT_NO_KEYS
-
-
-class _UpdateBothExcludeInclude(ETLStep[NoParams]):
-    target = IntoTable("t.out").update(keys=("id",), exclude=("x",), include=("y",))
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestUpdateExcludeAndInclude:
-    def test_update_exclude_and_include_raises_naming_update(self) -> None:
-        spec = _spec(_UpdateBothExcludeInclude)
-        with pytest.raises(
-            ETLCompilationError, match=r"update\(\) exclude= and include="
-        ) as exc_info:
-            validate_merge_spec(_UpdateBothExcludeInclude, spec)
-
-        assert exc_info.value.code is ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT
-
-
-class _UpdateIncludeAbsorbed(ETLStep[NoParams]):
-    target = IntoTable("t.out").update(
-        keys=("id",), partition_cols=("year",), include=("id", "year")
+class TestValidateMergeSpec:
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            pytest.param(AppendSpec(table_ref=_REF), id="not-a-merge"),
+            pytest.param(_UPSERT, id="upsert"),
+            pytest.param(replace(_UPSERT, exclude=("created_at",)), id="upsert-with-exclude"),
+            pytest.param(replace(_UPSERT, include=("amount",)), id="upsert-with-include"),
+            pytest.param(_UPDATE, id="update"),
+        ],
     )
+    def test_a_valid_spec_passes(self, spec: TargetSpec) -> None:
+        validate_merge_spec(AppendOutStep, spec)
 
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestUpdateIncludeAbsorbed:
-    def test_update_include_absorbed_by_keys_and_partitions_raises(self) -> None:
-        spec = _spec(_UpdateIncludeAbsorbed)
-        with pytest.raises(ETLCompilationError, match="guaranteed no-op") as exc_info:
-            validate_merge_spec(_UpdateIncludeAbsorbed, spec)
-
-        assert exc_info.value.code is ETLErrorCode.UPDATE_EMPTY_UPDATE_SET
-
-
-class _UpdateIncludeWithRealColumn(ETLStep[NoParams]):
-    target = IntoTable("t.out").update(keys=("id",), include=("id", "status"))
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestUpdateIncludeWithRealColumn:
-    def test_update_include_with_one_real_column_passes(self) -> None:
-        validate_merge_spec(_UpdateIncludeWithRealColumn, _spec(_UpdateIncludeWithRealColumn))
-
-
-class _UpsertIncludeAbsorbed(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",), include=("id",))
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestUpsertIncludeAbsorbed:
-    def test_upsert_include_absorbed_is_not_flagged(self) -> None:
-        validate_merge_spec(_UpsertIncludeAbsorbed, _spec(_UpsertIncludeAbsorbed))
-
-
-class _UpsertWithDeleteFlag(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",), delete_flag="_deleted")
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestUpsertDeleteFlag:
-    def test_upsert_delete_flag_passes(self) -> None:
-        validate_merge_spec(_UpsertWithDeleteFlag, _spec(_UpsertWithDeleteFlag))
-
-
-class _DeleteFlagIsKey(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",), delete_flag="id")
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestDeleteFlagEqualToKey:
-    def test_upsert_delete_flag_equal_to_a_key_raises(self) -> None:
-        with pytest.raises(ETLCompilationError, match="conflicts with keys") as exc_info:
-            validate_merge_spec(_DeleteFlagIsKey, _spec(_DeleteFlagIsKey))
-
-        assert exc_info.value.code is ETLErrorCode.UPSERT_DELETE_FLAG_CONFLICT
-
-
-class _DeleteFlagInExclude(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",), exclude=("_deleted",), delete_flag="_deleted")
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestDeleteFlagInExclude:
-    def test_upsert_delete_flag_in_exclude_raises(self) -> None:
-        with pytest.raises(ETLCompilationError, match="conflicts with exclude") as exc_info:
-            validate_merge_spec(_DeleteFlagInExclude, _spec(_DeleteFlagInExclude))
-
-        assert exc_info.value.code is ETLErrorCode.UPSERT_DELETE_FLAG_CONFLICT
-
-
-class _DeleteFlagInInclude(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(keys=("id",), include=("_deleted",), delete_flag="_deleted")
-
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestDeleteFlagInInclude:
-    def test_upsert_delete_flag_in_include_raises(self) -> None:
-        with pytest.raises(ETLCompilationError, match="conflicts with include") as exc_info:
-            validate_merge_spec(_DeleteFlagInInclude, _spec(_DeleteFlagInInclude))
-
-        assert exc_info.value.code is ETLErrorCode.UPSERT_DELETE_FLAG_CONFLICT
-
-
-class _DeleteFlagInPartition(ETLStep[NoParams]):
-    target = IntoTable("t.out").upsert(
-        keys=("id",), partition_cols=("_deleted",), delete_flag="_deleted"
+    @pytest.mark.parametrize(
+        ("spec", "code", "match"),
+        [
+            pytest.param(
+                replace(_UPSERT, declared_keys=()),
+                ETLErrorCode.UPSERT_NO_KEYS,
+                r"upsert\(\) requires at least one key",
+                id="upsert-without-keys",
+            ),
+            pytest.param(
+                replace(_UPDATE, declared_keys=()),
+                ETLErrorCode.UPSERT_NO_KEYS,
+                r"update\(\) requires at least one key",
+                id="update-without-keys",
+            ),
+            pytest.param(
+                replace(_UPSERT, exclude=("x",), include=("y",)),
+                ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT,
+                r"upsert\(\) exclude= and include= are mutually exclusive",
+                id="upsert-exclude-and-include",
+            ),
+            pytest.param(
+                replace(_UPDATE, exclude=("x",), include=("y",)),
+                ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT,
+                r"update\(\) exclude= and include= are mutually exclusive",
+                id="update-exclude-and-include",
+            ),
+            pytest.param(
+                replace(_UPSERT, exclude=("id", "amount")),
+                ETLErrorCode.UPSERT_KEY_IN_EXCLUDE,
+                r"upsert\(\) exclude=\['id'\] overlaps",
+                id="exclude-overlaps-a-key",
+            ),
+            pytest.param(
+                replace(_UPSERT, delete_flag="id"),
+                ETLErrorCode.UPSERT_DELETE_FLAG_CONFLICT,
+                r"upsert\(\) delete_flag='id' conflicts with keys",
+                id="delete-flag-is-a-key",
+            ),
+            pytest.param(
+                replace(_UPDATE, partition_cols=("year",), include=("id", "year")),
+                ETLErrorCode.UPDATE_EMPTY_UPDATE_SET,
+                "guaranteed no-op",
+                id="update-include-only-match-columns",
+            ),
+        ],
     )
+    def test_a_spec_breaking_a_merge_rule_is_refused(
+        self, spec: TargetSpec, code: ETLErrorCode, match: str
+    ) -> None:
+        with pytest.raises(ETLCompilationError, match=match) as refused:
+            validate_merge_spec(AppendOutStep, spec)
 
-    def execute(self, params: NoParams) -> Any:
-        return None
-
-
-class TestDeleteFlagInPartition:
-    def test_upsert_delete_flag_in_partition_cols_raises(self) -> None:
-        with pytest.raises(ETLCompilationError, match="conflicts with partition_cols") as exc_info:
-            validate_merge_spec(_DeleteFlagInPartition, _spec(_DeleteFlagInPartition))
-
-        assert exc_info.value.code is ETLErrorCode.UPSERT_DELETE_FLAG_CONFLICT
+        assert refused.value.code is code

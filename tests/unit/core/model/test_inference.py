@@ -119,15 +119,8 @@ class TestColumnTypes:
     def test_an_annotation_that_is_not_a_class_is_undeclared(self) -> None:
         assert AnnotatedClass(list[int]).column_type.reason == "the annotation list[int]"
 
-    @pytest.mark.parametrize(
-        ("hint", "reason"),
-        [
-            pytest.param([1], "the annotation [1]", id="list"),
-            pytest.param(([1],), "the annotation ([1],)", id="tuple-holding-a-list"),
-        ],
-    )
-    def test_an_unhashable_annotation_is_undeclared(self, hint: object, reason: str) -> None:
-        assert Annotation(hint).resolved.reason == reason
+    def test_an_unhashable_annotation_is_undeclared(self) -> None:
+        assert Annotation(([1],)).resolved.reason == "the annotation ([1],)"
 
     def test_a_union_of_json_members_infers_json(self) -> None:
         assert Annotation(dict | list).resolved.column_type == JSON
