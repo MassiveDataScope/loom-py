@@ -19,6 +19,8 @@ from typing import (
     ClassVar,
     Final,
     Literal,
+    NotRequired,
+    Required,
     Union,
     get_args,
     get_origin,
@@ -28,6 +30,7 @@ from typing import (
 from uuid import UUID
 
 import msgspec
+from typing_extensions import ReadOnly
 
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.field import ColumnFieldSpec, Field
@@ -206,7 +209,7 @@ class Annotation:
     def admits_none(self) -> bool:
         """Whether the annotation accepts ``None``, through ``Annotated``, ``Literal``, unions."""
         origin = get_origin(self.hint)
-        if origin is Annotated:
+        if origin is Annotated or origin in _QUALIFIERS:
             return Annotation(get_args(self.hint)[0]).admits_none
         if origin is Literal:
             return None in get_args(self.hint)
@@ -217,13 +220,18 @@ class Annotation:
 
     @property
     def column_base(self) -> ColumnBase:
-        """Strip ``Optional`` and ``Annotated`` layers, in either order."""
+        """Strip ``Optional``, ``Annotated`` and qualifier layers, in any order.
+
+        The qualifiers are ``Required``, ``NotRequired``, ``ReadOnly`` and ``Final``.
+        """
         annotation = self.hint
         metadata: tuple[Any, ...] = ()
         while True:
             unwrapped = Annotation(annotation).without_optional
             if get_origin(unwrapped) is Annotated:
                 metadata += unwrapped.__metadata__
+                unwrapped = get_args(unwrapped)[0]
+            elif get_origin(unwrapped) in _QUALIFIERS:
                 unwrapped = get_args(unwrapped)[0]
             if unwrapped is annotation:
                 return ColumnBase(annotation, metadata)
@@ -232,6 +240,8 @@ class Annotation:
     @property
     def origin_type(self) -> type[Any]:
         """The class the annotation stands for, ``object`` when it is not one."""
+        if get_origin(self.hint) in _QUALIFIERS:
+            return Annotation(get_args(self.hint)[0]).origin_type
         args = getattr(self.hint, "__args__", ())
         if getattr(self.hint, "__origin__", None) is not None and args:
             candidate = args[0]
@@ -379,6 +389,8 @@ _UNDECLARED_FORMS: Final[Mapping[Any, _Undeclared]] = {
     Any: _Undeclared("Any"),
     Literal: _Undeclared("a Literal"),
 }
+
+_QUALIFIERS: Final = (Required, NotRequired, ReadOnly, Final)
 
 _CONTAINERS: Final = (list, tuple, set, frozenset, dict)
 
