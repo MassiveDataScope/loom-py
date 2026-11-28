@@ -7,7 +7,7 @@ back undeclared with its reason. JSON fields carry the shape of what they store.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Hashable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -142,6 +142,23 @@ class ColumnBase:
     annotation: Any
     metadata: tuple[Any, ...]
 
+    @property
+    def is_json_text(self) -> bool:
+        """Whether its metadata marks it as JSON kept as text."""
+        return any(isinstance(entry, JsonMarker) for entry in self.metadata)
+
+    @property
+    def column_type(self) -> ColumnType | _Undeclared:
+        """The column type this annotation infers, else why it has none."""
+        if self.is_json_text:
+            return Text
+        if Annotation(self.annotation).inner_args is not None:
+            return Annotation(self.annotation).union_column_type
+        form = get_origin(self.annotation) or self.annotation
+        if isinstance(form, Hashable) and form in _UNDECLARED_FORMS:
+            return _UNDECLARED_FORMS[form]
+        return AnnotatedClass(form).column_type
+
 
 @dataclass(frozen=True, slots=True)
 class Annotation:
@@ -173,6 +190,17 @@ class Annotation:
         if args is not None and len(args) == 1:
             return args[0]
         return self.hint
+
+    @property
+    def union_column_type(self) -> ColumnType | _Undeclared:
+        """The column type of a union: ``JSON`` when every member infers it, else undeclared.
+
+        ``None`` and ``UnsetType`` members are ignored; ask it only of a union.
+        """
+        found = {Annotation(member).column_base.column_type for member in self.inner_args or ()}
+        if found == {JSON}:
+            return JSON
+        return _Undeclared("a union of types that are not all JSON")
 
     @property
     def admits_none(self) -> bool:
@@ -347,6 +375,11 @@ _SCALAR_COLUMN_TYPES: Final[Mapping[type, ColumnType | _Undeclared]] = {
     Enum: _Undeclared("a plain Enum"),
 }
 
+_UNDECLARED_FORMS: Final[Mapping[Any, _Undeclared]] = {
+    Any: _Undeclared("Any"),
+    Literal: _Undeclared("a Literal"),
+}
+
 _CONTAINERS: Final = (list, tuple, set, frozenset, dict)
 
 
@@ -369,7 +402,7 @@ class _Resolver:
         base = column_base.annotation
         if declaration.column_type is not None:
             return self._resolved_field(source, base, declaration.column_type)
-        found = self._infer(column_base)
+        found = column_base.column_type
         if isinstance(found, _Undeclared):
             return self._resolved_field(source, base, None, found.reason)
         if declaration.field.length is not None and found == String():
@@ -391,25 +424,6 @@ class _Resolver:
             reason=reason,
             shape=None if column_type is None else self._shape(column_type, base),
         )
-
-    def _infer(self, column_base: ColumnBase) -> ColumnType | _Undeclared:
-        base = column_base.annotation
-        if any(isinstance(entry, JsonMarker) for entry in column_base.metadata):
-            return Text
-        if base is Any:
-            return _Undeclared("Any")
-        if get_origin(base) is Literal:
-            return _Undeclared("a Literal")
-        members = Annotation(base).inner_args
-        if members is not None:
-            return self._infer_union(members)
-        return AnnotatedClass(get_origin(base) or base).column_type
-
-    def _infer_union(self, members: tuple[Any, ...]) -> ColumnType | _Undeclared:
-        found = {self._infer(Annotation(member).column_base) for member in members}
-        if found == {JSON}:
-            return JSON
-        return _Undeclared("a union of types that are not all JSON")
 
     def _shape(self, column_type: ColumnType, base: Any) -> JsonShape | None:
         if column_type.kind is ColumnKind.POSTGRES_ARRAY:

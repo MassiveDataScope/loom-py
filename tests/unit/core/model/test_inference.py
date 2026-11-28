@@ -14,7 +14,7 @@ import msgspec
 import pytest
 
 from loom.core.model.field import ColumnFieldSpec
-from loom.core.model.inference import AnnotatedClass, ListShape, Opaque
+from loom.core.model.inference import AnnotatedClass, ColumnBase, ListShape, Opaque
 from loom.core.model.types import Float, JsonStr, Numeric, String
 
 if TYPE_CHECKING:
@@ -81,6 +81,9 @@ class TestColumnTypes:
 
     def test_an_annotation_that_is_not_a_class_is_undeclared(self) -> None:
         assert AnnotatedClass(list[int]).column_type.reason == "the annotation list[int]"
+
+    def test_an_unhashable_annotation_is_undeclared(self) -> None:
+        assert ColumnBase([1], ()).column_type.reason == "the annotation [1]"
 
     def test_a_column_field_type_wins_over_the_annotation(self) -> None:
         class Reading(msgspec.Struct):
