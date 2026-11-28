@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
-from typing import Any
+from typing import Annotated, Any, Final
 from uuid import UUID
 
 import msgspec
@@ -28,6 +28,7 @@ from loom.core.model import (
 )
 from loom.core.model.enums import ServerDefault
 from loom.core.model.keys import canonical_form, is_canonical_type
+from loom.core.model.types import String
 from tests.helpers.keys import derived_id
 
 NAMESPACE = UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
@@ -268,6 +269,16 @@ class TestBusinessKeyDeclaration:
 
         with pytest.raises(ValueError, match="'ratio' is float, which has no canonical form"):
             business_key_of(model)
+
+    def test_a_field_qualified_inside_annotated_is_accepted(self) -> None:
+        model = _model(
+            __annotations__={"id": int, "portal": Annotated[Final[str], String()]},
+            id=ColumnField(primary_key=True),
+            portal=ColumnField(),
+            __business_key__=BusinessKey("portal"),
+        )
+
+        assert business_key_of(model) == BusinessKey("portal")
 
     def test_a_declaration_that_is_not_a_business_key_is_refused(self) -> None:
         model = _model(

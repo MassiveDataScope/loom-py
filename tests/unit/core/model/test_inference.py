@@ -28,12 +28,11 @@ from loom.core.model.field import ColumnFieldSpec
 from loom.core.model.inference import (
     AnnotatedClass,
     Annotation,
-    ColumnBase,
     ListShape,
     Opaque,
     ResolvedField,
 )
-from loom.core.model.types import BigInteger, ColumnType, Float, JsonStr, Numeric, String
+from loom.core.model.types import JSON, BigInteger, ColumnType, Float, JsonStr, Numeric, String
 
 if TYPE_CHECKING:
     from fractions import Fraction as NotImported
@@ -90,8 +89,11 @@ class _Letter(msgspec.Struct):
     address: _Address
 
 
-_LETTER = {f.name: f for f in AnnotatedClass(_Letter).resolve()}
-_ADDRESS = {f.name: f for f in _LETTER["address"].shape.fields}
+@pytest.fixture
+def qualified_fields() -> dict[str, ResolvedField]:
+    letter = {field.name: field for field in AnnotatedClass(_Letter).resolve()}
+    address = letter["address"].shape.fields
+    return letter | {field.name: field for field in address}
 
 
 _UNDECLARED_REASONS = {
@@ -117,29 +119,55 @@ class TestColumnTypes:
     def test_an_annotation_that_is_not_a_class_is_undeclared(self) -> None:
         assert AnnotatedClass(list[int]).column_type.reason == "the annotation list[int]"
 
-    def test_an_unhashable_annotation_is_undeclared(self) -> None:
-        assert ColumnBase([1], ()).column_type.reason == "the annotation [1]"
+    @pytest.mark.parametrize(
+        ("hint", "reason"),
+        [
+            pytest.param([1], "the annotation [1]", id="list"),
+            pytest.param(([1],), "the annotation ([1],)", id="tuple-holding-a-list"),
+        ],
+    )
+    def test_an_unhashable_annotation_is_undeclared(self, hint: object, reason: str) -> None:
+        assert Annotation(hint).resolved.reason == reason
+
+    def test_a_union_of_json_members_infers_json(self) -> None:
+        assert Annotation(dict | list).resolved.column_type == JSON
 
     @pytest.mark.parametrize(
-        ("field", "column_type"),
+        ("name", "column_type"),
         [
-            pytest.param(_LETTER["count"], BigInteger, id="final"),
-            pytest.param(_ADDRESS["street"], String(), id="required"),
-            pytest.param(_ADDRESS["zip"], String(), id="not-required"),
-            pytest.param(_ADDRESS["floor"], BigInteger, id="read-only"),
-            pytest.param(_ADDRESS["unit"], Float, id="required-declared"),
+            pytest.param("count", BigInteger, id="final"),
+            pytest.param("street", String(), id="required"),
+            pytest.param("zip", String(), id="not-required"),
+            pytest.param("floor", BigInteger, id="read-only"),
+            pytest.param("unit", Float, id="required-declared"),
         ],
     )
     def test_a_qualified_field_infers_the_type_it_qualifies(
-        self, field: ResolvedField, column_type: ColumnType
+        self, qualified_fields: dict[str, ResolvedField], name: str, column_type: ColumnType
     ) -> None:
-        assert field.column_type == column_type
+        assert qualified_fields[name].column_type == column_type
 
-    def test_a_required_optional_member_is_nullable(self) -> None:
-        assert _ADDRESS["note"].nullable
+    def test_a_required_optional_member_is_nullable(
+        self, qualified_fields: dict[str, ResolvedField]
+    ) -> None:
+        assert qualified_fields["note"].nullable
 
-    def test_a_qualified_annotation_stands_for_the_class_it_qualifies(self) -> None:
-        assert Annotation(Final[int | None]).origin_type is int
+    @pytest.mark.parametrize(
+        ("hint", "origin_type"),
+        [
+            pytest.param(Final[int | None], int, id="qualifier-outside-optional"),
+            pytest.param(Annotated[Final[str], String()], str, id="qualifier-inside-annotated"),
+            pytest.param(
+                Required[Annotated[int | None, Float]], int, id="annotated-inside-qualifier"
+            ),
+            pytest.param(list[int], list, id="generic"),
+            pytest.param(int | str, object, id="union"),
+        ],
+    )
+    def test_an_annotation_stands_for_the_class_inside_its_layers(
+        self, hint: object, origin_type: type
+    ) -> None:
+        assert Annotation(hint).origin_type is origin_type
 
     def test_a_column_field_type_wins_over_the_annotation(self) -> None:
         class Reading(msgspec.Struct):

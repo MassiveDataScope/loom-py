@@ -7,7 +7,7 @@ back undeclared with its reason. JSON fields carry the shape of what they store.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Hashable, Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -140,7 +140,10 @@ class FieldSource:
 
 @dataclass(frozen=True, slots=True)
 class ColumnBase:
-    """An annotation stripped of ``Optional`` and ``Annotated`` layers, and the metadata found."""
+    """An annotation stripped of its ``Optional``, ``Annotated`` and qualifier layers.
+
+    ``metadata`` holds what its ``Annotated`` layers carried.
+    """
 
     annotation: Any
     metadata: tuple[Any, ...]
@@ -155,12 +158,12 @@ class ColumnBase:
         """The column type this annotation infers, else why it has none."""
         if self.is_json_text:
             return Text
-        if Annotation(self.annotation).inner_args is not None:
-            return Annotation(self.annotation).union_column_type
+        union = Annotation(self.annotation).union_column_type
+        if union is not None:
+            return union
         form = get_origin(self.annotation) or self.annotation
-        if isinstance(form, Hashable) and form in _UNDECLARED_FORMS:
-            return _UNDECLARED_FORMS[form]
-        return AnnotatedClass(form).column_type
+        undeclared = next((reason for known, reason in _UNDECLARED_FORMS if form is known), None)
+        return undeclared or AnnotatedClass(form).column_type
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,23 +198,37 @@ class Annotation:
         return self.hint
 
     @property
-    def union_column_type(self) -> ColumnType | _Undeclared:
+    def union_column_type(self) -> ColumnType | _Undeclared | None:
         """The column type of a union: ``JSON`` when every member infers it, else undeclared.
 
-        ``None`` and ``UnsetType`` members are ignored; ask it only of a union.
+        ``None`` and ``UnsetType`` members are ignored; ``None`` when it is not a union.
         """
-        found = {Annotation(member).column_base.column_type for member in self.inner_args or ()}
+        members = self.inner_args
+        if members is None:
+            return None
+        found = {Annotation(member).column_base.column_type for member in members}
         if found == {JSON}:
             return JSON
         return _Undeclared("a union of types that are not all JSON")
 
     @property
-    def admits_none(self) -> bool:
-        """Whether the annotation accepts ``None``, through ``Annotated``, ``Literal``, unions."""
+    def wrapped(self) -> Any:
+        """The annotation inside one ``Annotated`` or qualifier layer, else ``None``."""
         origin = get_origin(self.hint)
         if origin is Annotated or origin in _QUALIFIERS:
-            return Annotation(get_args(self.hint)[0]).admits_none
-        if origin is Literal:
+            return get_args(self.hint)[0]
+        return None
+
+    @property
+    def admits_none(self) -> bool:
+        """Whether the annotation accepts ``None``.
+
+        It looks through ``Annotated``, qualifiers, ``Literal`` and unions.
+        """
+        inner = self.wrapped
+        if inner is not None:
+            return Annotation(inner).admits_none
+        if get_origin(self.hint) is Literal:
             return None in get_args(self.hint)
         members = self.members
         if members is None:
@@ -224,30 +241,27 @@ class Annotation:
 
         The qualifiers are ``Required``, ``NotRequired``, ``ReadOnly`` and ``Final``.
         """
-        annotation = self.hint
+        layer = self
         metadata: tuple[Any, ...] = ()
         while True:
-            unwrapped = Annotation(annotation).without_optional
-            if get_origin(unwrapped) is Annotated:
-                metadata += unwrapped.__metadata__
-                unwrapped = get_args(unwrapped)[0]
-            elif get_origin(unwrapped) in _QUALIFIERS:
-                unwrapped = get_args(unwrapped)[0]
-            if unwrapped is annotation:
-                return ColumnBase(annotation, metadata)
-            annotation = unwrapped
+            layer = Annotation(layer.without_optional)
+            inner = layer.wrapped
+            if inner is None:
+                return ColumnBase(layer.hint, metadata)
+            if get_origin(layer.hint) is Annotated:
+                metadata += layer.hint.__metadata__
+            layer = Annotation(inner)
 
     @property
     def origin_type(self) -> type[Any]:
-        """The class the annotation stands for, ``object`` when it is not one."""
-        if get_origin(self.hint) in _QUALIFIERS:
-            return Annotation(get_args(self.hint)[0]).origin_type
-        args = getattr(self.hint, "__args__", ())
-        if getattr(self.hint, "__origin__", None) is not None and args:
-            candidate = args[0]
-        else:
-            raw = self.without_optional
-            candidate = get_origin(raw) or raw
+        """The class the stripped annotation stands for, ``object`` when it is not one.
+
+        A generic stands for its origin, so ``list[int]`` stands for ``list``.
+        """
+        base = Annotation(self.column_base.annotation)
+        if base.members is not None:
+            return object
+        candidate = get_origin(base.hint) or base.hint
         return candidate if isinstance(candidate, type) else object
 
     @property
@@ -385,10 +399,10 @@ _SCALAR_COLUMN_TYPES: Final[Mapping[type, ColumnType | _Undeclared]] = {
     Enum: _Undeclared("a plain Enum"),
 }
 
-_UNDECLARED_FORMS: Final[Mapping[Any, _Undeclared]] = {
-    Any: _Undeclared("Any"),
-    Literal: _Undeclared("a Literal"),
-}
+_UNDECLARED_FORMS: Final[tuple[tuple[Any, _Undeclared], ...]] = (
+    (Any, _Undeclared("Any")),
+    (Literal, _Undeclared("a Literal")),
+)
 
 _QUALIFIERS: Final = (Required, NotRequired, ReadOnly, Final)
 
