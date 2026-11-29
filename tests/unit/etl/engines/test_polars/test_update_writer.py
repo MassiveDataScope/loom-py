@@ -6,6 +6,7 @@ either is absent (see conftest.py).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import polars as pl
@@ -13,11 +14,10 @@ import pytest
 from deltalake import DeltaTable
 
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import SchemaMode
-from loom.etl.declarative.target._table import UpdateSpec
 from loom.etl.engines.polars import PolarsTargetWriter
 from loom.etl.schema._schema import SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
+from tests.unit.etl.doubles import UPDATE
 from tests.unit.etl.engines.doubles import table_path
 
 from .doubles import read_delta_table, seed_delta_table
@@ -25,24 +25,6 @@ from .doubles import read_delta_table, seed_delta_table
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _update_spec(
-    ref: str,
-    keys: tuple[str, ...],
-    partition_cols: tuple[str, ...] = (),
-    exclude: tuple[str, ...] = (),
-    include: tuple[str, ...] = (),
-    schema_mode: SchemaMode = SchemaMode.STRICT,
-) -> UpdateSpec:
-    return UpdateSpec(
-        table_ref=TableRef(ref),
-        declared_keys=keys,
-        partition_cols=partition_cols,
-        exclude=exclude,
-        include=include,
-        schema_mode=schema_mode,
-    )
 
 
 def _last_merge_metrics(root: Path, ref: str) -> dict[str, int]:
@@ -78,7 +60,7 @@ class TestMatchedRowUpdate:
                 "notes": ["should not change", "should not change"],
             }
         )
-        spec = _update_spec("test.orders", keys=("id",), include=("status",))
+        spec = replace(UPDATE, table_ref=TableRef("test.orders"), include=("status",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.orders").sort("id")
@@ -98,7 +80,7 @@ class TestUnmatchedSourceRows:
 
         # id=3 has no match in the target: with upsert it would be inserted
         batch = pl.LazyFrame({"id": [2, 3], "status": ["done", "new"]})
-        spec = _update_spec("test.orders", keys=("id",))
+        spec = replace(UPDATE, table_ref=TableRef("test.orders"))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.orders").sort("id")
@@ -133,7 +115,7 @@ class TestPartitionedUpdate:
                 "value": [99, 40],
             }
         )
-        spec = _update_spec("test.events", keys=("id",), partition_cols=("year",))
+        spec = replace(UPDATE, table_ref=TableRef("test.events"), partition_cols=("year",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.events").sort("id")
@@ -150,7 +132,7 @@ class TestUpdateOfMissingTable:
     def test_update_missing_table_raises(self, tmp_path: Path) -> None:
         writer = PolarsTargetWriter(str(tmp_path), missing_table_policy=MissingTablePolicy.CREATE)
         frame = pl.LazyFrame({"id": [1], "name": ["alice"]})
-        spec = _update_spec("test.orders", keys=("id",))
+        spec = replace(UPDATE, table_ref=TableRef("test.orders"))
 
         with pytest.raises(SchemaNotFoundError, match="never inserts"):
             writer.write(frame, spec, None)

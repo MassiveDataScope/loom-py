@@ -192,6 +192,10 @@ class MergeSpec(ModelBoundSpec):
         """Whether the write can change no row whatever the source holds."""
         return False
 
+    def written_columns(self, df_columns: tuple[str, ...]) -> tuple[str, ...]:
+        """The columns of *df_columns* the MERGE writes: all but the delete flag."""
+        return tuple(column for column in df_columns if column != self.delete_flag)
+
     def update_columns(self, df_columns: tuple[str, ...]) -> tuple[str, ...]:
         """The columns ``UPDATE SET`` writes on match, in order.
 

@@ -1,30 +1,20 @@
-"""Unit tests for shared UPSERT/MERGE helpers in backend utilities."""
+"""Tests for the shared Delta MERGE clauses and partition predicates."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
 
-from loom.etl.engines._merge import (
-    SOURCE_ALIAS,
-    TARGET_ALIAS,
-    _build_insert_values,
-    _build_join_clause,
-    _build_merge_plan,
-    _build_merge_predicate,
-    _build_partition_predicate,
-    _build_update_set,
-    _MergePlan,
-)
+from loom.etl.declarative.target import MergeSpec
+from loom.etl.engines._merge import MergePlan, partition_predicate
 from loom.etl.engines._predicate import sql_literal
 from tests.unit.etl.doubles import UPSERT
 
 
 class TestSqlLiteral:
     @pytest.mark.parametrize(
-        "value,expected",
+        ("value", "expected"),
         [
             ("hello", "'hello'"),
             ("it's", "'it''s'"),
@@ -35,30 +25,8 @@ class TestSqlLiteral:
             (None, "NULL"),
         ],
     )
-    def test_sql_literal(self, value: object, expected: str) -> None:
+    def test_a_value_renders_as_its_sql_literal(self, value: object, expected: str) -> None:
         assert sql_literal(value) == expected
-
-
-class TestJoinClause:
-    @pytest.mark.parametrize(
-        "keys,partition_cols,expected",
-        [
-            (("id",), (), "t.id = s.id"),
-            (
-                ("id",),
-                ("year", "month"),
-                "t.id = s.id AND t.year = s.year AND t.month = s.month",
-            ),
-            (("order_id", "line_id"), (), "t.order_id = s.order_id AND t.line_id = s.line_id"),
-        ],
-    )
-    def test_build_join_clause(
-        self,
-        keys: tuple[str, ...],
-        partition_cols: tuple[str, ...],
-        expected: str,
-    ) -> None:
-        assert _build_join_clause(keys, partition_cols, "t", "s") == expected
 
 
 class TestPartitionFiltering:
@@ -92,88 +60,53 @@ class TestPartitionFiltering:
         alias: str,
         expected: str,
     ) -> None:
-        assert _build_partition_predicate(rows, partition_cols, alias=alias) == expected
+        assert partition_predicate(rows, partition_cols, alias=alias) == expected
 
     def test_a_partition_predicate_matches_any_written_partition(self) -> None:
         rows: list[dict[str, object]] = [{"year": 2023, "month": 1}, {"year": 2024, "month": 3}]
 
-        predicate = _build_partition_predicate(rows, ("year", "month"), alias="t")
+        predicate = partition_predicate(rows, ("year", "month"), alias="t")
 
         assert predicate == "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)"
 
 
-class TestMergePredicate:
+class TestMergePlan:
     @pytest.mark.parametrize(
-        ("keys", "partition_cols", "combos", "expected"),
+        ("spec", "combos", "expected"),
         [
-            pytest.param(("id",), (), [], "t.id = s.id", id="keys-only"),
+            pytest.param(UPSERT, [], "t.id = s.id", id="keys"),
             pytest.param(
-                ("id",),
-                ("year", "month"),
+                replace(UPSERT, declared_keys=("order_id", "line_id")),
+                [],
+                "t.order_id = s.order_id AND t.line_id = s.line_id",
+                id="compound-keys",
+            ),
+            pytest.param(
+                replace(UPSERT, partition_cols=("year",)),
+                [],
+                "t.id = s.id AND t.year = s.year",
+                id="partition-keys",
+            ),
+            pytest.param(
+                replace(UPSERT, partition_cols=("year", "month")),
                 [{"year": 2023, "month": 1}],
                 "((t.year = 2023 AND t.month = 1)) AND "
                 "(t.id = s.id AND t.year = s.year AND t.month = s.month)",
                 id="partition-values-prune",
             ),
-            pytest.param(
-                ("id",), ("year",), [], "t.id = s.id AND t.year = s.year", id="partition-keys"
-            ),
         ],
     )
     def test_the_predicate_matches_keys_and_partitions(
-        self,
-        keys: tuple[str, ...],
-        partition_cols: tuple[str, ...],
-        combos: list[dict[str, object]],
-        expected: str,
+        self, spec: MergeSpec, combos: list[dict[str, object]], expected: str
     ) -> None:
-        spec = replace(UPSERT, declared_keys=keys, partition_cols=partition_cols)
+        assert MergePlan.of(spec, combos, ("id",)).predicate == expected
 
-        assert _build_merge_predicate(combos, spec, TARGET_ALIAS, SOURCE_ALIAS) == expected
-
-
-class TestInsertAndUpdateMaps:
-    @pytest.mark.parametrize(
-        "columns,alias,builder,expected",
-        [
-            (
-                ("name", "value"),
-                "s",
-                _build_update_set,
-                {"name": "s.name", "value": "s.value"},
-            ),
-            (
-                ("id", "name", "year"),
-                "s",
-                _build_insert_values,
-                {"id": "s.id", "name": "s.name", "year": "s.year"},
-            ),
-        ],
-    )
-    def test_build_update_or_insert_maps(
-        self,
-        columns: tuple[str, ...],
-        alias: str,
-        builder: Callable[[tuple[str, ...], str], dict[str, str]],
-        expected: dict[str, str],
-    ) -> None:
-        assert builder(columns, alias) == expected
-
-
-class TestMergePlanDeleteFlag:
-    def test_merge_plan_without_delete_flag_matches_the_pre_flag_clauses(self) -> None:
-        """Pin the MERGE shape produced when delete_flag is unset."""
+    def test_without_a_delete_flag_every_action_is_unconditional(self) -> None:
         spec = replace(UPSERT, partition_cols=("year",), exclude=("created_at",))
 
-        plan = _build_merge_plan(
-            combos=[{"year": 2024}],
-            spec=spec,
-            df_columns=("id", "year", "name", "created_at"),
-            target_alias=TARGET_ALIAS,
-            source_alias=SOURCE_ALIAS,
-        )
+        plan = MergePlan.of(spec, [{"year": 2024}], ("id", "year", "name", "created_at"))
 
-        assert plan == _MergePlan(
+        assert plan == MergePlan(
             predicate="((t.year = 2024)) AND (t.id = s.id AND t.year = s.year)",
             update_set={"name": "s.name"},
             insert_values={
@@ -184,19 +117,16 @@ class TestMergePlanDeleteFlag:
             },
         )
 
-    def test_merge_plan_delete_flag_drops_the_column_and_sets_predicates(self) -> None:
-        """A delete flag stays out of the column maps and gates every MERGE action."""
-        plan = _build_merge_plan(
-            combos=[],
-            spec=replace(UPSERT, delete_flag="_deleted"),
-            df_columns=("id", "name", "_deleted"),
-            target_alias=TARGET_ALIAS,
-            source_alias=SOURCE_ALIAS,
-        )
+    def test_a_delete_flag_stays_out_of_the_maps_and_gates_every_action(self) -> None:
+        spec = replace(UPSERT, delete_flag="_deleted")
 
-        assert plan.predicate == "t.id = s.id"
-        assert plan.update_set == {"name": "s.name"}
-        assert plan.insert_values == {"id": "s.id", "name": "s.name"}
-        assert plan.matched_delete_predicate == "coalesce(s._deleted, false)"
-        assert plan.matched_update_predicate == "NOT coalesce(s._deleted, false)"
-        assert plan.not_matched_insert_predicate == "NOT coalesce(s._deleted, false)"
+        plan = MergePlan.of(spec, [], ("id", "name", "_deleted"))
+
+        assert plan == MergePlan(
+            predicate="t.id = s.id",
+            update_set={"name": "s.name"},
+            insert_values={"id": "s.id", "name": "s.name"},
+            matched_delete_predicate="coalesce(s._deleted, false)",
+            matched_update_predicate="NOT coalesce(s._deleted, false)",
+            not_matched_insert_predicate="NOT coalesce(s._deleted, false)",
+        )

@@ -1,8 +1,6 @@
-"""Shared helpers for UPSERT/MERGE predicate and column-set construction.
+"""The Delta MERGE clauses and partition predicates the Polars and Spark writers share.
 
-Pure functions — no I/O, no backend dependency.  Used by both the Polars
-and Spark writers to build the Delta MERGE ``ON`` predicate and the update /
-insert column maps.
+No I/O and no backend dependency.
 
 Pre-filter strategy
 -------------------
@@ -41,13 +39,13 @@ _SQL_AND = " AND "
 
 
 @dataclass(frozen=True)
-class _MergePlan:
-    """Prepared merge payload reused by backend-specific Delta APIs.
+class MergePlan:
+    """The clauses of one Delta MERGE, shared by the Polars and Spark writers.
 
-    The three predicate fields are ``None`` when the spec has no
+    The three action predicates are ``None`` when the spec has no
     ``delete_flag``. A null flag is false: the delete predicate is
-    ``coalesce(alias.flag, false)`` and the update and insert predicates
-    are its negation.
+    ``coalesce(s.flag, false)`` and the update and insert predicates are its
+    negation.
     """
 
     predicate: str
@@ -57,138 +55,38 @@ class _MergePlan:
     matched_update_predicate: str | None = None
     not_matched_insert_predicate: str | None = None
 
+    @classmethod
+    def of(
+        cls, spec: MergeSpec, combos: list[dict[str, Any]], df_columns: tuple[str, ...]
+    ) -> MergePlan:
+        """The MERGE of *spec* for a frame of *df_columns* holding the partition *combos*.
 
-def _build_join_clause(
-    keys: tuple[str, ...],
-    partition_cols: tuple[str, ...],
-    target_alias: str,
-    source_alias: str,
-) -> str:
-    """Build the equality join clause from merge keys and partition columns.
+        Args:
+            spec: The upsert or update spec.
+            combos: The distinct partition values of the frame; empty without partitions.
+            df_columns: The columns of the source frame, in order.
+        """
+        columns = spec.written_columns(df_columns)
+        predicate = cls._predicate(spec, combos)
+        update_set = {column: f"{SOURCE_ALIAS}.{column}" for column in spec.update_columns(columns)}
+        insert_values = {column: f"{SOURCE_ALIAS}.{column}" for column in columns}
+        if spec.delete_flag is None:
+            return cls(predicate, update_set, insert_values)
+        delete = f"coalesce({SOURCE_ALIAS}.{spec.delete_flag}, false)"
+        keep = f"NOT {delete}"
+        return cls(predicate, update_set, insert_values, delete, keep, keep)
 
-    Args:
-        keys:           Columns that uniquely identify a row.
-        partition_cols: Partition columns (joined on as well).
-        target_alias:   Alias for the target table in the MERGE statement.
-        source_alias:   Alias for the source frame in the MERGE statement.
-
-    Returns:
-        SQL string, e.g. ``t.id = s.id AND t.year = s.year``
-    """
-    all_cols = (*keys, *partition_cols)
-    return _SQL_AND.join(f"{target_alias}.{col} = {source_alias}.{col}" for col in all_cols)
-
-
-def _build_merge_predicate(
-    combos: list[dict[str, Any]],
-    spec: MergeSpec,
-    target_alias: str,
-    source_alias: str,
-) -> str:
-    """Build the full MERGE ON predicate.
-
-    When partition combos are present, prepends a literal partition pre-filter
-    so Delta can prune files at the log level before evaluating the join.
-
-    Args:
-        combos:       Distinct partition value combinations from the source frame.
-                      Pass an empty list when no partition columns are declared.
-        spec:         Target spec carrying ``keys`` and ``partition_cols``.
-        target_alias: Target table alias.
-        source_alias: Source frame alias.
-
-    Returns:
-        SQL predicate string for the MERGE ON clause.
-    """
-    join_clause = _build_join_clause(spec.keys, spec.partition_cols, target_alias, source_alias)
-    if not combos or not spec.partition_cols:
-        return join_clause
-    partition_filter = _build_partition_predicate(combos, spec.partition_cols, alias=target_alias)
-    return f"({partition_filter}) AND ({join_clause})"
-
-
-def _build_update_set(
-    update_cols: tuple[str, ...],
-    source_alias: str,
-) -> dict[str, str]:
-    """Map each update column to its source-aliased expression.
-
-    Args:
-        update_cols:  Columns to include in UPDATE SET.
-        source_alias: Source frame alias (e.g. ``"s"``).
-
-    Returns:
-        Dict mapping column name → ``"s.column"`` expression,
-        e.g. ``{"name": "s.name", "value": "s.value"}``.
-    """
-    return {col: f"{source_alias}.{col}" for col in update_cols}
-
-
-def _build_insert_values(
-    all_columns: tuple[str, ...],
-    source_alias: str,
-) -> dict[str, str]:
-    """Map every source column to its alias expression for NOT MATCHED INSERT.
-
-    Args:
-        all_columns:  All column names from the source frame.
-        source_alias: Source frame alias (e.g. ``"s"``).
-
-    Returns:
-        Dict mapping column name → ``"s.column"`` expression.
-    """
-    return {col: f"{source_alias}.{col}" for col in all_columns}
-
-
-def _without_delete_flag(columns: tuple[str, ...], flag: str | None) -> tuple[str, ...]:
-    """Drop the *flag* column from ``columns`` when a flag is named."""
-    if flag is None:
-        return columns
-    return tuple(column for column in columns if column != flag)
-
-
-def _delete_flag_predicates(flag: str, source_alias: str) -> tuple[str, str]:
-    """Return the matched-delete predicate and the predicate that keeps a row.
-
-    A null flag is false.
-    """
-    coalesced = f"coalesce({source_alias}.{flag}, false)"
-    return coalesced, f"NOT {coalesced}"
-
-
-def _build_merge_plan(
-    *,
-    combos: list[dict[str, Any]],
-    spec: MergeSpec,
-    df_columns: tuple[str, ...],
-    target_alias: str,
-    source_alias: str,
-) -> _MergePlan:
-    """Build predicate and column maps required by Delta MERGE.
-
-    The spec's ``delete_flag`` adds the matched-delete clause and guards update and insert.
-    """
-    delete_flag = spec.delete_flag
-    columns = _without_delete_flag(df_columns, delete_flag)
-    predicate = _build_merge_predicate(combos, spec, target_alias, source_alias)
-    update_cols = spec.update_columns(columns)
-    update_set = _build_update_set(update_cols, source_alias)
-    insert_values = _build_insert_values(columns, source_alias)
-    if delete_flag is None:
-        return _MergePlan(
-            predicate=predicate,
-            update_set=update_set,
-            insert_values=insert_values,
+    @staticmethod
+    def _predicate(spec: MergeSpec, combos: list[dict[str, Any]]) -> str:
+        join = _SQL_AND.join(
+            f"{TARGET_ALIAS}.{column} = {SOURCE_ALIAS}.{column}"
+            for column in (*spec.keys, *spec.partition_cols)
         )
-    delete_predicate, keep_predicate = _delete_flag_predicates(delete_flag, source_alias)
-    return _MergePlan(
-        predicate=predicate,
-        update_set=update_set,
-        insert_values=insert_values,
-        matched_delete_predicate=delete_predicate,
-        matched_update_predicate=keep_predicate,
-        not_matched_insert_predicate=keep_predicate,
-    )
+        if not combos or not spec.partition_cols:
+            return join
+        return (
+            f"({partition_predicate(combos, spec.partition_cols, alias=TARGET_ALIAS)}) AND ({join})"
+        )
 
 
 def _warn_no_partition_cols(table_ref: str) -> None:
@@ -219,7 +117,7 @@ def _log_partition_combos(
     )
 
 
-def _build_partition_predicate(
+def partition_predicate(
     rows: Iterable[Mapping[str, Any]],
     partition_cols: tuple[str, ...],
     *,

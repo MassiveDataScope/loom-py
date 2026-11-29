@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -86,38 +85,23 @@ class _ExcludeOverlapsKeys(ETLStep[EmptyIgnoredParams]):
 
 class TestCompileUpsertSpecs:
     @pytest.mark.parametrize(
-        "step_type,assertion",
+        "step_type",
         [
-            (
-                OrdersValidUpsert,
-                lambda spec: spec.keys == ("order_id",),
-            ),
-            (
-                _UpsertWithPartitions,
-                lambda spec: (
-                    spec.keys == ("order_id",) and spec.partition_cols == ("year", "month")
-                ),
-            ),
-            (
-                OrdersUpsertExcludingCreatedAt,
-                lambda spec: spec.exclude == ("created_at",),
-            ),
-            (
-                OrdersUpsertIncludingStatus,
-                lambda spec: spec.include == ("status", "updated_at"),
-            ),
+            pytest.param(OrdersValidUpsert, id="keys"),
+            pytest.param(_UpsertWithPartitions, id="partitions"),
+            pytest.param(OrdersUpsertExcludingCreatedAt, id="exclude"),
+            pytest.param(OrdersUpsertIncludingStatus, id="include"),
         ],
     )
-    def test_valid_specs_compile(
-        self,
-        step_type: type[ETLStep[EmptyIgnoredParams]],
-        assertion: Callable[[Any], bool],
+    def test_a_valid_upsert_compiles_to_the_spec_it_declares(
+        self, step_type: type[ETLStep[EmptyIgnoredParams]]
     ) -> None:
         spec = _compiler().compile_step(step_type).target_binding.spec
-        assert assertion(spec)
+
+        assert spec == step_type.target._to_spec()
 
     @pytest.mark.parametrize(
-        "step_type,error,code",
+        ("step_type", "error", "code"),
         [
             (_EmptyKeys, "requires at least one key", ETLErrorCode.UPSERT_NO_KEYS),
             (

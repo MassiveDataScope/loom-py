@@ -35,17 +35,16 @@ from loom.etl.engines._format_registry import resolve_format_handler, write_opti
 from loom.etl.engines._merge import (
     SOURCE_ALIAS,
     TARGET_ALIAS,
-    _build_merge_plan,
+    MergePlan,
     _log_partition_combos,
-    _MergePlan,
     _warn_no_partition_cols,
 )
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import predicate_to_sql
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.engines.spark._dtype import frame_type_to_spark
+from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._historify import SparkHistorifyOps
-from loom.etl.engines.spark._json_failure import is_json_decode_failure
 from loom.etl.engines.spark._schema import SparkPhysicalSchema
 from loom.etl.event import EtlEvent
 from loom.etl.lineage._records import LineageRecord, get_lineage_schema
@@ -326,7 +325,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         frame: DataFrame,
         target: ResolvedTarget,
         spec: MergeSpec,
-    ) -> tuple[DeltaMergeBuilder, _MergePlan]:
+    ) -> tuple[DeltaMergeBuilder, MergePlan]:
         """Build the Delta MERGE up to the shared ``whenMatchedUpdate`` clause.
 
         Both :meth:`_upsert` and :meth:`_update` start from the same merge:
@@ -339,13 +338,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             dt = DeltaTable.forPath(self._spark, target.location.uri)
 
         combos = _collect_partition_combos(frame, spec.partition_cols, target.logical_ref.ref)
-        merge_plan = _build_merge_plan(
-            combos=combos,
-            spec=spec,
-            df_columns=tuple(frame.columns),
-            target_alias=TARGET_ALIAS,
-            source_alias=SOURCE_ALIAS,
-        )
+        merge_plan = MergePlan.of(spec, combos, tuple(frame.columns))
 
         merger = (
             dt.alias(TARGET_ALIAS)

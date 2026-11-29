@@ -8,12 +8,13 @@ from typing import Any, cast
 
 import pytest
 
+from loom.core.errors.base import InternalError, InvalidUse
 from loom.etl import ETLParams, ETLStep, FromConfig, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._table import ReplaceSpec
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing import spark as spark_testing
-from tests.unit.etl.testing.doubles import CollectedFrame, FlatRow, StubSparkSession, plain_schema
+from tests.unit.etl.testing.doubles import CollectedFrame, StubSparkSession, plain_schema
 
 
 class TestSparkDeltaJarResolution:
@@ -75,70 +76,71 @@ class TestSparkFrameConversionsAndStubs:
         assert writer.spec is target
 
 
+class _Params(ETLParams):  # type: ignore[misc]
+    pass
+
+
+class _OrdersStep(ETLStep[_Params]):
+    target = IntoTable("staging.out").replace()
+
+    def execute(self, params: _Params) -> Any:  # type: ignore[override]
+        return StubSparkSession().createDataFrame([(1, 20.0)], ["id", "amount"])
+
+
+class _SilentStep(ETLStep[_Params]):
+    target = IntoTable("staging.out").replace()
+
+    def execute(self, params: _Params) -> Any:  # type: ignore[override]
+        return None
+
+
+class _TokenStep(ETLStep[_Params]):
+    api_token = FromConfig("billing.api_token")
+    target = IntoTable("staging.out").replace()
+
+    def execute(self, params: _Params, *, api_token: str) -> Any:  # type: ignore[override]
+        return StubSparkSession().createDataFrame([(api_token,)], ["token"])
+
+
+@pytest.fixture
+def runner() -> spark_testing.SparkStepRunner:
+    return spark_testing.SparkStepRunner(cast(Any, StubSparkSession()))
+
+
 class TestSparkStepRunner:
-    def test_target_spec_guard_and_run_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        runner = spark_testing.SparkStepRunner(cast(Any, StubSparkSession()))
-        with pytest.raises(RuntimeError, match="No spec"):
+    def test_the_target_spec_needs_a_run_first(self, runner: spark_testing.SparkStepRunner) -> None:
+        with pytest.raises(InvalidUse, match="No spec"):
             _ = runner.target_spec
 
-        runner.seed("raw.orders", [(1, 10.0)], ["id", "amount"])
-
-        monkeypatch.setattr(spark_testing.ETLCompiler, "compile_step", lambda _self, _cls: object())
-
-        def _fake_run_step(self: Any, _plan: Any, _params: Any) -> None:
-            frame = StubSparkSession().createDataFrame([(1, 20.0)], ["id", "amount"])
-            writer = self._writer
-            writer.write(frame, ReplaceSpec(table_ref=TableRef("staging.out")), None)
-
-        monkeypatch.setattr(spark_testing.ETLExecutor, "run_step", _fake_run_step)
-
-        result = runner.run(type("DummyStep", (), {}), object())
-        assert result.to_polars().shape == (1, 2)
-        assert isinstance(runner.target_spec, ReplaceSpec)
-
-    def test_raises_when_step_produces_no_output(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_a_run_returns_the_frame_the_step_wrote(
+        self, runner: spark_testing.SparkStepRunner
     ) -> None:
-        runner = spark_testing.SparkStepRunner(cast(Any, StubSparkSession())).seed(
-            "raw.orders", [(1,)], ["id"]
-        )
-        monkeypatch.setattr(spark_testing.ETLCompiler, "compile_step", lambda _self, _cls: object())
-        monkeypatch.setattr(
-            spark_testing.ETLExecutor, "run_step", lambda _self, _plan, _params: None
-        )
+        result = runner.run(_OrdersStep, _Params())
 
-        step_type = type("DummyStep", (), {})
-        params = object()
-        with pytest.raises(RuntimeError, match="Step produced no output"):
-            runner.run(step_type, params)
+        assert result.to_polars().to_dicts() == [{"id": 1, "amount": 20.0}]
 
-    def test_with_config_injects_fake_values(self) -> None:
-        class _Params(ETLParams):  # type: ignore[misc]
-            pass
+    def test_a_run_records_the_target_spec(self, runner: spark_testing.SparkStepRunner) -> None:
+        runner.run(_OrdersStep, _Params())
 
-        class _Step(ETLStep[_Params]):
-            api_token = FromConfig("billing.api_token")
-            target = IntoTable("staging.out").replace()
+        assert runner.target_spec == ReplaceSpec(table_ref=TableRef("staging.out"))
 
-            def execute(self, params: _Params, *, api_token: str) -> Any:  # type: ignore[override]
-                return CollectedFrame(plain_schema(["token"]), [FlatRow({"token": api_token})])
+    def test_a_step_that_writes_nothing_is_refused(
+        self, runner: spark_testing.SparkStepRunner
+    ) -> None:
+        with pytest.raises(InternalError, match="Step produced no output"):
+            runner.run(_SilentStep, _Params())
 
-        runner = spark_testing.SparkStepRunner(cast(Any, object()))
+    def test_with_config_injects_fake_values(self, runner: spark_testing.SparkStepRunner) -> None:
         runner.with_config({"billing": {"api_token": "fake"}})
 
-        result = runner.run(_Step, _Params())
+        result = runner.run(_TokenStep, _Params())
 
         assert result.to_polars()["token"].to_list() == ["fake"]
 
-    def test_seed_temp_is_not_supported(self) -> None:
-        runner = spark_testing.SparkStepRunner(cast(Any, object()))
-
+    def test_seed_temp_is_not_supported(self, runner: spark_testing.SparkStepRunner) -> None:
         with pytest.raises(NotImplementedError, match="seed_temp"):
             runner.seed_temp("normalized", [(1,)], ["id"])
 
-    def test_typed_seeds_are_not_supported(self) -> None:
-        runner = spark_testing.SparkStepRunner(cast(Any, object()))
-
+    def test_typed_seeds_are_not_supported(self, runner: spark_testing.SparkStepRunner) -> None:
         with pytest.raises(NotImplementedError, match="schema="):
             runner.seed("raw.orders", [(1,)], ["id"], schema={"id": LoomDtype.INT64})

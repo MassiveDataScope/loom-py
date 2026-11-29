@@ -26,11 +26,10 @@ from loom.etl.declarative.target._table import (
 from loom.etl.engines._merge import (
     SOURCE_ALIAS,
     TARGET_ALIAS,
-    _build_merge_plan,
-    _build_partition_predicate,
+    MergePlan,
     _log_partition_combos,
-    _MergePlan,
     _warn_no_partition_cols,
+    partition_predicate,
 )
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import predicate_to_sql
@@ -362,7 +361,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                     f"values cannot be used as a replace predicate. Ensure all "
                     f"partition columns are non-null before writing."
                 )
-            predicate = _build_partition_predicate(iter(partition_rows), spec.partition_cols)
+            predicate = partition_predicate(iter(partition_rows), spec.partition_cols)
             _log_write_start("replace_partitions", location)
             write_deltalake(
                 location.uri,
@@ -502,7 +501,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 "Null partition values cannot be used as a replace predicate. "
                 "Ensure all partition columns are non-null before writing."
             )
-        predicate = _build_partition_predicate(
+        predicate = partition_predicate(
             iter(partition_rows),
             partition_cols,
         )
@@ -622,7 +621,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec: MergeSpec,
         *,
         mode: str,
-    ) -> tuple[TableMerger, _MergePlan, TableLocation]:
+    ) -> tuple[TableMerger, MergePlan, TableLocation]:
         """Build the Delta MERGE up to the shared ``when_matched_update`` clause.
 
         Both :meth:`_upsert` and :meth:`_update` start from the same merge:
@@ -648,13 +647,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             path_target.logical_ref.ref,
         )
 
-        merge_plan = _build_merge_plan(
-            combos=combos,
-            spec=spec,
-            df_columns=tuple(frame.columns),
-            target_alias=TARGET_ALIAS,
-            source_alias=SOURCE_ALIAS,
-        )
+        merge_plan = MergePlan.of(spec, combos, tuple(frame.columns))
 
         dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
         _log_write_start(mode, location, frame)

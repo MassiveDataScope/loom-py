@@ -48,9 +48,7 @@ class TestTableVariants:
         assert spec.replace_predicate is _PRED
 
     def test_declared_keys_are_the_merge_keys(self) -> None:
-        spec = UPSERT
-
-        assert spec.keys == ("id",)
+        assert UPSERT.keys == ("id",)
 
     @pytest.mark.parametrize(
         "spec",
