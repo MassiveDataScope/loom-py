@@ -55,7 +55,7 @@ INDIRECT_CALLS: Mapping[str, tuple[str, ...]] = {
     "etl/compiler/_validators_agents.py::validate_step_agents": (
         "tests/unit/etl/test_with_agent.py::test_each_issue_kind_has_its_own_code",
     ),
-    "etl/compiler/_validators_step.py::check": (
+    "etl/compiler/_validators_step.py::validate_merge_spec": (
         "tests/unit/etl/compiler/test_merge_validator.py::test_a_spec_breaking_a_merge_rule_is_refused",
     ),
     "etl/compiler/_validators_model.py::_refusal": (

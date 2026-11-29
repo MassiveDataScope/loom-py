@@ -283,8 +283,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         """Convert lineage records into a Polars LazyFrame."""
         if not records:
             raise InvalidValue("PolarsTargetWriter.to_frame requires at least one record.")
-        first = records[0]
-        record_type = type(first)
+        record_type = type(records[0])
         if any(type(record) is not record_type for record in records):
             raise InvalidType(
                 "PolarsTargetWriter.to_frame requires homogeneous record types per batch."

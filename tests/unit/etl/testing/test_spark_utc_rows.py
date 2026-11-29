@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,24 +25,14 @@ from pyspark.sql.types import (  # noqa: E402
 )
 
 from loom.etl.testing.spark import _UtcInstants  # noqa: E402
+from tests.unit.etl.testing.doubles import CollectedFrame  # noqa: E402
 
 _NOON_IN_PROCESS_ZONE = datetime(2026, 11, 28, 12)
 _TEN_UTC = datetime(2026, 11, 28, 10, tzinfo=UTC)
 
 
-@dataclass(frozen=True)
-class _Frame:
-    """A collected Spark frame: its schema and its rows."""
-
-    schema: StructType
-    rows: list[Row]
-
-    def collect(self) -> list[Row]:
-        return self.rows
-
-
-def _one_value(spark_type: DataType, value: Any) -> _Frame:
-    return _Frame(StructType([StructField("value", spark_type)]), [Row(value=value)])
+def _one_value(spark_type: DataType, value: Any) -> CollectedFrame:
+    return CollectedFrame(StructType([StructField("value", spark_type)]), [Row(value=value)])
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +49,7 @@ class TestUtcRows:
         ("frame", "expected"),
         [
             pytest.param(
-                _Frame(
+                CollectedFrame(
                     StructType([StructField("id", LongType()), StructField("amount", LongType())]),
                     [Row(id=1, amount=10)],
                 ),
@@ -106,7 +95,7 @@ class TestUtcRows:
         ],
     )
     def test_rows_come_out_as_dicts_with_timestamps_in_utc(
-        self, frame: _Frame, expected: dict[str, Any]
+        self, frame: CollectedFrame, expected: dict[str, Any]
     ) -> None:
         assert _UtcInstants.rows_of(frame) == [expected]
 

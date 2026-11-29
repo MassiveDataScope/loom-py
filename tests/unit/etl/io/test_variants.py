@@ -124,6 +124,11 @@ class TestMergeSpec:
     ) -> None:
         assert spec.update_columns(columns) == expected
 
+    def test_excluded_keys_are_the_keys_exclude_names(self) -> None:
+        spec = replace(_UPSERT, exclude=("id", "created_at"))
+
+        assert spec.excluded_keys == {"id"}
+
     def test_match_columns_are_the_keys_and_the_partitions(self) -> None:
         spec = replace(_UPDATE, partition_cols=("year",))
 

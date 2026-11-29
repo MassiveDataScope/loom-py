@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Final, Protocol, cast
+from typing import Any, Protocol, cast
 
 import msgspec
 
@@ -445,58 +444,6 @@ def _is_historify_like(spec: object) -> bool:
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _MergeRule:
-    """One merge rule: the error it raises and the details of a spec that breaks it.
-
-    Args:
-        code: The error raised when a spec breaks the rule.
-        breach: The template details of a spec that breaks the rule, ``None`` when it holds.
-    """
-
-    code: ETLErrorCode
-    breach: Callable[[MergeSpec], dict[str, object] | None]
-
-    def check(self, step_type: type[Any], spec: MergeSpec) -> None:
-        """Raise this rule's error when *spec* breaks it.
-
-        Raises:
-            ETLCompilationError: *spec* breaks the rule.
-        """
-        details = self.breach(spec)
-        if details is None:
-            return
-        raise ETLCompilationError.from_issue(
-            self.code.issue(component=step_type, method=spec.method, **details)
-        )
-
-
-_MERGE_RULES: Final = (
-    _MergeRule(ETLErrorCode.UPSERT_NO_KEYS, lambda spec: None if spec.keys else {}),
-    _MergeRule(
-        ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT,
-        lambda spec: {} if spec.exclude and spec.include else None,
-    ),
-    _MergeRule(
-        ETLErrorCode.UPSERT_KEY_IN_EXCLUDE,
-        lambda spec: {"overlap": str(sorted(spec.excluded_keys))} if spec.excluded_keys else None,
-    ),
-    _MergeRule(
-        ETLErrorCode.UPSERT_DELETE_FLAG_CONFLICT,
-        lambda spec: (
-            None
-            if spec.delete_flag_conflict is None
-            else {"delete_flag": spec.delete_flag, "conflict": spec.delete_flag_conflict}
-        ),
-    ),
-    _MergeRule(
-        ETLErrorCode.UPDATE_EMPTY_UPDATE_SET,
-        lambda spec: {"include": str(sorted(spec.include))} if spec.is_no_op else None,
-    ),
-)
-"""The merge rules every upsert or update spec must hold, in the order they are checked."""
-
-
 def validate_merge_spec(step_type: type[Any], spec: TargetSpec) -> None:
     """Validate the merge constraints of an upsert or update spec; other specs pass.
 
@@ -505,8 +452,30 @@ def validate_merge_spec(step_type: type[Any], spec: TargetSpec) -> None:
     """
     if not isinstance(spec, MergeSpec):
         return
-    for rule in _MERGE_RULES:
-        rule.check(step_type, spec)
+    rules: tuple[tuple[bool, ETLErrorCode, dict[str, object]], ...] = (
+        (not spec.keys, ETLErrorCode.UPSERT_NO_KEYS, {}),
+        (bool(spec.exclude and spec.include), ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT, {}),
+        (
+            bool(spec.excluded_keys),
+            ETLErrorCode.UPSERT_KEY_IN_EXCLUDE,
+            {"overlap": str(sorted(spec.excluded_keys))},
+        ),
+        (
+            spec.delete_flag_conflict is not None,
+            ETLErrorCode.UPSERT_DELETE_FLAG_CONFLICT,
+            {"delete_flag": spec.delete_flag, "conflict": spec.delete_flag_conflict},
+        ),
+        (
+            spec.is_no_op,
+            ETLErrorCode.UPDATE_EMPTY_UPDATE_SET,
+            {"include": str(sorted(spec.include))},
+        ),
+    )
+    for broken, code, details in rules:
+        if broken:
+            raise ETLCompilationError.from_issue(
+                code.issue(component=step_type, method=spec.method, **details)
+            )
 
 
 def validate_historify_spec(step_type: type[Any], spec: TargetSpec) -> None:

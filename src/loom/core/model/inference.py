@@ -212,7 +212,7 @@ class Annotation:
         return _Undeclared("a union of types that are not all JSON")
 
     @property
-    def wrapped(self) -> Any:
+    def inner_layer(self) -> Any:
         """The annotation inside one ``Annotated`` or qualifier layer, else ``None``."""
         origin = get_origin(self.hint)
         if origin is Annotated or origin in _QUALIFIERS:
@@ -225,7 +225,7 @@ class Annotation:
 
         It looks through ``Annotated``, qualifiers, ``Literal`` and unions.
         """
-        inner = self.wrapped
+        inner = self.inner_layer
         if inner is not None:
             return Annotation(inner).admits_none
         if get_origin(self.hint) is Literal:
@@ -245,7 +245,7 @@ class Annotation:
         metadata: tuple[Any, ...] = ()
         while True:
             layer = Annotation(layer.without_optional)
-            inner = layer.wrapped
+            inner = layer.inner_layer
             if inner is None:
                 return ColumnBase(layer.hint, metadata)
             if get_origin(layer.hint) is Annotated:
@@ -271,7 +271,7 @@ class Annotation:
         Like :meth:`AnnotatedClass.resolve`, it never raises on an annotation it cannot map.
         """
         source = FieldSource("value", "value", self.hint, msgspec.NODEFAULT)
-        return _Resolver(frozenset()).resolve(source, source.declaration())
+        return _Resolver(frozenset()).resolve(source)
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,7 +325,7 @@ class AnnotatedClass:
         """The column type a field annotated with this class infers, else why it has none."""
         if not isinstance(self.target, type):
             return _Undeclared(f"the annotation {self.target!r}")
-        rule = self._scalar_rule(self.target)
+        rule = self._scalar_rule
         if rule is not None:
             return rule
         if issubclass(self.target, _CONTAINERS) or self.is_record or is_typeddict(self.target):
@@ -336,14 +336,14 @@ class AnnotatedClass:
             )
         return _Undeclared(f"{self.target.__name__}, a class that is not a record")
 
-    @staticmethod
-    def _scalar_rule(scalar: type) -> ColumnType | _Undeclared | None:
-        if not issubclass(scalar, Enum):
-            return _SCALAR_COLUMN_TYPES.get(scalar)
+    @property
+    def _scalar_rule(self) -> ColumnType | _Undeclared | None:
+        if not issubclass(self.target, Enum):
+            return _SCALAR_COLUMN_TYPES.get(self.target)
         return next(
             (
                 _SCALAR_COLUMN_TYPES[mixin]
-                for mixin in scalar.__mro__
+                for mixin in self.target.__mro__
                 if mixin in _SCALAR_COLUMN_TYPES
             ),
             None,
@@ -419,7 +419,12 @@ class _Resolver:
 
     path: frozenset[type]
 
-    def resolve(self, source: FieldSource, declaration: FieldDeclaration) -> ResolvedField:
+    def resolve(
+        self, source: FieldSource, declaration: FieldDeclaration | None = None
+    ) -> ResolvedField:
+        """The column type of *source* under *declaration*, by default its own."""
+        if declaration is None:
+            declaration = source.declaration()
         column_base = Annotation(source.annotation).column_base
         base = column_base.annotation
         if declaration.column_type is not None:
@@ -460,13 +465,10 @@ class _Resolver:
         origin = get_origin(base)
         if origin is list and get_args(base):
             item = FieldSource("item", "item", get_args(base)[0], msgspec.NODEFAULT)
-            return ListShape(self.resolve(item, item.declaration()))
+            return ListShape(self.resolve(item))
         if AnnotatedClass(base).is_record and base not in self.path:
             below = _Resolver(self.path | {base})
             return StructShape(
-                tuple(
-                    below.resolve(source, source.declaration())
-                    for source in AnnotatedClass(base).fields
-                )
+                tuple(below.resolve(source) for source in AnnotatedClass(base).fields)
             )
         return Opaque()

@@ -15,6 +15,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._table import ReplaceSpec
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing import spark as spark_testing
+from tests.unit.etl.testing.doubles import CollectedFrame
 
 
 class TestSparkDeltaJarResolution:
@@ -75,22 +76,9 @@ class _Row:
         return dict(self.values)
 
 
-@dataclass(frozen=True)
-class _Frame:
-    schema: SimpleNamespace
-    rows: list[_Row]
-
-    @property
-    def columns(self) -> list[str]:
-        return [field.name for field in self.schema.fields]
-
-    def collect(self) -> list[_Row]:
-        return self.rows
-
-
 class TestSparkFrameConversionsAndStubs:
     def test_an_empty_frame_converts_to_polars_keeping_its_columns(self) -> None:
-        empty = spark_testing._spark_frame_to_polars(_Frame(_plain_schema(["id"]), []))
+        empty = spark_testing._spark_frame_to_polars(CollectedFrame(_plain_schema(["id"]), []))
 
         assert (empty.columns, empty.height) == (["id"], 0)
 
@@ -112,7 +100,7 @@ class TestSparkStepRunner:
     def test_target_spec_guard_and_run_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class _Spark:
             def _create_dataframe(self, data: list[tuple[Any, ...]], columns: list[str]) -> Any:
-                return _Frame(
+                return CollectedFrame(
                     _plain_schema(columns),
                     [_Row(dict(zip(columns, row, strict=True))) for row in data],
                 )
@@ -178,7 +166,7 @@ class TestSparkStepRunner:
             target = IntoTable("staging.out").replace()
 
             def execute(self, params: _Params, *, api_token: str) -> Any:  # type: ignore[override]
-                return _Frame(_plain_schema(["token"]), [_Row({"token": api_token})])
+                return CollectedFrame(_plain_schema(["token"]), [_Row({"token": api_token})])
 
         runner = spark_testing.SparkStepRunner(cast(Any, object()))
         runner.with_config({"billing": {"api_token": "fake"}})

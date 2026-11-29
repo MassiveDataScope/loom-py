@@ -121,20 +121,23 @@ class TestPartitionFiltering:
 
 class TestMergePredicate:
     @pytest.mark.parametrize(
-        "keys,partition_cols,combos,expected",
+        ("keys", "partition_cols", "combos", "expected"),
         [
-            (("id",), (), [], "t.id = s.id"),
-            (
+            pytest.param(("id",), (), [], "t.id = s.id", id="keys-only"),
+            pytest.param(
                 ("id",),
                 ("year", "month"),
                 [{"year": 2023, "month": 1}],
                 "((t.year = 2023 AND t.month = 1)) AND "
                 "(t.id = s.id AND t.year = s.year AND t.month = s.month)",
+                id="partition-values-prune",
             ),
-            (("id",), ("year",), [], "t.id = s.id AND t.year = s.year"),
+            pytest.param(
+                ("id",), ("year",), [], "t.id = s.id AND t.year = s.year", id="partition-keys"
+            ),
         ],
     )
-    def test_build_merge_predicate(
+    def test_the_predicate_matches_keys_and_partitions(
         self,
         keys: tuple[str, ...],
         partition_cols: tuple[str, ...],
