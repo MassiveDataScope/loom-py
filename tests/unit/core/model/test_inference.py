@@ -89,11 +89,8 @@ class _Letter(msgspec.Struct):
     address: _Address
 
 
-@pytest.fixture
-def qualified_fields() -> dict[str, ResolvedField]:
-    letter = {field.name: field for field in AnnotatedClass(_Letter).resolve()}
-    address = letter["address"].shape.fields
-    return letter | {field.name: field for field in address}
+def _fields(cls: type) -> dict[str, ResolvedField]:
+    return {field.name: field for field in AnnotatedClass(cls).resolve()}
 
 
 _UNDECLARED_REASONS = {
@@ -112,7 +109,7 @@ class TestColumnTypes:
     def test_a_field_with_no_rule_is_undeclared_with_its_reason(
         self, name: str, reason: str
     ) -> None:
-        field = {f.name: f for f in AnnotatedClass(_Scalars).resolve()}[name]
+        field = _fields(_Scalars)[name]
 
         assert (field.column_type, field.reason) == (None, reason)
 
@@ -126,24 +123,22 @@ class TestColumnTypes:
         assert Annotation(dict | list).resolved.column_type == JSON
 
     @pytest.mark.parametrize(
-        ("name", "column_type"),
+        ("record", "name", "column_type"),
         [
-            pytest.param("count", BigInteger, id="final"),
-            pytest.param("street", String(), id="required"),
-            pytest.param("zip", String(), id="not-required"),
-            pytest.param("floor", BigInteger, id="read-only"),
-            pytest.param("unit", Float, id="required-declared"),
+            pytest.param(_Letter, "count", BigInteger, id="final"),
+            pytest.param(_Address, "street", String(), id="required"),
+            pytest.param(_Address, "zip", String(), id="not-required"),
+            pytest.param(_Address, "floor", BigInteger, id="read-only"),
+            pytest.param(_Address, "unit", Float, id="required-declared"),
         ],
     )
     def test_a_qualified_field_infers_the_type_it_qualifies(
-        self, qualified_fields: dict[str, ResolvedField], name: str, column_type: ColumnType
+        self, record: type, name: str, column_type: ColumnType
     ) -> None:
-        assert qualified_fields[name].column_type == column_type
+        assert _fields(record)[name].column_type == column_type
 
-    def test_a_required_optional_member_is_nullable(
-        self, qualified_fields: dict[str, ResolvedField]
-    ) -> None:
-        assert qualified_fields["note"].nullable
+    def test_a_required_optional_member_is_nullable(self) -> None:
+        assert _fields(_Address)["note"].nullable
 
     @pytest.mark.parametrize(
         ("hint", "origin_type"),

@@ -170,6 +170,11 @@ class MergeSpec(ModelBoundSpec):
         }
 
     @property
+    def excluded_keys(self) -> frozenset[str]:
+        """The keys ``exclude`` also names."""
+        return frozenset(self.exclude) & frozenset(self.keys)
+
+    @property
     def delete_flag_conflict(self) -> str | None:
         """The option ``delete_flag`` also names, ``None`` when it is unset or usable.
 
@@ -226,4 +231,4 @@ class UpdateSpec(MergeSpec):
     @property
     def is_no_op(self) -> bool:
         """Whether ``include`` names only match columns, so ``UPDATE SET`` writes nothing."""
-        return bool(self.include) and not self.update_columns(())
+        return bool(self.include) and frozenset(self.include) <= self.match_columns

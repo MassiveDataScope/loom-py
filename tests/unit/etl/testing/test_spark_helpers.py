@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import time
-from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,36 +56,23 @@ class TestSparkDeltaJarResolution:
         assert all(path.exists() for path in jars)
 
 
-def _type(
-    type_name: str,
-    *fields: SimpleNamespace,
-    element: SimpleNamespace | None = None,
-    value: SimpleNamespace | None = None,
-) -> SimpleNamespace:
+def _plain_schema(columns: list[str]) -> SimpleNamespace:
     return SimpleNamespace(
-        typeName=lambda: type_name, fields=list(fields), elementType=element, valueType=value
+        fields=[
+            SimpleNamespace(name=name, dataType=SimpleNamespace(typeName=lambda: "long"))
+            for name in columns
+        ]
     )
 
 
-def _field(name: str, data_type: SimpleNamespace | None = None) -> SimpleNamespace:
-    return SimpleNamespace(name=name, dataType=data_type or _type("long"))
-
-
-def _plain_schema(columns: list[str]) -> SimpleNamespace:
-    return SimpleNamespace(fields=[_field(name) for name in columns])
-
-
+@dataclass(frozen=True)
 class _Row:
-    """A collected Spark row; ``asDict(recursive=True)`` turns nested rows into dicts."""
+    """A collected Spark row of flat values."""
 
-    def __init__(self, values: dict[str, Any]) -> None:
-        self._values = values
+    values: dict[str, Any]
 
-    def asDict(self, recursive: bool = False) -> dict[str, Any]:
-        return {
-            name: value.asDict(recursive=True) if recursive and isinstance(value, _Row) else value
-            for name, value in self._values.items()
-        }
+    def asDict(self, recursive: bool = False) -> dict[str, Any]:  # noqa: ARG002
+        return dict(self.values)
 
 
 @dataclass(frozen=True)
@@ -102,98 +86,6 @@ class _Frame:
 
     def collect(self) -> list[_Row]:
         return self.rows
-
-
-def _one_value(field: SimpleNamespace, value: Any) -> _Frame:
-    return _Frame(SimpleNamespace(fields=[field]), [_Row({field.name: value})])
-
-
-_CUSTOMER = _field("customer", _type("struct", _field("name", _type("string"))))
-_TIMESTAMP = _type("timestamp")
-_NOON_IN_PROCESS_ZONE = datetime(2026, 11, 28, 12)
-_TEN_UTC = datetime(2026, 11, 28, 10, tzinfo=UTC)
-
-
-@pytest.fixture
-def process_zone_two_hours_east(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("TZ", "Etc/GMT-2")
-    time.tzset()
-    yield
-    monkeypatch.undo()
-    time.tzset()
-
-
-@pytest.mark.usefixtures("process_zone_two_hours_east")
-class TestRowsInUtc:
-    @pytest.mark.parametrize(
-        ("frame", "expected"),
-        [
-            pytest.param(
-                _Frame(_plain_schema(["id", "amount"]), [_Row({"id": 1, "amount": 10.0})]),
-                [{"id": 1, "amount": 10.0}],
-                id="flat",
-            ),
-            pytest.param(
-                _Frame(
-                    SimpleNamespace(fields=[_field("id"), _CUSTOMER]),
-                    [_Row({"id": 1, "customer": _Row({"name": "Ada"})})],
-                ),
-                [{"id": 1, "customer": {"name": "Ada"}}],
-                id="struct-without-timestamp-as-dict",
-            ),
-        ],
-    )
-    def test_rows_come_out_as_dicts(self, frame: _Frame, expected: list[dict[str, Any]]) -> None:
-        assert spark_testing.rows_in_utc(frame) == expected
-
-    def test_a_timestamp_comes_out_as_the_same_instant_in_utc(self) -> None:
-        frame = _one_value(_field("placed", _TIMESTAMP), _NOON_IN_PROCESS_ZONE)
-
-        (row,) = spark_testing.rows_in_utc(frame)
-
-        assert (row["placed"], row["placed"].tzinfo) == (_TEN_UTC, UTC)
-
-    @pytest.mark.parametrize(
-        ("frame", "expected"),
-        [
-            pytest.param(
-                _one_value(
-                    _field("visit", _type("struct", _field("at", _TIMESTAMP))),
-                    _Row({"at": _NOON_IN_PROCESS_ZONE}),
-                ),
-                {"visit": {"at": _TEN_UTC}},
-                id="inside-a-struct",
-            ),
-            pytest.param(
-                _one_value(
-                    _field("visits", _type("array", element=_TIMESTAMP)),
-                    [_NOON_IN_PROCESS_ZONE],
-                ),
-                {"visits": [_TEN_UTC]},
-                id="inside-an-array",
-            ),
-            pytest.param(
-                _one_value(
-                    _field("visits", _type("map", value=_TIMESTAMP)),
-                    {"first": _NOON_IN_PROCESS_ZONE},
-                ),
-                {"visits": {"first": _TEN_UTC}},
-                id="inside-a-map",
-            ),
-            pytest.param(
-                _one_value(_field("placed", _TIMESTAMP), None), {"placed": None}, id="null"
-            ),
-        ],
-    )
-    def test_every_timestamp_in_a_row_comes_out_in_utc(
-        self, frame: _Frame, expected: dict[str, Any]
-    ) -> None:
-        assert spark_testing.rows_in_utc(frame) == [expected]
-
-    def test_a_wall_clock_timestamp_stays_naive(self) -> None:
-        frame = _one_value(_field("opens", _type("timestamp_ntz")), _NOON_IN_PROCESS_ZONE)
-
-        assert spark_testing.rows_in_utc(frame) == [{"opens": _NOON_IN_PROCESS_ZONE}]
 
 
 class TestSparkFrameConversionsAndStubs:

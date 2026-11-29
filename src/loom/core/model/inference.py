@@ -271,7 +271,7 @@ class Annotation:
         Like :meth:`AnnotatedClass.resolve`, it never raises on an annotation it cannot map.
         """
         source = FieldSource("value", "value", self.hint, msgspec.NODEFAULT)
-        return _Resolver(frozenset()).resolve(source)
+        return _Resolver(frozenset()).resolve(source, source.declaration())
 
 
 @dataclass(frozen=True, slots=True)
@@ -419,11 +419,7 @@ class _Resolver:
 
     path: frozenset[type]
 
-    def resolve(
-        self, source: FieldSource, declaration: FieldDeclaration | None = None
-    ) -> ResolvedField:
-        if declaration is None:
-            declaration = source.declaration()
+    def resolve(self, source: FieldSource, declaration: FieldDeclaration) -> ResolvedField:
         column_base = Annotation(source.annotation).column_base
         base = column_base.annotation
         if declaration.column_type is not None:
@@ -464,10 +460,13 @@ class _Resolver:
         origin = get_origin(base)
         if origin is list and get_args(base):
             item = FieldSource("item", "item", get_args(base)[0], msgspec.NODEFAULT)
-            return ListShape(self.resolve(item))
+            return ListShape(self.resolve(item, item.declaration()))
         if AnnotatedClass(base).is_record and base not in self.path:
             below = _Resolver(self.path | {base})
             return StructShape(
-                tuple(below.resolve(source) for source in AnnotatedClass(base).fields)
+                tuple(
+                    below.resolve(source, source.declaration())
+                    for source in AnnotatedClass(base).fields
+                )
             )
         return Opaque()

@@ -113,9 +113,9 @@ class SparkEngine:
 
     def rows(self, frame: Any) -> list[dict[str, Any]]:
         """The rows of *frame*, every ``timestamp`` in them a UTC instant."""
-        from loom.etl.testing.spark import rows_in_utc
+        from loom.etl.testing.spark import _UtcInstants
 
-        return rows_in_utc(frame)
+        return _UtcInstants.rows_of(frame)
 
     def stored(self, ref: str) -> list[dict[str, Any]]:
         """The rows of table *ref*."""

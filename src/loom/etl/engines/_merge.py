@@ -27,7 +27,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from loom.etl.declarative.target._table import MergeSpec
+from loom.etl.declarative.target import MergeSpec
 from loom.etl.engines._predicate import sql_literal
 from loom.etl.event import EtlEvent, EtlKey
 

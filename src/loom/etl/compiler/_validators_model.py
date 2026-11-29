@@ -12,8 +12,7 @@ from loom.core.schema import SchemaMode
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.source import SourceSpec, TableSourceSpec
-from loom.etl.declarative.target import HistorifySpec, TableSpec, TargetSpec
-from loom.etl.declarative.target._table import MergeSpec
+from loom.etl.declarative.target import HistorifySpec, MergeSpec, TableSpec, TargetSpec
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema import LakeRefusal, ModelTable
 
