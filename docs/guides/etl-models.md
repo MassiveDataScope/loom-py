@@ -72,14 +72,16 @@ No YAML change is needed: the ref routes as before.
 
 ## Table names
 
-The model class names one row; `__tablename__` names the table that holds them.
+loom accepts any table name; it does not check its form. The convention below is
+the one loom's examples and its own tables use:
 
+- The model class names one row; `__tablename__` names the table that holds them.
 - Plural nouns: `Order` lives in `orders`, `CustomerTotal` in `customer_totals`.
 - Lowercase snake_case with full words.
 - No environment or layer in the name: the layer or domain goes in the namespace
   part (`raw.orders`, `sales.customer_totals`) or in the storage route.
 
-loom's own lineage tables follow the same rule: `pipeline_runs`, `process_runs`,
+loom's own lineage tables follow it: `pipeline_runs`, `process_runs`,
 `step_runs`.
 
 ## Column names: `Model.c`
