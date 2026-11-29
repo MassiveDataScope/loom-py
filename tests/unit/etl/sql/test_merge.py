@@ -7,8 +7,6 @@ from dataclasses import replace
 
 import pytest
 
-from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target._table import UpsertSpec
 from loom.etl.engines._merge import (
     SOURCE_ALIAS,
     TARGET_ALIAS,
@@ -21,8 +19,7 @@ from loom.etl.engines._merge import (
     _MergePlan,
 )
 from loom.etl.engines._predicate import sql_literal
-
-_UPSERT = UpsertSpec(table_ref=TableRef("test.table"), declared_keys=("id",))
+from tests.unit.etl.doubles import UPSERT
 
 
 class TestSqlLiteral:
@@ -130,7 +127,8 @@ class TestMergePredicate:
         combos: list[dict[str, object]],
         expected: str,
     ) -> None:
-        spec = replace(_UPSERT, declared_keys=keys, partition_cols=partition_cols)
+        spec = replace(UPSERT, declared_keys=keys, partition_cols=partition_cols)
+
         assert _build_merge_predicate(combos, spec, TARGET_ALIAS, SOURCE_ALIAS) == expected
 
 
@@ -165,7 +163,8 @@ class TestInsertAndUpdateMaps:
 class TestMergePlanDeleteFlag:
     def test_merge_plan_without_delete_flag_matches_the_pre_flag_clauses(self) -> None:
         """Pin the MERGE shape produced when delete_flag is unset."""
-        spec = replace(_UPSERT, partition_cols=("year",), exclude=("created_at",))
+        spec = replace(UPSERT, partition_cols=("year",), exclude=("created_at",))
+
         plan = _build_merge_plan(
             combos=[{"year": 2024}],
             spec=spec,
@@ -189,7 +188,7 @@ class TestMergePlanDeleteFlag:
         """A delete flag stays out of the column maps and gates every MERGE action."""
         plan = _build_merge_plan(
             combos=[],
-            spec=replace(_UPSERT, delete_flag="_deleted"),
+            spec=replace(UPSERT, delete_flag="_deleted"),
             df_columns=("id", "name", "_deleted"),
             target_alias=TARGET_ALIAS,
             source_alias=SOURCE_ALIAS,

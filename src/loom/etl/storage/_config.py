@@ -288,7 +288,7 @@ class AuditConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
         standard = tuple(
             ColumnSchema(f"{self.prefix}{name}", dtype) for name, dtype in _STANDARD_AUDIT_COLUMNS
         )
-        return standard + tuple(ColumnSchema(c.name, LoomDtype.UTF8) for c in self.custom)
+        return standard + tuple(ColumnSchema(column.name, LoomDtype.UTF8) for column in self.custom)
 
     def stamps(
         self, write_ctx: WriteContext, params_instance: Any
@@ -298,7 +298,7 @@ class AuditConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             return ()
         values = (
             *(getattr(write_ctx, name) for name, _ in _STANDARD_AUDIT_COLUMNS),
-            *(c.value_of(params_instance) for c in self.custom),
+            *(column.value_of(params_instance) for column in self.custom),
         )
         return tuple(
             (column, value)

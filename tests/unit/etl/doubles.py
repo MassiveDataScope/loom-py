@@ -6,6 +6,14 @@ from datetime import date
 from typing import Any
 
 from loom.etl import ETLParams, ETLStep, FromTable, IntoTable
+from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.target import UpdateSpec, UpsertSpec
+
+UPSERT = UpsertSpec(table_ref=TableRef("staging.out"), declared_keys=("id",))
+"""An upsert on ``id``; tests vary it with :func:`dataclasses.replace`."""
+
+UPDATE = UpdateSpec(table_ref=TableRef("staging.out"), declared_keys=("id",))
+"""An update on ``id``; tests vary it with :func:`dataclasses.replace`."""
 
 
 class RunDateETLParams(ETLParams):

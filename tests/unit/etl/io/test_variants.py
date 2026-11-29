@@ -19,15 +19,12 @@ from loom.etl.declarative.target._table import (
     ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
-    UpdateSpec,
-    UpsertSpec,
 )
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
+from tests.unit.etl.doubles import UPDATE, UPSERT
 
 _REF = TableRef("staging.out")
 _PRED = col("year") == params.run_date.year
-_UPSERT = UpsertSpec(table_ref=_REF, declared_keys=("id",))
-_UPDATE = UpdateSpec(table_ref=_REF, declared_keys=("id",))
 
 
 class TestTableVariants:
@@ -51,7 +48,7 @@ class TestTableVariants:
         assert spec.replace_predicate is _PRED
 
     def test_declared_keys_are_the_merge_keys(self) -> None:
-        spec = UpsertSpec(table_ref=_REF, declared_keys=("id",))
+        spec = UPSERT
 
         assert spec.keys == ("id",)
 
@@ -62,8 +59,8 @@ class TestTableVariants:
             ReplaceSpec(table_ref=_REF),
             ReplacePartitionsSpec(table_ref=_REF, partition_cols=("year",)),
             ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED),
-            UpsertSpec(table_ref=_REF, declared_keys=("id",)),
-            UpdateSpec(table_ref=_REF, declared_keys=("id",)),
+            UPSERT,
+            UPDATE,
         ],
     )
     def test_table_variants_are_frozen(self, spec: object) -> None:
@@ -77,8 +74,8 @@ class TestTableVariants:
             ReplaceSpec(table_ref=_REF),
             ReplacePartitionsSpec(table_ref=_REF, partition_cols=("year",)),
             ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED),
-            UpsertSpec(table_ref=_REF, declared_keys=("id",)),
-            UpdateSpec(table_ref=_REF, declared_keys=("id",)),
+            UPSERT,
+            UPDATE,
             FileSpec(path="s3://bucket/out.csv", format=Format.CSV),
             TempSpec(temp_name="normalized", temp_scope=CheckpointScope.RUN),
             TempFanInSpec(temp_name="parts", temp_scope=CheckpointScope.RUN),
@@ -92,27 +89,27 @@ class TestMergeSpec:
     @pytest.mark.parametrize(
         ("spec", "columns", "expected"),
         [
-            pytest.param(_UPSERT, ("id", "name", "value"), ("name", "value"), id="all-but-keys"),
+            pytest.param(UPSERT, ("id", "name", "value"), ("name", "value"), id="all-but-keys"),
             pytest.param(
-                replace(_UPSERT, partition_cols=("year",)),
+                replace(UPSERT, partition_cols=("year",)),
                 ("id", "year", "name"),
                 ("name",),
                 id="all-but-partitions",
             ),
             pytest.param(
-                replace(_UPSERT, include=("id", "name")),
+                replace(UPSERT, include=("id", "name")),
                 ("id", "name", "value"),
                 ("name",),
                 id="include-drops-keys",
             ),
             pytest.param(
-                replace(_UPSERT, exclude=("created_at",)),
+                replace(UPSERT, exclude=("created_at",)),
                 ("id", "name", "created_at"),
                 ("name",),
                 id="all-but-excluded",
             ),
             pytest.param(
-                replace(_UPSERT, include=("value", "name")),
+                replace(UPSERT, include=("value", "name")),
                 ("id", "name", "value", "created_at"),
                 ("value", "name"),
                 id="included-in-their-order",
@@ -125,28 +122,28 @@ class TestMergeSpec:
         assert spec.update_columns(columns) == expected
 
     def test_excluded_keys_are_the_keys_exclude_names(self) -> None:
-        spec = replace(_UPSERT, exclude=("id", "created_at"))
+        spec = replace(UPSERT, exclude=("id", "created_at"))
 
         assert spec.excluded_keys == {"id"}
 
     def test_match_columns_are_the_keys_and_the_partitions(self) -> None:
-        spec = replace(_UPDATE, partition_cols=("year",))
+        spec = replace(UPDATE, partition_cols=("year",))
 
         assert spec.match_columns == {"id", "year"}
 
     @pytest.mark.parametrize(
         ("spec", "expected"),
         [
-            pytest.param(replace(_UPDATE, include=("id",)), True, id="update-include-absorbed"),
+            pytest.param(replace(UPDATE, include=("id",)), True, id="update-include-absorbed"),
             pytest.param(
-                replace(_UPDATE, include=("id", "status")),
+                replace(UPDATE, include=("id", "status")),
                 False,
                 id="update-include-with-a-written-column",
             ),
             pytest.param(
-                replace(_UPSERT, include=("id",)), False, id="upsert-include-absorbed-still-inserts"
+                replace(UPSERT, include=("id",)), False, id="upsert-include-absorbed-still-inserts"
             ),
-            pytest.param(_UPDATE, False, id="update-without-include"),
+            pytest.param(UPDATE, False, id="update-without-include"),
         ],
     )
     def test_is_no_op_only_when_an_update_can_write_nothing(
@@ -157,21 +154,21 @@ class TestMergeSpec:
     @pytest.mark.parametrize(
         ("spec", "expected"),
         [
-            pytest.param(_UPDATE, None, id="update"),
-            pytest.param(replace(_UPSERT, delete_flag="_deleted"), None, id="upsert-free-flag"),
-            pytest.param(replace(_UPSERT, delete_flag="id"), "keys", id="upsert-flag-is-a-key"),
+            pytest.param(UPDATE, None, id="update"),
+            pytest.param(replace(UPSERT, delete_flag="_deleted"), None, id="upsert-free-flag"),
+            pytest.param(replace(UPSERT, delete_flag="id"), "keys", id="upsert-flag-is-a-key"),
             pytest.param(
-                replace(_UPSERT, delete_flag="_deleted", partition_cols=("_deleted",)),
+                replace(UPSERT, delete_flag="_deleted", partition_cols=("_deleted",)),
                 "partition_cols",
                 id="upsert-flag-is-a-partition",
             ),
             pytest.param(
-                replace(_UPSERT, delete_flag="_deleted", exclude=("_deleted",)),
+                replace(UPSERT, delete_flag="_deleted", exclude=("_deleted",)),
                 "exclude",
                 id="upsert-flag-is-excluded",
             ),
             pytest.param(
-                replace(_UPSERT, delete_flag="_deleted", include=("_deleted",)),
+                replace(UPSERT, delete_flag="_deleted", include=("_deleted",)),
                 "include",
                 id="upsert-flag-is-included",
             ),
