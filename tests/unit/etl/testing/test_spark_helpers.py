@@ -96,21 +96,18 @@ class TestSparkFrameConversionsAndStubs:
         assert writer.spec is target
 
 
+class _Spark:
+    """A Spark session that only builds collected frames."""
+
+    def createDataFrame(self, data: list[tuple[Any, ...]], columns: list[str]) -> CollectedFrame:
+        return CollectedFrame(
+            _plain_schema(columns), [_Row(dict(zip(columns, row, strict=True))) for row in data]
+        )
+
+
 class TestSparkStepRunner:
     def test_target_spec_guard_and_run_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        class _Spark:
-            def _create_dataframe(self, data: list[tuple[Any, ...]], columns: list[str]) -> Any:
-                return CollectedFrame(
-                    _plain_schema(columns),
-                    [_Row(dict(zip(columns, row, strict=True))) for row in data],
-                )
-
-            def __getattr__(self, name: str) -> Any:
-                if name == "createDataFrame":
-                    return self._create_dataframe
-                raise AttributeError(name)
-
-        runner = spark_testing.SparkStepRunner(_Spark())
+        runner = spark_testing.SparkStepRunner(cast(Any, _Spark()))
         with pytest.raises(RuntimeError, match="No spec"):
             _ = runner.target_spec
 
@@ -119,7 +116,7 @@ class TestSparkStepRunner:
         monkeypatch.setattr(spark_testing.ETLCompiler, "compile_step", lambda _self, _cls: object())
 
         def _fake_run_step(self: Any, _plan: Any, _params: Any) -> None:
-            frame = _Spark()._create_dataframe([(1, 20.0)], ["id", "amount"])
+            frame = _Spark().createDataFrame([(1, 20.0)], ["id", "amount"])
             writer = self._writer
             writer.write(frame, ReplaceSpec(table_ref=TableRef("staging.out")), None)
 
@@ -133,20 +130,9 @@ class TestSparkStepRunner:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        class _Spark:
-            def _create_dataframe(
-                self,
-                data: list[tuple[Any, ...]],
-                columns: list[str],  # noqa: ARG002
-            ) -> Any:
-                return object()
-
-            def __getattr__(self, name: str) -> Any:
-                if name == "createDataFrame":
-                    return self._create_dataframe
-                raise AttributeError(name)
-
-        runner = spark_testing.SparkStepRunner(_Spark()).seed("raw.orders", [(1,)], ["id"])
+        runner = spark_testing.SparkStepRunner(cast(Any, _Spark())).seed(
+            "raw.orders", [(1,)], ["id"]
+        )
         monkeypatch.setattr(spark_testing.ETLCompiler, "compile_step", lambda _self, _cls: object())
         monkeypatch.setattr(
             spark_testing.ETLExecutor, "run_step", lambda _self, _plan, _params: None

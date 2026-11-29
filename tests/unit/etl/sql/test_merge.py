@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import pytest
 
@@ -21,22 +22,7 @@ from loom.etl.engines._merge import (
 )
 from loom.etl.engines._predicate import sql_literal
 
-
-def _upsert_spec(
-    keys: tuple[str, ...] = ("id",),
-    partition_cols: tuple[str, ...] = (),
-    exclude: tuple[str, ...] = (),
-    include: tuple[str, ...] = (),
-    delete_flag: str | None = None,
-) -> UpsertSpec:
-    return UpsertSpec(
-        table_ref=TableRef("test.table"),
-        declared_keys=keys,
-        partition_cols=partition_cols,
-        exclude=exclude,
-        include=include,
-        delete_flag=delete_flag,
-    )
+_UPSERT = UpsertSpec(table_ref=TableRef("test.table"), declared_keys=("id",))
 
 
 class TestSqlLiteral:
@@ -144,7 +130,7 @@ class TestMergePredicate:
         combos: list[dict[str, object]],
         expected: str,
     ) -> None:
-        spec = _upsert_spec(keys=keys, partition_cols=partition_cols)
+        spec = replace(_UPSERT, declared_keys=keys, partition_cols=partition_cols)
         assert _build_merge_predicate(combos, spec, TARGET_ALIAS, SOURCE_ALIAS) == expected
 
 
@@ -179,7 +165,7 @@ class TestInsertAndUpdateMaps:
 class TestMergePlanDeleteFlag:
     def test_merge_plan_without_delete_flag_matches_the_pre_flag_clauses(self) -> None:
         """Pin the MERGE shape produced when delete_flag is unset."""
-        spec = _upsert_spec(keys=("id",), partition_cols=("year",), exclude=("created_at",))
+        spec = replace(_UPSERT, partition_cols=("year",), exclude=("created_at",))
         plan = _build_merge_plan(
             combos=[{"year": 2024}],
             spec=spec,
@@ -203,7 +189,7 @@ class TestMergePlanDeleteFlag:
         """A delete flag stays out of the column maps and gates every MERGE action."""
         plan = _build_merge_plan(
             combos=[],
-            spec=_upsert_spec(keys=("id",), delete_flag="_deleted"),
+            spec=replace(_UPSERT, delete_flag="_deleted"),
             df_columns=("id", "name", "_deleted"),
             target_alias=TARGET_ALIAS,
             source_alias=SOURCE_ALIAS,
