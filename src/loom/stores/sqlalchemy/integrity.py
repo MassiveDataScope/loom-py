@@ -1,64 +1,59 @@
-"""SQLAlchemy IntegrityError classification and handling decorator.
+"""Translation of SQLAlchemy ``IntegrityError`` into loom's errors.
 
-Converts low-level database constraint violations into domain
-:class:`~loom.core.errors.CodedError` subclasses so the application layer
-never sees driver-specific exception types. Any other driver error is raised
-as the driver raised it.
+:func:`translate_integrity_errors` raises, in place of an ``IntegrityError``,
+a :class:`~loom.core.errors.Conflict` for a foreign-key, unique, not-null or
+check violation and a :class:`~loom.core.errors.SystemError` for any other,
+without chaining the driver exception. The message holds only schema names
+(SQLSTATE, constraint, table, column and driver class), never a value from
+the row or the statement. Any other error passes through unchanged.
 
-The error loom raises names the violation by schema names only (SQLSTATE,
-constraint, table, column and driver class), never by the values the driver
-quotes, and does not chain the driver exception: its text repeats the
-statement, the bound parameters and PostgreSQL's ``DETAIL`` with the failing
-row.
-
-Constraint violations are recognised in priority order:
-
-1. **SQLSTATE code** — used by PostgreSQL via psycopg2 (``exc.orig.pgcode``),
-   psycopg3, and asyncpg (``exc.orig.sqlstate``). Names are read from
-   psycopg's ``diag`` object or from the asyncpg exception SQLAlchemy's
-   adapter wraps.
-2. **Message pattern matching** — used for SQLite and any other driver that
-   does not expose a SQLSTATE. SQLite's constraint messages name columns and
-   constraints, never values.
-
-Usage::
-
-    from loom.stores.sqlalchemy.integrity import handle_integrity_errors
-
-    class MyMixin:
-        @handle_integrity_errors
-        async def create(self, data: Struct) -> Output:
-            ...
+A violation is read from the SQLSTATE and the names psycopg (``diag``) and
+asyncpg expose or, for a driver with no SQLSTATE such as SQLite, from its
+constraint message.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from functools import wraps
-from typing import Any, TypeVar
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
+from typing import Final
 
 from sqlalchemy.exc import IntegrityError
 
 from loom.core.errors import CodedError, Conflict, SystemError
 
-R = TypeVar("R")
+_CONFLICT_MESSAGES: Final = {
+    "23503": "A referenced entity does not exist{constraint}.",
+    "23505": "A record with these values already exists{constraint}.",
+    "23502": "Field '{column}' is required.",
+    "23514": "Value violates check constraint{constraint}.",
+}
+
+_SQLITE_SQLSTATES: Final = (
+    (re.compile(r"FOREIGN KEY constraint failed", re.IGNORECASE), "23503"),
+    (re.compile(r"UNIQUE constraint failed: (?P<constraint>.+)", re.IGNORECASE), "23505"),
+    (re.compile(r"NOT NULL constraint failed: (?P<column>.+)", re.IGNORECASE), "23502"),
+    (re.compile(r"CHECK constraint failed: (?P<constraint>.+)", re.IGNORECASE), "23514"),
+)
 
 
 @dataclass(frozen=True, slots=True)
 class _Violation:
     """What the driver reports about a constraint violation, by name only.
 
+    Each field is empty when the driver does not give it.
+
     Attributes:
-        sqlstate: The SQLSTATE code, ``None`` for a driver that has none.
-        constraint: The violated constraint, empty when the driver names none.
-        table: The table, likewise.
-        column: The column, likewise.
+        sqlstate: The SQLSTATE code.
+        constraint: The violated constraint.
+        table: The table.
+        column: The column.
         driver: The class name of the driver's own exception.
     """
 
-    sqlstate: str | None
+    sqlstate: str
     constraint: str
     table: str
     column: str
@@ -66,27 +61,39 @@ class _Violation:
 
     @classmethod
     def of(cls, exc: IntegrityError) -> _Violation:
-        """Read the names from psycopg's ``diag`` or from the wrapped asyncpg exception."""
+        """Read the names from psycopg's ``diag``, the wrapped asyncpg error or SQLite's message."""
         orig = exc.orig
         wrapped = getattr(orig, "__cause__", None)
         names = getattr(orig, "diag", None) or wrapped
         code = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
-        return cls(
-            sqlstate=str(code) if code else None,
-            constraint=cls._read(names, "constraint_name"),
-            table=cls._read(names, "table_name"),
-            column=cls._read(names, "column_name"),
+        violation = cls(
+            sqlstate=str(code or ""),
+            constraint=getattr(names, "constraint_name", None) or "",
+            table=getattr(names, "table_name", None) or "",
+            column=getattr(names, "column_name", None) or "",
             driver=type(wrapped or orig).__qualname__,
         )
+        return violation if code else violation._with_message_names(str(orig))
 
-    @staticmethod
-    def _read(source: object, attr: str) -> str:
-        return str(getattr(source, attr, "") or "")
+    def _with_message_names(self, message: str) -> _Violation:
+        """This violation with the SQLSTATE and names a SQLite constraint message stands for."""
+        for pattern, sqlstate in _SQLITE_SQLSTATES:
+            match = pattern.search(message)
+            if match:
+                return replace(self, sqlstate=sqlstate, **match.groupdict())
+        return self
 
-    @property
-    def named_constraint(self) -> str:
-        """`` (constraint)`` to append to a message, or empty when unnamed."""
-        return f" ({self.constraint})" if self.constraint else ""
+    def error(self) -> CodedError:
+        """``Conflict`` for a SQLSTATE with a message, :meth:`unclassified` otherwise."""
+        template = _CONFLICT_MESSAGES.get(self.sqlstate)
+        if template is None:
+            return self.unclassified()
+        return Conflict(
+            template.format(
+                constraint=f" ({self.constraint})" if self.constraint else "",
+                column=self.column or "unknown",
+            )
+        )
 
     def unclassified(self) -> SystemError:
         """The error for a violation no rule recognises, with every name the driver gave."""
@@ -104,88 +111,32 @@ class _Violation:
         return SystemError(f"Database integrity violation ({', '.join(names)})")
 
 
-_PG_CONFLICTS: dict[str, Callable[[_Violation], Conflict]] = {
-    "23503": lambda v: Conflict(f"A referenced entity does not exist{v.named_constraint}."),
-    "23505": lambda v: Conflict(f"A record with these values already exists{v.named_constraint}."),
-    "23502": lambda v: Conflict(f"Field '{v.column or 'unknown'}' is required."),
-    "23514": lambda v: Conflict(f"Value violates check constraint{v.named_constraint}."),
-}
-
-
-_SqliteFactory = Callable[[re.Match[str]], CodedError]
-
-_SQLITE_PATTERNS: list[tuple[re.Pattern[str], _SqliteFactory]] = [
-    (
-        re.compile(r"FOREIGN KEY constraint failed", re.IGNORECASE),
-        lambda _: Conflict("A referenced entity does not exist."),
-    ),
-    (
-        re.compile(r"UNIQUE constraint failed: (?P<cols>.+)", re.IGNORECASE),
-        lambda m: Conflict(f"A record with these values already exists ({m.group('cols')})."),
-    ),
-    (
-        re.compile(r"NOT NULL constraint failed: (?P<col>.+)", re.IGNORECASE),
-        lambda m: Conflict(f"Field '{m.group('col')}' is required."),
-    ),
-    (
-        re.compile(r"CHECK constraint failed: (?P<name>.+)", re.IGNORECASE),
-        lambda m: Conflict(f"Value violates check constraint ({m.group('name')})."),
-    ),
-]
-
-
 def classify_integrity_error(exc: IntegrityError) -> CodedError:
-    """Convert a SQLAlchemy ``IntegrityError`` to a domain :class:`~loom.core.errors.CodedError`.
-
-    Tries SQLSTATE-based classification first (PostgreSQL / asyncpg), then
-    falls back to message-pattern matching (SQLite and other drivers). The
-    message names the constraint, table, column, SQLSTATE or driver class,
-    never a value from the row or the statement.
-
-    Args:
-        exc: The ``IntegrityError`` raised by SQLAlchemy.
+    """The loom error for *exc*, named by schema names only.
 
     Returns:
-        A :class:`~loom.core.errors.Conflict` for constraint violations or a
-        :class:`~loom.core.errors.SystemError` for unrecognised violations.
+        A :class:`~loom.core.errors.Conflict` for a foreign-key, unique,
+        not-null or check violation; a :class:`~loom.core.errors.SystemError`
+        for any other.
     """
-    violation = _Violation.of(exc)
-    if violation.sqlstate is not None:
-        conflict = _PG_CONFLICTS.get(violation.sqlstate)
-        return violation.unclassified() if conflict is None else conflict(violation)
-    message = str(exc.orig)
-    for pattern, factory in _SQLITE_PATTERNS:
-        match = pattern.search(message)
-        if match:
-            return factory(match)
-    return violation.unclassified()
+    return _Violation.of(exc).error()
 
 
-def handle_integrity_errors(
-    method: Callable[..., Awaitable[R]],
-) -> Callable[..., Awaitable[R]]:
-    """Decorator that converts ``IntegrityError`` to a domain error.
+@asynccontextmanager
+async def translate_integrity_errors() -> AsyncIterator[None]:
+    """Raise loom's error in place of an ``IntegrityError`` raised in the block.
 
-    Apply to any async method that writes: a repository write, or a unit of
-    work's flush and commit. The session scope already rolls back on
-    exception; this decorator raises a :class:`~loom.core.errors.Conflict` or
-    :class:`~loom.core.errors.SystemError` in place of the propagated
-    ``IntegrityError``, with no cause and its context suppressed, so no
-    traceback repeats the driver's text. Any other error propagates unchanged.
+    Used as ``async with translate_integrity_errors():`` around the
+    statements run in a session, and as ``@translate_integrity_errors()`` on
+    an async method that flushes or commits one. The loom error is
+    :func:`classify_integrity_error`'s, raised without a cause and with its
+    context suppressed; any other error passes through unchanged.
 
-    Example::
-
-        @handle_integrity_errors
-        async def create(self, data: Struct) -> Output:
-            async with self._session_scope(write=True) as session:
-                ...
+    Raises:
+        Conflict: For a foreign-key, unique, not-null or check violation.
+        SystemError: For any other integrity violation.
     """
-
-    @wraps(method)
-    async def _wrapper(*args: Any, **kwargs: Any) -> R:
-        try:
-            return await method(*args, **kwargs)
-        except IntegrityError as exc:
-            raise classify_integrity_error(exc) from None
-
-    return _wrapper
+    try:
+        yield
+    except IntegrityError as exc:
+        raise classify_integrity_error(exc) from None

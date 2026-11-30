@@ -28,6 +28,7 @@ from loom.core.stores.uow.scope import current_handle
 from loom.core.tracing import get_trace_id
 from loom.stores.sqlalchemy._pool_metrics import instrumented_pool_class
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
+from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.schema import get_metadata
 from loom.stores.sqlalchemy.session_settings import (
     SessionSettings,
@@ -236,6 +237,10 @@ class SessionManager:
             ForeignSessionError: See :meth:`joined_session`.
             UndeclaredStoreWrite: See :meth:`joined_session`; raised before
                 the block runs.
+            Conflict: In place of an ``IntegrityError`` raised in the block or
+                at its commit, before the rollback is logged; a ``SystemError``
+                for a violation that is not a foreign-key, unique, not-null or
+                check one (:func:`~loom.stores.sqlalchemy.integrity.translate_integrity_errors`).
 
         Example::
 
@@ -244,13 +249,15 @@ class SessionManager:
         """
         joined = self.joined_session(write=write)
         if joined is not None:
-            yield joined
+            async with translate_integrity_errors():
+                yield joined
             return
         async with self.session() as session:
             try:
-                yield session
-                if write:
-                    await session.commit()
+                async with translate_integrity_errors():
+                    yield session
+                    if write:
+                        await session.commit()
             except Exception as exc:
                 _log.error(
                     SqlalchemyEvent.OPERATION_SESSION_ROLLED_BACK,

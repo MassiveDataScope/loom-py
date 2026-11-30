@@ -37,7 +37,6 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.record import PrimaryKey, creation_values, refuse_key_change
-from loom.stores.sqlalchemy.integrity import handle_integrity_errors
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
@@ -319,7 +318,6 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
 class SQLAlchemyCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
     """Mixin providing the ``create`` operation for SQLAlchemy repositories."""
 
-    @handle_integrity_errors
     async def create(self, data: msgspec.Struct) -> OutputT:
         """Persist one entity and return its output struct."""
         serialized = self._creation_values(data)
@@ -345,7 +343,6 @@ class SQLAlchemyCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
 class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
     """Mixin providing the ``create_many`` operation for SQLAlchemy repositories."""
 
-    @handle_integrity_errors
     async def create_many(
         self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
     ) -> tuple[OutputT, ...]:
@@ -727,7 +724,6 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
 class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
     """Mixin providing the ``update`` operation for SQLAlchemy repositories."""
 
-    @handle_integrity_errors
     async def update(self, obj_id: IdT, data: msgspec.Struct) -> OutputT | None:
         """Apply partial updates using UPDATE RETURNING and return the updated output struct.
 
@@ -785,7 +781,6 @@ class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
 class SQLAlchemyDeleteMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
     """Mixin providing the ``delete`` operation for SQLAlchemy repositories."""
 
-    @handle_integrity_errors
     async def delete(self, obj_id: IdT) -> bool:
         """Delete one entity by id; a composite key is a tuple as in :meth:`update`."""
         identity = self._id_values(obj_id)

@@ -1,34 +1,39 @@
-"""``classify_integrity_error`` names a violation by the driver's names, never its values."""
+"""An integrity violation becomes loom's error, named by the driver's names, never its values."""
 
 from __future__ import annotations
 
+import sqlite3
 import traceback
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
 from loom.core.errors import Conflict, SystemError
-from loom.stores.sqlalchemy.integrity import classify_integrity_error, handle_integrity_errors
+from loom.stores.sqlalchemy.integrity import classify_integrity_error, translate_integrity_errors
 
 ROW_VALUE = "row-value-4242"
 
 
-class _Names(Exception):
+class _Diagnostic:
     column_name = "name"
     constraint_name = "assets_name_key"
     table_name = "assets"
     message_detail = f"Key (owner_id)=({ROW_VALUE}) is not present in table owners."
 
 
+class IntegrityConstraintViolationError(_Diagnostic, Exception):
+    """Named as asyncpg's error, which SQLAlchemy's adapter carries as the cause."""
+
+
 class _AsyncpgError(Exception):
     def __init__(self, sqlstate: str) -> None:
         super().__init__(ROW_VALUE)
         self.sqlstate = sqlstate
-        self.__cause__ = _Names(f"DETAIL: Failing row contains ({ROW_VALUE})")
+        self.__cause__ = IntegrityConstraintViolationError(f"Failing row contains ({ROW_VALUE})")
 
 
 class _PsycopgError(Exception):
-    diag = _Names()
+    diag = _Diagnostic()
 
     def __init__(self, pgcode: str) -> None:
         super().__init__(ROW_VALUE)
@@ -62,6 +67,29 @@ class TestClassifyIntegrityError:
 
         assert (type(error), error.message) == (Conflict, message)
 
+    @pytest.mark.parametrize(
+        ("driver_message", "message"),
+        [
+            ("FOREIGN KEY constraint failed", "A referenced entity does not exist."),
+            (
+                "UNIQUE constraint failed: assets.name",
+                "A record with these values already exists (assets.name).",
+            ),
+            ("NOT NULL constraint failed: assets.name", "Field 'assets.name' is required."),
+            (
+                "CHECK constraint failed: positive_size",
+                "Value violates check constraint (positive_size).",
+            ),
+        ],
+        ids=["foreign-key", "unique", "not-null", "check"],
+    )
+    def test_a_sqlite_conflict_names_what_its_message_names(
+        self, driver_message: str, message: str
+    ) -> None:
+        error = classify_integrity_error(_integrity(sqlite3.IntegrityError(driver_message)))
+
+        assert (type(error), error.message) == (Conflict, message)
+
     def test_a_driver_exposing_no_column_reports_unknown(self) -> None:
         error = classify_integrity_error(_integrity(_BareError()))
 
@@ -73,16 +101,17 @@ class TestClassifyIntegrityError:
         assert (type(error), error.message) == (
             SystemError,
             "Database integrity violation (SQLSTATE 23P01, table assets, "
-            "column name, constraint assets_name_key, driver _Names)",
+            "column name, constraint assets_name_key, driver IntegrityConstraintViolationError)",
         )
 
 
-async def test_the_raised_conflict_traceback_repeats_no_driver_text() -> None:
-    @handle_integrity_errors
-    async def write() -> None:
-        raise _integrity(_AsyncpgError("23505"))
+class TestTranslateIntegrityErrors:
+    async def test_the_raised_conflict_traceback_repeats_no_driver_text(self) -> None:
+        @translate_integrity_errors()
+        async def write() -> None:
+            raise _integrity(_AsyncpgError("23505"))
 
-    with pytest.raises(Conflict) as raised:
-        await write()
+        with pytest.raises(Conflict) as raised:
+            await write()
 
-    assert ROW_VALUE not in "".join(traceback.format_exception(raised.value))
+        assert ROW_VALUE not in "".join(traceback.format_exception(raised.value))
