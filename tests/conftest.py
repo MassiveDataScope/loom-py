@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from hypothesis import settings
@@ -31,6 +31,12 @@ from tests.helpers.loggers import (  # noqa: F401
     root_logger_kept,
     runtime_handler,
 )
+from tests.helpers.persistence import session_manager_at
+
+if TYPE_CHECKING:
+    from loom.stores.sqlalchemy.session_manager import SessionManager
+
+SessionManagerFor = Callable[..., "SessionManager"]
 
 pytest_plugins = ["pytester", "tests.helpers.delegation", "tests.helpers.log_standard"]
 
@@ -42,6 +48,21 @@ _GOLDEN_DIR = Path(__file__).parent / "golden"
 _PLANS_DIR = _GOLDEN_DIR / "plans"
 _OUTPUTS_DIR = _GOLDEN_DIR / "outputs"
 _BUILTIN_RESOLVER_NAMES = tuple(resolver.name for resolver in built_in_resolvers())
+
+
+@pytest.fixture
+async def session_manager_for() -> AsyncIterator[SessionManagerFor]:
+    """Open managers through ``session_manager_at``; close them when the test ends."""
+    managers: list[SessionManager] = []
+
+    def open_for(url: str | None = None, **options: Any) -> SessionManager:
+        manager = session_manager_at(url, **options)
+        managers.append(manager)
+        return manager
+
+    yield open_for
+    for manager in managers:
+        await manager.close()
 
 
 @pytest.fixture

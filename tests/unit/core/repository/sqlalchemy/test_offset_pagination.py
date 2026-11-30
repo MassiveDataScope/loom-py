@@ -1,20 +1,16 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-
 import pytest
 
 from loom.core.command import Command
 from loom.core.model import BaseModel, ColumnField
-from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec, FilterParams, PageParams, QuerySpec, SortSpec
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
+from tests.unit.core.conftest import SessionManagerFactory
 
 
 class _Row(BaseModel):
@@ -32,22 +28,8 @@ _RANKS = [1, 2, 2, 3, 3]
 
 
 @pytest.fixture
-async def session_manager() -> AsyncIterator[SessionManager]:
-    compile_all(_Row)
-    manager = SessionManager(
-        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=DEFAULT_STORE,
-    )
-    compiled = get_compiled(_Row)
-    assert compiled is not None
-    async with manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
-    yield manager
-    await manager.close()
+async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
+    return await sqlite_manager_for(_Row)
 
 
 @pytest.fixture

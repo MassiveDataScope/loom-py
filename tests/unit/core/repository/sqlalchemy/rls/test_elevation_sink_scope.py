@@ -17,14 +17,13 @@ import pytest
 
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import elevate_scope, elevation_scope
-from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits, PhysicalStore
 from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.elevation import sink_for
+from tests.helpers.persistence import session_manager_at
 
 WRITE = Permission("rows.write")
 CATALOG = RoleCatalog((WRITE,), (Role("editor", (WRITE,)),))
@@ -109,14 +108,7 @@ class _Given:
 
 @pytest.fixture
 async def manager() -> AsyncIterator[SessionManager]:
-    built = SessionManager(
-        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=DEFAULT_STORE,
-    )
+    built = session_manager_at("sqlite+aiosqlite:///:memory:")
     try:
         yield built
     finally:

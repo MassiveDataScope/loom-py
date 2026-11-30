@@ -34,9 +34,9 @@ from loom.core.model import (
     get_column_fields,
     get_table_name,
 )
-from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import DatabaseConfig
+from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import CursorCodec, FilterGroup, FilterOp, FilterSpec, SortSpec
 from loom.core.stores.repository.registration import capabilities_of
 from loom.core.stores.uow.abc import UnitOfWork
@@ -46,8 +46,9 @@ from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork, NoOpMongoUnitOfWork
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
-from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.session_manager import build_session_manager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+from loom.testing import make
 from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
@@ -314,15 +315,7 @@ async def _sqlalchemy_repository(
     model: type[BaseModel] = AcmeContractOrder,
 ) -> AsyncIterator[SQLAlchemyRepository[Any, Any]]:
     compile_all(model)
-    # ``None`` pool options: SQLAlchemy picks StaticPool for ``:memory:``.
-    manager = SessionManager(
-        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=DEFAULT_STORE,
-    )
+    manager = build_session_manager(make(DatabaseConfig), SERVER_PROFILE, database=DEFAULT_STORE)
     compiled = get_compiled(model)
     assert compiled is not None
     try:

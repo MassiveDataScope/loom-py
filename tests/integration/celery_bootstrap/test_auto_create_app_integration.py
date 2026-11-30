@@ -16,9 +16,6 @@ from loom.core.job import JobService
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
-from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.core.use_case import Input
 from loom.core.use_case.factory import UseCaseFactory
@@ -36,6 +33,7 @@ from tests.helpers.acme_recording_callbacks import (
 )
 from tests.helpers.composition import WithOverrides, scanning
 from tests.helpers.jobs import InlineServiceFixture
+from tests.helpers.persistence import session_manager_at
 
 
 class _Record(BaseModel):
@@ -261,7 +259,7 @@ class _RecordRepository(SQLAlchemyRepository[_Record, int]):
 
 
 async def _create_schema(db_url: str) -> None:
-    manager = SessionManager(DatabaseConfig(url=Dsn(db_url)), store=DEFAULT_STORE)
+    manager = session_manager_at(db_url)
     try:
         async with manager.engine.begin() as conn:
             await conn.run_sync(get_metadata().create_all)
@@ -270,7 +268,7 @@ async def _create_schema(db_url: str) -> None:
 
 
 async def _drop_schema(db_url: str) -> None:
-    manager = SessionManager(DatabaseConfig(url=Dsn(db_url)), store=DEFAULT_STORE)
+    manager = session_manager_at(db_url)
     try:
         async with manager.engine.begin() as conn:
             await conn.run_sync(get_metadata().drop_all)

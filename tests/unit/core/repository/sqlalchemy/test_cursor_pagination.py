@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from datetime import datetime, time, timedelta, timezone
 from enum import Enum
 from uuid import UUID
@@ -11,9 +10,6 @@ from loom.core.command import Command
 from loom.core.errors import BoundaryValidationError, UnsupportedQuery
 from loom.core.errors.codes import ErrorCode
 from loom.core.model import BaseModel, ColumnField, DateTime, String
-from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -26,6 +22,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
+from tests.unit.core.conftest import SessionManagerFactory
 
 
 class _Row(BaseModel):
@@ -96,22 +93,9 @@ _SEED = [
 
 
 @pytest.fixture
-async def session_manager() -> AsyncIterator[SessionManager]:
-    compile_all(_Row, _Reading)
-    manager = SessionManager(
-        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=DEFAULT_STORE,
-    )
-    compiled = get_compiled(_Row)
-    assert compiled is not None
-    async with manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
-    yield manager
-    await manager.close()
+async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
+    compile_all(_Reading)
+    return await sqlite_manager_for(_Row)
 
 
 @pytest.fixture

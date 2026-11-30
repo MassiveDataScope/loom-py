@@ -11,9 +11,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
+from loom.core.stores.database import PoolConfig
 from loom.stores.sqlalchemy.rls import (
     create_schema,
     install_pool_reset,
@@ -21,7 +19,7 @@ from loom.stores.sqlalchemy.rls import (
     rls_session_settings,
 )
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
-from loom.stores.sqlalchemy.session_manager import SessionManager
+from tests.helpers.persistence import session_manager_at
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import BootstrapFactory, application_for
 
@@ -63,12 +61,10 @@ class TestPoolResidue:
         await create_schema(database.migrator, application)
         await _seed(database.bypass)
 
-        manager = SessionManager(
-            DatabaseConfig(url=Dsn(database.write)),
+        manager = session_manager_at(
+            database.write,
             session_settings=rls_session_settings(application),
-            pool_size=1,
-            max_overflow=0,
-            store=DEFAULT_STORE,
+            pool=PoolConfig(size=1, max_overflow=0),
         )
         install_pool_reset(manager.engine)
         token = set_identity(Identity(subject=U1))

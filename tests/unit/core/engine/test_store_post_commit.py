@@ -35,9 +35,7 @@ from loom.core.job.context import (
     clear_pending_dispatches,
 )
 from loom.core.model import BaseModel, ColumnField
-from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import CommitUncertain, OrderedCommits
@@ -47,6 +45,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+from tests.conftest import SessionManagerFor
 from tests.helpers.jobs import SQS_URL, EmailJob, SQSClient, sqs_service
 from tests.helpers.loggers import CapturedLog
 from tests.unit.core.cache._doubles import CountingCacheStore
@@ -158,17 +157,6 @@ class _JoinsAudit(_Steps, UseCase[_Order, None]):
         self.steps = steps
 
 
-def _manager(store: StoreKey) -> SessionManager:
-    return SessionManager(
-        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=store,
-    )
-
-
 class _Stores:
     """Two SQLite stores, a store without transactions, an executor owning all three."""
 
@@ -225,9 +213,9 @@ class _Stores:
 
 
 @pytest.fixture
-async def stores() -> AsyncIterator[_Stores]:
+async def stores(session_manager_for: SessionManagerFor) -> AsyncIterator[_Stores]:
     compile_all(_Order, _Entry)
-    default, audit = _manager(DEFAULT_STORE), _manager(AUDIT)
+    default, audit = session_manager_for(), session_manager_for(store=AUDIT)
     for model, manager in ((_Order, default), (_Entry, audit)):
         compiled = get_compiled(model)
         assert compiled is not None
@@ -237,8 +225,6 @@ async def stores() -> AsyncIterator[_Stores]:
         yield _Stores(default, audit)
     finally:
         FAILURES.clear()
-        await default.close()
-        await audit.close()
 
 
 def _raises(error: type[BaseException] | None) -> AbstractContextManager[object]:

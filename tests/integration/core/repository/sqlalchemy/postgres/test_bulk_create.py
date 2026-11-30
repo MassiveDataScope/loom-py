@@ -13,14 +13,13 @@ from sqlalchemy import event
 from loom.core.command import Command
 from loom.core.errors import Conflict
 from loom.core.model import BaseModel, ColumnField
-from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
+from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec, OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from tests.helpers.persistence import session_manager_at
 
 pytestmark = pytest.mark.integration
 
@@ -53,12 +52,8 @@ class CreateTag(Command, frozen=True):
 async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     reset_registry()
     compile_all(AcmeBulkSku, AcmeBulkTag)
-    session_manager = SessionManager(
-        DatabaseConfig(url=Dsn(pg_admin_uri)),
-        pool_size=1,
-        max_overflow=0,
-        pool_pre_ping=False,
-        store=DEFAULT_STORE,
+    session_manager = session_manager_at(
+        pg_admin_uri, pool=PoolConfig(size=1, max_overflow=0, pre_ping=False)
     )
     async with session_manager.engine.begin() as conn:
         await conn.run_sync(get_metadata().drop_all)

@@ -21,9 +21,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import StoresNotCommittedError
 from loom.core.job.context import add_pending_dispatch
 from loom.core.model import BaseModel, ColumnField
-from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -34,6 +32,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from tests.helpers.persistence import session_manager_at
 
 pytestmark = [pytest.mark.integration, pytest.mark.mongo, pytest.mark.timeout(60)]
 
@@ -99,14 +98,7 @@ class _WriteOrderThenEntry(UseCase[_Order, None]):
 @pytest.fixture
 async def sql() -> AsyncIterator[SessionManager]:
     compile_all(_Order)
-    manager = SessionManager(
-        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=DEFAULT_STORE,
-    )
+    manager = session_manager_at("sqlite+aiosqlite:///:memory:")
     compiled = get_compiled(_Order)
     assert compiled is not None
     async with manager.engine.begin() as connection:

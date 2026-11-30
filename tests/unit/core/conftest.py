@@ -11,15 +11,13 @@ with nothing but the ``testing`` extra, and this conftest loads for it too.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
+from tests.conftest import SessionManagerFor
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -140,33 +138,20 @@ def session_double() -> RecordingSession:
 
 
 @pytest.fixture
-async def sqlite_manager_for() -> AsyncIterator[SessionManagerFactory]:
+def sqlite_manager_for(session_manager_for: SessionManagerFor) -> SessionManagerFactory:
     """Open in-memory SQLite managers with a model's tables created.
 
     Every manager the factory opened is disposed when the test ends.
     """
     from loom.stores.sqlalchemy.schema import compile_all, get_compiled
-    from loom.stores.sqlalchemy.session_manager import SessionManager
-
-    managers: list[SessionManager] = []
 
     async def open_for(model: type) -> SessionManager:
         compile_all(model)
-        manager = SessionManager(
-            DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
-            pool_size=None,
-            max_overflow=None,
-            pool_timeout=None,
-            pool_recycle=None,
-            store=DEFAULT_STORE,
-        )
-        managers.append(manager)
+        manager = session_manager_for()
         compiled = get_compiled(model)
         assert compiled is not None
         async with manager.engine.begin() as connection:
             await connection.run_sync(compiled.metadata.create_all)
         return manager
 
-    yield open_for
-    for manager in managers:
-        await manager.close()
+    return open_for

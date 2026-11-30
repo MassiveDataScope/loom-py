@@ -24,9 +24,7 @@ from loom.core.engine.compiler import CompilationError, UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.model import BaseModel, ColumnField
-from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.uow.coordinator import Committed, InvocationOutcome, OrderedCommits
@@ -37,6 +35,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from tests.conftest import SessionManagerFor
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -68,17 +67,6 @@ class _NewEntry(Command, frozen=True):
 
 Orders = SQLAlchemyRepository[_Order, int]
 Entries = SQLAlchemyRepository[_AuditEntry, int]
-
-
-def _manager(store: StoreKey) -> SessionManager:
-    return SessionManager(
-        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=store,
-    )
 
 
 @dataclass
@@ -120,9 +108,9 @@ class _Stores:
 
 
 @pytest.fixture
-async def stores() -> AsyncIterator[_Stores]:
+async def stores(session_manager_for: SessionManagerFor) -> AsyncIterator[_Stores]:
     compile_all(_Order, _AuditEntry)
-    default, audit = _manager(DEFAULT_STORE), _manager(AUDIT)
+    default, audit = session_manager_for(), session_manager_for(store=AUDIT)
     codec = CursorCodec(signing="ephemeral")
     pair = _Stores(
         default=default,
@@ -141,11 +129,7 @@ async def stores() -> AsyncIterator[_Stores]:
         pair.audit_statements.append(statement)
 
     event.listen(audit.engine.sync_engine, "before_cursor_execute", record)
-    try:
-        yield pair
-    finally:
-        await default.close()
-        await audit.close()
+    yield pair
 
 
 EntryWrite = Callable[[Any], Awaitable[object]]

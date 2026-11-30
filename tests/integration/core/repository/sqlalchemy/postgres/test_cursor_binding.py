@@ -21,9 +21,7 @@ from loom.core.cache import (
 from loom.core.command import Command
 from loom.core.errors import UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField, DateTime
-from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
+from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import (
     CursorCodec,
     CursorResult,
@@ -34,8 +32,8 @@ from loom.core.stores.repository import (
 )
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
-from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
+from tests.helpers.persistence import session_manager_at
 
 pytestmark = pytest.mark.integration
 
@@ -65,13 +63,10 @@ def _scope_settings() -> Mapping[str, str]:
 async def repository(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[Reading, int]]:
     reset_registry()
     compile_all(Reading)
-    manager = SessionManager(
-        DatabaseConfig(url=Dsn(pg_admin_uri)),
-        pool_size=1,
-        max_overflow=0,
-        pool_pre_ping=False,
+    manager = session_manager_at(
+        pg_admin_uri,
+        pool=PoolConfig(size=1, max_overflow=0, pre_ping=False),
         session_settings=_scope_settings,
-        store=DEFAULT_STORE,
     )
     async with manager.engine.begin() as conn:
         await conn.run_sync(get_metadata().drop_all)

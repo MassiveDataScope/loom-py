@@ -31,9 +31,6 @@ from loom.core.command import Command
 from loom.core.discovery.base import DiscoveryResult
 from loom.core.engine.post_commit import active_channel
 from loom.core.model import BaseModel, ColumnField
-from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import CursorCodec, PageParams, RepoFor
 from loom.core.stores.uow.scope import current_scope
@@ -50,6 +47,7 @@ from loom.stores.sqlalchemy.uow import (
 from loom.testing import make
 from tests.helpers.composition import ProjectFactory, fixture_project, uow_factory
 from tests.helpers.elevation import sink_for
+from tests.helpers.persistence import session_manager_at
 
 __all__ = ["fixture_project"]
 
@@ -229,14 +227,7 @@ def _spy_units(monkeypatch: pytest.MonkeyPatch, application: Application) -> lis
 
 
 def _session_manager(path: Path) -> SessionManager:
-    return SessionManager(
-        DatabaseConfig(url=Dsn(_sqlite_url(path))),
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=DEFAULT_STORE,
-    )
+    return session_manager_at(_sqlite_url(path))
 
 
 async def _create_schema(manager: SessionManager) -> None:

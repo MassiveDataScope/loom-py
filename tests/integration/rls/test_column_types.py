@@ -7,14 +7,11 @@ from pathlib import Path
 import pytest
 
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls import create_schema, rls_session_settings
 from loom.stores.sqlalchemy.schema import compile_all, reset_registry
-from loom.stores.sqlalchemy.session_manager import SessionManager
+from tests.helpers.persistence import session_manager_at
 from tests.integration.agnosticism import devices
 from tests.integration.rls.conftest import BootstrapFactory, application_for, scalar
 
@@ -34,10 +31,8 @@ class TestColumnTypes:
         await create_schema(database.migrator, application)
         reset_registry()
         compile_all(*devices.MODELS)
-        manager = SessionManager(
-            DatabaseConfig(url=Dsn(database.write)),
-            session_settings=rls_session_settings(application),
-            store=DEFAULT_STORE,
+        manager = session_manager_at(
+            database.write, session_settings=rls_session_settings(application)
         )
         repository: SQLAlchemyRepository[devices.Device, tuple[int, str]] = SQLAlchemyRepository(
             session_manager=manager,
