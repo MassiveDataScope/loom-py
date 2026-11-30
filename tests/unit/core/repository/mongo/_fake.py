@@ -131,13 +131,16 @@ class FakeCollection:
     :class:`pymongo.errors.DuplicateKeyError` (``insert_one``) or
     :class:`pymongo.errors.BulkWriteError` (``insert_many``: ordered stops at
     the first duplicate, unordered goes on and lists every duplicate; inserted
-    documents stay), exactly as the driver does. ``session``
+    documents stay), exactly as the driver does, with the same ``keyPattern``
+    and ``keyValue`` details. ``unique`` names fields under a unique index of
+    their own, enforced on inserts and updates as ``_id`` is. ``session``
     arguments are accepted and ignored.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, unique: tuple[str, ...] = ()) -> None:
         self.documents: dict[Any, _Document] = {}
         self.last_session: object | None = None
+        self._unique = unique
 
     async def insert_one(
         self, document: _Document, session: object | None = None
@@ -155,15 +158,7 @@ class FakeCollection:
             try:
                 inserted.append(self._store(document))
             except DuplicateKeyError as exc:
-                write_errors.append(
-                    {
-                        "index": index,
-                        "code": _DUPLICATE_KEY,
-                        "errmsg": str(exc),
-                        "keyPattern": {"_id": 1},
-                        "keyValue": {"_id": document["_id"]},
-                    }
-                )
+                write_errors.append({"index": index, "errmsg": str(exc), **(exc.details or {})})
                 if ordered:
                     break
         if write_errors:
@@ -209,7 +204,9 @@ class FakeCollection:
         matched = self._select(filter)[:1]
         if not matched:
             return None
-        matched[0].update(update.get("$set", {}))
+        updated = {**matched[0], **update.get("$set", {})}
+        self._refuse_duplicate(updated, (field for field in self._unique if field in updated))
+        matched[0].update(updated)
         return dict(matched[0])
 
     async def delete_one(
@@ -232,11 +229,26 @@ class FakeCollection:
         return [doc for doc in self.documents.values() if _matches(doc, query)]
 
     def _store(self, document: _Document) -> Any:
-        key = document["_id"]
-        if key in self.documents:
-            raise DuplicateKeyError(f"E11000 duplicate key error: _id {key!r}", code=_DUPLICATE_KEY)
-        self.documents[key] = document
-        return key
+        self._refuse_duplicate(document, ("_id", *self._unique))
+        self.documents[document["_id"]] = document
+        return document["_id"]
+
+    def _refuse_duplicate(self, document: _Document, fields: Iterable[str]) -> None:
+        """Raise the driver's duplicate-key error for the first of *fields* another holds."""
+        others = [doc for doc in self.documents.values() if doc["_id"] != document["_id"]]
+        for field in fields:
+            value = document.get(field)
+            taken = field == "_id" and value in self.documents
+            if taken or any(doc.get(field) == value for doc in others):
+                raise DuplicateKeyError(
+                    f"E11000 duplicate key error: {field} {value!r}",
+                    code=_DUPLICATE_KEY,
+                    details={
+                        "code": _DUPLICATE_KEY,
+                        "keyPattern": {field: 1},
+                        "keyValue": {field: value},
+                    },
+                )
 
 
 class FakeSession:

@@ -37,6 +37,7 @@ from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import ObjectIdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.repository import MongoRepository, SessionProvider
 from loom.testing import make
+from tests.helpers.driver_errors import ROW_VALUE
 
 from ._fake import FakeCollection, FakeMongoClient
 from .conftest import Article
@@ -555,14 +556,38 @@ class TestConflicts:
         with pytest.raises(BulkWriteError):
             await repo.create_many(payload)
 
-    async def test_a_secondary_duplicate_names_the_field_without_its_value(self) -> None:
-        error = BulkWriteError({"writeErrors": [_write_error(1, 11000, key="title")]})
-        repo = _articles(RaisingCollection(error))
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda repo: repo.create(ArticleCreate(slug="b", title=ROW_VALUE)),
+            lambda repo: repo.create_many([ArticleCreate(slug="b", title=ROW_VALUE)]),
+            lambda repo: repo.create_many(
+                [ArticleCreate(slug="b", title=ROW_VALUE)], on_conflict=OnConflict.IGNORE
+            ),
+            lambda repo: repo.update("a", ArticleUpdate(title=ROW_VALUE)),
+        ],
+        ids=["create", "create-many", "create-many-ignore", "update"],
+    )
+    async def test_a_taken_unique_field_is_named_without_its_value(
+        self, write: Callable[[MongoRepository[Article, str]], Awaitable[object]]
+    ) -> None:
+        repo = _articles(FakeCollection(unique=("title",)))
+        await repo.create(ArticleCreate(slug="z", title=ROW_VALUE))
+        await repo.create(ArticleCreate(slug="a", title="A"))
 
         with pytest.raises(Conflict) as raised:
-            await repo.create_many([make(ArticleCreate)], on_conflict=OnConflict.IGNORE)
+            await write(repo)
 
         assert raised.value.message == "Article with the same title already exists."
+
+    async def test_a_conflict_is_raised_unchained(self, collection: FakeCollection) -> None:
+        repo = _articles(collection)
+        await repo.create(ArticleCreate(slug="a", title="A"))
+
+        with pytest.raises(Conflict) as raised:
+            await repo.create(ArticleCreate(slug="a", title="A"))
+
+        assert (raised.value.__cause__, raised.value.__suppress_context__) == (None, True)
 
 
 class TestCreateMany:
