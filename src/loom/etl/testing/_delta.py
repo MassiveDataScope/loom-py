@@ -15,8 +15,6 @@ from loom.etl.engines.polars._schema import PolarsPhysicalTable
 from loom.etl.storage import MissingTablePolicy, PathTarget, PrefixLocator
 from loom.etl.testing._result import MergeMetrics
 
-_MERGE = "MERGE"
-
 
 class _DeltaRoot:
     """One local Delta root whose tables are read and written as production does.
@@ -60,18 +58,24 @@ class _DeltaRoot:
         :attr:`last_merge` is ``None`` when the target is not an upsert or
         update, or when the table did not exist and this write created it.
         """
-        table = self._merged_table(spec)
-        version_before = None if table is None else table.load_last_commit()[0]
-        self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
         self.last_merge = None
-        if table is not None and version_before is not None:
-            self.last_merge = _merge_since(table, version_before)
+        table = self._merged_table(spec)
+        if table is None:
+            self.writer.write(
+                frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx
+            )
+            return
+        before = table.load_last_commit()
+        self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
+        table.refresh()
+        self.last_merge = MergeMetrics.from_delta_rs(before, table.load_last_commit())
 
     def _merged_table(self, spec: TargetSpec) -> PolarsPhysicalTable | None:
-        """The existing table an upsert or update *spec* merges into, opened once; else ``None``.
+        """The existing table an upsert or update *spec* merges into; else ``None``.
 
-        A MERGE that changes nothing commits nothing, so the version read
-        before the write tells it apart from a MERGE that committed.
+        The table is opened here, apart from the writer's own open, because
+        its version before the write is what tells a MERGE that changed
+        nothing, and so committed nothing, from one that committed.
         """
         if not isinstance(spec, MergeSpec):
             return None
@@ -79,26 +83,3 @@ class _DeltaRoot:
             PathTarget(spec.table_ref, self._locator.locate(spec.table_ref))
         )
         return table if table.exists() else None
-
-
-def _merge_since(table: PolarsPhysicalTable, version_before: int) -> MergeMetrics | None:
-    """What the MERGE committed to *table* after *version_before*; zeros when it committed nothing.
-
-    ``None`` when the latest commit is not a MERGE.
-    """
-    table.refresh()
-    version, commit = table.load_last_commit()
-    if version == version_before:
-        return MergeMetrics(inserted=0, updated=0, deleted=0)
-    if commit.get("operation") != _MERGE:
-        return None
-    return _merge_metrics(commit.get("operationMetrics") or {})
-
-
-def _merge_metrics(metrics: dict[str, Any]) -> MergeMetrics:
-    """Read delta-rs MERGE ``operationMetrics`` (snake_case keys)."""
-    return MergeMetrics(
-        inserted=int(metrics.get("num_target_rows_inserted", 0)),
-        updated=int(metrics.get("num_target_rows_updated", 0)),
-        deleted=int(metrics.get("num_target_rows_deleted", 0)),
-    )

@@ -255,7 +255,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         frame, table = prepared.frame, prepared.table
         plan = self._merge_plan(frame, spec, table.target, tuple(frame.columns))
         merger = (
-            table.delta_table.alias(TARGET_ALIAS)
+            table.delta_table()
+            .alias(TARGET_ALIAS)
             .merge(frame.alias(SOURCE_ALIAS), plan.predicate)
             .whenMatchedUpdate(set=cast(dict[str, str | Column], plan.update_set))
         )
@@ -273,10 +274,10 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
     ) -> DataFrame:
         """Read the stored Delta rows pruned to the partitions present in ``frame``.
 
-        When ``spec.partition_scope`` is set the returned DataFrame carries a
-        filter on the partition columns.  Spark's Delta scan optimizer pushes
-        column-level ``isin`` predicates to file-selection at execution time —
-        only the matching Parquet partition directories are opened.
+        When ``spec.partition_scope`` is set the returned DataFrame keeps only
+        the partition combinations ``frame`` holds: an OR of ``eqNullSafe``
+        matches, one per combination, which the Delta scan uses to skip the
+        files of other partitions.
 
         Args:
             table:  The stored Delta table, read by catalog name or path.

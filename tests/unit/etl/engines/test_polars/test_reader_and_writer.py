@@ -25,7 +25,6 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 from loom.etl.engines.polars import _schema as polars_schema_module
-from loom.etl.engines.polars._schema import PolarsPhysicalSchema
 from loom.etl.event import EtlEvent
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema import SchemaNotFoundError
@@ -37,11 +36,6 @@ from tests.unit.etl.doubles import RUN_2024
 from tests.unit.etl.engines.doubles import table_path
 
 from .doubles import read_delta_table, seed_delta_table
-
-
-class _MissingSchemaReader:
-    def read_schema(self, _target: object) -> PolarsPhysicalSchema | None:
-        return None
 
 
 def _file_source_spec() -> FileSourceSpec:

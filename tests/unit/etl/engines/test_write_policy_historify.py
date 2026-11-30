@@ -7,8 +7,8 @@ Verifies that:
 * _do_historify materializes the frame, runs the SCD2 transform with the
   engine's _historify_ops and writes its result through the create/replace
   hooks, releasing the existing frame before the write.
-* Temp specs still raise TypeError.
-* Specs that are not a table write mode raise TypeError.
+* Rows pinned for a write are released when the write fails.
+* Temp specs and specs that are not a table write mode raise InternalError.
 """
 
 from __future__ import annotations
@@ -49,10 +49,6 @@ from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import RUN_2024
 from tests.unit.etl.engines.doubles import NoParams, PassthroughSchema, RecordingWritePolicy
 
-# ---------------------------------------------------------------------------
-# Minimal concrete _WritePolicy for testing dispatch
-# ---------------------------------------------------------------------------
-
 
 class _FakeHistorifyOps:
     """Engine stand-in: the patched transform records its calls here."""
@@ -90,11 +86,6 @@ def _writer(
     )
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 def _spec(
     effective_date: Any = params.run_date,
     schema_mode: SchemaMode = SchemaMode.STRICT,
@@ -112,48 +103,22 @@ def _spec(
     )
 
 
-# ---------------------------------------------------------------------------
-# Dispatch routing
-# ---------------------------------------------------------------------------
-
-
 class TestHistorifyDispatch:
-    def test_historify_spec_routes_to_do_historify(self, fake_scd2_transform: None) -> None:
+    def test_historify_runs_the_transform_once_on_the_materialized_frame(
+        self, fake_scd2_transform: None
+    ) -> None:
+        spec, params_obj = _spec(), object()
         writer = _writer(exists=True)
-        writer.write([1, 2, 3], _spec(), object())
-        assert len(writer.historify_ops.calls) == 1
 
-    def test_historify_receives_materialized_frame(self, fake_scd2_transform: None) -> None:
-        writer = _writer(exists=True)
-        frame = [10, 20]
-        writer.write(frame, _spec(), None)
-        received_frame, _, _ = writer.historify_ops.calls[0]
-        assert received_frame == [10, 20]
+        writer.write([10, 20], spec, params_obj)
 
-    def test_historify_receives_spec(self, fake_scd2_transform: None) -> None:
-        spec = _spec()
-        writer = _writer(exists=True)
-        writer.write([1], spec, None)
-        _, received_spec, _ = writer.historify_ops.calls[0]
-        assert received_spec is spec
-
-    def test_historify_receives_params_instance(self, fake_scd2_transform: None) -> None:
-        params_obj = object()
-        writer = _writer(exists=True)
-        writer.write([1], _spec(), params_obj)
-        _, _, received_params = writer.historify_ops.calls[0]
-        assert received_params is params_obj
+        assert writer.historify_ops.calls == [([10, 20], spec, params_obj)]
 
     def test_non_historify_spec_not_routed_to_historify(self) -> None:
         writer = _writer(exists=True)
         append = AppendSpec(table_ref=TableRef("t.out"))
         writer.write([1], append, None)
         assert writer.historify_ops.calls == []
-
-
-# ---------------------------------------------------------------------------
-# Missing-table policy enforcement
-# ---------------------------------------------------------------------------
 
 
 class TestHistorifyMissingTablePolicy:
@@ -163,7 +128,6 @@ class TestHistorifyMissingTablePolicy:
         writer = _writer(exists=False, policy=MissingTablePolicy.SCHEMA_MODE)
         spec = _spec(schema_mode=SchemaMode.OVERWRITE)
         writer.write([1], spec, None)
-        # No error raised — _historify is called
         assert len(writer.historify_ops.calls) == 1
 
     def test_missing_table_with_create_policy_allows_creation(
@@ -179,22 +143,16 @@ class TestHistorifyMissingTablePolicy:
         with pytest.raises(SchemaNotFoundError):
             writer.write([1], spec, None)
 
-    def test_missing_table_with_error_policy_raises_regardless_of_schema_mode(self) -> None:
-        for schema_mode in (SchemaMode.OVERWRITE, SchemaMode.STRICT):
-            writer = _writer(exists=False, policy=MissingTablePolicy.ERROR)
-            spec = _spec(schema_mode=schema_mode)
-            with pytest.raises(SchemaNotFoundError):
-                writer.write([1], spec, None)
+    @pytest.mark.parametrize(
+        "schema_mode", [SchemaMode.OVERWRITE, SchemaMode.STRICT], ids=["overwrite", "strict"]
+    )
+    def test_missing_table_with_error_policy_raises_regardless_of_schema_mode(
+        self, schema_mode: SchemaMode
+    ) -> None:
+        writer = _writer(exists=False, policy=MissingTablePolicy.ERROR)
 
-    def test_existing_table_always_delegates_to_historify(self, fake_scd2_transform: None) -> None:
-        writer = _writer(exists=True)
-        writer.write([1], _spec(), None)
-        assert len(writer.historify_ops.calls) == 1
-
-
-# ---------------------------------------------------------------------------
-# Temp targets still raise TypeError
-# ---------------------------------------------------------------------------
+        with pytest.raises(SchemaNotFoundError):
+            writer.write([1], _spec(schema_mode=schema_mode), None)
 
 
 class TestHistorifyDoesNotAffectTempDispatch:
@@ -205,11 +163,6 @@ class TestHistorifyDoesNotAffectTempDispatch:
         temp = TempSpec(temp_name="x", temp_scope=CheckpointScope.RUN)
         with pytest.raises(InternalError, match="temp targets"):
             writer.write([1], temp, None)  # type: ignore[arg-type]
-
-
-# ---------------------------------------------------------------------------
-# _do_historify return value (repair report passthrough)
-# ---------------------------------------------------------------------------
 
 
 class TestHistorifyRepairReportPassthrough:
@@ -233,11 +186,6 @@ class TestHistorifyRepairReportPassthrough:
         [fields] = CapturedLog(caplog).named(EtlEvent.HISTORIFY_RERUN_REQUIRED)
         assert fields[EtlKey.TABLE] == "wh.dim_players"
         assert fields[EtlKey.RERUN_DATES] == ["2025-01-01"]
-
-
-# ---------------------------------------------------------------------------
-# Historify result write
-# ---------------------------------------------------------------------------
 
 
 class _Existing:
@@ -300,10 +248,6 @@ class TestHistorifyResultWrite:
         writer.write([1], _spec(), None)
         assert writer.alive_at_write is False
 
-
-# ---------------------------------------------------------------------------
-# Write-mode routing — every mode reaches its own hook
-# ---------------------------------------------------------------------------
 
 _TABLE_REF = TableRef("wh.players")
 
@@ -371,3 +315,14 @@ class TestReplaceWherePredicateOrder:
 
         with pytest.raises(AttributeError, match="run_date"):
             writer.write([1], spec, NoParams())
+
+
+class TestPinnedRows:
+    def test_pinned_rows_are_released_when_the_refresh_before_the_write_fails(self) -> None:
+        writer = RecordingWritePolicy(refresh_error=OSError("log unreadable"))
+        spec = ReplaceSpec(table_ref=_TABLE_REF, allow_empty=False)
+
+        with pytest.raises(OSError, match="log unreadable"):
+            writer.write([1], spec, None)
+
+        assert writer.released == [[1]]

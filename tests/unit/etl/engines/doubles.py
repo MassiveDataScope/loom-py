@@ -44,12 +44,16 @@ class PassthroughSchema:
 
 @dataclass(frozen=True, slots=True)
 class PassthroughTable:
-    """A physical table that is present or absent, whose schema aligns nothing."""
+    """A physical table that is present or absent, whose schema aligns nothing.
+
+    A refresh raises *refresh_error* when one is given.
+    """
 
     target: PathTarget
     present: bool = True
     stored_schema: PassthroughSchema = field(default_factory=PassthroughSchema)
     stored_partitions: tuple[str, ...] = ()
+    refresh_error: Exception | None = None
 
     def exists(self) -> bool:
         """Whether the table is present."""
@@ -64,13 +68,16 @@ class PassthroughTable:
         return self.stored_partitions
 
     def refresh(self) -> None:
-        """Nothing to refresh: the table holds no handle."""
+        """Raise the refresh error, if any; the table holds no handle to refresh."""
+        if self.refresh_error is not None:
+            raise self.refresh_error
 
 
 class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable]):
     """A write policy over lists of ints that records each write it would make.
 
-    Every write lands in :attr:`writes` as a tuple led by the hook's name.
+    Every write lands in :attr:`writes` as a tuple led by the hook's name, and
+    every frame whose pinned rows were released in :attr:`released`.
 
     Args:
         exists:               Whether the written table is present.
@@ -78,6 +85,7 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         partition_columns:    The partition columns of the present table.
         missing_table_policy: How a missing table is handled.
         historify_ops:        What :meth:`_historify_ops` returns.
+        refresh_error:        What a refresh of the present table raises.
     """
 
     def __init__(
@@ -88,6 +96,7 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         partition_columns: tuple[str, ...] = ("season",),
         missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
         historify_ops: Any = None,
+        refresh_error: Exception | None = None,
     ) -> None:
         super().__init__(
             resolver=PathRouteResolver(PrefixLocator("memory://lake")),
@@ -97,7 +106,9 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         self._schema = schema or PassthroughSchema()
         self._partition_columns = partition_columns
         self.historify_ops = historify_ops
+        self._refresh_error = refresh_error
         self.writes: list[tuple[Any, ...]] = []
+        self.released: list[list[int]] = []
 
     def table_of(self, ref: TableRef) -> PassthroughTable:
         """The physical table a write to *ref* reaches."""
@@ -105,7 +116,11 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
 
     def _physical_table(self, target: ResolvedTarget) -> PassthroughTable:
         return PassthroughTable(
-            cast(PathTarget, target), self._exists, self._schema, self._partition_columns
+            cast(PathTarget, target),
+            self._exists,
+            self._schema,
+            self._partition_columns,
+            self._refresh_error,
         )
 
     def _physical_of(self, schema: StructType) -> PassthroughSchema:
@@ -125,6 +140,9 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
 
     def _pin_rows(self, frame: list[int]) -> tuple[list[int], bool]:
         return frame, not frame
+
+    def _release_pinned(self, frame: list[int]) -> None:
+        self.released.append(frame)
 
     def _create(
         self, frame: list[int], table: PassthroughTable, *, partitions: tuple[str, ...] = ()

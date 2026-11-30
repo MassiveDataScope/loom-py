@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from typing import Any, Literal
 
@@ -23,7 +22,11 @@ from loom.etl.declarative.target._table import (
 from loom.etl.engines._merge import SOURCE_ALIAS, TARGET_ALIAS
 from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
 from loom.etl.engines.polars._historify import PolarsHistorifyOps
-from loom.etl.engines.polars._schema import PolarsPhysicalSchema, PolarsPhysicalTable
+from loom.etl.engines.polars._schema import (
+    DeltaCommit,
+    PolarsPhysicalSchema,
+    PolarsPhysicalTable,
+)
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema._schema import ColumnSchema, SchemaError, StructType
@@ -52,27 +55,43 @@ _DELTA_SCHEMA_MODES: dict[SchemaMode, Literal["merge", "overwrite"]] = {
 
 
 def _log_write_start(mode: str, location: TableLocation, rows: int | None) -> None:
+    """Log that a write of *mode* of *rows* rows to the table at *location* starts."""
     _log.info(
         EtlEvent.DELTA_WRITE_STARTED,
         extra={EtlKey.MODE: mode, EtlKey.URI: location.uri, EtlKey.ROWS: rows},
     )
 
 
-def _log_write_commit(mode: str, table: PolarsPhysicalTable) -> None:
-    """Log the commit a write made to *table*, with its version and metrics when readable.
+def _log_write_commit(mode: str, location: TableLocation, commit: DeltaCommit) -> None:
+    """Log the *commit* a write of *mode* made to the table at *location*."""
+    _log.info(
+        EtlEvent.DELTA_WRITE_COMMITTED,
+        extra={
+            EtlKey.MODE: mode,
+            EtlKey.URI: location.uri,
+            EtlKey.VERSION: commit.version,
+            EtlKey.ROWS: commit.rows,
+            EtlKey.FILES: commit.files,
+        },
+    )
 
-    A table that cannot be opened or read only drops them from the log.
+
+def _log_last_commit(mode: str, table: PolarsPhysicalTable) -> None:
+    """Log the latest commit of *table*, read from its handle after a write of *mode*.
+
+    A history that cannot be read is logged as a warning with its cause; the
+    write it follows stands.
     """
-    fields: dict[str, object] = {EtlKey.MODE: mode, EtlKey.URI: table.location.uri}
-    with contextlib.suppress(Exception):
-        version, entry = table.load_last_commit()
-        metrics = entry.get("operationMetrics") or {}
-        fields |= {
-            EtlKey.VERSION: version,
-            EtlKey.ROWS: int(metrics.get("numOutputRows", 0)) or None,
-            EtlKey.FILES: int(metrics.get("numAddedFiles", 0)) or None,
-        }
-    _log.info(EtlEvent.DELTA_WRITE_COMMITTED, extra=fields)
+    try:
+        commit = table.load_last_commit()
+    except Exception:
+        _log.warning(
+            EtlEvent.DELTA_COMMIT_UNREADABLE,
+            extra={EtlKey.MODE: mode, EtlKey.URI: table.location.uri},
+            exc_info=True,
+        )
+        return
+    _log_write_commit(mode, table.location, commit)
 
 
 def _require_delete_flag(frame: pl.LazyFrame, spec: UpsertSpec, flag: str) -> None:
@@ -175,33 +194,6 @@ def _delta_write_kwargs(location: TableLocation) -> dict[str, Any]:
     }
 
 
-def _overwrite(
-    prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable]
-    | _PreparedWrite[pa.RecordBatchReader, PolarsPhysicalTable],
-    *,
-    mode: str,
-    predicate: str | None = None,
-) -> None:
-    """Overwrite the prepared write's table with its rows, only those *predicate* matches.
-
-    Args:
-        prepared:  The rows written and the stored table, at the commit its handle holds.
-        mode:      The write-mode name the write is logged under.
-        predicate: SQL predicate of the replaced rows; ``None`` replaces the whole table.
-    """
-    table, rows = prepared.table, prepared.frame
-    _log_write_start(mode, table.location, rows.height if isinstance(rows, pl.DataFrame) else None)
-    write_deltalake(
-        table.delta_table,
-        rows,
-        mode="overwrite",
-        predicate=predicate,
-        schema_mode=_DELTA_SCHEMA_MODES.get(prepared.schema_mode),
-        **_delta_write_kwargs(table.location),
-    )
-    _log_write_commit(mode, table)
-
-
 class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysicalTable]):
     """Polars target writer using delta-rs for Delta tables."""
 
@@ -279,6 +271,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec: ReplaceBySpec,
         streaming: bool,
     ) -> None:
+        """Replace the rows of ``spec.columns`` *frame* holds, spooled when ``spec.streaming``."""
         if not spec.streaming:
             super()._do_replace_by(frame, table, spec, streaming)
             return
@@ -302,6 +295,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         table: PolarsPhysicalTable,
         spec: ReplaceBySpec,
     ) -> None:
+        """Replace the rows of ``spec.columns`` *frame* holds, streaming it from a spool file."""
         with spool_lazy_to_arrow_reader(frame) as spool:
             rows = distinct_rows_from_spool(spool.spool_path, spec.columns)
             predicate = self._rows_predicate(rows, spec.columns, table.target)
@@ -310,7 +304,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 prepared = _PreparedWrite(
                     frame=spool.reader, table=table, schema_mode=spec.schema_mode
                 )
-                _overwrite(prepared, mode=spec.method, predicate=predicate)
+                self._overwrite(prepared, mode=spec.method, predicate=predicate)
 
     def _create(
         self,
@@ -322,23 +316,22 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         """Create the absent Delta *table* from *frame*.
 
         A table another writer created since *table* was opened fails the
-        create instead of being overwritten. The commit log opens the created
-        table itself, as *table* stays absent for this write.
+        create instead of being overwritten. The commit is logged from what
+        the create knows: version 0 and the rows of *frame*.
         """
         location = table.location
-        if partitions:
-            missing = tuple(c for c in partitions if c not in frame.columns)
-            if missing:
-                if frame.is_empty():
-                    _log.warning(
-                        EtlEvent.CREATE_SKIPPED_EMPTY,
-                        extra={EtlKey.URI: location.uri, EtlKey.COLUMNS: list(missing)},
-                    )
-                    return
-                raise InvalidValue(
-                    f"_create: partition columns not found in frame schema: "
-                    f"{list(missing)}. Cannot create a partitioned Delta table."
-                )
+        missing = tuple(c for c in partitions if c not in frame.columns)
+        if missing and frame.is_empty():
+            _log.warning(
+                EtlEvent.CREATE_SKIPPED_EMPTY,
+                extra={EtlKey.URI: location.uri, EtlKey.COLUMNS: list(missing)},
+            )
+            return
+        if missing:
+            raise InvalidValue(
+                f"_create: partition columns not found in frame schema: "
+                f"{list(missing)}. Cannot create a partitioned Delta table."
+            )
         if location.uri.lower().startswith("uc://"):
             _log.warning(
                 EtlEvent.UNITY_CATALOG_CREATE_UNREGISTERED,
@@ -352,24 +345,27 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             partition_by=list(partitions) or None,
             **_delta_write_kwargs(location),
         )
-        _log_write_commit("create", PolarsPhysicalTable(table.target))
+        created = DeltaCommit(
+            version=0, operation="WRITE", metrics={"num_added_rows": frame.height}
+        )
+        _log_write_commit("create", location, created)
 
     def _append(self, prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable]) -> None:
         """Append the prepared frame to its stored Delta table."""
         table = prepared.table
         _log_write_start("append", table.location, prepared.frame.height)
         write_deltalake(
-            table.delta_table,
+            table.delta_table(),
             prepared.frame,
             mode="append",
             schema_mode=_DELTA_SCHEMA_MODES.get(prepared.schema_mode),
             **_delta_write_kwargs(table.location),
         )
-        _log_write_commit("append", table)
+        _log_last_commit("append", table)
 
     def _replace(self, prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable]) -> None:
         """Overwrite the stored Delta table with the prepared frame."""
-        _overwrite(prepared, mode="replace")
+        self._overwrite(prepared, mode="replace")
 
     def _replace_where(
         self,
@@ -379,7 +375,36 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         mode: str,
     ) -> None:
         """Overwrite the stored rows *predicate* matches with the prepared frame."""
-        _overwrite(prepared, mode=mode, predicate=predicate)
+        self._overwrite(prepared, mode=mode, predicate=predicate)
+
+    def _overwrite(
+        self,
+        prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable]
+        | _PreparedWrite[pa.RecordBatchReader, PolarsPhysicalTable],
+        *,
+        mode: str,
+        predicate: str | None = None,
+    ) -> None:
+        """Overwrite the prepared write's table with its rows, only those *predicate* matches.
+
+        Args:
+            prepared:  The rows written and the stored table, at the commit its handle holds.
+            mode:      The write-mode name the write is logged under.
+            predicate: SQL predicate of the replaced rows; ``None`` replaces the whole table.
+        """
+        table, rows = prepared.table, prepared.frame
+        _log_write_start(
+            mode, table.location, rows.height if isinstance(rows, pl.DataFrame) else None
+        )
+        write_deltalake(
+            table.delta_table(),
+            rows,
+            mode="overwrite",
+            predicate=predicate,
+            schema_mode=_DELTA_SCHEMA_MODES.get(prepared.schema_mode),
+            **_delta_write_kwargs(table.location),
+        )
+        _log_last_commit(mode, table)
 
     def _upsert_deleting(
         self,
@@ -426,7 +451,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         frame, table = prepared.frame, prepared.table
         plan = self._merge_plan(frame, spec, table.target, tuple(frame.columns))
         _log_write_start(spec.method, table.location, frame.height)
-        merger = table.delta_table.merge(
+        merger = table.delta_table().merge(
             source=frame,
             predicate=plan.predicate,
             source_alias=SOURCE_ALIAS,
@@ -442,8 +467,11 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             merger = merger.when_not_matched_insert(
                 updates=plan.insert_values, predicate=plan.not_matched_insert_predicate
             )
-        merger.execute()
-        _log_write_commit(spec.method, table)
+        metrics = merger.execute()
+        merged = DeltaCommit(
+            version=table.delta_table().version(), operation="MERGE", metrics=metrics
+        )
+        _log_write_commit(spec.method, table.location, merged)
 
     def _read_existing_data(
         self,
@@ -451,6 +479,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         frame: pl.DataFrame,
         spec: HistorifySpec,
     ) -> pl.DataFrame:
+        """Read the stored rows at the handle's commit, only the partitions *frame* touches."""
         scan = table.scan()
         if not spec.partition_scope:
             return scan.collect()

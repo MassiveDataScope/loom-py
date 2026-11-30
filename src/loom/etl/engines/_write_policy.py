@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 import operator
 from abc import abstractmethod
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import reduce
 from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, cast
@@ -73,9 +74,9 @@ class PhysicalSchema(Protocol):
 class PhysicalTable(Protocol):
     """The physical unit of one table for one write: where it lives and what storage holds.
 
-    The table is opened once, by the first :meth:`exists`; every other fact is
-    read from that handle when it is asked for, so after :meth:`refresh` it
-    describes the refreshed commit. The object describes one write: an absent
+    The table is opened once, the first time any of its facts is asked for;
+    every fact is read from that handle when it is asked for, so after
+    :meth:`refresh` it describes the refreshed commit. The object describes one write: an absent
     table stays absent for it even after the write creates the table.
     """
 
@@ -276,7 +277,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             case _:
                 raise InternalError(f"Unsupported target spec: {type(spec)!r}")
 
-    def _prepare_write(
+    @contextmanager
+    def _prepared_write(
         self,
         frame: InputFrameT,
         table: PhysicalTableT,
@@ -286,59 +288,70 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         create_partitions: tuple[str, ...] = (),
         physical_partitions: tuple[str, ...] = (),
         allow_empty: bool = True,
-    ) -> _PreparedWrite[WriteFrameT, PhysicalTableT] | None:
+    ) -> Iterator[_PreparedWrite[WriteFrameT, PhysicalTableT] | None]:
         """Run the shared policy up to the point where the write mode differs.
 
         The policy is the same for every mode that may create its destination:
         when the table is absent, check that creating it is allowed and create
-        it from *frame*; when it is present, align *frame* to it and
-        materialise the result. A spec with a model aligns and creates to the
-        model's schema instead of the physical one.
+        it from *frame*; when it is present, align *frame* to it, materialise
+        the result and bring the table to its latest commit. A spec with a
+        model aligns and creates to the model's schema instead of the physical
+        one. Rows pinned for ``allow_empty=False`` are released when the block
+        exits, whether the write succeeded or failed.
 
         Args:
-            frame:                       Input frame for the write.
-            table:                       The destination table.
-            spec:                        Table spec of the write; carries the
-                                         schema mode and the optional model.
-            streaming:                   Hint for lazy backends to stream the
-                                         materialisation.
-            create_partitions:           Partition columns for the created
-                                         table; empty for unpartitioned modes.
-            physical_partitions:         Partition columns the existing table
-                                         must physically carry; empty skips
-                                         that check.
-            allow_empty:                 When ``False``, raise
-                                         :class:`EmptyReplaceError` for a
-                                         frame with no rows, before the table
-                                         is created or written.
+            frame:               Input frame for the write.
+            table:               The destination table.
+            spec:                Table spec of the write; carries the schema
+                                 mode and the optional model.
+            streaming:           Hint for lazy backends to stream the
+                                 materialisation.
+            create_partitions:   Partition columns for the created table;
+                                 empty for unpartitioned modes.
+            physical_partitions: Partition columns the existing table must
+                                 physically carry; empty skips that check.
+            allow_empty:         When ``False``, raise :class:`EmptyReplaceError`
+                                 for a frame with no rows, before the table is
+                                 created or written.
 
-        Returns:
-            The prepared write when the table already exists and the caller
+        Yields:
+            The prepared write when the table already exists and the block
             must still issue its mode-specific write, or ``None`` when the
-            table was absent and has just been created from *frame*. A caller
-            passing ``allow_empty=False`` must ``_release_pinned(prepared.frame)``.
+            table was absent and has just been created from *frame*.
         """
-        if not table.exists():
-            self._create_missing(
-                frame,
-                table,
-                spec=spec,
-                streaming=streaming,
-                partitions=create_partitions,
-                allow_empty=allow_empty,
-            )
-            return None
-        self._check_physical_partitions(table, physical_partitions)
+        if table.exists():
+            self._check_physical_partitions(table, physical_partitions)
+        else:
+            self._ensure_can_create(table, spec)
         aligned = self._align(frame, table, spec)
-        materialized = self._materialize_checked(
-            aligned, table.target, streaming, allow_empty=allow_empty
-        )
+        with self._rows_for_write(aligned, table.target, streaming, allow_empty) as rows:
+            if table.exists():
+                yield self._prepared_at_latest_commit(table, rows, spec.schema_mode)
+                return
+            self._create(rows, table, partitions=create_partitions)
+            yield None
+
+    @contextmanager
+    def _rows_for_write(
+        self, frame: InputFrameT, target: ResolvedTarget, streaming: bool, allow_empty: bool
+    ) -> Iterator[WriteFrameT]:
+        """The materialised rows of *frame*, kept for the block when *allow_empty* is ``False``.
+
+        Rows kept by :meth:`_pin_rows` are released when the block exits.
+
+        Raises:
+            EmptyReplaceError: *allow_empty* is ``False`` and *frame* has no rows.
+        """
+        if allow_empty:
+            yield self._materialize_checked(frame, target, streaming)
+            return
+        pinned, empty = self._pin_rows(self._materialize_for_write(frame, streaming))
         try:
-            return self._prepared_at_latest_commit(table, materialized, spec.schema_mode)
-        except BaseException:
-            if not allow_empty:
-                self._release_pinned(materialized)
-            raise
+            if empty:
+                raise EmptyReplaceError(target.logical_ref.ref)
+            yield pinned
+        finally:
+            self._release_pinned(pinned)
 
     def _prepared_at_latest_commit(
         self, table: PhysicalTableT, frame: WriteFrameT, schema_mode: SchemaMode
@@ -351,6 +364,19 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         table.refresh()
         return _PreparedWrite(frame=frame, table=table, schema_mode=schema_mode)
 
+    def _ensure_can_create(self, table: PhysicalTableT, spec: TableSpec) -> None:
+        """Refuse to create the absent *table* unless the schema mode or the policy allow it.
+
+        Raises:
+            SchemaNotFoundError: Neither ``spec.schema_mode`` nor the missing-table
+                policy allows creating the table.
+        """
+        _ensure_can_create_missing_table(
+            target=table.target,
+            schema_mode=spec.schema_mode,
+            missing_table_policy=self._missing_table_policy,
+        )
+
     def _create_missing(
         self,
         frame: InputFrameT,
@@ -359,7 +385,6 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         spec: TableSpec,
         streaming: bool,
         partitions: tuple[str, ...] = (),
-        allow_empty: bool = True,
     ) -> None:
         """Create the absent destination *table* from *frame*.
 
@@ -368,22 +393,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         Raises:
             SchemaNotFoundError: The schema mode and the missing-table policy
                 do not allow creating the table.
-            EmptyReplaceError: *allow_empty* is ``False`` and *frame* has no rows.
         """
-        _ensure_can_create_missing_table(
-            target=table.target,
-            schema_mode=spec.schema_mode,
-            missing_table_policy=self._missing_table_policy,
+        self._ensure_can_create(table, spec)
+        aligned = self._align(frame, table, spec)
+        self._create(
+            self._materialize_checked(aligned, table.target, streaming),
+            table,
+            partitions=partitions,
         )
-        frame = self._align(frame, table, spec)
-        materialized = self._materialize_checked(
-            frame, table.target, streaming, allow_empty=allow_empty
-        )
-        try:
-            self._create(materialized, table, partitions=partitions)
-        finally:
-            if not allow_empty:
-                self._release_pinned(materialized)
 
     def _do_append(
         self,
@@ -393,10 +410,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         streaming: bool,
     ) -> None:
         """Append policy: check exists → create OR align → write."""
-        prepared = self._prepare_write(frame, table, spec=spec, streaming=streaming)
-        if prepared is None:
-            return
-        self._append(prepared)
+        with self._prepared_write(frame, table, spec=spec, streaming=streaming) as prepared:
+            if prepared is not None:
+                self._append(prepared)
 
     def _do_replace(
         self,
@@ -406,20 +422,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         streaming: bool,
     ) -> None:
         """Replace policy: check exists → create OR align → write."""
-        prepared = self._prepare_write(
-            frame,
-            table,
-            spec=spec,
-            streaming=streaming,
-            allow_empty=spec.allow_empty,
-        )
-        if prepared is None:
-            return
-        try:
-            self._replace(prepared)
-        finally:
-            if not spec.allow_empty:
-                self._release_pinned(prepared.frame)
+        with self._prepared_write(
+            frame, table, spec=spec, streaming=streaming, allow_empty=spec.allow_empty
+        ) as prepared:
+            if prepared is not None:
+                self._replace(prepared)
 
     def _do_replace_by(
         self,
@@ -429,17 +436,16 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         streaming: bool,
     ) -> None:
         """Replace-by policy: check exists → create OR check partitions, align → write."""
-        prepared = self._prepare_write(
+        with self._prepared_write(
             frame,
             table,
             spec=spec,
             streaming=streaming,
             create_partitions=spec.physical_partitions,
             physical_partitions=spec.physical_partitions,
-        )
-        if prepared is None:
-            return
-        self._replace_rows_of(prepared, spec.columns, mode=spec.method)
+        ) as prepared:
+            if prepared is not None:
+                self._replace_rows_of(prepared, spec.columns, mode=spec.method)
 
     def _do_replace_partition_values(
         self,
@@ -536,17 +542,16 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
 
         A missing table is created partitioned by *partitions*.
         """
-        prepared = self._prepare_write(
+        with self._prepared_write(
             frame,
             table,
             spec=spec,
             streaming=streaming,
             create_partitions=partitions,
             physical_partitions=partitions,
-        )
-        if prepared is None:
-            return
-        self._replace_where(prepared, predicate=predicate, mode=spec.method)
+        ) as prepared:
+            if prepared is not None:
+                self._replace_where(prepared, predicate=predicate, mode=spec.method)
 
     def _do_upsert(
         self,
@@ -563,16 +568,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         if spec.delete_flag is not None:
             self._upsert_deleting(frame, table, spec, spec.delete_flag)
             return
-        prepared = self._prepare_write(
-            frame,
-            table,
-            spec=spec,
-            streaming=False,
-            create_partitions=spec.partitions,
-        )
-        if prepared is None:
-            return
-        self._merge(prepared, spec)
+        with self._prepared_write(
+            frame, table, spec=spec, streaming=False, create_partitions=spec.partitions
+        ) as prepared:
+            if prepared is not None:
+                self._merge(prepared, spec)
 
     def _upsert_deleting(
         self,
@@ -597,12 +597,10 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         spec: UpdateSpec,
         streaming: bool,
     ) -> None:
-        """Update policy: require exists → align+write.
+        """Update policy: require exists → align → merge, never creating the table.
 
-        Unlike :meth:`_do_upsert` there is no creation path: an update-only
-        MERGE against a missing table has nothing to update, and creating the
-        table from the frame would insert every row — exactly what this mode
-        exists to prevent.
+        Raises:
+            SchemaNotFoundError: The table does not exist.
         """
         if not table.exists():
             raise SchemaNotFoundError(
@@ -610,9 +608,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                 "update() never inserts, so it cannot create the table — "
                 "create it first with append/replace/upsert."
             )
-        aligned = self._align(frame, table, spec)
-        materialized = self._materialize_checked(aligned, table.target, streaming=False)
-        self._merge(self._prepared_at_latest_commit(table, materialized, spec.schema_mode), spec)
+        with self._prepared_write(frame, table, spec=spec, streaming=False) as prepared:
+            if prepared is not None:
+                self._merge(prepared, spec)
 
     def _do_historify(
         self,
@@ -625,9 +623,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
 
         *frame* is materialised once through :meth:`_materialize_for_write`,
         and never when a missing table may not be created. An existing table
-        is refreshed once, before its history is read, and the rebuilt history
-        is written on that same snapshot. The existing history is released
-        before the write.
+        is refreshed once, before its history is read. An engine whose handle
+        holds a snapshot, as Polars does, writes the rebuilt history on that
+        same snapshot; on Spark the read and the write are separate
+        transactions, each at the latest commit. The existing history is
+        released before the write.
 
         Args:
             params_instance: Runtime params; forwarded to the engine for
@@ -645,11 +645,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             HistorifyTemporalConflictError: Future-open records detected.
         """
         if not table.exists():
-            _ensure_can_create_missing_table(
-                target=table.target,
-                schema_mode=spec.schema_mode,
-                missing_table_policy=self._missing_table_policy,
-            )
+            self._ensure_can_create(table, spec)
         materialized = self._materialize_checked(frame, table.target, streaming=False)
         table.refresh()
         existing = self._read_existing_data(table, materialized, spec) if table.exists() else None
@@ -869,41 +865,20 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     def _release_pinned(self, frame: WriteFrameT) -> None:
         """Free what :meth:`_pin_rows` kept for *frame*, once nothing reads it.
 
-        Called after the write, whether it succeeded or failed, and before
-        :class:`EmptyReplaceError` is raised. An override must not raise, so
-        the outcome of the write is the one the caller sees. Holds nothing by
-        default.
+        Called by :meth:`_rows_for_write` once its block exits, whether the
+        write succeeded or failed, and before :class:`EmptyReplaceError` is
+        raised. An override must not raise, so the outcome of the write is the
+        one the caller sees. Holds nothing by default.
         """
         _ = frame
 
     def _materialize_checked(
-        self,
-        frame: InputFrameT,
-        target: ResolvedTarget,
-        streaming: bool,
-        *,
-        allow_empty: bool = True,
+        self, frame: InputFrameT, target: ResolvedTarget, streaming: bool
     ) -> WriteFrameT:
-        """Materialise *frame*, warning when the write carries no rows.
-
-        When *allow_empty* is ``False`` the returned frame is the one whose
-        rows were counted.
-
-        Raises:
-            EmptyReplaceError: When *allow_empty* is ``False`` and the
-                materialised frame has no rows.
-            InvalidValue: When *allow_empty* is ``False`` and the backend
-                cannot count the rows of the materialised frame.
-        """
+        """Materialise *frame*, warning when the write to *target* carries no rows."""
         materialized = self._materialize_for_write(frame, streaming)
-        if allow_empty:
-            self._warn_when_empty(materialized, target)
-            return materialized
-        pinned, empty = self._pin_rows(materialized)
-        if empty:
-            self._release_pinned(pinned)
-            raise EmptyReplaceError(target.logical_ref.ref)
-        return pinned
+        self._warn_when_empty(materialized, target)
+        return materialized
 
     def _warn_when_empty(self, frame: WriteFrameT, target: ResolvedTarget) -> None:
         """Warn that the write to *target* carries no rows, when *frame* tells cheaply."""

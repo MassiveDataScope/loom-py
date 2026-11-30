@@ -1,7 +1,8 @@
-"""How much work each Polars write form does: step plan runs and Delta table opens."""
+"""How much work each Polars write form does, and the commit it reports."""
 
 from __future__ import annotations
 
+import logging
 import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -27,7 +28,9 @@ from loom.etl.declarative.target import (
     TargetSpec,
 )
 from loom.etl.declarative.target._file import FileSpec
+from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema import LoomDtype, SchemaNotFoundError
+from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import UPDATE, UPSERT
 from tests.unit.etl.engines._historify_contract import _snapshot_spec
 from tests.unit.etl.engines.doubles import PolarsEngine, RunDateParams, table_path
@@ -59,11 +62,17 @@ def _seed_nothing(engine: PolarsEngine, spec: TargetSpec) -> None:
 
 @dataclass(frozen=True, slots=True)
 class _WriteForm:
-    """A write to measure: its spec, how its table is seeded, and the batch its step returns."""
+    """A write to measure: its spec, how its table is seeded, the batch its step returns.
+
+    ``opens`` is how many Delta tables the write opens: one for an existing
+    table, two for a create (its absence check, then delta-rs's own before it
+    creates) and none for a file.
+    """
 
     spec: TargetSpec
     seed: Callable[[PolarsEngine, TargetSpec], None] = _seed_partitioned
     batch: pl.DataFrame = field(default_factory=_BATCH.clone)
+    opens: int = 1
 
 
 _WRITE_FORMS: dict[str, _WriteForm] = {
@@ -90,18 +99,16 @@ _WRITE_FORMS: dict[str, _WriteForm] = {
     ),
     "historify": _WriteForm(_HISTORY, _seed_history),
     "historify_scoped": _WriteForm(_SCOPED_HISTORY, _seed_history),
-    "create_by_replace": _WriteForm(ReplaceSpec(table_ref=_REF), _seed_nothing),
+    "create_by_replace": _WriteForm(ReplaceSpec(table_ref=_REF), _seed_nothing, opens=2),
     "create_by_replace_by_streaming": _WriteForm(
-        ReplaceBySpec(table_ref=_REF, columns=("year",), streaming=True), _seed_nothing
+        ReplaceBySpec(table_ref=_REF, columns=("year",), streaming=True), _seed_nothing, opens=2
     ),
-    "create_by_historify": _WriteForm(_HISTORY, _seed_nothing),
-    "file_csv": _WriteForm(FileSpec(path="out.csv", format=Format.CSV), _seed_nothing),
-    "file_json": _WriteForm(FileSpec(path="out.json", format=Format.JSON), _seed_nothing),
-    "file_parquet": _WriteForm(FileSpec(path="out.parquet", format=Format.PARQUET), _seed_nothing),
-}
-
-_EXISTING_TABLE_FORMS = {
-    name: form for name, form in _WRITE_FORMS.items() if form.seed is not _seed_nothing
+    "create_by_historify": _WriteForm(_HISTORY, _seed_nothing, opens=2),
+    "file_csv": _WriteForm(FileSpec(path="out.csv", format=Format.CSV), _seed_nothing, opens=0),
+    "file_json": _WriteForm(FileSpec(path="out.json", format=Format.JSON), _seed_nothing, opens=0),
+    "file_parquet": _WriteForm(
+        FileSpec(path="out.parquet", format=Format.PARQUET), _seed_nothing, opens=0
+    ),
 }
 
 
@@ -154,15 +161,33 @@ class TestStepPlanRuns:
 
 
 class TestDeltaTableOpens:
-    @pytest.mark.parametrize(
-        "form", _EXISTING_TABLE_FORMS.values(), ids=_EXISTING_TABLE_FORMS.keys()
-    )
-    def test_a_write_to_an_existing_table_opens_it_once(
+    @pytest.mark.parametrize("form", _WRITE_FORMS.values(), ids=_WRITE_FORMS.keys())
+    def test_a_write_opens_only_the_delta_tables_its_form_needs(
         self, form: _WriteForm, measure_write: Callable[[_WriteForm], _WriteWork]
     ) -> None:
         work = measure_write(form)
 
-        assert work.delta_opens == 1
+        assert work.delta_opens == form.opens
+
+
+class TestCommitLog:
+    @pytest.mark.parametrize(
+        "spec",
+        [AppendSpec(table_ref=_REF), replace(UPSERT, table_ref=_REF)],
+        ids=["append", "upsert"],
+    )
+    def test_a_write_logs_the_version_rows_and_files_it_committed(
+        self, spec: TargetSpec, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        _seed_partitioned(engine, spec)
+
+        with caplog.at_level(logging.INFO):
+            engine.writer.write(_BATCH.lazy(), spec, _SECOND_RUN)
+
+        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_WRITE_COMMITTED)
+        committed = (fields[EtlKey.VERSION], fields[EtlKey.ROWS], fields[EtlKey.FILES])
+        assert committed == (1, _BATCH.height, 1)
 
 
 class TestEarlierWritesSeen:

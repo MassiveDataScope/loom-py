@@ -53,7 +53,7 @@ class SparkPhysicalSchema:
 class SparkPhysicalTable:
     """The physical Delta table of one target, for one Spark write.
 
-    The table is opened once, the first time a write asks whether it exists.
+    The table is opened once, the first time any of its facts is asked for.
     A Spark ``DeltaTable`` reads the latest commit on each action, so its
     schema, partition columns, rows, writes and MERGE see the table as it is.
 
@@ -65,9 +65,8 @@ class SparkPhysicalTable:
     spark: SparkSession
     target: ResolvedTarget
 
-    @property
     def delta_table(self) -> DeltaTable:
-        """The opened Delta table.
+        """The Delta table, opened the first time any fact of the table is asked for.
 
         Raises:
             SchemaNotFoundError: Storage held no table for :attr:`target` when it was opened.
@@ -83,11 +82,11 @@ class SparkPhysicalTable:
 
     def schema(self) -> SparkPhysicalSchema:
         """The schema of the stored table at its latest commit."""
-        return SparkPhysicalSchema(schema=self.delta_table.toDF().schema)
+        return SparkPhysicalSchema(schema=self.delta_table().toDF().schema)
 
     def partition_columns(self) -> tuple[str, ...]:
         """The partition columns the Delta log records, read with one ``detail()`` query."""
-        detail = self.delta_table.detail().select("partitionColumns").first()
+        detail = self.delta_table().detail().select("partitionColumns").first()
         return tuple(detail["partitionColumns"]) if detail is not None else ()
 
     def refresh(self) -> None:
@@ -97,7 +96,7 @@ class SparkPhysicalTable:
         """The rows of the table, read at the latest commit when the frame is computed.
 
         Read by catalog name or Delta path, never through the handle, so a
-        view or a non-Delta catalog table reads as before.
+        view or a non-Delta catalog table can be read too.
         """
         if isinstance(self.target, CatalogTarget):
             return self.spark.table(self.target.catalog_ref.ref)

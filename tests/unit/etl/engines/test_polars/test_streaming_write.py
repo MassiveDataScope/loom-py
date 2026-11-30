@@ -45,26 +45,28 @@ class TestPolarsStreamingWrite:
             }
         )
 
+    @pytest.fixture
+    def written(self, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+        """The data each ``write_deltalake`` call receives, in order; the write still runs."""
+        received: list[Any] = []
+        original = writer_mod.write_deltalake
+
+        def _spy(table: Any, data: Any, **kwargs: Any) -> None:
+            received.append(data)
+            original(table, data, **kwargs)
+
+        monkeypatch.setattr(writer_mod, "write_deltalake", _spy)
+        return received
+
     def test_streaming_passes_arrow_stream_to_write_deltalake(
         self,
         writer: PolarsTargetWriter,
         seed_table,
         initial_frame: pl.DataFrame,
         incoming_frame: pl.LazyFrame,
-        monkeypatch: pytest.MonkeyPatch,
+        written: list[Any],
     ) -> None:
         seed_table(self.TABLE_REF, initial_frame)
-
-        captured: dict[str, Any] = {}
-        original = writer_mod.write_deltalake
-
-        def _spy(uri: Any, data: Any, **kwargs: Any) -> None:
-            captured["data"] = data
-            captured["kwargs"] = kwargs
-            original(uri, data, **kwargs)
-
-        monkeypatch.setattr(writer_mod, "write_deltalake", _spy)
-
         spec = ReplaceBySpec(
             table_ref=self.TABLE_REF,
             columns=("year", "month"),
@@ -73,7 +75,7 @@ class TestPolarsStreamingWrite:
 
         writer.write(incoming_frame, spec, None, streaming=False)
 
-        data = captured["data"]
+        [data] = written
         assert not isinstance(data, pl.DataFrame)
         assert isinstance(data, pa.RecordBatchReader) or hasattr(data, "__arrow_c_stream__")
 
@@ -83,19 +85,9 @@ class TestPolarsStreamingWrite:
         seed_table,
         initial_frame: pl.DataFrame,
         incoming_frame: pl.LazyFrame,
-        monkeypatch: pytest.MonkeyPatch,
+        written: list[Any],
     ) -> None:
         seed_table(self.TABLE_REF, initial_frame)
-
-        captured: dict[str, Any] = {}
-        original = writer_mod.write_deltalake
-
-        def _spy(uri: Any, data: Any, **kwargs: Any) -> None:
-            captured["data"] = data
-            original(uri, data, **kwargs)
-
-        monkeypatch.setattr(writer_mod, "write_deltalake", _spy)
-
         spec = ReplaceBySpec(
             table_ref=self.TABLE_REF,
             columns=("year", "month"),
@@ -104,4 +96,5 @@ class TestPolarsStreamingWrite:
 
         writer.write(incoming_frame, spec, None, streaming=False)
 
-        assert isinstance(captured["data"], pl.DataFrame)
+        [data] = written
+        assert isinstance(data, pl.DataFrame)
