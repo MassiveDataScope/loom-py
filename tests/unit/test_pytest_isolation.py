@@ -20,31 +20,20 @@ _HOSTILE_HOST = {
 _RECORD_AT_IMPORT = (
     "import json, os, pathlib\npathlib.Path('seen.json').write_text(json.dumps(dict(os.environ)))\n"
 )
-_ISOLATED = dict.fromkeys(
-    (
-        "AWS_PROFILE",
-        "AWS_DEFAULT_PROFILE",
-        "AWS_SESSION_TOKEN",
-        "AWS_ENDPOINT_URL",
-        "LOOM__APP__NAME",
-    )
-) | {
+_ISOLATED = dict.fromkeys(_HOSTILE_HOST) | {
+    "APP__X": "bogus",
     "AWS_CONFIG_FILE": os.devnull,
     "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
     "AWS_ACCESS_KEY_ID": "testing",
     "AWS_SECRET_ACCESS_KEY": "testing",
     "AWS_DEFAULT_REGION": "us-east-1",
 }
+_PREFIX_OPTION = '[tool.pytest.ini_options]\nloom_isolation_prefixes = ["APP__"]\n'
+_PROJECT_REGION = '[tool.pytest_env]\nAWS_DEFAULT_REGION = "eu-west-1"\n'
 _PROJECTS = {
     "no project settings": ("", _ISOLATED),
-    "ini prefix dropped": (
-        '[tool.pytest.ini_options]\nloom_isolation_prefixes = ["APP__"]\n',
-        {"APP__X": None},
-    ),
-    "pytest-env value wins": (
-        '[tool.pytest_env]\nAWS_DEFAULT_REGION = "eu-west-1"\n',
-        {"AWS_DEFAULT_REGION": "eu-west-1"},
-    ),
+    "ini prefix dropped": (_PREFIX_OPTION, {"APP__X": None}),
+    "pytest-env value wins": (_PROJECT_REGION, {"AWS_DEFAULT_REGION": "eu-west-1"}),
 }
 
 
