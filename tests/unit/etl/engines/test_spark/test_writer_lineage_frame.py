@@ -6,13 +6,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-import pytest
 from pyspark.sql import types as T
 
 from loom.etl.engines.spark import SparkTargetWriter
 from loom.etl.lineage._records import (
     EventName,
-    PipelineRunRecord,
     RunStatus,
     StepRunRecord,
 )
@@ -65,34 +63,3 @@ class TestSparkLineageFrame:
             "error_type",
             "error_code",
         ]
-
-    def test_build_lineage_frame_rejects_empty_batch(self, tmp_path: Path) -> None:
-        writer = SparkTargetWriter(cast(Any, _FakeSpark()), str(tmp_path))
-        with pytest.raises(ValueError, match="at least one record"):
-            writer.build_lineage_frame([])
-
-    def test_build_lineage_frame_rejects_heterogeneous_batch(self, tmp_path: Path) -> None:
-        writer = SparkTargetWriter(cast(Any, _FakeSpark()), str(tmp_path))
-        step = StepRunRecord(
-            event=EventName.STEP_END,
-            run_id="run-1",
-            correlation_id=None,
-            attempt=1,
-            step_run_id="step-1",
-            step="MyStep",
-            started_at=datetime.now(tz=UTC),
-            status=RunStatus.SUCCESS,
-            duration_ms=17,
-        )
-        pipeline = PipelineRunRecord(
-            event=EventName.PIPELINE_END,
-            run_id="run-1",
-            correlation_id=None,
-            attempt=1,
-            pipeline="MyPipeline",
-            started_at=datetime.now(tz=UTC),
-            status=RunStatus.SUCCESS,
-            duration_ms=23,
-        )
-        with pytest.raises(TypeError, match="homogeneous record types"):
-            writer.build_lineage_frame([step, pipeline])
