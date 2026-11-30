@@ -314,7 +314,7 @@ class MongoRepository(
         try:
             await self._collection.insert_one(document, session=self._write_session())
         except DuplicateKeyError:
-            raise self._conflict(document[_ID]) from None
+            raise self._conflict(self._id_attr) from None
         return self._to_output(document)
 
     async def create_many(
@@ -369,7 +369,7 @@ class MongoRepository(
             await self._collection.insert_many(documents, ordered=True, session=session)
         except BulkWriteError as exc:
             index = self._duplicate_indexes(exc)[0]
-            conflict = self._conflict(documents[index][_ID])
+            conflict = self._conflict(self._id_attr)
             if session is None:
                 await self._undo_inserts(documents[:index], conflict)
             raise conflict from None
@@ -430,10 +430,7 @@ class MongoRepository(
             None,
         )
         if secondary is not None:
-            fields = ", ".join(secondary)
-            raise Conflict(
-                f"{self._model.__qualname__} with the same {fields} already exists."
-            ) from None
+            raise self._conflict(", ".join(secondary)) from None
 
     @staticmethod
     def _duplicate_indexes(exc: BulkWriteError) -> list[int]:
@@ -630,11 +627,9 @@ class MongoRepository(
             FilterGroup(filters=(FilterSpec(field, FilterOp.EQ, value),))
         )
 
-    def _conflict(self, key: object) -> Conflict:
-        return Conflict(
-            f"{self._model.__qualname__} with {self._id_attr}="
-            f"{self._ids.from_storage(key)!r} already exists."
-        )
+    def _conflict(self, fields: str) -> Conflict:
+        """The error for a document whose *fields* repeat a stored one's, named without values."""
+        return Conflict(f"{self._model.__qualname__} with the same {fields} already exists.")
 
     def _new_document(self, data: msgspec.Struct) -> Document:
         """Build the document to insert: ``_id`` resolved and server defaults applied."""

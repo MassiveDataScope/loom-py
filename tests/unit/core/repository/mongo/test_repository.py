@@ -474,7 +474,7 @@ class TestConflicts:
         await repo.create(ArticleCreate(slug="a", title="A"))
         payload = ArticleCreate(slug="a", title="Again")
 
-        with pytest.raises(Conflict, match="Article with slug='a' already exists"):
+        with pytest.raises(Conflict, match="^Article with the same slug already exists.$"):
             await repo.create(payload)
 
     async def test_duplicate_in_bulk_raises_conflict_and_persists_nothing(
@@ -484,7 +484,7 @@ class TestConflicts:
         await repo.create(ArticleCreate(slug="b", title="B"))
         payload = [ArticleCreate(slug="a", title="A"), ArticleCreate(slug="b", title="B")]
 
-        with pytest.raises(Conflict, match="slug='b'"):
+        with pytest.raises(Conflict, match="^Article with the same slug already exists.$"):
             await repo.create_many(payload)
 
         assert set(collection.documents) == {"b"}
@@ -532,7 +532,7 @@ class TestConflicts:
         ):
             await repo.create_many(payload)
 
-        assert "Article with slug='a' already exists" in "".join(info.value.__notes__)
+        assert "Article with the same slug already exists." in "".join(info.value.__notes__)
         undo_failed = caplog.records[-1]
         assert undo_failed.msg == MongoEvent.BULK_UNDO_FAILED
         assert undo_failed.__dict__[MongoKey.DOCUMENT_COUNT] == 1

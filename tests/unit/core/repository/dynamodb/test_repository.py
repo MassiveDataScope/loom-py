@@ -224,7 +224,7 @@ class TestDynamoDBCreateMany:
             ProductCreate(id=500),
         ]
 
-        with pytest.raises(Conflict, match="Product with id=500 already exists"):
+        with pytest.raises(Conflict, match="^Product with the same id already exists.$"):
             await repo.create_many(batch)
 
         assert transactions == [100]
@@ -235,7 +235,7 @@ class TestDynamoDBCreateMany:
     ) -> None:
         batch = [ProductCreate(id=1), ProductCreate(id=2), ProductCreate(id=1)]
 
-        with pytest.raises(Conflict, match="Product with id=1 already exists"):
+        with pytest.raises(Conflict, match="^Product with the same id already exists.$"):
             await _repo(products_table.client).create_many(batch)
 
         assert products_table.items_by_id() == {}
