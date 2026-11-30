@@ -15,7 +15,7 @@ from loom.core.model.types import DateTime, Numeric
 
 
 class Order(BaseModel):
-    __tablename__ = "order"
+    __tablename__ = "orders"
     order_id: Annotated[str, Field(primary_key=True)]
     customer_id: Annotated[str, Field(index=True)]
     amount: Annotated[Decimal, Numeric(precision=12, scale=2)]
@@ -23,7 +23,7 @@ class Order(BaseModel):
 
 
 class CustomerTotal(BaseModel):
-    __tablename__ = "customer_total"
+    __tablename__ = "customer_totals"
     customer_id: Annotated[str, Field(primary_key=True)]
     spent: Annotated[Decimal, Numeric(precision=14, scale=2)]
     orders: int
@@ -57,11 +57,11 @@ Migrating from a hand-written schema is copying the ref into the model:
 ```python
 # before
 orders = FromTable("sales.orders").with_schema(OrderSchema)
-target = IntoTable("sales.customer_total").upsert(keys=("customer_id",))
+target = IntoTable("sales.customer_totals").upsert(keys=("customer_id",))
 
 # after
 class CustomerTotal(BaseModel):
-    __tablename__ = "sales.customer_total"
+    __tablename__ = "sales.customer_totals"
     ...
 
 orders = FromTable(Order)
@@ -69,6 +69,19 @@ target = IntoTable(CustomerTotal).upsert()
 ```
 
 No YAML change is needed: the ref routes as before.
+
+## Table names
+
+loom accepts any table name. We recommend this convention:
+
+- The model class names one row; `__tablename__` names the table that holds them.
+- Plural nouns: `Order` lives in `orders`, `CustomerTotal` in `customer_totals`.
+- Lowercase snake_case with full words.
+- No environment or layer in the name: the layer or domain goes in the namespace
+  part (`raw.orders`, `sales.customer_totals`) or in the storage route.
+
+loom's examples and its own lineage tables (`pipeline_runs`, `process_runs`,
+`step_runs`) follow it.
 
 ## Column names: `Model.c`
 
@@ -81,7 +94,7 @@ means names.
 
 | Declaration | With a model |
 |---|---|
-| `FromTable(Order)` | `FromTable("order").with_schema(Order)`: both carry the model, model columns are cast, extra table columns pass through |
+| `FromTable(Order)` | `FromTable("orders").with_schema(Order)`: both carry the model, model columns are cast, extra table columns pass through |
 | `IntoTable(CustomerTotal)` | table name and write schema from the model |
 | `IntoHistory(CustomerTierHistory, keys=(CustomerTierHistory.c.customer_id,))` | `date_type` comes from the model's `valid_from` (`Date` is `"date"`, `DateTime` is `"timestamp"`); modes and the other arguments stay on `IntoHistory` |
 | `FromTable("raw.orders").with_schema(Order)` | any table source can take a model as its schema, and keeps its own table name |
