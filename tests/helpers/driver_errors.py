@@ -14,3 +14,8 @@ def sqlite_integrity_error(errorname: str) -> sqlite3.IntegrityError:
     error = sqlite3.IntegrityError(f"constraint failed: {ROW_VALUE}")
     error.sqlite_errorname = errorname
     return error
+
+
+def is_raised_unchained(error: BaseException) -> bool:
+    """Whether *error* was raised ``from None``: no cause, and its context suppressed."""
+    return error.__cause__ is None and error.__suppress_context__

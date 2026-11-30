@@ -196,10 +196,9 @@ class TestInvocationScope:
         with pytest.raises(Conflict) as raised:
             await executor.execute(use_case)
 
-        assert (raised.value.message, await _committed_ids(observer, table)) == (
-            f"A record with these values already exists ({table}_pkey).",
-            [1],
-        )
+        committed = await _committed_ids(observer, table)
+        assert raised.value.message == f"A record with these values already exists ({table}_pkey)."
+        assert committed == [1]
 
     async def test_a_connection_lost_before_commit_leaves_the_store_uncertain(
         self, manager: SessionManager, table: str, observer: AsyncEngine

@@ -9,14 +9,18 @@ from sqlalchemy.exc import DataError, IntegrityError
 
 from loom.core.errors import Conflict, SystemError
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
-from tests.helpers.driver_errors import ROW_VALUE, sqlite_integrity_error
+from tests.helpers.driver_errors import ROW_VALUE, is_raised_unchained, sqlite_integrity_error
+
+CONSTRAINT = "assets_name_key"
 
 
 class _Diagnostic:
     column_name = "name"
-    constraint_name = "assets_name_key"
     table_name = "assets"
     message_detail = f"Key (owner_id)=({ROW_VALUE}) is not present in table owners."
+
+    def __init__(self, constraint_name: str) -> None:
+        self.constraint_name = constraint_name
 
 
 class IntegrityConstraintViolationError(_Diagnostic, Exception):
@@ -24,18 +28,17 @@ class IntegrityConstraintViolationError(_Diagnostic, Exception):
 
 
 class _AsyncpgError(Exception):
-    def __init__(self, sqlstate: str) -> None:
+    def __init__(self, sqlstate: str, constraint: str = CONSTRAINT) -> None:
         super().__init__(ROW_VALUE)
         self.sqlstate = sqlstate
-        self.__cause__ = IntegrityConstraintViolationError(f"Failing row contains ({ROW_VALUE})")
+        self.__cause__ = IntegrityConstraintViolationError(constraint)
 
 
 class _PsycopgError(Exception):
-    diag = _Diagnostic()
-
-    def __init__(self, pgcode: str) -> None:
+    def __init__(self, pgcode: str, constraint: str = CONSTRAINT) -> None:
         super().__init__(ROW_VALUE)
         self.pgcode = pgcode
+        self.diag = _Diagnostic(constraint)
 
 
 def _integrity(orig: Exception) -> IntegrityError:
@@ -52,26 +55,25 @@ async def _translated(error: Exception) -> BaseException:
 
 def _unchained(error: BaseException) -> tuple[type[BaseException], str, bool]:
     """The error's type and message, and whether it is raised without its driver cause."""
-    unchained = error.__cause__ is None and error.__suppress_context__
-    return type(error), getattr(error, "message", ""), unchained
+    return type(error), getattr(error, "message", ""), is_raised_unchained(error)
 
 
 class TestTranslateIntegrityErrors:
     @pytest.mark.parametrize("driver", [_AsyncpgError, _PsycopgError], ids=["asyncpg", "psycopg"])
     @pytest.mark.parametrize(
-        ("sqlstate", "message"),
+        ("sqlstate", "constraint", "message"),
         [
-            ("23503", "A referenced entity does not exist (assets_name_key)."),
-            ("23505", "A record with these values already exists (assets_name_key)."),
-            ("23502", "A required field is missing (assets_name_key)."),
-            ("23514", "Value violates check constraint (assets_name_key)."),
+            ("23503", CONSTRAINT, "A referenced entity does not exist (assets_name_key)."),
+            ("23505", CONSTRAINT, "A record with these values already exists (assets_name_key)."),
+            ("23502", "", "A required field is missing (name)."),
+            ("23514", CONSTRAINT, "Value violates check constraint (assets_name_key)."),
         ],
         ids=["foreign-key", "unique", "not-null", "check"],
     )
     async def test_a_postgres_conflict_names_the_schema_object_unchained(
-        self, driver: type[Exception], sqlstate: str, message: str
+        self, driver: type[Exception], sqlstate: str, constraint: str, message: str
     ) -> None:
-        error = await _translated(_integrity(driver(sqlstate)))
+        error = await _translated(_integrity(driver(sqlstate, constraint)))
 
         assert _unchained(error) == (Conflict, message, True)
 
@@ -81,10 +83,11 @@ class TestTranslateIntegrityErrors:
             ("SQLITE_CONSTRAINT_FOREIGNKEY", "A referenced entity does not exist."),
             ("SQLITE_CONSTRAINT_UNIQUE", "A record with these values already exists."),
             ("SQLITE_CONSTRAINT_PRIMARYKEY", "A record with these values already exists."),
+            ("SQLITE_CONSTRAINT_ROWID", "A record with these values already exists."),
             ("SQLITE_CONSTRAINT_NOTNULL", "A required field is missing."),
             ("SQLITE_CONSTRAINT_CHECK", "Value violates check constraint."),
         ],
-        ids=["foreign-key", "unique", "primary-key", "not-null", "check"],
+        ids=["foreign-key", "unique", "primary-key", "rowid", "not-null", "check"],
     )
     async def test_a_sqlite_conflict_is_read_from_its_result_code_unchained(
         self, errorname: str, message: str
@@ -103,7 +106,8 @@ class TestTranslateIntegrityErrors:
             ),
             (
                 sqlite_integrity_error("SQLITE_CONSTRAINT_TRIGGER"),
-                "Database integrity violation (driver IntegrityError)",
+                "Database integrity violation "
+                "(driver IntegrityError, result code SQLITE_CONSTRAINT_TRIGGER)",
             ),
         ],
         ids=["postgres", "sqlite"],

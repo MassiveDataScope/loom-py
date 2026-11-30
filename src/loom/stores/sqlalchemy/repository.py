@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import asynccontextmanager
 from functools import wraps
 from typing import Any, ClassVar, Generic, TypeVar, cast
 
@@ -79,13 +79,6 @@ def with_session_scope(
         return cast(Callable[..., Awaitable[R]], wrapper)
 
     return decorate
-
-
-@asynccontextmanager
-async def _handed_in(session: AsyncSession) -> AsyncIterator[AsyncSession]:
-    """Yield the caller's *session*, translating the integrity errors raised in the block."""
-    async with translate_integrity_errors():
-        yield session
 
 
 class SQLAlchemyRepository(
@@ -176,10 +169,11 @@ class SQLAlchemyRepository(
             else f"another engine ({bare_url(engine.url)})",
         )
 
-    def _session_scope(
+    @asynccontextmanager
+    async def _session_scope(
         self, session: AsyncSession | None = None, *, write: bool
-    ) -> AbstractAsyncContextManager[AsyncSession]:
-        """Return *session*, checked, or else :meth:`SessionManager.operation_session`.
+    ) -> AsyncIterator[AsyncSession]:
+        """Yield *session*, checked, or else :meth:`SessionManager.operation_session`'s.
 
         Either way an ``IntegrityError`` raised in the block becomes loom's
         error (:func:`~loom.stores.sqlalchemy.integrity.translate_integrity_errors`).
@@ -197,6 +191,9 @@ class SQLAlchemyRepository(
             UndeclaredStoreWrite: See :meth:`SessionManager.joined_session`.
         """
         if session is None:
-            return self.session_manager.operation_session(write=write)
+            async with self.session_manager.operation_session(write=write) as own:
+                yield own
+            return
         self._require_own(session, self.session_manager.joined_session(write=write))
-        return _handed_in(session)
+        async with translate_integrity_errors():
+            yield session

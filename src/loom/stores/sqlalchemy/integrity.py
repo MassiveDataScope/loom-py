@@ -34,6 +34,7 @@ _SQLITE_SQLSTATES: Final = {
     "SQLITE_CONSTRAINT_FOREIGNKEY": "23503",
     "SQLITE_CONSTRAINT_UNIQUE": "23505",
     "SQLITE_CONSTRAINT_PRIMARYKEY": "23505",
+    "SQLITE_CONSTRAINT_ROWID": "23505",
     "SQLITE_CONSTRAINT_NOTNULL": "23502",
     "SQLITE_CONSTRAINT_CHECK": "23514",
 }
@@ -51,6 +52,7 @@ class _Violation:
         table: The table.
         column: The column.
         driver: The class name of the driver's own exception.
+        result_code: SQLite's extended result code name, such as ``SQLITE_CONSTRAINT_TRIGGER``.
     """
 
     sqlstate: str
@@ -58,6 +60,7 @@ class _Violation:
     table: str
     column: str
     driver: str
+    result_code: str
 
     @classmethod
     def from_integrity_error(cls, exc: IntegrityError) -> _Violation:
@@ -65,10 +68,11 @@ class _Violation:
         orig = exc.orig
         wrapped = getattr(orig, "__cause__", None)
         names = getattr(orig, "diag", None) or wrapped
+        result_code = getattr(orig, "sqlite_errorname", None) or ""
         sqlstate = (
             getattr(orig, "pgcode", None)
             or getattr(orig, "sqlstate", None)
-            or _SQLITE_SQLSTATES.get(getattr(orig, "sqlite_errorname", None) or "", "")
+            or _SQLITE_SQLSTATES.get(result_code, "")
         )
         return cls(
             sqlstate=str(sqlstate),
@@ -76,6 +80,7 @@ class _Violation:
             table=getattr(names, "table_name", None) or "",
             column=getattr(names, "column_name", None) or "",
             driver=type(wrapped or orig).__qualname__,
+            result_code=result_code,
         )
 
     def error(self) -> CodedError:
@@ -92,6 +97,7 @@ class _Violation:
                 ("column", self.column),
                 ("constraint", self.constraint),
                 ("driver", self.driver),
+                ("result code", self.result_code),
             )
             if value
         ]
@@ -112,7 +118,8 @@ async def translate_integrity_errors() -> AsyncIterator[None]:
         Conflict: For a foreign-key, unique, not-null or check violation,
             naming the constraint, or the column, when the driver gives one.
         SystemError: For any other integrity violation, naming the SQLSTATE,
-            table, column, constraint and driver class the driver gives.
+            table, column, constraint, driver class and SQLite result code
+            the driver gives.
     """
     try:
         yield
