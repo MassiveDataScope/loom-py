@@ -2,10 +2,11 @@
 
 Marked ``live`` and skipped whenever the environment carries no usable
 credentials, so the default suite spends no token and needs no vendor account.
-Run it deliberately::
+Run it deliberately, without the host-isolation plugin, which would hide the
+AWS profile and set fake keys::
 
     export AWS_PROFILE=…            # or OPENAI_API_KEY, or ANTHROPIC_API_KEY
-    uv run pytest tests/integration/ai/test_live_provider.py -v -m live
+    uv run pytest tests/integration/ai/test_live_provider.py -v -m live -p no:loom_isolation
 
 What it proves is exactly what a scripted model cannot: a real provider
 honours the declared output shape, the answer decodes through the plan's

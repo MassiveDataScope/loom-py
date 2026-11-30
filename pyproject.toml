@@ -184,6 +184,11 @@ lambda = [
     "mangum>=0.22,<1.0",
 ]
 
+# The host-isolation pytest plugin, on in every project that installs loom;
+# `-p no:loom_isolation` turns it off. See docs/rest/testing.md.
+[project.entry-points.pytest11]
+loom_isolation = "loom.testing.isolation"
+
 [project.entry-points."loom.ai.engines"]
 pydantic-ai = "loom.ai.engines.pydantic_ai.plugin:PydanticAIEnginePlugin"
 
