@@ -105,6 +105,9 @@ event loom.etl.maintenance_not_configured
 event loom.etl.maintenance_table_skipped
 event loom.etl.merge_partitions_found
 event loom.etl.merge_partitions_undeclared
+event loom.etl.model_refused
+event loom.etl.model_resolved
+event loom.etl.model_schema_applied
 event loom.etl.pinned_rows_release_failed
 event loom.etl.pipeline_compiled
 event loom.etl.pipeline_started
@@ -289,15 +292,18 @@ key loom.etl.batches number
 key loom.etl.checkpoint string
 key loom.etl.columns array
 key loom.etl.drift string
+key loom.etl.field string
 key loom.etl.files number
 key loom.etl.issues array
 key loom.etl.kind string
 key loom.etl.mode string
+key loom.etl.model string
 key loom.etl.option_keys array
 key loom.etl.partitions number
 key loom.etl.pipeline string
 key loom.etl.predicates number
 key loom.etl.process string
+key loom.etl.reason string
 key loom.etl.rerun_dates array
 key loom.etl.rows number
 key loom.etl.run_id string

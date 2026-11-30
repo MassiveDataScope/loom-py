@@ -12,9 +12,8 @@ import pytest
 from loom.core.errors import InvalidValue
 from loom.etl import ETLStep, FromTable, IntoTable, col
 from loom.etl.compiler import ETLCompiler
-from loom.etl.declarative.source import JsonMismatch
 from loom.etl.executor import ETLExecutor
-from loom.etl.schema import JsonRefusal
+from loom.etl.schema import JsonMismatch, JsonRefusal
 from tests.unit.etl.engines.doubles import ModelEngine, NoParams, PolarsEngine, SparkEngine
 from tests.unit.etl.engines.json_readings import (
     COMMON_FITS,

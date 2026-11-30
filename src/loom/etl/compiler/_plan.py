@@ -14,12 +14,11 @@ from typing import Any
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.source import (
     FileSourceSpec,
-    JsonMismatch,
     SourceSpec,
     TableSourceSpec,
 )
 from loom.etl.declarative.target import TargetSpec
-from loom.etl.schema import FrameType
+from loom.etl.schema import FrameType, JsonMismatch
 
 
 @dataclass(frozen=True)

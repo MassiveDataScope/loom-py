@@ -8,7 +8,7 @@ from typing import Any, Final
 
 from py4j.protocol import Py4JError
 
-from loom.etl.declarative.source import JsonMismatch
+from loom.etl.schema import JsonMismatch
 
 FROM_JSON_OPTIONS: Final[Mapping[JsonMismatch, Mapping[str, str]]] = {
     JsonMismatch.FAIL: {"mode": "FAILFAST", "timeZone": "UTC"},

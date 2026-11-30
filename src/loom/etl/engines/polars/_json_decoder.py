@@ -58,7 +58,7 @@ class JsonDecoder:
 
         Raises:
             JsonRefusal: When the frame is consumed, under
-                :attr:`~loom.etl.declarative.source.JsonMismatch.FAIL`, a value does not fit.
+                :attr:`~loom.etl.schema.JsonMismatch.FAIL`, a value does not fit.
         """
         return column.map_batches(self._series, return_dtype=self.dtype, is_elementwise=True)
 

@@ -5,11 +5,12 @@ from __future__ import annotations
 import polars as pl
 import pytest
 
-from loom.etl.declarative.source import JsonColumnSpec, JsonMismatch
+from loom.etl.declarative.source import JsonColumnSpec
 from loom.etl.engines.polars import decode_json_columns, frame_type_to_polars
 from loom.etl.schema import (
     FrameType,
     JsonLeafUnsupported,
+    JsonMismatch,
     JsonRefusal,
     ListType,
     LoomDtype,

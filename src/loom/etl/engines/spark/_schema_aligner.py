@@ -8,8 +8,8 @@ from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
-from loom.etl.declarative.source import JsonMismatch
 from loom.etl.engines.spark._from_json import FROM_JSON_OPTIONS
+from loom.etl.schema import JsonMismatch
 
 
 class SparkSchemaAligner:
