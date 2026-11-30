@@ -196,7 +196,7 @@ class TestClickHouseExecutor:
         )
 
     async def test_backend_error_is_sanitized_into_sql_execution_error(self) -> None:
-        """A DatabaseError becomes SqlExecutionError naming only the CH code."""
+        """A DatabaseError becomes SqlExecutionError naming only the CH code, unchained."""
         client = FakeClickHouseClient(
             error=DatabaseError(
                 "Code: 62. DB::Exception: Syntax error: failed at position 8\n"
@@ -207,16 +207,10 @@ class TestClickHouseExecutor:
         options = _options()
         with pytest.raises(SqlExecutionError) as exc_info:
             await executor.execute("SELEC 1", options=options)
-        assert str(exc_info.value) == "sql: ClickHouse error 62"
-
-    async def test_backend_error_is_raised_without_the_driver_error_chained(self) -> None:
-        """The driver's text, query included, never reaches a traceback through the cause."""
-        client = FakeClickHouseClient(error=DatabaseError("Code: 62. DB::Exception: SELEC 1"))
-
-        with pytest.raises(SqlExecutionError) as exc_info:
-            await _executor(client).execute("SELEC 1", options=_options())
-
-        assert is_raised_unchained(exc_info.value)
+        assert (str(exc_info.value), is_raised_unchained(exc_info.value)) == (
+            "sql: ClickHouse error 62",
+            True,
+        )
 
     async def test_unreachable_backend_does_not_leak_the_url_in_the_error(self) -> None:
         """A network failure becomes a generic system error without host or DSN."""

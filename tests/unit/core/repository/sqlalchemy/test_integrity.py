@@ -63,10 +63,10 @@ class TestTranslateIntegrityErrors:
     @pytest.mark.parametrize(
         ("sqlstate", "constraint", "message"),
         [
-            ("23503", CONSTRAINT, "A referenced entity does not exist (assets_name_key)."),
-            ("23505", CONSTRAINT, "A record with these values already exists (assets_name_key)."),
+            ("23503", CONSTRAINT, f"A referenced entity does not exist ({CONSTRAINT})."),
+            ("23505", CONSTRAINT, f"A record with these values already exists ({CONSTRAINT})."),
             ("23502", "", "A required field is missing (name)."),
-            ("23514", CONSTRAINT, "Value violates check constraint (assets_name_key)."),
+            ("23514", CONSTRAINT, f"Value violates check constraint ({CONSTRAINT})."),
         ],
         ids=["foreign-key", "unique", "not-null", "check"],
     )
@@ -102,7 +102,7 @@ class TestTranslateIntegrityErrors:
             (
                 _AsyncpgError("23P01"),
                 "Database integrity violation (SQLSTATE 23P01, table assets, column name, "
-                "constraint assets_name_key, driver IntegrityConstraintViolationError)",
+                f"constraint {CONSTRAINT}, driver IntegrityConstraintViolationError)",
             ),
             (
                 sqlite_integrity_error("SQLITE_CONSTRAINT_TRIGGER"),
