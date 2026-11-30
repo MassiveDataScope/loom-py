@@ -601,13 +601,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     ) -> HistorifyRepairReport | None:
         """Rebuild the SCD Type 2 history of *target* with *frame* and write it.
 
-        *frame* runs once, and never when a missing table may not be created.
-        The existing history is released before the write.
+        *frame* is materialised once through :meth:`_materialize_for_write`,
+        and never when a missing table may not be created. The existing
+        history is released before the write.
 
         Args:
-            frame:           Incoming input frame.
-            target:          Resolved Delta target.
-            spec:            Compiled historify spec.
             params_instance: Runtime params; forwarded to the engine for
                              ``effective_date`` resolution.
 
@@ -709,24 +707,19 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         target: ResolvedTarget,
         frame: WriteFrameT,
         spec: HistorifySpec,
-    ) -> WriteFrameT | None:
-        """Read existing target data for SCD Type 2, pruned to relevant partitions.
+    ) -> WriteFrameT:
+        """Read the existing history of *target*, pruned to the partitions *frame* touches.
 
-        When ``spec.partition_scope`` is set the implementation SHOULD restrict
-        the read to the partitions present in ``frame``, pushing them down as
-        a filter so only the files the batch could affect are read.  When it
-        is ``None`` the full table must be returned.
+        Called only for a table whose physical schema was just read; a table
+        that vanished since then raises the engine's error, never reads as a
+        first run. When ``spec.partition_scope`` is set the implementation
+        SHOULD restrict the read to the partitions present in *frame*, pushing
+        them down as a filter so only the files the batch could affect are
+        read.  When it is ``None`` the full table must be returned.
 
         Args:
-            target: Resolved Delta target.
             frame:  The materialised incoming batch; read only for its
                     distinct partition-column values.
-            spec:   Compiled historify spec; ``spec.partition_scope`` carries
-                    the partition column names.
-
-        Returns:
-            Backend frame with the (optionally pruned) current state, or
-            ``None`` when the target table does not yet exist.
         """
 
     def _align(self, frame: FrameT, existing: PhysicalSchemaT | None, spec: TableSpec) -> FrameT:

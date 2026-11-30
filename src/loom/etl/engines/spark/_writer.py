@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from collections.abc import Callable
 from functools import partial
@@ -343,12 +342,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         target: ResolvedTarget,
         frame: DataFrame,
         spec: HistorifySpec,
-    ) -> DataFrame | None:
+    ) -> DataFrame:
         """Read existing Delta data pruned to the partitions present in ``frame``.
-
-        For ``CatalogTarget`` tables the catalog existence check is used as a
-        guard.  For path targets an ``AnalysisException`` on load signals the
-        table does not yet exist.
 
         When ``spec.partition_scope`` is set the returned DataFrame carries a
         filter on the partition columns.  Spark's Delta scan optimizer pushes
@@ -360,27 +355,19 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             frame:  Incoming Spark DataFrame; partition-column values are
                     collected with a small distinct action.
             spec:   Historify spec; ``partition_scope`` carries column names.
-
-        Returns:
-            DataFrame of existing rows (possibly filtered), or ``None`` if the
-            table does not yet exist.
         """
         existing = self._load_existing_df(target)
-        if existing is None or not spec.partition_scope:
+        if not spec.partition_scope:
             return existing
         combos = self._distinct_rows(frame, spec.partition_scope)
         matches = self._partition_filter(combos, spec.partition_scope)
         return existing.limit(0) if matches is None else existing.filter(matches)
 
-    def _load_existing_df(self, target: ResolvedTarget) -> DataFrame | None:
+    def _load_existing_df(self, target: ResolvedTarget) -> DataFrame:
         """Load the full existing DataFrame from a catalog or path target."""
         if isinstance(target, CatalogTarget):
-            if not self._spark.catalog.tableExists(target.catalog_ref.ref):
-                return None
             return self._spark.table(target.catalog_ref.ref)
-        with contextlib.suppress(AnalysisException):
-            return self._spark.read.format("delta").load(target.location.uri)
-        return None
+        return self._spark.read.format("delta").load(target.location.uri)
 
     def _historify_ops(self) -> SparkHistorifyOps:
         return SparkHistorifyOps()

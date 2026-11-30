@@ -565,19 +565,17 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         target: ResolvedTarget,
         frame: pl.DataFrame,
         spec: HistorifySpec,
-    ) -> pl.DataFrame | None:
-        path_target = _require_path_target(target)
-        location = path_target.location
-        storage_options = location.storage_options or {}
-        try:
-            if not spec.partition_scope:
-                return pl.read_delta(location.uri, storage_options=storage_options or None)
-            combos = self._distinct_rows(frame, spec.partition_scope)
-            scan = pl.scan_delta(location.uri, storage_options=storage_options or None)
-            matches = self._partition_filter(combos, spec.partition_scope)
-            return scan.filter(pl.lit(False) if matches is None else matches).collect()
-        except (TableNotFoundError, FileNotFoundError):
-            return None
+    ) -> pl.DataFrame:
+        location = _require_path_target(target).location
+        storage_options = location.storage_options or None
+        if not spec.partition_scope:
+            return pl.read_delta(location.uri, storage_options=storage_options)
+        scan = pl.scan_delta(location.uri, storage_options=storage_options)
+        combos = self._distinct_rows(frame, spec.partition_scope)
+        matches = self._partition_filter(combos, spec.partition_scope)
+        if matches is None:
+            return pl.DataFrame(schema=scan.collect_schema())
+        return scan.filter(matches).collect()
 
     def _historify_ops(self) -> PolarsHistorifyOps:
         return PolarsHistorifyOps()
