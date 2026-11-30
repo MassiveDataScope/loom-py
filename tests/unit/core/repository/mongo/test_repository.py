@@ -11,7 +11,7 @@ from uuid import UUID
 import msgspec
 import pytest
 from bson import ObjectId
-from pymongo.errors import AutoReconnect, BulkWriteError
+from pymongo.errors import AutoReconnect, BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult
 
 from loom.core.errors import Conflict, UnsupportedQuery
@@ -469,7 +469,42 @@ class TestIdGeneration:
         assert await repo.get_by_id(7) == created
 
 
+class _DuplicateOnInsert(FakeCollection):
+    """Collection whose ``insert_one`` reports a duplicate key with the given server details."""
+
+    def __init__(self, details: dict[str, Any] | None) -> None:
+        super().__init__()
+        self._details = details
+
+    async def insert_one(self, document: dict[str, Any], session: object | None = None) -> Any:
+        raise DuplicateKeyError(f"E11000 duplicate key {ROW_VALUE}", 11000, self._details)
+
+
 class TestConflicts:
+    @pytest.mark.parametrize(
+        ("details", "message"),
+        [
+            (
+                {"keyPattern": {"title": 1}, "keyValue": {"title": ROW_VALUE}},
+                "Article with the same title already exists.",
+            ),
+            ({"keyValue": {"title": ROW_VALUE}}, "Article with the same title already exists."),
+            ({"keyPattern": {"_id": 1}}, "Article with the same slug already exists."),
+            ({}, "Article with the same values already exists."),
+            (None, "Article with the same values already exists."),
+        ],
+        ids=["key-pattern", "key-value-names", "id", "empty", "none"],
+    )
+    async def test_a_conflict_names_the_fields_the_server_reports(
+        self, details: dict[str, Any] | None, message: str
+    ) -> None:
+        repo = _articles(_DuplicateOnInsert(details))
+
+        with pytest.raises(Conflict) as raised:
+            await repo.create(make(ArticleCreate))
+
+        assert raised.value.message == message
+
     async def test_duplicate_create_raises_conflict(self, collection: FakeCollection) -> None:
         repo = _articles(collection)
         await repo.create(ArticleCreate(slug="a", title="A"))
@@ -644,8 +679,14 @@ class TestCreateManyIgnore:
             ({"writeErrors": [_write_error(0, 11000), _write_error(1, 121)]}, BulkWriteError),
             ({"writeErrors": [], "writeConcernErrors": [{"code": 64}]}, BulkWriteError),
             ({"writeErrors": [_write_error(1, 11000, key="title")]}, Conflict),
+            ({"writeErrors": [{"index": 1, "code": 11000}]}, Conflict),
         ],
-        ids=["non-duplicate-error", "write-concern-only", "secondary-unique-index"],
+        ids=[
+            "non-duplicate-error",
+            "write-concern-only",
+            "secondary-unique-index",
+            "unnamed-index",
+        ],
     )
     async def test_an_error_other_than_an_existing_id_is_raised(
         self, details: dict[str, Any], raised: type[Exception]

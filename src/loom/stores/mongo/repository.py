@@ -345,9 +345,10 @@ class MongoRepository(
             ``ERROR``, only the inserted documents with ``IGNORE``.
 
         Raises:
-            Conflict: If a document with the same key already exists, with
-                ``ERROR``; with ``IGNORE``, on a duplicate in another unique
-                index.
+            Conflict: With ``ERROR``, if a document with the same key, or the
+                same fields of another unique index, already exists. With
+                ``IGNORE``, on a duplicate the server does not report as the
+                key's: another unique index, or no index named.
             BulkWriteError: On a write error other than a duplicate key.
         """
         documents = [self._new_document(item) for item in data]
@@ -386,7 +387,7 @@ class MongoRepository(
         fails this one as a write conflict.
 
         Raises:
-            Conflict: On a duplicate in a unique index other than ``_id``.
+            Conflict: On a duplicate the server does not report as the key's.
             BulkWriteError: On a write error other than a duplicate key.
         """
         session = self._write_session()
@@ -419,7 +420,7 @@ class MongoRepository(
         return missing
 
     def _raise_secondary_conflict(self, exc: BulkWriteError) -> None:
-        """Raise ``Conflict`` when *exc* reports a duplicate in a unique index but ``_id``.
+        """Raise ``Conflict`` when *exc* reports a duplicate that is not certainly the key's.
 
         The error names the index fields, never their values.
         """
@@ -427,7 +428,7 @@ class MongoRepository(
             (
                 error
                 for error in exc.details["writeErrors"]
-                if _ID not in error.get("keyPattern", {_ID: 1})
+                if self._collided_fields(error) != (self._id_attr,)
             ),
             None,
         )
@@ -636,15 +637,19 @@ class MongoRepository(
             FilterGroup(filters=(FilterSpec(field, FilterOp.EQ, value),))
         )
 
-    def _conflict(self, write_error: Mapping[str, Any] | None) -> Conflict:
-        """The error for a duplicate key the server reported, naming its index fields, not values.
+    def _collided_fields(self, write_error: Mapping[str, Any] | None) -> tuple[str, ...]:
+        """The fields a duplicate-key error names, ``_id`` as the id field; empty if it names none.
 
-        Args:
-            write_error: The server's error document; its ``keyPattern`` names
-                the index fields, ``_id`` (or none given) standing for the key.
+        Read from the ``keyPattern`` of the server's error document, else
+        from the names, never the values, of its ``keyValue``.
         """
-        pattern = (write_error or {}).get("keyPattern") or {_ID: 1}
-        fields = ", ".join(self._id_attr if name == _ID else name for name in pattern)
+        error = write_error or {}
+        names = error.get("keyPattern") or error.get("keyValue") or {}
+        return tuple(self._id_attr if name == _ID else name for name in names)
+
+    def _conflict(self, write_error: Mapping[str, Any] | None) -> Conflict:
+        """The error for a duplicate key the server reported, naming its fields, never values."""
+        fields = ", ".join(self._collided_fields(write_error)) or "values"
         return Conflict(f"{self._model.__qualname__} with the same {fields} already exists.")
 
     def _new_document(self, data: msgspec.Struct) -> Document:
