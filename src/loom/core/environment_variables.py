@@ -39,7 +39,10 @@ SPARK_OFFLINE_VARIABLE: Final = "LOOM_SPARK_OFFLINE"
 """``1`` makes the Spark test session use only cached jars."""
 
 LAMBDA_FUNCTION_VARIABLE: Final = "AWS_LAMBDA_FUNCTION_NAME"
+"""Name of the function the AWS Lambda runtime runs; set only inside Lambda."""
+
 LAMBDA_LOG_FORMAT_VARIABLE: Final = "AWS_LAMBDA_LOG_FORMAT"
+"""Log format the AWS Lambda runtime is configured with: ``JSON`` or ``Text``."""
 
 SUPERUSER_URL_VARIABLE: Final = "LOOM_SUPERUSER_URL"
 """Database URL ``loom schema bootstrap`` installs the guard with."""
