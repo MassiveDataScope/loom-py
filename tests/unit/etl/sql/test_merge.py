@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import polars as pl
 import pytest
 
 from loom.etl.declarative.target import MergeSpec
 from loom.etl.engines._merge import MergePlan
-from loom.etl.engines._predicate import partition_filter, partition_predicate, sql_literal
+from loom.etl.engines._predicate import partition_predicate, sql_literal
+from loom.etl.engines.polars import PolarsTargetWriter
 from tests.unit.etl.doubles import UPSERT
 
 
@@ -77,14 +79,14 @@ class TestPartitionFiltering:
 
         assert predicate == "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)"
 
-    def test_a_partition_filter_without_combos_is_none(self) -> None:
-        assert partition_filter([], ("year",), pl.col, pl.Expr.is_null) is None
+    def test_a_partition_filter_without_combos_is_none(self, tmp_path: Path) -> None:
+        assert PolarsTargetWriter(tmp_path)._partition_filter([], ("year",)) is None
 
-    def test_a_partition_filter_matches_a_null_partition_by_nullness(self) -> None:
+    def test_a_partition_filter_matches_a_null_partition_by_nullness(self, tmp_path: Path) -> None:
         frame = pl.DataFrame({"year": [2024, 2024, None], "month": [None, 1, None]})
         combos: list[dict[str, object]] = [{"year": 2024, "month": None}]
 
-        matches = partition_filter(combos, ("year", "month"), pl.col, pl.Expr.is_null)
+        matches = PolarsTargetWriter(tmp_path)._partition_filter(combos, ("year", "month"))
 
         assert frame.filter(matches).rows() == [(2024, None)]
 

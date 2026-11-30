@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Callable
-from datetime import date
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -43,6 +42,7 @@ from loom.etl.declarative.target._table import (
 )
 from loom.etl.declarative.target._temp import TempSpec
 from loom.etl.engines import _write_policy
+from loom.etl.engines._merge import MergePlan
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError
@@ -51,7 +51,7 @@ from loom.etl.storage._locator import TableLocation
 from loom.etl.storage.routing import PathTarget, ResolvedTarget
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.doubles import RunDateETLParams
+from tests.unit.etl.doubles import RUN_2024
 from tests.unit.etl.engines.doubles import PassthroughSchema, PassthroughSchemaWriter
 
 # ---------------------------------------------------------------------------
@@ -131,8 +131,17 @@ class _StubWritePolicy(
     ) -> None:
         self.replace_calls.append((frame, schema_mode))
 
-    def _replace_by(self, frame: list[int], target: ResolvedTarget, *, spec: ReplaceBySpec) -> None:
-        self.replace_by_calls.append((frame, spec))
+    def _replace_by(
+        self,
+        frame: list[int],
+        target: ResolvedTarget,
+        *,
+        columns: tuple[str, ...],
+        predicate: str,
+        mode: str,
+        schema_mode: SchemaMode,
+    ) -> None:
+        self.replace_by_calls.append((frame, columns, predicate))
 
     def _replace_where(
         self,
@@ -140,6 +149,7 @@ class _StubWritePolicy(
         target: ResolvedTarget,
         *,
         predicate: str,
+        mode: str,
         schema_mode: SchemaMode,
     ) -> None:
         pass  # Stub — not used in historify dispatch tests.
@@ -391,16 +401,7 @@ class TestHistorifyResultWrite:
     ) -> None:
         writer = _StubWritePolicy(schema_exists=True)
         writer.write([1], _spec(partition_scope=("season",)), None)
-        assert writer.replace_by_calls == [
-            (
-                [1, -1],
-                ReplaceBySpec(
-                    table_ref=TableRef("wh.dim_players"),
-                    columns=("season",),
-                    physical_partitions=("season",),
-                ),
-            )
-        ]
+        assert writer.replace_by_calls == [([1, -1], ("season",), "(season = 1) OR (season = -1)")]
 
     def test_existing_frame_is_released_before_the_write(self, fake_scd2_transform: None) -> None:
         class _TrackingWriter(_StubWritePolicy):
@@ -435,7 +436,6 @@ _HOOKS = (
 )
 
 _TABLE_REF = TableRef("wh.players")
-_RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
 
 _WRITE_MODES: tuple[tuple[Any, str], ...] = (
     (AppendSpec(table_ref=_TABLE_REF), "_append"),
@@ -477,7 +477,7 @@ class TestWriteModeRouting:
         for name in _HOOKS:
             monkeypatch.setattr(writer, name, _recorder(reached, name))
 
-        writer.write([1], spec, _RUN_2024)
+        writer.write([1], spec, RUN_2024)
 
         writes_history = hook == "_historify_ops"
         assert reached == ([hook, "_replace"] if writes_history else [hook])
@@ -496,6 +496,8 @@ class _UnreadableFrame:
         raise AssertionError("the MERGE source was read")
 
 
+_MERGE_COLUMNS = ("player_id", "season")
+
 _PLAYERS = PathTarget(logical_ref=_TABLE_REF, location=TableLocation(uri="/tmp/players"))
 
 
@@ -503,18 +505,19 @@ class TestMergePartitionCombos:
     def test_a_merge_without_partitions_reads_no_combo_from_the_source(self) -> None:
         spec = UpsertSpec(table_ref=_TABLE_REF, declared_keys=("player_id",))
 
-        combos = _StubWritePolicy()._merge_partition_combos(_UnreadableFrame(), spec, _PLAYERS)
+        plan = _StubWritePolicy()._merge_plan(_UnreadableFrame(), spec, _PLAYERS, _MERGE_COLUMNS)
 
-        assert combos == []
+        assert plan == MergePlan.from_spec(spec, [], _MERGE_COLUMNS)
 
     def test_a_merge_with_partitions_reads_each_distinct_combo(self) -> None:
         spec = UpsertSpec(
             table_ref=_TABLE_REF, declared_keys=("player_id",), partitions=("season",)
         )
 
-        combos = _StubWritePolicy()._merge_partition_combos([2024, 2024, 2025], spec, _PLAYERS)
+        plan = _StubWritePolicy()._merge_plan([2024, 2024, 2025], spec, _PLAYERS, _MERGE_COLUMNS)
 
-        assert combos == [{"season": 2024}, {"season": 2025}]
+        combos = [{"season": 2024}, {"season": 2025}]
+        assert plan == MergePlan.from_spec(spec, combos, _MERGE_COLUMNS)
 
 
 class TestReplaceWherePredicateOrder:

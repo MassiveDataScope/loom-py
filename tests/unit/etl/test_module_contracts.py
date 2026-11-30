@@ -210,7 +210,7 @@ class TestReloadedModuleUsage:
         )
         compiled_target = target._to_spec()
         assert compiled_target.table_ref.ref == "staging.orders"
-        assert compiled_target.replace_predicate is not None
+        assert compiled_target.physical_partitions == ("year",)
 
         file_target = target_mod.IntoFile(
             "/var/lib/loom/out.csv", format=target_mod.Format.CSV

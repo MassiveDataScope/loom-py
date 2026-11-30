@@ -45,6 +45,10 @@ class PassthroughSchemaWriter:
         """Read each distinct value of *frame* as the value of every one of *columns*."""
         return [dict.fromkeys(columns, value) for value in dict.fromkeys(frame)]
 
+    def _equals_null_safe(self, column: str, value: Any) -> tuple[str, Any]:
+        """Return the *column* and *value* the engine would compare."""
+        return column, value
+
     def _lineage_frame(self, rows: list[dict[str, Any]], columns: tuple[Any, ...]) -> Any:
         """Return the lineage *rows* themselves as the frame."""
         return rows

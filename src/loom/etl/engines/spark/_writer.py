@@ -25,7 +25,6 @@ from loom.etl.declarative._write_options import (
 from loom.etl.declarative.target import (
     AppendSpec,
     MergeSpec,
-    ReplaceBySpec,
     SchemaMode,
     UnsupportedUpsertDeleteFlagError,
     UpdateSpec,
@@ -35,7 +34,6 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._format_registry import resolve_format_handler, write_options_or_default
 from loom.etl.engines._merge import SOURCE_ALIAS, TARGET_ALIAS, MergePlan
-from loom.etl.engines._predicate import partition_filter, partition_predicate
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._from_json import is_json_decode_failure
@@ -113,6 +111,10 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
     def _distinct_rows(self, frame: DataFrame, columns: tuple[str, ...]) -> list[dict[str, Any]]:
         """The distinct rows of *columns* in *frame*."""
         return [row.asDict() for row in frame.select(*columns).distinct().collect()]
+
+    def _equals_null_safe(self, column: str, value: Any) -> Column:
+        """*column* equal to *value*, null equal to null."""
+        return F.col(column).eqNullSafe(value)
 
     def _physical_schema(self, target: ResolvedTarget) -> SparkPhysicalSchema | None:
         """Read physical schema from Spark/Delta."""
@@ -236,20 +238,24 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         detail = self._delta_table(target).detail().select("partitionColumns").first()
         return tuple(detail["partitionColumns"]) if detail is not None else ()
 
-    def _replace_by(self, frame: DataFrame, target: ResolvedTarget, *, spec: ReplaceBySpec) -> None:
-        """Overwrite the rows whose values of ``spec.columns`` appear in *frame*."""
-        rows = self._distinct_rows(frame, spec.columns)
-        if not rows:
-            return
-        predicate = partition_predicate(rows, spec.columns)
-        writer = (
-            frame.sortWithinPartitions(*spec.columns)
-            .write.format("delta")
-            .option("optimizeWrite", "true")
-            .mode("overwrite")
-            .option("replaceWhere", predicate)
+    def _replace_by(
+        self,
+        frame: DataFrame,
+        target: ResolvedTarget,
+        *,
+        columns: tuple[str, ...],
+        predicate: str,
+        mode: str,
+        schema_mode: SchemaMode,
+    ) -> None:
+        """Overwrite the rows *predicate* matches with *frame*, sorted by *columns* in each task."""
+        self._replace_where(
+            frame.sortWithinPartitions(*columns),
+            target,
+            predicate=predicate,
+            mode=mode,
+            schema_mode=schema_mode,
         )
-        self._sink(writer, target)
 
     def _replace_where(
         self,
@@ -257,9 +263,10 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         target: ResolvedTarget,
         *,
         predicate: str,
+        mode: str,
         schema_mode: SchemaMode,
     ) -> None:
-        """Overwrite rows matching SQL predicate."""
+        """Overwrite the rows *predicate* matches with *frame*."""
         writer = (
             frame.write.format("delta")
             .option("optimizeWrite", "true")
@@ -315,8 +322,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         column map.  The caller chains its remaining clauses and executes.
         """
         dt = self._delta_table(target)
-        combos = self._merge_partition_combos(frame, spec, target)
-        merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
+        merge_plan = self._merge_plan(frame, spec, target, tuple(frame.columns))
 
         merger = (
             dt.alias(TARGET_ALIAS)
@@ -356,7 +362,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         if existing is None or not spec.partition_scope:
             return existing
         combos = self._distinct_rows(frame, spec.partition_scope)
-        matches = partition_filter(combos, spec.partition_scope, F.col, Column.isNull)
+        matches = self._partition_filter(combos, spec.partition_scope)
         return existing.limit(0) if matches is None else existing.filter(matches)
 
     def _load_existing_df(self, target: ResolvedTarget) -> DataFrame | None:

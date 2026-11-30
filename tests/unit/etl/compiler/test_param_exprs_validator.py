@@ -15,7 +15,11 @@ from loom.etl.compiler._validators import validate_param_exprs
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
-from loom.etl.declarative.target._table import AppendSpec, ReplaceWhereSpec
+from loom.etl.declarative.target._table import (
+    AppendSpec,
+    ReplacePartitionValuesSpec,
+    ReplaceWhereSpec,
+)
 from tests.unit.etl.compiler.doubles import AppendOutStep, RunDateCountryETLParams
 
 
@@ -82,9 +86,23 @@ class TestParamExprFields:
         assert exc_info.value.code == ETLErrorCode.UNKNOWN_PARAM_FIELD
         assert exc_info.value.field == "bad_field"
 
-    def test_unknown_field_in_replace_where_raises(self) -> None:
-        pred = col("region") == p.unknown_region
-        target = _replace_where_target(pred)
+    @pytest.mark.parametrize(
+        "target",
+        [
+            pytest.param(
+                _replace_where_target(col("region") == p.unknown_region), id="replace-where"
+            ),
+            pytest.param(
+                TargetBinding(
+                    spec=ReplacePartitionValuesSpec(
+                        table_ref=TableRef("t.out"), values={"region": p.unknown_region}
+                    )
+                ),
+                id="replace-partition-values",
+            ),
+        ],
+    )
+    def test_an_unknown_field_in_a_replace_target_raises(self, target: TargetBinding) -> None:
         with pytest.raises(ETLCompilationError) as exc_info:
             validate_param_exprs(AppendOutStep, RunDateCountryETLParams, (), target)
         assert exc_info.value.code == ETLErrorCode.UNKNOWN_PARAM_FIELD

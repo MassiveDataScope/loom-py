@@ -33,13 +33,13 @@ from loom.etl.declarative._format import Format
 from loom.etl.declarative._utils import _clone_slots
 from loom.etl.declarative._write_options import WriteOptions
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.declarative.expr._predicate import AndPred, EqPred, PredicateNode
-from loom.etl.declarative.expr._refs import UnboundColumnRef
+from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.target._errors import UpsertDeleteFlagError
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
     ReplaceBySpec,
+    ReplacePartitionValuesSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpdateSpec,
@@ -47,18 +47,14 @@ from loom.etl.declarative.target._table import (
 )
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 
-
-def _build_eq_predicate(values: Mapping[str, ParamExpr]) -> PredicateNode:
-    items = list(values.items())
-    head_col, head_expr = items[0]
-    result: PredicateNode = EqPred(left=UnboundColumnRef(head_col), right=head_expr)
-    for col_name, expr in items[1:]:
-        result = AndPred(left=result, right=EqPred(left=UnboundColumnRef(col_name), right=expr))
-    return result
-
-
 _IntoTableSpec = (
-    AppendSpec | ReplaceSpec | ReplaceBySpec | ReplaceWhereSpec | UpsertSpec | UpdateSpec
+    AppendSpec
+    | ReplaceSpec
+    | ReplaceBySpec
+    | ReplacePartitionValuesSpec
+    | ReplaceWhereSpec
+    | UpsertSpec
+    | UpdateSpec
 )
 
 
@@ -174,8 +170,8 @@ class IntoTable:
           from the frame and replaces the rows equal to one of them.
         * ``replace_partitions(values={"year": params.run_date.year})``
           replaces the one partition *values* names: each value is resolved
-          against the run params and the writer replaces the rows equal to
-          all of them.
+          against the run params and the writer replaces the rows matching
+          all of them, a null value matching the null partition.
 
         Either way the table must be physically partitioned by every named
         column; the write refuses otherwise, and a missing table is created
@@ -196,7 +192,8 @@ class IntoTable:
             New ``IntoTable`` with REPLACE_PARTITIONS mode.
 
         Raises:
-            InvalidValue: If both *columns* and *values* are given, or neither.
+            InvalidValue: If both *columns* and *values* are given, neither is,
+                or *values* is empty.
 
         Example::
 
@@ -205,25 +202,24 @@ class IntoTable:
                 values={"year": params.run_date.year, "month": params.run_date.month},
             )
         """
-        if bool(columns) == bool(values):
-            raise InvalidValue(
-                "replace_partitions: pass either partition column names or "
-                "values={column: param}, exactly one of the two."
-            )
-        if values:
+        if columns and values is None:
             return self._with(
-                ReplaceWhereSpec,
-                replace_predicate=_build_eq_predicate(values),
-                physical_partitions=tuple(values),
+                ReplaceBySpec,
+                columns=columns,
+                partitioned=True,
                 schema_mode=schema_mode,
                 streaming=streaming,
             )
-        return self._with(
-            ReplaceBySpec,
-            columns=columns,
-            physical_partitions=columns,
-            schema_mode=schema_mode,
-            streaming=streaming,
+        if values and not columns:
+            return self._with(
+                ReplacePartitionValuesSpec,
+                values=dict(values),
+                schema_mode=schema_mode,
+                streaming=streaming,
+            )
+        raise InvalidValue(
+            "replace_partitions: pass either partition column names or a non-empty "
+            "values={column: param}, exactly one of the two."
         )
 
     def replace_by(

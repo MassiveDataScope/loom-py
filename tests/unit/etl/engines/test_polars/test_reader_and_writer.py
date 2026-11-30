@@ -29,12 +29,10 @@ from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaError
 from loom.etl.storage._config import AuditConfig, CustomColumnDef, MissingTablePolicy
 from loom.etl.storage._locator import MappingLocator, TableLocation
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.doubles import RunDateETLParams
+from tests.unit.etl.doubles import RUN_2024, RunDateETLParams
 from tests.unit.etl.engines.doubles import table_path
 
 from .doubles import read_delta_table, seed_delta_table
-
-_RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
 
 
 class _MissingSchemaReader:
@@ -448,7 +446,7 @@ class TestPolarsPartialReplace:
         write_deltalake(str(path), seed, mode="overwrite", partition_by=partition_by)
         frame = pl.DataFrame({"k": [replaced], "v": [99]}, schema=seed.schema).lazy()
 
-        PolarsTargetWriter(tmp_path).write(frame, declared._to_spec(), _RUN_2024)
+        PolarsTargetWriter(tmp_path).write(frame, declared._to_spec(), RUN_2024)
 
         assert set(read_delta_table(tmp_path, "staging.t").rows()) == {(kept, 10), (replaced, 99)}
 
@@ -476,7 +474,7 @@ class TestPolarsPartialReplace:
         frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
 
         with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
-            writer.write(frame, declared._to_spec(), _RUN_2024)
+            writer.write(frame, declared._to_spec(), RUN_2024)
 
     @pytest.mark.parametrize(
         ("declared", "partition_columns"),
@@ -507,7 +505,7 @@ class TestPolarsPartialReplace:
     ) -> None:
         frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
 
-        PolarsTargetWriter(tmp_path).write(frame, declared._to_spec(), _RUN_2024)
+        PolarsTargetWriter(tmp_path).write(frame, declared._to_spec(), RUN_2024)
 
         dt = DeltaTable(str(table_path(tmp_path, TableRef("staging.fresh"))))
         assert dt.metadata().partition_columns == partition_columns

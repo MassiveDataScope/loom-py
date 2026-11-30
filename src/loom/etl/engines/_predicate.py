@@ -1,20 +1,17 @@
-"""Predicate renderers for backend execution, and the partition predicates both writers share.
+"""Predicate renderers for backend execution, and the partition predicate both writers share.
 
 One predicate AST (`declarative/expr/_predicate.py`) renders to:
 
 - SQL string (`predicate_to_sql`)
 - Polars expression (`predicate_to_polars`)
 
-Distinct partition rows render to a SQL predicate (`partition_predicate`) or to an
-engine filter expression (`partition_filter`).
+Distinct partition rows render to a SQL predicate (`partition_predicate`).
 """
 
 from __future__ import annotations
 
-import operator
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime
-from functools import reduce
 from typing import TYPE_CHECKING, Any
 
 from loom.etl.declarative.expr._predicate import PredicateNode
@@ -171,34 +168,3 @@ def partition_predicate(
         for row in rows
     ]
     return " OR ".join(f"({clause})" for clause in clauses)
-
-
-def partition_filter(
-    combos: Iterable[Mapping[str, Any]],
-    partitions: tuple[str, ...],
-    column: Callable[[str], Any],
-    is_null: Callable[[Any], Any],
-) -> Any:
-    """The engine filter matching exactly the partition *combos*, ``None`` without combos.
-
-    Args:
-        combos:     Distinct partition rows, each a mapping of column name to value.
-        partitions: Ordered partition column names.
-        column:     Builds the engine column expression of a name.
-        is_null:    Builds the engine test that a column expression is null.
-
-    Returns:
-        An ``OR`` of ``AND`` matches, one per combination, where a null value
-        matches with *is_null*, or ``None`` when *combos* is empty.
-    """
-    matches = [
-        reduce(
-            operator.and_,
-            (
-                is_null(column(name)) if combo[name] is None else column(name) == combo[name]
-                for name in partitions
-            ),
-        )
-        for combo in combos
-    ]
-    return reduce(operator.or_, matches) if matches else None

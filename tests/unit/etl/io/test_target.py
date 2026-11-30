@@ -12,8 +12,7 @@ from loom.etl import col
 from loom.etl.checkpoint import CheckpointScope
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr._params import params
-from loom.etl.declarative.expr._predicate import AndPred, EqPred
-from loom.etl.declarative.expr._refs import TableRef, UnboundColumnRef
+from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import (
     IntoFile,
     IntoTable,
@@ -25,6 +24,7 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
     ReplaceBySpec,
+    ReplacePartitionValuesSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpdateSpec,
@@ -54,11 +54,7 @@ class TestIntoTableModes:
             ),
             pytest.param(
                 lambda t: t.replace_partitions("year", "month"),
-                ReplaceBySpec(
-                    table_ref=_ORDERS,
-                    columns=("year", "month"),
-                    physical_partitions=("year", "month"),
-                ),
+                ReplaceBySpec(table_ref=_ORDERS, columns=("year", "month"), partitioned=True),
                 id="replace-partitions",
             ),
             pytest.param(
@@ -76,25 +72,17 @@ class TestIntoTableModes:
                     values={"year": params.run_date.year, "month": params.run_date.month},
                     schema_mode=SchemaMode.EVOLVE,
                 ),
-                ReplaceWhereSpec(
+                ReplacePartitionValuesSpec(
                     table_ref=_ORDERS,
-                    replace_predicate=AndPred(
-                        left=EqPred(left=UnboundColumnRef("year"), right=params.run_date.year),
-                        right=EqPred(left=UnboundColumnRef("month"), right=params.run_date.month),
-                    ),
-                    physical_partitions=("year", "month"),
+                    values={"year": params.run_date.year, "month": params.run_date.month},
                     schema_mode=SchemaMode.EVOLVE,
                 ),
                 id="replace-partitions-values",
             ),
             pytest.param(
                 lambda t: t.replace_partitions(values={"streaming": params.run_date.year}),
-                ReplaceWhereSpec(
-                    table_ref=_ORDERS,
-                    replace_predicate=EqPred(
-                        left=UnboundColumnRef("streaming"), right=params.run_date.year
-                    ),
-                    physical_partitions=("streaming",),
+                ReplacePartitionValuesSpec(
+                    table_ref=_ORDERS, values={"streaming": params.run_date.year}
                 ),
                 id="replace-partitions-values-a-column-named-streaming",
             ),
@@ -149,6 +137,14 @@ class TestIntoTableModes:
                 lambda t: t.replace_partitions("year", values={"month": params.run_date.month}),
                 "exactly one",
                 id="partitions-both",
+            ),
+            pytest.param(
+                lambda t: t.replace_partitions(values={}), "exactly one", id="partitions-no-value"
+            ),
+            pytest.param(
+                lambda t: t.replace_partitions("year", values={}),
+                "exactly one",
+                id="partitions-columns-and-no-value",
             ),
             pytest.param(lambda t: t.replace_by(), "at least one column", id="by-no-column"),
         ],

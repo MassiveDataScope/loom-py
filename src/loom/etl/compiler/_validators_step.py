@@ -23,7 +23,7 @@ from loom.etl.compiler._validators_model import validate_model_sources, validate
 from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.source import FileSourceSpec
-from loom.etl.declarative.target import MergeSpec, TargetSpec
+from loom.etl.declarative.target import MergeSpec, ReplacePartitionValuesSpec, TargetSpec
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.engines._path_template import extract_template_fields
 from loom.etl.event import EtlEvent, EtlKey
@@ -296,6 +296,9 @@ def validate_param_exprs(
     if _is_replace_where_like(target_binding.spec):
         target_spec = cast(_ReplaceWhereSpecLike, target_binding.spec)
         _collect_exprs(target_spec.replace_predicate, exprs)
+
+    if isinstance(target_binding.spec, ReplacePartitionValuesSpec):
+        exprs.extend(target_binding.spec.values.values())
 
     if _is_historify_like(target_binding.spec):
         historify_spec = cast(_HistorifySpecLike, target_binding.spec)

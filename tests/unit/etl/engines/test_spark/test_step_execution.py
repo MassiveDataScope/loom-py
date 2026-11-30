@@ -36,7 +36,7 @@ from loom.etl.lineage._records import EventName, RunStatus
 from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.testing import RecordingRunObserver
-from tests.unit.etl.doubles import RunDateETLParams
+from tests.unit.etl.doubles import RUN_2024
 from tests.unit.etl.engines.doubles import NoParams, table_path
 from tests.unit.etl.models import Buyer
 
@@ -90,7 +90,6 @@ def _read(spark: SparkSession, root: Path, ref: str) -> DataFrame:
     return spark.read.format("delta").load(str(path))
 
 
-_RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
 _KEYED = TableRef("staging.keyed")
 
 
@@ -158,7 +157,7 @@ class TestSparkPartialReplace:
         )
         frame = spark.createDataFrame([(replaced, 99)], schema)
 
-        spark_writer.write(frame, declared._to_spec(), _RUN_2024)
+        spark_writer.write(frame, declared._to_spec(), RUN_2024)
 
         assert set(_read(spark, spark_root, _KEYED.ref).collect()) == {(kept, 10), (replaced, 99)}
 
@@ -211,7 +210,7 @@ class TestSparkWriterFirstWrite:
     ) -> None:
         frame = spark.createDataFrame([(2024, 99.0)], ["year", "v"])
 
-        spark_writer.write(frame, declared._to_spec(), _RUN_2024)
+        spark_writer.write(frame, declared._to_spec(), RUN_2024)
 
         path = table_path(spark_root, TableRef("staging.fresh"))
         detail = spark.sql(f"DESCRIBE DETAIL delta.`{path}`").collect()[0].asDict()
