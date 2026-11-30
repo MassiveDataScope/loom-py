@@ -77,7 +77,7 @@ def _resolve_scrape_addr(cfg: PrometheusObservabilityConfig) -> str:
 def _log_export(
     config: OtelObservabilityConfig, identity: LogIdentity, service_name: str
 ) -> list[logging.Handler]:
-    """The OTEL log export handler, when the configuration asks for it."""
+    """The OTEL log export handlers: one when the configuration asks for it, else none."""
     if not config.exports_logs or config.config is None:
         return []
     from loom.core.observability.observer.otel import build_log_export

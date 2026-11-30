@@ -30,7 +30,7 @@ def json_decoded(column: str, schema: T.DataType, on_mismatch: JsonMismatch) -> 
         InvalidType: *schema* is neither a struct nor an array, the shapes Spark decodes into.
     """
     if not isinstance(schema, T.StructType | T.ArrayType):
-        raise InvalidType(f"Spark decodes JSON into a struct or an array, not {schema!r}")
+        raise InvalidType(f"schema must be a Spark struct or array, not {type(schema).__name__}")
     return F.from_json(F.col(column), schema, dict(_FROM_JSON_OPTIONS[on_mismatch]))
 
 

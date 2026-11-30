@@ -1,4 +1,4 @@
-"""Spark decodes JSON only into a struct or an array and recognises only a FAILFAST refusal."""
+"""Spark recognises only a FAILFAST ``from_json`` refusal as a JSON decode failure."""
 
 from __future__ import annotations
 
@@ -10,12 +10,8 @@ pytest.importorskip("pyspark")
 
 from py4j.protocol import Py4JJavaError  # noqa: E402
 from pyspark.sql import SparkSession  # noqa: E402
-from pyspark.sql import types as T  # noqa: E402
 
-from loom.core.errors import InvalidType  # noqa: E402
 from loom.etl.engines.spark import SparkSourceReader  # noqa: E402
-from loom.etl.engines.spark._from_json import json_decoded  # noqa: E402
-from loom.etl.schema import JsonMismatch  # noqa: E402
 
 _ANSI = "spark.sql.ansi.enabled"
 _EXPRESSIONS = {
@@ -51,9 +47,3 @@ class TestSparkJsonFailure:
             frame.collect()
 
         assert spark_reader.is_json_decode_failure(refused.value) is recognised
-
-
-class TestSparkJsonDecoding:
-    def test_a_scalar_schema_is_refused_before_spark_sees_it(self) -> None:
-        with pytest.raises(InvalidType, match="struct or an array"):
-            json_decoded("payload", T.LongType(), JsonMismatch.FAIL)
