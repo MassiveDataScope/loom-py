@@ -137,6 +137,21 @@ class TestMakeBackends:
         with pytest.raises(ConfigError, match="cannot place table"):
             make_backends(config)
 
+    def test_a_spark_session_reads_an_unrouted_table_by_its_name_under_a_default_config(
+        self,
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from loom.etl.declarative.expr._refs import TableRef
+        from loom.etl.declarative.source import TableSourceSpec
+
+        spark = MagicMock()
+        reader, _ = make_backends(StorageConfig(catalogs={"default": CatalogConnection()}), spark)
+
+        reader.read(TableSourceSpec(alias="orders", table_ref=TableRef("raw.orders")), None)
+
+        spark.table.assert_called_once_with("raw.orders")
+
     def test_make_backends_spark_catalog_route_builds_backends(self) -> None:
         from unittest.mock import MagicMock
 
