@@ -27,9 +27,9 @@ from loom.etl.engines._merge import (
     SOURCE_ALIAS,
     TARGET_ALIAS,
     MergePlan,
-    _log_partition_combos,
-    _warn_no_partition_cols,
+    log_partitions_found,
     partition_predicate,
+    warn_partitions_undeclared,
 )
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import predicate_to_sql
@@ -238,10 +238,10 @@ def _collect_partition_combos(
 ) -> list[dict[str, Any]]:
     """Return the unique partition value combinations in ``frame``."""
     if not partition_cols:
-        _warn_no_partition_cols(table_ref)
+        warn_partitions_undeclared(table_ref)
         return []
     combos = frame.unique(subset=list(partition_cols)).select(list(partition_cols)).to_dicts()
-    _log_partition_combos(combos, table_ref)
+    log_partitions_found(combos, table_ref)
     return combos
 
 
@@ -647,7 +647,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             path_target.logical_ref.ref,
         )
 
-        merge_plan = MergePlan.of(spec, combos, tuple(frame.columns))
+        merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
 
         dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
         _log_write_start(mode, location, frame)

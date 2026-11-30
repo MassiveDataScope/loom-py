@@ -36,8 +36,8 @@ from loom.etl.engines._merge import (
     SOURCE_ALIAS,
     TARGET_ALIAS,
     MergePlan,
-    _log_partition_combos,
-    _warn_no_partition_cols,
+    log_partitions_found,
+    warn_partitions_undeclared,
 )
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import predicate_to_sql
@@ -338,7 +338,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             dt = DeltaTable.forPath(self._spark, target.location.uri)
 
         combos = _collect_partition_combos(frame, spec.partition_cols, target.logical_ref.ref)
-        merge_plan = MergePlan.of(spec, combos, tuple(frame.columns))
+        merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
 
         merger = (
             dt.alias(TARGET_ALIAS)
@@ -517,11 +517,11 @@ def _collect_partition_combos(
 ) -> list[dict[str, Any]]:
     """Collect unique partition value combinations."""
     if not partition_cols:
-        _warn_no_partition_cols(table_ref)
+        warn_partitions_undeclared(table_ref)
         return []
     combos = frame.select(*partition_cols).distinct().collect()
     result = [{c: row[c] for c in partition_cols} for row in combos]
-    _log_partition_combos(result, table_ref)
+    log_partitions_found(result, table_ref)
     return result
 
 

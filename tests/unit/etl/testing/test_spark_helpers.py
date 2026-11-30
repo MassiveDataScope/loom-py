@@ -9,7 +9,7 @@ from typing import Any, cast
 import pytest
 
 from loom.core.errors.base import InternalError, InvalidUse
-from loom.etl import ETLParams, ETLStep, FromConfig, IntoTable
+from loom.etl import ETLParams, ETLStep, FromConfig, FromTable, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._table import ReplaceSpec
 from loom.etl.schema._schema import LoomDtype
@@ -87,6 +87,14 @@ class _OrdersStep(ETLStep[_Params]):
         return StubSparkSession().createDataFrame([(1, 20.0)], ["id", "amount"])
 
 
+class _PassThroughStep(ETLStep[_Params]):
+    orders = FromTable("raw.orders")
+    target = IntoTable("staging.out").replace()
+
+    def execute(self, params: _Params, *, orders: Any) -> Any:  # type: ignore[override]
+        return orders
+
+
 class _SilentStep(ETLStep[_Params]):
     target = IntoTable("staging.out").replace()
 
@@ -123,6 +131,13 @@ class TestSparkStepRunner:
         runner.run(_OrdersStep, _Params())
 
         assert runner.target_spec == ReplaceSpec(table_ref=TableRef("staging.out"))
+
+    def test_a_step_reads_what_was_seeded(self, runner: spark_testing.SparkStepRunner) -> None:
+        runner.seed("raw.orders", [(1, 10.0)], ["id", "amount"])
+
+        result = runner.run(_PassThroughStep, _Params())
+
+        assert result.to_polars().to_dicts() == [{"id": 1, "amount": 10.0}]
 
     def test_a_step_that_writes_nothing_is_refused(
         self, runner: spark_testing.SparkStepRunner

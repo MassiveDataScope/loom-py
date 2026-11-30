@@ -199,14 +199,16 @@ class MergeSpec(ModelBoundSpec):
     def update_columns(self, df_columns: tuple[str, ...]) -> tuple[str, ...]:
         """The columns ``UPDATE SET`` writes on match, in order.
 
-        Match columns are never updated; ``include`` keeps only its own columns,
-        ``exclude`` drops its columns from *df_columns*.
+        Match columns and the delete flag are never updated; ``include`` keeps only
+        its own columns, ``exclude`` drops its columns from the written columns.
         """
         match_columns = self.match_columns
         if self.include:
             return tuple(column for column in self.include if column not in match_columns)
         excluded = match_columns | frozenset(self.exclude)
-        return tuple(column for column in df_columns if column not in excluded)
+        return tuple(
+            column for column in self.written_columns(df_columns) if column not in excluded
+        )
 
 
 @dataclass(frozen=True)

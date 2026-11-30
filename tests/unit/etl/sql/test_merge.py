@@ -99,12 +99,12 @@ class TestMergePlan:
     def test_the_predicate_matches_keys_and_partitions(
         self, spec: MergeSpec, combos: list[dict[str, object]], expected: str
     ) -> None:
-        assert MergePlan.of(spec, combos, ("id",)).predicate == expected
+        assert MergePlan.from_spec(spec, combos, ("id",)).predicate == expected
 
     def test_without_a_delete_flag_every_action_is_unconditional(self) -> None:
         spec = replace(UPSERT, partition_cols=("year",), exclude=("created_at",))
 
-        plan = MergePlan.of(spec, [{"year": 2024}], ("id", "year", "name", "created_at"))
+        plan = MergePlan.from_spec(spec, [{"year": 2024}], ("id", "year", "name", "created_at"))
 
         assert plan == MergePlan(
             predicate="((t.year = 2024)) AND (t.id = s.id AND t.year = s.year)",
@@ -120,7 +120,7 @@ class TestMergePlan:
     def test_a_delete_flag_stays_out_of_the_maps_and_gates_every_action(self) -> None:
         spec = replace(UPSERT, delete_flag="_deleted")
 
-        plan = MergePlan.of(spec, [], ("id", "name", "_deleted"))
+        plan = MergePlan.from_spec(spec, [], ("id", "name", "_deleted"))
 
         assert plan == MergePlan(
             predicate="t.id = s.id",

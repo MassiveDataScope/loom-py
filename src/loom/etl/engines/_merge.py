@@ -1,21 +1,9 @@
 """The Delta MERGE clauses and partition predicates the Polars and Spark writers share.
 
-No I/O and no backend dependency.
-
-Pre-filter strategy
--------------------
-Without a partition pre-filter the MERGE engine must scan the entire target
-table to evaluate the join condition.  By prepending a literal partition
-pre-filter we give Delta the information it needs to prune files at the log
-level before the join runs::
+With partition values, the MERGE ON predicate starts with a literal partition filter::
 
     ((t.year=2023 AND t.month=1) OR (t.year=2024 AND t.month=3))
     AND (t.id = s.id AND t.year = s.year AND t.month = s.month)
-
-The partition combos are collected from the source frame *before* the MERGE
-call (Polars: ``df.unique(subset=…).to_dicts()``; Spark:
-``df.select(…).distinct().collect()``).  Partition columns always have low
-cardinality so the collect is cheap.
 """
 
 from __future__ import annotations
@@ -38,7 +26,7 @@ SOURCE_ALIAS = "s"
 _SQL_AND = " AND "
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MergePlan:
     """The clauses of one Delta MERGE, shared by the Polars and Spark writers.
 
@@ -56,7 +44,7 @@ class MergePlan:
     not_matched_insert_predicate: str | None = None
 
     @classmethod
-    def of(
+    def from_spec(
         cls, spec: MergeSpec, combos: list[dict[str, Any]], df_columns: tuple[str, ...]
     ) -> MergePlan:
         """The MERGE of *spec* for a frame of *df_columns* holding the partition *combos*.
@@ -68,7 +56,9 @@ class MergePlan:
         """
         columns = spec.written_columns(df_columns)
         predicate = cls._predicate(spec, combos)
-        update_set = {column: f"{SOURCE_ALIAS}.{column}" for column in spec.update_columns(columns)}
+        update_set = {
+            column: f"{SOURCE_ALIAS}.{column}" for column in spec.update_columns(df_columns)
+        }
         insert_values = {column: f"{SOURCE_ALIAS}.{column}" for column in columns}
         if spec.delete_flag is None:
             return cls(predicate, update_set, insert_values)
@@ -89,28 +79,13 @@ class MergePlan:
         )
 
 
-def _warn_no_partition_cols(table_ref: str) -> None:
-    """Emit a WARNING when no partition columns are declared on a MERGE write.
-
-    Without partition columns the MERGE predicate cannot prune Delta log files,
-    forcing a full table scan.  For large tables this can be very expensive.
-
-    Args:
-        table_ref: Logical table reference string (for the log message).
-    """
+def warn_partitions_undeclared(table_ref: str) -> None:
+    """Warn that the MERGE into *table_ref* declares no partition columns to prune by."""
     _log.warning(EtlEvent.MERGE_PARTITIONS_UNDECLARED, extra={EtlKey.TABLE: table_ref})
 
 
-def _log_partition_combos(
-    combos: list[dict[str, Any]],
-    table_ref: str,
-) -> None:
-    """Log the number of distinct partition combinations that will be merged.
-
-    Args:
-        combos:    List of partition combination dicts collected from the frame.
-        table_ref: Logical table reference string.
-    """
+def log_partitions_found(combos: list[dict[str, Any]], table_ref: str) -> None:
+    """Log how many distinct partition combinations the MERGE into *table_ref* touches."""
     _log.debug(
         EtlEvent.MERGE_PARTITIONS_FOUND,
         extra={EtlKey.TABLE: table_ref, EtlKey.PARTITIONS: len(combos)},

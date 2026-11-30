@@ -225,11 +225,10 @@ class TestUpsertDeleteFlagOnExistingRows:
             pl.DataFrame({"id": [1, 2], "status": ["old", "gone"]}),
         )
         batch = _frame([1, 2, 4], ["edited", "ignored", "created"], [False, True, False])
-        spec = _FLAGGED
         writer = make_polars_writer(tmp_path)
-        writer.write(batch, spec, None)
+        writer.write(batch, _FLAGGED, None)
         first = _sorted(_read_table(tmp_path))
-        writer.write(batch, spec, None)
+        writer.write(batch, _FLAGGED, None)
         second = _sorted(_read_table(tmp_path))
 
         assert first.equals(second)
@@ -313,9 +312,7 @@ class TestUpsertDeleteFlagFirstWrite:
     ) -> None:
         writer = make_polars_writer(tmp_path, missing_table_policy=MissingTablePolicy.SCHEMA_MODE)
         with pytest.raises(SchemaNotFoundError):
-            writer.write(
-                _frame([1], ["a"], [False]), replace(_FLAGGED, schema_mode=SchemaMode.STRICT), None
-            )
+            writer.write(_frame([1], ["a"], [False]), _FLAGGED, None)
 
         assert not table_path(tmp_path, TableRef(_REF)).exists()
 
