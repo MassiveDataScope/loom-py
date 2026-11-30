@@ -17,6 +17,7 @@ from loom.core.config import ConfigError
 if TYPE_CHECKING:
     from loom.etl.lineage._records import WriteContext
     from loom.etl.storage._file_locator import MappingFileLocator
+    from loom.etl.storage._locator import Catalogs
 
 import msgspec
 from deltalake import CommitProperties, WriterProperties
@@ -33,7 +34,7 @@ from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap, Secret, reveal_for_driver
 from loom.etl._uri import CLOUD_SCHEMES
 from loom.etl.schema import ColumnSchema, LoomDtype
-from loom.etl.storage._locator import MappingLocator, PrefixLocator, TableLocation, TableLocator
+from loom.etl.storage._location import DeltaWriteOptions, PathLocation, TableLocation
 
 STORAGE_KEYED_COLLECTIONS: Final = ("storage.tables", "storage.files", "storage.profiles")
 _DriverOptions = dict[str, str]
@@ -117,15 +118,17 @@ class TablePathConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True)
         _validate_target_file_size(self.target_file_size, context=f"{context}.target_file_size")
         _validate_commit(self.commit, context=f"{context}.commit")
 
-    def to_location(self) -> TableLocation:
-        """Convert to :class:`TableLocation`."""
-        return TableLocation(
+    def to_location(self) -> PathLocation:
+        """The location at :attr:`uri`, credentials revealed, with these write options."""
+        return PathLocation(
             uri="" if self.uri is None else self.uri.reveal(),
             storage_options=cast(_DriverOptions, reveal_for_driver(self.storage_options)),
-            writer=self.writer,
-            target_file_size=self.target_file_size,
-            delta_config=self.delta_config,
-            commit=self.commit,
+            write_options=DeltaWriteOptions(
+                writer=self.writer,
+                commit=self.commit,
+                table_properties=self.delta_config,
+                target_file_size=self.target_file_size,
+            ),
         )
 
 
@@ -209,6 +212,17 @@ class TableRoute(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
 
         if self.path is not None:
             self.path.validate(context=f"{context}.path")
+
+    def to_location(self, catalogs: Catalogs) -> TableLocation:
+        """The location of this route: its path, else its catalog table named through *catalogs*.
+
+        Raises:
+            ConfigError: The catalog table names no catalog (see
+                :meth:`~loom.etl.storage._locator.Catalogs.location_of`).
+        """
+        if self.path is not None:
+            return self.path.to_location()
+        return catalogs.location_of(self.ref, self.catalog)
 
 
 class FileRoute(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
@@ -429,10 +443,6 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
         """Checkpoint storage options."""
         return cast(_DriverOptions, reveal_for_driver(self.temp.storage_options))
 
-    def has_catalog_routes(self) -> bool:
-        """Return ``True`` when at least one table route uses ``ref``."""
-        return any(bool(route.ref.strip()) for route in self.tables)
-
     def to_file_locator(self) -> MappingFileLocator | None:
         """Build a :class:`~loom.etl.storage._file_locator.MappingFileLocator`
         from the declared ``storage.files`` routes, or ``None`` when no file
@@ -455,39 +465,6 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             for route in self.files
         }
         return MappingFileLocator(mapping)
-
-    def has_path_routes(self) -> bool:
-        """Return ``True`` when defaults or per-table routes use path mode."""
-        if self.defaults.table_path is not None:
-            return True
-        return any(route.path is not None for route in self.tables)
-
-    def to_path_locator(self) -> TableLocator:
-        """Build a :class:`TableLocator` from path defaults and per-table path routes.
-
-        Raises:
-            ConfigError: If no path defaults/routes are configured.
-        """
-        mapping = {
-            route.name: route.path.to_location() for route in self.tables if route.path is not None
-        }
-        default_location = (
-            self.defaults.table_path.to_location() if self.defaults.table_path is not None else None
-        )
-        if not mapping and default_location is None:
-            raise ConfigError(
-                "storage.to_path_locator: no path routes configured. "
-                "Define storage.defaults.table_path or storage.tables[].path."
-            )
-        if not mapping and default_location is not None:
-            return PrefixLocator(
-                root=default_location.uri,
-                storage_options=default_location.storage_options or None,
-                writer=default_location.writer or None,
-                delta_config=default_location.delta_config or None,
-                commit=default_location.commit or None,
-            )
-        return MappingLocator(mapping=mapping, default=default_location)
 
     def _validate_polars_uc_credentials(self) -> None:
         if self.engine != StorageEngine.POLARS.value:

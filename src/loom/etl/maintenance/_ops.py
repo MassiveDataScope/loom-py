@@ -18,7 +18,7 @@ if TYPE_CHECKING:
         OptimizeResult,
         VacuumResult,
     )
-    from loom.etl.storage._locator import TableLocation
+    from loom.etl.storage._location import PathLocation
 
 
 @dataclass(frozen=True)
@@ -43,13 +43,9 @@ class VacuumSpec:
     dry_run: bool = True
     full: bool = False
 
-    def execute(
-        self,
-        maintainer: DeltaTableMaintainer,
-        uri: str,
-        location: TableLocation,
-    ) -> VacuumResult:
-        return maintainer.vacuum(uri, self, location)
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> VacuumResult:
+        """Run this operation through *maintainer* on the table at *location*."""
+        return maintainer.vacuum(location, self)
 
 
 @dataclass(frozen=True)
@@ -64,13 +60,9 @@ class CompactSpec:
     name: ClassVar[str] = "compact"
     target_size: int | None = None
 
-    def execute(
-        self,
-        maintainer: DeltaTableMaintainer,
-        uri: str,
-        location: TableLocation,
-    ) -> OptimizeResult:
-        return maintainer.compact(uri, self, location)
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> OptimizeResult:
+        """Run this operation through *maintainer* on the table at *location*."""
+        return maintainer.compact(location, self)
 
 
 @dataclass(frozen=True)
@@ -87,13 +79,9 @@ class ZOrderSpec:
     columns: list[str] = field(default_factory=list)
     target_size: int | None = None
 
-    def execute(
-        self,
-        maintainer: DeltaTableMaintainer,
-        uri: str,
-        location: TableLocation,
-    ) -> OptimizeResult:
-        return maintainer.z_order(uri, self, location)
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> OptimizeResult:
+        """Run this operation through *maintainer* on the table at *location*."""
+        return maintainer.z_order(location, self)
 
 
 @dataclass(frozen=True)

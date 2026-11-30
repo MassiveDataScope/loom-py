@@ -12,17 +12,18 @@ import pyarrow as pa
 import pytest
 from deltalake import write_deltalake
 
+from loom.core.errors import InvalidType
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.engines.polars._schema import PolarsPhysicalTable
 from loom.etl.schema import SchemaNotFoundError
-from loom.etl.storage import PathTarget, TableLocation
+from loom.etl.storage import CatalogLocation, PathLocation
 
 _ROWS = pl.DataFrame({"id": [1, 2], "year": [2024, 2024], "amount": [10.0, 20.0]})
 
 
 def _table(uri: str, storage_options: dict[str, str] | None = None) -> PolarsPhysicalTable:
-    location = TableLocation(uri=uri, storage_options=storage_options or {})
-    return PolarsPhysicalTable(PathTarget(TableRef("staging.orders"), location))
+    location = PathLocation(uri=uri, storage_options=storage_options or {})
+    return PolarsPhysicalTable(TableRef("staging.orders"), location)
 
 
 @pytest.fixture
@@ -30,6 +31,12 @@ def stored(tmp_path: Path) -> PolarsPhysicalTable:
     """The physical table of a stored table holding ``_ROWS``, partitioned by year."""
     write_deltalake(str(tmp_path), _ROWS, partition_by=["year"])
     return _table(str(tmp_path))
+
+
+class TestCatalogTable:
+    def test_a_catalog_location_is_refused(self) -> None:
+        with pytest.raises(InvalidType, match="'main.raw.orders'"):
+            PolarsPhysicalTable.of(TableRef("raw.orders"), CatalogLocation("main.raw.orders"))
 
 
 class TestAbsentTable:

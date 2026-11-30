@@ -12,6 +12,8 @@ from deltalake import DeltaTable
 from deltalake.exceptions import TableNotFoundError
 from polars.datatypes import DataTypeClass
 
+from loom.core.errors import InvalidType
+from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
 from loom.etl.engines.polars._dtype import frame_type_to_polars
@@ -21,7 +23,7 @@ from loom.etl.engines.polars._schema_aligner import (
     PolarsSchemaAligner,
 )
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError, StructType
-from loom.etl.storage import PathTarget, TableLocation
+from loom.etl.storage import CatalogLocation, PathLocation, TableLocation
 
 __all__ = [
     "DeltaCommit",
@@ -169,15 +171,29 @@ class PolarsPhysicalTable:
     commit. An absent table stays absent for this write.
 
     Args:
-        target: Where the table lives.
+        ref: The logical table.
+        location: The table's URI and how it is read and written.
     """
 
-    target: PathTarget
+    ref: TableRef
+    location: PathLocation
 
-    @property
-    def location(self) -> TableLocation:
-        """The table's URI and how it is read and written."""
-        return self.target.location
+    @classmethod
+    def of(cls, ref: TableRef, location: TableLocation) -> PolarsPhysicalTable:
+        """The table *ref* at *location*, which Polars reaches by URI through delta-rs.
+
+        Raises:
+            InvalidType: *location* is a catalog table, which Polars cannot open by name.
+        """
+        match location:
+            case PathLocation():
+                return cls(ref, location)
+            case CatalogLocation(name=name):
+                raise InvalidType(
+                    f"Polars opens Delta tables by URI; {ref.ref!r} is the catalog table "
+                    f"{name!r}. Locate it with a Polars storage locator, which opens "
+                    "catalog tables through Unity Catalog."
+                )
 
     def delta_table(self) -> DeltaTable:
         """The Delta table, opened the first time any fact of the table is asked for.

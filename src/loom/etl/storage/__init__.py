@@ -1,4 +1,4 @@
-"""Storage config, location mapping, and routing."""
+"""Storage config and where each table lives."""
 
 from __future__ import annotations
 
@@ -19,20 +19,13 @@ from loom.etl.storage._config import (
     normalise_storage_section,
 )
 from loom.etl.storage._file_locator import FileLocation, FileLocator, MappingFileLocator
-from loom.etl.storage._locator import MappingLocator, PrefixLocator, TableLocation, TableLocator
-from loom.etl.storage.routing import (
-    CatalogRouteResolver,
-    CatalogTarget,
-    CompositeRouteResolver,
-    FixedCatalogRouteResolver,
-    FixedPathRouteResolver,
-    PathRouteResolver,
-    PathTarget,
-    ResolvedTarget,
-    RoutedCatalog,
-    TableRouteResolver,
-    build_table_resolver,
+from loom.etl.storage._location import (
+    CatalogLocation,
+    DeltaWriteOptions,
+    PathLocation,
+    TableLocation,
 )
+from loom.etl.storage._locator import StorageLocator
 
 __all__ = [
     "STORAGE_KEYED_COLLECTIONS",
@@ -53,18 +46,8 @@ __all__ = [
     "MaintenanceConfig",
     "MaintenanceVacuumConfig",
     "TableLocation",
-    "TableLocator",
-    "PrefixLocator",
-    "MappingLocator",
-    "CatalogTarget",
-    "PathTarget",
-    "ResolvedTarget",
-    "TableRouteResolver",
-    "CatalogRouteResolver",
-    "PathRouteResolver",
-    "FixedCatalogRouteResolver",
-    "FixedPathRouteResolver",
-    "CompositeRouteResolver",
-    "RoutedCatalog",
-    "build_table_resolver",
+    "CatalogLocation",
+    "PathLocation",
+    "DeltaWriteOptions",
+    "StorageLocator",
 ]

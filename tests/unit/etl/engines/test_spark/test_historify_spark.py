@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.etl.doubles import lake
+
 pytest.importorskip("pyspark")
 pytest.importorskip("delta")
 
@@ -54,7 +56,7 @@ class TestHistorifySparkTarget(HistorifyContractTests):
     def writer(self, spark: SparkSession, spark_root: Path) -> SparkTargetWriter:
         return SparkTargetWriter(
             spark,
-            str(spark_root),
+            lake(spark_root),
             missing_table_policy=MissingTablePolicy.CREATE,
         )
 

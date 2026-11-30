@@ -7,12 +7,13 @@ from typing import Any
 
 import polars as pl
 
+from loom.core.model.redaction import Dsn
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target import MergeSpec, ReplaceSpec, SchemaMode, TargetSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 from loom.etl.engines.polars._schema import DeltaCommit, PolarsPhysicalTable
-from loom.etl.storage import MissingTablePolicy, PathTarget, PrefixLocator
+from loom.etl.storage import MissingTablePolicy, StorageLocator, TablePathConfig
 from loom.etl.testing._result import MergeMetrics
 
 
@@ -28,10 +29,11 @@ class _DeltaRoot:
     """
 
     def __init__(self, root: str | Path) -> None:
-        self._root = str(root)
-        self._locator = PrefixLocator(self._root)
-        self.reader = PolarsSourceReader(self._root)
-        self.writer = PolarsTargetWriter(self._root, missing_table_policy=MissingTablePolicy.CREATE)
+        self._locator = StorageLocator.under(TablePathConfig(uri=Dsn(str(root))))
+        self.reader = PolarsSourceReader(self._locator)
+        self.writer = PolarsTargetWriter(
+            self._locator, missing_table_policy=MissingTablePolicy.CREATE
+        )
         self.last_merge: MergeMetrics | None = None
 
     def seed(self, ref: str, frame: pl.LazyFrame) -> None:
@@ -76,9 +78,8 @@ class _DeltaRoot:
         """
         if not isinstance(spec, MergeSpec):
             return None
-        table = PolarsPhysicalTable(
-            PathTarget(spec.table_ref, self._locator.locate(spec.table_ref))
-        )
+        ref = spec.table_ref
+        table = PolarsPhysicalTable.of(ref, self._locator.locate_table(ref))
         return table if table.exists() else None
 
 

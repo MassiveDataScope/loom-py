@@ -20,6 +20,7 @@ from loom.etl.engines._path_template import (
 )
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
+from tests.unit.etl.doubles import lake
 
 
 class RunDateCountryParams(msgspec.Struct, frozen=True):
@@ -97,20 +98,20 @@ class TestPolarsFileTemplating:
             path=str(tmp_path / "orders_{run_date:%Y%m%d}_{country}.csv"),
             format=Format.CSV,
         )
-        reader = PolarsSourceReader(tmp_path)
+        reader = PolarsSourceReader(lake(tmp_path))
         df = reader.read(spec, PARAMS).collect()
         assert df.shape == (1, 2)
 
     def test_writer_resolves_template_from_params(self, tmp_path: Path) -> None:
         frame = pl.DataFrame({"id": [1, 2]}).lazy()
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         spec = FileSpec(path=str(tmp_path / "out_{run_date:%Y%m%d}.csv"), format=Format.CSV)
         writer.write(frame, spec, PARAMS)
         assert (tmp_path / "out_20260803.csv").exists()
 
     def test_writer_missing_template_field_raises(self, tmp_path: Path) -> None:
         frame = pl.DataFrame({"id": [1]}).lazy()
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         spec = FileSpec(path=str(tmp_path / "out_{nope}.csv"), format=Format.CSV)
         with pytest.raises(ValueError, match="unknown params field"):
             writer.write(frame, spec, PARAMS)

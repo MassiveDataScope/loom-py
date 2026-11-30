@@ -4,13 +4,34 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
+from loom.core.model.redaction import Dsn
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage._records import EventName, PipelineRunRecord, RunStatus
 from loom.etl.lineage.sinks._table import TableLineageStore
+from loom.etl.runner._wiring import make_lineage_store
+from loom.etl.storage import (
+    MissingTablePolicy,
+    StorageConfig,
+    StorageDefaults,
+    TablePathConfig,
+)
+
+_RECORD = PipelineRunRecord(
+    event=EventName.PIPELINE_END,
+    run_id="run-1",
+    correlation_id=None,
+    attempt=1,
+    pipeline="DailyPipeline",
+    started_at=datetime(2024, 1, 1, tzinfo=UTC),
+    status=RunStatus.SUCCESS,
+    duration_ms=1,
+)
 
 
 @dataclass(frozen=True)
@@ -30,38 +51,18 @@ class TestTableLineageStore:
     def test_table_lineage_store_prefixes_database_and_forwards_records(self) -> None:
         writer = _RecordingWriter()
         store = TableLineageStore(writer, database="ops")
-        record = PipelineRunRecord(
-            event=EventName.PIPELINE_END,
-            run_id="run-1",
-            correlation_id=None,
-            attempt=1,
-            pipeline="DailyPipeline",
-            started_at=datetime(2024, 1, 1, tzinfo=UTC),
-            status=RunStatus.SUCCESS,
-            duration_ms=1,
-        )
 
-        store.write_record(record)
+        store.write_record(_RECORD)
 
-        assert writer.calls == [(record, TableRef("ops.pipeline_runs"))]
+        assert writer.calls == [(_RECORD, TableRef("ops.pipeline_runs"))]
 
     def test_table_lineage_store_uses_table_name_without_database(self) -> None:
         writer = _RecordingWriter()
         store = TableLineageStore(writer)
-        record = PipelineRunRecord(
-            event=EventName.PIPELINE_END,
-            run_id="run-1",
-            correlation_id=None,
-            attempt=1,
-            pipeline="DailyPipeline",
-            started_at=datetime(2024, 1, 1, tzinfo=UTC),
-            status=RunStatus.SUCCESS,
-            duration_ms=1,
-        )
 
-        store.write_record(record)
+        store.write_record(_RECORD)
 
-        assert writer.calls == [(record, TableRef("pipeline_runs"))]
+        assert writer.calls == [(_RECORD, TableRef("pipeline_runs"))]
 
     def test_table_lineage_store_rejects_unknown_record_types(self) -> None:
         writer = _RecordingWriter()
@@ -70,3 +71,19 @@ class TestTableLineageStore:
         record = cast(Any, _UnknownRecord())
         with pytest.raises(TypeError, match="unrecognised record type"):
             store.write_record(record)
+
+
+class TestPolarsLineageRoot:
+    def test_lineage_is_written_under_its_own_root_not_the_table_default(
+        self, tmp_path: Path
+    ) -> None:
+        storage = StorageConfig(
+            missing_table_policy=MissingTablePolicy.CREATE,
+            defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path / "lake")))),
+        )
+        lineage = LineageConfig(enabled=True, root=Dsn(str(tmp_path / "runs")))
+        store = make_lineage_store(storage, lineage)
+
+        store.write_record(_RECORD)  # type: ignore[union-attr]
+
+        assert [path.name for path in tmp_path.iterdir()] == ["runs"]

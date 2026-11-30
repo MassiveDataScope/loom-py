@@ -22,16 +22,11 @@ from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import predicate_to_sql
 from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._from_json import FROM_JSON_OPTIONS, is_json_decode_failure
+from loom.etl.engines.spark._schema import SparkPhysicalTable
 from loom.etl.ports.contracts import SourceReader
 from loom.etl.schema._schema import ColumnSchema
 from loom.etl.storage._file_locator import FileLocator
-from loom.etl.storage._locator import TableLocator, _as_locator
-from loom.etl.storage.routing import (
-    CatalogRouteResolver,
-    CatalogTarget,
-    PathRouteResolver,
-    TableRouteResolver,
-)
+from loom.etl.storage._locator import StorageLocator
 
 _log = logging.getLogger(__name__)
 
@@ -42,22 +37,12 @@ class SparkSourceReader(SourceReader):
     def __init__(
         self,
         spark: SparkSession,
-        locator: str | TableLocator | None = None,
+        locator: StorageLocator,
         *,
-        route_resolver: TableRouteResolver | None = None,
         file_locator: FileLocator | None = None,
     ) -> None:
         self._spark = spark
-
-        if route_resolver is None:
-            if locator is None:
-                resolver: TableRouteResolver = CatalogRouteResolver()
-            else:
-                resolver = PathRouteResolver(_as_locator(locator))
-        else:
-            resolver = route_resolver
-
-        self._resolver = resolver
+        self._locator = locator
         self._file_locator = file_locator
 
     def is_json_decode_failure(self, error: Exception) -> bool:
@@ -83,13 +68,8 @@ class SparkSourceReader(SourceReader):
 
     def _read_table(self, spec: TableSourceSpec, params: Any) -> DataFrame:
         """Read Delta table."""
-        target = self._resolver.resolve(spec.table_ref)
-
-        if isinstance(target, CatalogTarget):
-            df = self._spark.table(target.catalog_ref.ref)
-        else:
-            df = self._spark.read.format("delta").load(target.location.uri)
-
+        ref = spec.table_ref
+        df = SparkPhysicalTable(self._spark, ref, self._locator.locate_table(ref)).scan()
         for pred in spec.predicates:
             df = df.filter(predicate_to_sql(pred, params))
 

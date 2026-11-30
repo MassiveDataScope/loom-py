@@ -14,6 +14,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.engines.polars import PolarsTargetWriter
 from loom.etl.schema import SchemaError
 from loom.etl.storage._config import MissingTablePolicy
+from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import table_path
 
 _REF = TableRef("silver.dim_dealer")
@@ -21,7 +22,7 @@ _EMPTY = pl.DataFrame({"id": [], "name": []}, schema={"id": pl.Int64, "name": pl
 
 
 def _writer(root: Path) -> PolarsTargetWriter:
-    return PolarsTargetWriter(str(root), missing_table_policy=MissingTablePolicy.CREATE)
+    return PolarsTargetWriter(lake(root), missing_table_policy=MissingTablePolicy.CREATE)
 
 
 def _seed(root: Path) -> Path:

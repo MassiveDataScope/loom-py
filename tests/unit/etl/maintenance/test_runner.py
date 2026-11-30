@@ -5,16 +5,22 @@ from __future__ import annotations
 import msgspec
 import pytest
 
+from loom.core.config import ConfigError
+from loom.core.errors import InvalidUse
+from loom.core.model.redaction import Dsn, Secret
 from loom.etl.maintenance._builder import MaintainSchema, MaintainTable
 from loom.etl.maintenance._ops import VacuumSpec
 from loom.etl.maintenance._runner import MaintenanceError, MaintenanceReport, MaintenanceRunner
 from loom.etl.maintenance._step import MaintenanceStep
 from loom.etl.storage._config import (
+    CatalogConnection,
     MaintenanceConfig,
     MaintenanceVacuumConfig,
     StorageConfig,
+    StorageDefaults,
+    TablePathConfig,
+    TableRoute,
 )
-from loom.etl.storage._locator import MappingLocator, TableLocation
 from tests.unit.etl.maintenance.conftest import StubMaintainer
 
 # ---------------------------------------------------------------------------
@@ -28,13 +34,24 @@ def _make_runner(
     *,
     missing_table_policy: str = "skip",
 ) -> MaintenanceRunner:
-    stub = maintainer or StubMaintainer()
-    locator = config.to_path_locator()
     return MaintenanceRunner(
-        stub,
-        locator,
+        maintainer or StubMaintainer(),
         config,
         missing_table_policy=missing_table_policy,  # type: ignore[arg-type]
+    )
+
+
+class _VacuumOrders(MaintenanceStep[None]):
+    operations = [MaintainTable("raw.orders").vacuum()]
+
+
+def _with_catalog_route(engine: str) -> StorageConfig:
+    """Tables under ``/lake``, except ``raw.orders``, a catalog table of ``unity``."""
+    return StorageConfig(
+        engine=engine,  # type: ignore[arg-type]
+        catalogs={"unity": CatalogConnection(workspace=Dsn("https://dbc"), token=Secret("t"))},
+        defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn("/lake"))),
+        tables=(TableRoute(name="raw.orders", ref="raw.orders", catalog="unity"),),
     )
 
 
@@ -120,10 +137,9 @@ class TestRunnerErrorIsolation:
         self, routed_config: StorageConfig, tmp_path: object
     ) -> None:
         stub = StubMaintainer()
-        locator = routed_config.to_path_locator()
         failing_uri = str(tmp_path) + "/raw/events"
         stub.raise_on = {failing_uri}
-        runner = MaintenanceRunner(stub, locator, routed_config)
+        runner = MaintenanceRunner(stub, routed_config)
 
         class Step(MaintenanceStep[None]):
             operations = [
@@ -143,9 +159,8 @@ class TestRunnerErrorIsolation:
         self, routed_config: StorageConfig, tmp_path: object
     ) -> None:
         stub = StubMaintainer()
-        locator = routed_config.to_path_locator()
         stub.raise_on = {str(tmp_path) + "/raw/events"}
-        runner = MaintenanceRunner(stub, locator, routed_config)
+        runner = MaintenanceRunner(stub, routed_config)
 
         class Step(MaintenanceStep[None]):
             operations = [MaintainTable("raw.events").vacuum()]
@@ -166,34 +181,40 @@ class TestRunnerErrorIsolation:
 
 
 class TestMissingTablePolicy:
-    def test_skip_returns_an_empty_result_for_an_unlocatable_table(
-        self, simple_config: StorageConfig
-    ) -> None:
+    def test_skip_returns_an_empty_result_for_an_unlocatable_table(self) -> None:
         stub = StubMaintainer()
-        locator = MappingLocator(mapping={}, default=None)
-        runner = MaintenanceRunner(stub, locator, simple_config, missing_table_policy="skip")
 
-        class Step(MaintenanceStep[None]):
-            operations = [MaintainTable("nonexistent.table").vacuum()]
+        report = _make_runner(StorageConfig(), stub, missing_table_policy="skip").run(_VacuumOrders)
 
-        report = runner.run(Step)
+        assert [(r.table_ref, r.error) for r in report.results] == [("raw.orders", None)]
 
-        assert [(r.table_ref, r.error) for r in report.results] == [("nonexistent.table", None)]
+    def test_error_policy_propagates_locator_miss(self) -> None:
+        runner = _make_runner(StorageConfig(), missing_table_policy="error")
+
+        with pytest.raises(ConfigError, match="raw.orders"):
+            runner.run(_VacuumOrders)
+
+    def test_skip_leaves_a_spark_catalog_table_alone(self) -> None:
+        stub = StubMaintainer()
+
+        _make_runner(_with_catalog_route("spark"), stub).run(_VacuumOrders)
+
         assert stub.vacuum_calls == []
 
-    def test_error_policy_propagates_locator_miss(self, simple_config: StorageConfig) -> None:
+    def test_error_policy_refuses_a_spark_catalog_table(self) -> None:
+        runner = _make_runner(_with_catalog_route("spark"), missing_table_policy="error")
+
+        with pytest.raises(InvalidUse, match="'unity.raw.orders'"):
+            runner.run(_VacuumOrders)
+
+    def test_a_polars_catalog_table_is_maintained_at_its_catalog_uri_not_under_the_root(
+        self,
+    ) -> None:
         stub = StubMaintainer()
-        locator = MappingLocator(
-            mapping={"raw.events": TableLocation(uri="/lake/raw/events")},
-            default=None,
-        )
-        runner = MaintenanceRunner(stub, locator, simple_config, missing_table_policy="error")
 
-        class Step(MaintenanceStep[None]):
-            operations = [MaintainTable("nonexistent.table").vacuum()]
+        _make_runner(_with_catalog_route("polars"), stub).run(_VacuumOrders)
 
-        with pytest.raises(KeyError):
-            runner.run(Step)
+        assert [call["uri"] for call in stub.vacuum_calls] == ["uc://unity.raw.orders"]
 
 
 # ---------------------------------------------------------------------------
@@ -204,8 +225,7 @@ class TestMissingTablePolicy:
 class TestRunFromConfig:
     def test_discovers_tables_by_schema(self, maintenance_config: StorageConfig) -> None:
         stub = StubMaintainer()
-        locator = maintenance_config.to_path_locator()
-        runner = MaintenanceRunner(stub, locator, maintenance_config)
+        runner = MaintenanceRunner(stub, maintenance_config)
 
         report = runner.run_from_config()
         # maintenance_config has schemas=("raw",) → raw.events + raw.snapshots
@@ -224,7 +244,7 @@ class TestRunFromConfig:
             ),
         )
         stub = StubMaintainer()
-        MaintenanceRunner(stub, config.to_path_locator(), config).run_from_config()
+        MaintenanceRunner(stub, config).run_from_config()
 
         specs = {call["spec"] for call in stub.vacuum_calls}
         assert specs == {VacuumSpec(retention_hours=168, dry_run=False, full=True)}
@@ -233,8 +253,7 @@ class TestRunFromConfig:
         self, simple_config: StorageConfig
     ) -> None:
         stub = StubMaintainer()
-        locator = simple_config.to_path_locator()
-        runner = MaintenanceRunner(stub, locator, simple_config)
+        runner = MaintenanceRunner(stub, simple_config)
 
         report = runner.run_from_config()
         assert report.results == []

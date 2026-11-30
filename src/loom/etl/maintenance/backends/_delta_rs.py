@@ -14,7 +14,7 @@ from deltalake import CommitProperties, DeltaTable, WriterProperties
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance._protocol import OptimizeResult, VacuumResult
-from loom.etl.storage._locator import TableLocation
+from loom.etl.storage._location import PathLocation
 
 _log = logging.getLogger(__name__)
 
@@ -23,22 +23,16 @@ class DeltaRsMaintainer:
     """Execute maintenance operations via the ``deltalake`` Python package (delta-rs)."""
 
     def _open(
-        self, uri: str, location: TableLocation
+        self, location: PathLocation
     ) -> tuple[DeltaTable, WriterProperties | None, CommitProperties | None]:
-        """Open a DeltaTable and build write-time config objects from location."""
-        dt = DeltaTable(uri, storage_options=location.storage_options or {})
-        writer = WriterProperties(**location.writer) if location.writer else None
-        commit = CommitProperties(**location.commit) if location.commit else None
-        return dt, writer, commit
+        """Open the Delta table at *location* with the properties its writes take."""
+        options = location.write_options
+        dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
+        return dt, options.writer_properties(), options.commit_properties()
 
-    def vacuum(
-        self,
-        uri: str,
-        spec: VacuumSpec,
-        location: TableLocation,
-    ) -> VacuumResult:
-        """Run VACUUM on the Delta table at *uri*."""
-        dt, _writer, commit = self._open(uri, location)
+    def vacuum(self, location: PathLocation, spec: VacuumSpec) -> VacuumResult:
+        """Run VACUUM on the Delta table at *location*."""
+        dt, _writer, commit = self._open(location)
         deleted = dt.vacuum(
             retention_hours=spec.retention_hours,
             dry_run=spec.dry_run,
@@ -47,18 +41,13 @@ class DeltaRsMaintainer:
         )
         _log.info(
             EtlEvent.TABLE_VACUUMED,
-            extra={EtlKey.URI: uri, EtlKey.FILES: len(deleted)},
+            extra={EtlKey.URI: location.uri, EtlKey.FILES: len(deleted)},
         )
         return VacuumResult(files_deleted=deleted)
 
-    def compact(
-        self,
-        uri: str,
-        spec: CompactSpec,
-        location: TableLocation,
-    ) -> OptimizeResult:
-        """Run bin-packing compaction on the Delta table at *uri*."""
-        dt, writer, commit = self._open(uri, location)
+    def compact(self, location: PathLocation, spec: CompactSpec) -> OptimizeResult:
+        """Run bin-packing compaction on the Delta table at *location*."""
+        dt, writer, commit = self._open(location)
         result = dt.optimize.compact(
             target_size=spec.target_size,
             writer_properties=writer,
@@ -66,21 +55,16 @@ class DeltaRsMaintainer:
         )
         _log.info(
             EtlEvent.TABLE_COMPACTED,
-            extra={EtlKey.URI: uri, EtlKey.FILES: result["numFilesAdded"]},
+            extra={EtlKey.URI: location.uri, EtlKey.FILES: result["numFilesAdded"]},
         )
         return OptimizeResult(
             num_files_added=result["numFilesAdded"],
             num_files_removed=result["numFilesRemoved"],
         )
 
-    def z_order(
-        self,
-        uri: str,
-        spec: ZOrderSpec,
-        location: TableLocation,
-    ) -> OptimizeResult:
-        """Run Z-Order clustering on the Delta table at *uri*."""
-        dt, writer, commit = self._open(uri, location)
+    def z_order(self, location: PathLocation, spec: ZOrderSpec) -> OptimizeResult:
+        """Run Z-Order clustering on the Delta table at *location*."""
+        dt, writer, commit = self._open(location)
         result = dt.optimize.z_order(
             columns=spec.columns,
             target_size=spec.target_size,
@@ -89,7 +73,7 @@ class DeltaRsMaintainer:
         )
         _log.info(
             EtlEvent.TABLE_Z_ORDERED,
-            extra={EtlKey.URI: uri, EtlKey.COLUMNS: spec.columns},
+            extra={EtlKey.URI: location.uri, EtlKey.COLUMNS: spec.columns},
         )
         return OptimizeResult(
             num_files_added=result["numFilesAdded"],

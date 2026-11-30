@@ -279,7 +279,7 @@ class TestReloadedModuleUsage:
             ("loom.etl.runner._engines", "load_etl_engine"),
             ("loom.etl.runner._wiring", "make_backends"),
             ("loom.etl.runner.config_loader", "_load_yaml"),
-            ("loom.etl.storage.routing", "RoutedCatalog"),
+            ("loom.etl.storage._locator", "StorageLocator"),
             ("loom.etl.storage._file_locator", "MappingFileLocator"),
         ],
     )

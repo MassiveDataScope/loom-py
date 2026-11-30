@@ -120,6 +120,29 @@ class ReportPipeline(ETLPipeline[DailyParams]):
     processes = [ReportProcess]
 ```
 
+## Where a table lives
+
+`StorageLocator` reads `storage:` once and places each logical table:
+
+1. its `storage.tables` entry: a `path:` is the table's URI; a `ref:` is a
+   catalog table;
+2. else its path under `storage.defaults.table_path` (`raw.orders` is
+   `<uri>/raw/orders`);
+3. else, under `engine: spark`, the catalog table named by the ref; under
+   `engine: polars`, a `ConfigError`.
+
+A catalog ref is named per engine. A 3-part ref (`catalog.schema.table`) is
+used as is, and a 2-part ref (`schema.table`) takes the route's `catalog`.
+Otherwise Spark opens the table by the ref itself, resolved in its session's
+current catalog, and so does the lineage `database:` of a Spark run. Polars
+puts a 2-part ref under `default` when `storage.catalogs` declares it and
+raises `ConfigError` for any other ref; it opens the table through delta-rs at
+`uc://<name>` with the workspace and token of its catalog.
+
+Maintenance opens path tables with delta-rs. A table Spark reads from a catalog
+by name is skipped under `missing_table_policy="skip"` and refused under
+`"error"`.
+
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
@@ -629,7 +652,7 @@ vacuum would delete.
 
 An operation is any class implementing `OpSpec`: a `name` class variable, which
 keys its result in `TableMaintenanceResult.op_results`, and
-`execute(maintainer, uri, location)`, returning a `VacuumResult` or an
+`execute(maintainer, location)`, which receives the table's `PathLocation` and returns a `VacuumResult` or an
 `OptimizeResult` (or a subclass). Each `OperationDeclaration` resolves to one
 `MaintenanceSpec(table_ref, ops)` per table, so a declaration that wraps
 another and appends the op to every spec runs it after the declared ones:
@@ -648,17 +671,15 @@ from loom.etl.maintenance import (
     OperationDeclaration,
     OptimizeResult,
 )
-from loom.etl.storage import StorageConfig, TableLocation
+from loom.etl.storage import PathLocation, StorageConfig
 
 
 @dataclass(frozen=True)
 class CheckpointSpec:
     name: ClassVar[str] = "checkpoint"
 
-    def execute(
-        self, maintainer: DeltaTableMaintainer, uri: str, location: TableLocation
-    ) -> OptimizeResult:
-        DeltaTable(uri, storage_options=location.storage_options).create_checkpoint()
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> OptimizeResult:
+        DeltaTable(location.uri, storage_options=location.storage_options).create_checkpoint()
         return OptimizeResult()
 
 

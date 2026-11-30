@@ -29,10 +29,10 @@ from loom.etl.event import EtlEvent
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema import SchemaNotFoundError
 from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaError
+from loom.etl.storage import DeltaWriteOptions, PathLocation, StorageLocator
 from loom.etl.storage._config import AuditConfig, CustomColumnDef, MissingTablePolicy
-from loom.etl.storage._locator import MappingLocator, TableLocation
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.doubles import RUN_2024
+from tests.unit.etl.doubles import RUN_2024, lake
 from tests.unit.etl.engines.doubles import table_path
 
 from .doubles import read_delta_table, seed_delta_table
@@ -64,14 +64,14 @@ def _source_spec(ref: str) -> TableSourceSpec:
 class TestPolarsDeltaReader:
     def test_reader_returns_lazy_frame(self, tmp_path: Path) -> None:
         seed_delta_table(tmp_path, "raw.orders", pl.DataFrame({"id": [1, 2]}))
-        reader = PolarsSourceReader(tmp_path)
+        reader = PolarsSourceReader(lake(tmp_path))
         result = reader.read(_source_spec("raw.orders"), None)
         assert isinstance(result, pl.LazyFrame)
 
     def test_reader_reads_correct_data(self, tmp_path: Path) -> None:
         data = pl.DataFrame({"id": [1, 2, 3], "v": [10, 20, 30]})
         seed_delta_table(tmp_path, "raw.events", data)
-        result = PolarsSourceReader(tmp_path).read(_source_spec("raw.events"), None).collect()
+        result = PolarsSourceReader(lake(tmp_path)).read(_source_spec("raw.events"), None).collect()
         assert result["id"].to_list() == [1, 2, 3]
         assert result["v"].to_list() == [10, 20, 30]
 
@@ -95,7 +95,7 @@ class TestPolarsDeltaReader:
             allow_full_scan=True,
         )
 
-        reader = PolarsSourceReader(tmp_path, clickhouse_reader=reader_impl)
+        reader = PolarsSourceReader(lake(tmp_path), clickhouse_reader=reader_impl)
         result = reader.read(spec, None).collect()
 
         assert reader_impl.calls
@@ -106,7 +106,7 @@ class TestPolarsDeltaReader:
 class TestPolarsWriterSchema:
     def test_writer_strict_passes_with_matching_frame(self, tmp_path: Path) -> None:
         seed_delta_table(tmp_path, "staging.out", pl.DataFrame({"id": [0], "v": [0.0]}))
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1], "v": [1.0]}).lazy()
         writer.write(frame, _spec("staging.out", schema_mode=SchemaMode.STRICT), None)
         result = read_delta_table(tmp_path, "staging.out")
@@ -114,7 +114,7 @@ class TestPolarsWriterSchema:
 
     def test_writer_strict_drops_extra_column(self, tmp_path: Path) -> None:
         seed_delta_table(tmp_path, "staging.out", pl.DataFrame({"id": [0]}))
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1], "extra": ["x"]}).lazy()
         writer.write(frame, _spec("staging.out", schema_mode=SchemaMode.STRICT), None)
         result = read_delta_table(tmp_path, "staging.out")
@@ -122,7 +122,7 @@ class TestPolarsWriterSchema:
         assert result["id"].to_list() == [1]
 
     def test_writer_raises_schema_not_found_when_table_missing(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         spec = _spec("staging.new", schema_mode=SchemaMode.STRICT)
         with pytest.raises(SchemaNotFoundError):
@@ -130,7 +130,7 @@ class TestPolarsWriterSchema:
 
     def test_writer_overwrite_creates_table_when_missing(self, tmp_path: Path) -> None:
         """OVERWRITE on a non-existent table creates it from the frame schema."""
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         ref = TableRef("staging.new")
         frame = pl.DataFrame({"id": [1, 2], "v": [10, 20]}).lazy()
         writer.write(frame, _spec(ref.ref, schema_mode=SchemaMode.OVERWRITE), None)
@@ -141,7 +141,7 @@ class TestPolarsWriterSchema:
     def test_writer_evolve_fills_missing_columns(self, tmp_path: Path) -> None:
         """EVOLVE: columns missing from frame are written as nulls."""
         seed_delta_table(tmp_path, "staging.out", pl.DataFrame({"id": [0], "label": ["x"]}))
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()  # label missing
         writer.write(frame, _spec("staging.out", schema_mode=SchemaMode.EVOLVE), None)
         result = read_delta_table(tmp_path, "staging.out")
@@ -151,13 +151,13 @@ class TestPolarsWriterSchema:
 
     def test_writer_evolve_adds_a_new_column_to_the_table(self, tmp_path: Path) -> None:
         seed_delta_table(tmp_path, "staging.out", pl.DataFrame({"id": [0]}))
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1], "label": ["x"]}).lazy()
         writer.write(frame, _spec("staging.out", schema_mode=SchemaMode.EVOLVE), None)
         assert read_delta_table(tmp_path, "staging.out").columns == ["id", "label"]
 
     def test_writer_reads_latest_schema_between_consecutive_writes(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         ref = TableRef("staging.evolving")
 
         writer.write(
@@ -191,7 +191,7 @@ class TestPolarsWriterSchema:
         )
         frame = pl.DataFrame({"id": [1], "offer": [{"amount": 1.0}]}).lazy()
         spec = AppendSpec(table_ref=TableRef("staging.answers"), schema_mode=mode)
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
 
         with pytest.raises(SchemaError, match=r"'offer'"):
             writer.write(frame, spec, None)
@@ -209,7 +209,7 @@ class TestPolarsCsvFiles:
         csv_path = tmp_path / "data.csv"
         csv_path.write_text("id,amount\n1,9.99\n2,19.99\n")
         spec = FileSourceSpec(alias="data", path=str(csv_path), format=Format.CSV)
-        reader = PolarsSourceReader(tmp_path)
+        reader = PolarsSourceReader(lake(tmp_path))
         lf = reader.read(spec, None)
         df = lf.collect()
         assert df.shape == (2, 2)
@@ -226,7 +226,7 @@ class TestPolarsCsvFiles:
             ColumnSchema("amount", LoomDtype.FLOAT64),
         )
         spec = FileSourceSpec(alias="data", path=str(csv_path), format=Format.CSV, schema=schema)
-        reader = PolarsSourceReader(tmp_path)
+        reader = PolarsSourceReader(lake(tmp_path))
         df = reader.read(spec, None).collect()
         assert df["id"].dtype == pl.Int64
         assert df["amount"].dtype == pl.Float64
@@ -235,7 +235,7 @@ class TestPolarsCsvFiles:
         """FILE targets (CSV) are now supported."""
         out_path = tmp_path / "out.csv"
         frame = pl.DataFrame({"id": [1, 2], "name": ["a", "b"]}).lazy()
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         writer.write(frame, _file_target_spec_local(str(out_path)), None)
         result = pl.read_csv(str(out_path))
         assert result.shape == (2, 2)
@@ -248,14 +248,14 @@ def _file_target_spec_local(path: str) -> FileSpec:
 class TestPolarsAppend:
     def test_writer_append_adds_rows(self, tmp_path: Path) -> None:
         seed_delta_table(tmp_path, "staging.ledger", pl.DataFrame({"id": [0], "v": [0.0]}))
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1, 2], "v": [1.0, 2.0]}).lazy()
         writer.write(frame, AppendSpec(table_ref=TableRef("staging.ledger")), None)
         result = read_delta_table(tmp_path, "staging.ledger")
         assert result.height == 3
 
     def test_writer_append_first_write_requires_create_policy(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1], "v": [10.0]}).lazy()
 
         table_ref = TableRef("staging.append_first")
@@ -265,7 +265,7 @@ class TestPolarsAppend:
     def test_writer_error_policy_blocks_creation_even_with_overwrite_schema(
         self, tmp_path: Path
     ) -> None:
-        writer = PolarsTargetWriter(tmp_path, missing_table_policy=MissingTablePolicy.ERROR)
+        writer = PolarsTargetWriter(lake(tmp_path), missing_table_policy=MissingTablePolicy.ERROR)
         frame = pl.DataFrame({"id": [1], "v": [10.0]}).lazy()
         spec = ReplaceSpec(
             table_ref=TableRef("staging.must_exist"), schema_mode=SchemaMode.OVERWRITE
@@ -275,7 +275,7 @@ class TestPolarsAppend:
             writer.write(frame, spec, None)
 
     def test_writer_error_policy_missing_table_advice_omits_overwrite(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(tmp_path, missing_table_policy=MissingTablePolicy.ERROR)
+        writer = PolarsTargetWriter(lake(tmp_path), missing_table_policy=MissingTablePolicy.ERROR)
         frame = pl.DataFrame({"id": [1], "v": [10.0]}).lazy()
         spec = ReplaceSpec(
             table_ref=TableRef("staging.must_exist"), schema_mode=SchemaMode.OVERWRITE
@@ -295,7 +295,9 @@ class TestPolarsAppend:
     def test_writer_schema_mode_policy_missing_table_advice_names_overwrite(
         self, tmp_path: Path
     ) -> None:
-        writer = PolarsTargetWriter(tmp_path, missing_table_policy=MissingTablePolicy.SCHEMA_MODE)
+        writer = PolarsTargetWriter(
+            lake(tmp_path), missing_table_policy=MissingTablePolicy.SCHEMA_MODE
+        )
         frame = pl.DataFrame({"id": [1], "v": [10.0]}).lazy()
         spec = AppendSpec(table_ref=TableRef("staging.must_exist"))
 
@@ -309,7 +311,7 @@ class TestPolarsAppend:
         assert "'schema_mode'" not in message
 
     def test_writer_append_creates_table_on_first_write(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(tmp_path, missing_table_policy=MissingTablePolicy.CREATE)
+        writer = PolarsTargetWriter(lake(tmp_path), missing_table_policy=MissingTablePolicy.CREATE)
         frame = pl.DataFrame({"id": [1], "v": [10.0]}).lazy()
 
         writer.append(frame, TableRef("staging.append_first"), None)
@@ -324,9 +326,9 @@ class TestPolarsAppend:
 
         monkeypatch.setattr(polars_writer_module, "write_deltalake", lambda *_a, **_k: None)
         _store_no_delta_table(monkeypatch)
-        location = TableLocation(uri="uc://main.raw.orders", storage_options={"token": "t"})
+        location = PathLocation(uri="uc://main.raw.orders", storage_options={"token": "t"})
         writer = PolarsTargetWriter(
-            MappingLocator(mapping={"raw.uc_orders": location}),
+            StorageLocator(routes={"raw.uc_orders": location}),
             missing_table_policy=MissingTablePolicy.CREATE,
         )
 
@@ -339,14 +341,16 @@ class TestPolarsAppend:
 
 class TestPolarsWriteKwargs:
     def test_a_created_table_carries_what_the_location_declares(self, tmp_path: Path) -> None:
-        location = TableLocation(
+        location = PathLocation(
             uri=str(tmp_path / "orders"),
-            writer={"compression": "ZSTD"},
-            delta_config={"delta.appendOnly": "true"},
-            commit={"custom_metadata": {"loom.pipeline": "orders"}},
+            write_options=DeltaWriteOptions(
+                writer={"compression": "ZSTD"},
+                table_properties={"delta.appendOnly": "true"},
+                commit={"custom_metadata": {"loom.pipeline": "orders"}},
+            ),
         )
         writer = PolarsTargetWriter(
-            MappingLocator(mapping={"raw.orders": location}),
+            StorageLocator(routes={"raw.orders": location}),
             missing_table_policy=MissingTablePolicy.CREATE,
         )
 
@@ -367,7 +371,7 @@ class TestPolarsReplacePartitions:
         self,
         tmp_path: Path,
     ) -> None:
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         empty = pl.DataFrame({"transaction_id": []}, schema={"transaction_id": pl.Utf8})
         spec = (
             IntoTable("staging.empty_no_partitions")
@@ -384,7 +388,7 @@ class TestPolarsReplacePartitions:
         self,
         tmp_path: Path,
     ) -> None:
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"v": [1, 2]})
         spec = (
             IntoTable("staging.missing_partition")
@@ -405,7 +409,7 @@ class TestPolarsReplaceWhere:
         seed_delta_table(
             tmp_path, "staging.yearly", pl.DataFrame({"year": [2023, 2024], "v": [10, 20]})
         )
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         empty = pl.DataFrame(schema={"year": pl.Int64, "v": pl.Int64})
         spec = IntoTable("staging.yearly").replace_where(col("year") == p.run_date.year)._to_spec()
 
@@ -414,7 +418,7 @@ class TestPolarsReplaceWhere:
         assert read_delta_table(tmp_path, "staging.yearly").rows() == [(2023, 10)]
 
     def test_writer_replace_where_creates_the_table_when_it_is_absent(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         new_data = pl.DataFrame({"year": [2024], "v": [99]})
         declared = IntoTable("staging.fresh").replace_where(col("year") == p.run_date.year)
         spec = replace(declared._to_spec(), schema_mode=SchemaMode.OVERWRITE)
@@ -429,7 +433,9 @@ class TestPolarsWriteLog:
         seed_delta_table(tmp_path, "staging.regions", pl.DataFrame({"region": ["acme-42"]}))
         spec = IntoTable("staging.regions").replace_where(col("region") == "acme-42")._to_spec()
 
-        PolarsTargetWriter(tmp_path).write(pl.DataFrame({"region": ["acme-42"]}).lazy(), spec, None)
+        PolarsTargetWriter(lake(tmp_path)).write(
+            pl.DataFrame({"region": ["acme-42"]}).lazy(), spec, None
+        )
 
         assert "acme-42" not in CapturedLog(caplog).rendered_text
 
@@ -438,7 +444,7 @@ class TestPolarsPersistedSchema:
     def test_writer_persists_schema_after_write(self, tmp_path: Path) -> None:
         """Physical table schema reflects the written frame after a successful write."""
         seed_delta_table(tmp_path, "staging.out", pl.DataFrame({"id": [0]}))
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         writer.write(frame, _spec("staging.out", schema_mode=SchemaMode.STRICT), None)
         result = read_delta_table(tmp_path, "staging.out")
@@ -457,7 +463,7 @@ class TestFileLocatorAliasResolution:
         locator = MappingFileLocator(
             mapping={"events_raw": FileLocation(uri_template=str(csv_path))}
         )
-        reader = PolarsSourceReader(tmp_path, file_locator=locator)
+        reader = PolarsSourceReader(lake(tmp_path), file_locator=locator)
         spec = FileSourceSpec(
             alias="events_raw", path="events_raw", format=Format.CSV, is_alias=True
         )
@@ -465,7 +471,7 @@ class TestFileLocatorAliasResolution:
         assert df.shape == (2, 2)
 
     def test_reader_raises_when_alias_missing_locator(self, tmp_path: Path) -> None:
-        reader = PolarsSourceReader(tmp_path)
+        reader = PolarsSourceReader(lake(tmp_path))
         spec = FileSourceSpec(
             alias="events_raw", path="events_raw", format=Format.CSV, is_alias=True
         )
@@ -479,14 +485,14 @@ class TestFileLocatorAliasResolution:
         locator = MappingFileLocator(
             mapping={"exports_daily": FileLocation(uri_template=str(out_path))}
         )
-        writer = PolarsTargetWriter(tmp_path, file_locator=locator)
+        writer = PolarsTargetWriter(lake(tmp_path), file_locator=locator)
         frame = pl.DataFrame({"id": [1, 2]}).lazy()
         spec = FileSpec(path="exports_daily", format=Format.CSV, is_alias=True)
         writer.write(frame, spec, None)
         assert out_path.exists()
 
     def test_writer_raises_when_alias_missing_locator(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(tmp_path)
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         spec = FileSpec(path="exports_daily", format=Format.CSV, is_alias=True)
         with pytest.raises(ConfigError, match="storage.files"):
@@ -506,21 +512,21 @@ class TestApplyAuditColumns:
     """Unit tests for PolarsTargetWriter._apply_audit_columns hook."""
 
     def test_disabled_audit_returns_frame_unchanged(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         audit = AuditConfig(enabled=False)
         result = writer._apply_audit_columns(frame, _audit_write_ctx(), None, audit)
         assert result.collect().columns == ["id"]
 
     def test_none_write_ctx_returns_frame_unchanged(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         audit = AuditConfig(enabled=True)
         result = writer._apply_audit_columns(frame, None, None, audit)
         assert result.collect().columns == ["id"]
 
     def test_enabled_audit_injects_loom_columns(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         audit = AuditConfig(enabled=True)
         result = writer._apply_audit_columns(frame, _audit_write_ctx(), None, audit).collect()
@@ -533,7 +539,7 @@ class TestApplyAuditColumns:
         assert result["_loom_attempt"].dtype == pl.Int32
 
     def test_enabled_audit_injects_process_run_id_when_present(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         audit = AuditConfig(enabled=True)
         result = writer._apply_audit_columns(
@@ -543,7 +549,7 @@ class TestApplyAuditColumns:
         assert result["_loom_process_run_id"][0] == "proc-xyz"
 
     def test_enabled_audit_skips_process_run_id_when_none(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         audit = AuditConfig(enabled=True)
         result = writer._apply_audit_columns(
@@ -552,7 +558,7 @@ class TestApplyAuditColumns:
         assert "_loom_process_run_id" not in result.columns
 
     def test_custom_literal_column_is_added(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         audit = AuditConfig(
             enabled=True,
@@ -567,7 +573,7 @@ class TestApplyAuditColumns:
         class AuditRunDateParams:
             run_date = date(2024, 1, 15)
 
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         audit = AuditConfig(
             enabled=True,
@@ -580,7 +586,7 @@ class TestApplyAuditColumns:
         assert result["run_date"][0] == "2024-01-15"
 
     def test_custom_prefix_is_used(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         frame = pl.DataFrame({"id": [1]}).lazy()
         audit = AuditConfig(enabled=True, prefix="_etl_")
         result = writer._apply_audit_columns(frame, _audit_write_ctx(), None, audit).collect()

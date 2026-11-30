@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.etl.doubles import lake
+
 pytest.importorskip("pyspark")
 pytest.importorskip("delta")
 
@@ -39,7 +41,7 @@ def spark_root(tmp_path: Path) -> Path:
 @pytest.fixture
 def spark_reader(spark: SparkSession, spark_root: Path) -> SparkSourceReader:
     """SparkSourceReader pointing at spark_root."""
-    return SparkSourceReader(spark, spark_root)
+    return SparkSourceReader(spark, lake(spark_root))
 
 
 @pytest.fixture
@@ -48,7 +50,7 @@ def spark_writer(
     spark_root: Path,
 ) -> SparkTargetWriter:
     """SparkTargetWriter pointing at spark_root."""
-    return SparkTargetWriter(spark, spark_root)
+    return SparkTargetWriter(spark, lake(spark_root))
 
 
 @pytest.fixture

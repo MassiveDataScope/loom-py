@@ -25,7 +25,6 @@ from loom.etl.storage._config import (
     convert_storage_config,
 )
 from loom.etl.storage._file_locator import FileLocation, MappingFileLocator
-from loom.etl.storage._locator import MappingLocator, PrefixLocator
 
 
 def _default_path(uri: str) -> StorageDefaults:
@@ -213,42 +212,6 @@ class TestStorageConfig:
         with pytest.raises(ConfigError, match="target_file_size"):
             config.validate()
 
-    def test_has_catalog_routes(self) -> None:
-        config = StorageConfig(tables=(TableRoute(name="raw.orders", ref="main.raw.orders"),))
-        assert config.has_catalog_routes() is True
-        assert config.has_path_routes() is False
-
-    def test_has_path_routes(self) -> None:
-        config = StorageConfig(defaults=_default_path("s3://my-lake"))
-        assert config.has_catalog_routes() is False
-        assert config.has_path_routes() is True
-
-    @pytest.mark.parametrize(
-        "config,expected_type",
-        [
-            (StorageConfig(defaults=_default_path("s3://lake")), PrefixLocator),
-            (
-                StorageConfig(
-                    defaults=_default_path("s3://default"),
-                    tables=(
-                        TableRoute(
-                            name="raw.orders",
-                            path=TablePathConfig(uri=Dsn("s3://finance/raw/orders")),
-                        ),
-                    ),
-                ),
-                MappingLocator,
-            ),
-        ],
-    )
-    def test_to_path_locator(self, config: StorageConfig, expected_type: type[object]) -> None:
-        assert isinstance(config.to_path_locator(), expected_type)
-
-    def test_to_path_locator_without_path_routes_raises(self) -> None:
-        config = StorageConfig()
-        with pytest.raises(ConfigError, match="no path routes configured"):
-            config.to_path_locator()
-
 
 class TestConvertStorageConfig:
     def test_convert_valid_shape(self) -> None:
@@ -372,7 +335,7 @@ class TestMappingFileLocator:
         loc = TablePathConfig(
             uri=Dsn("s3://bucket/path/"), target_file_size=268435456
         ).to_location()
-        assert loc.target_file_size == 268435456
+        assert loc.write_options.target_file_size == 268435456
 
 
 class TestAuditConfig:

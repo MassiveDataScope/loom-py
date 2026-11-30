@@ -8,12 +8,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.core.config import ConfigError
+from loom.core.errors import InvalidUse
 
 if TYPE_CHECKING:
     from loom.etl.maintenance._protocol import DeltaTableMaintainer, OptimizeResult, VacuumResult
     from loom.etl.maintenance._step import MaintenanceStep
     from loom.etl.storage._config import StorageConfig
-    from loom.etl.storage._locator import TableLocation, TableLocator
 
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.event import EtlEvent, EtlKey
@@ -21,6 +21,9 @@ from loom.etl.maintenance._builder import _expand_for_schemas
 from loom.etl.maintenance._errors import MaintenanceError
 from loom.etl.maintenance._ops import CompactSpec, MaintenanceSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance._protocol import TableMaintenanceResult
+from loom.etl.storage._config import StorageEngine
+from loom.etl.storage._location import CatalogLocation, PathLocation
+from loom.etl.storage._locator import StorageLocator
 
 _log = logging.getLogger(__name__)
 
@@ -62,26 +65,27 @@ class MaintenanceRunner:
         report = runner.run(NightlyMaintenance)
         report.raise_if_errors()
 
+    Tables are located through :class:`~loom.etl.storage.StorageLocator` for
+    the engine of *config*. Maintenance opens path tables with delta-rs; a
+    table the locator places in a catalog by name is not one it can open.
+
     Args:
         maintainer: Backend implementation (default: :class:`DeltaRsMaintainer`).
-        locator: Resolves logical table refs to physical ``TableLocation``.
-        config: Full storage config (needed by :class:`MaintainSchema` expansion
-            and :meth:`run_from_config`).
-        missing_table_policy: ``"skip"`` silently omits tables not present in
-            *config* (or not yet initialized as Delta tables); ``"error"``
-            raises immediately.
+        config: Full storage config: where tables live, the
+            :class:`MaintainSchema` expansion and :meth:`run_from_config`.
+        missing_table_policy: ``"skip"`` logs and omits a table it cannot
+            locate or that lives in a catalog by name; ``"error"`` raises.
     """
 
     def __init__(
         self,
         maintainer: DeltaTableMaintainer,
-        locator: TableLocator,
         config: StorageConfig,
         *,
         missing_table_policy: Literal["skip", "error"] = "skip",
     ) -> None:
         self._maintainer = maintainer
-        self._locator = locator
+        self._locator = StorageLocator.from_config(config, StorageEngine(config.engine))
         self._config = config
         self._missing_table_policy: Literal["skip", "error"] = missing_table_policy
 
@@ -95,23 +99,13 @@ class MaintenanceRunner:
         """Build a :class:`MaintenanceRunner` from a :class:`StorageConfig`.
 
         Uses delta-rs (``deltalake`` package) as the only backend.
-        Calls :meth:`~loom.etl.storage._config.StorageConfig.to_path_locator`
-        which reuses the same ``PrefixLocator`` / ``MappingLocator`` logic as
-        the Polars ETL backend — no private helpers crossed.
 
         Raises:
-            ConfigError: If *config* has no path routes configured
-                (only catalog/UC refs, which delta-rs cannot resolve directly).
+            ConfigError: A catalog entry of *config* names no catalog.
         """
         from loom.etl.maintenance.backends._delta_rs import DeltaRsMaintainer  # noqa: PLC0415
 
-        locator = config.to_path_locator()
-        return cls(
-            DeltaRsMaintainer(),
-            locator,
-            config,
-            missing_table_policy=missing_table_policy,
-        )
+        return cls(DeltaRsMaintainer(), config, missing_table_policy=missing_table_policy)
 
     def run(
         self,
@@ -181,14 +175,14 @@ class MaintenanceRunner:
             spec for op in step_cls().operations_for(params) for spec in op.resolve(self._config)
         ]
 
-    def _resolve_location(self, table_ref: str) -> TableLocation | None:
-        """Resolve *table_ref* to a TableLocation, applying missing_table_policy.
+    def _resolve_location(self, table_ref: str) -> PathLocation | None:
+        """The path *table_ref* lives at, applying the missing-table policy.
 
-        Returns ``None`` when the table is absent and policy is ``"skip"``.
-        Raises the underlying exception when policy is ``"error"``.
+        Returns ``None`` when the table cannot be located or lives in a
+        catalog by name and the policy is ``"skip"``; raises otherwise.
         """
         try:
-            return self._locator.locate(TableRef(table_ref))
+            return self._path_location(TableRef(table_ref))
         except Exception as exc:
             if self._missing_table_policy == "skip":
                 _log.warning(
@@ -198,6 +192,21 @@ class MaintenanceRunner:
                 )
                 return None
             raise
+
+    def _path_location(self, ref: TableRef) -> PathLocation:
+        """The path *ref* lives at.
+
+        Raises:
+            InvalidUse: *ref* lives in a catalog by name, which delta-rs cannot open.
+        """
+        match self._locator.locate_table(ref):
+            case PathLocation() as location:
+                return location
+            case CatalogLocation(name=name):
+                raise InvalidUse(
+                    f"Maintenance opens Delta tables by path; {ref.ref!r} is the catalog "
+                    f"table {name!r}. Maintain it through the catalog's engine."
+                )
 
     def _run_one(self, spec: MaintenanceSpec) -> TableMaintenanceResult:
         """Execute all ops for one table, catching errors per table."""
@@ -211,7 +220,7 @@ class MaintenanceRunner:
 
         try:
             for op in spec.ops:
-                op_results[op.name] = op.execute(self._maintainer, location.uri, location)
+                op_results[op.name] = op.execute(self._maintainer, location)
         except Exception as exc:
             error = exc
             _log.exception(EtlEvent.MAINTENANCE_FAILED, extra={EtlKey.TABLE: spec.table_ref})

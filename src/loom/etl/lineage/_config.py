@@ -10,6 +10,7 @@ from loom.core.config import ConfigError
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap
 from loom.core.observability.config import LogObservabilityConfig, ObservabilityConfig
+from loom.etl.storage._config import TablePathConfig
 
 
 class LineageConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -31,6 +32,16 @@ class LineageConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         has_database = bool(self.database.strip())
         if has_root == has_database:
             raise ConfigError("lineage requires exactly one destination: root or database")
+
+    def to_table_path(self) -> TablePathConfig:
+        """The Delta root the lineage tables are written under, with their write settings."""
+        return TablePathConfig(
+            uri=self.root,
+            storage_options=self.storage_options,
+            writer=self.writer,
+            delta_config=self.delta_config,
+            commit=self.commit,
+        )
 
 
 class ETLObservabilityConfig(ObservabilityConfig, frozen=True, kw_only=True):

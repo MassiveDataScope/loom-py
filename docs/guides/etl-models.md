@@ -44,9 +44,9 @@ class TotalCustomers(ETLStep[Since]):
 ## The model is the table
 
 `__tablename__` is the logical reference. The lake routes it exactly as the same
-string: a `storage.tables` entry wins, else a two or three part ref is qualified
-by the default catalog, else `defaults.table_path` plus the name. The model says
-what the table is; YAML says where it lives.
+string: a `storage.tables` entry wins, else `defaults.table_path` plus the name,
+else, under Spark, the catalog table the ref names (see "Where a table lives" in
+the ETL guide). The model says what the table is; YAML says where it lives.
 
 A dotted ref is allowed for a model that lives only in the lake. The SQL store
 refuses a dotted `__tablename__` when the model is registered: a model that

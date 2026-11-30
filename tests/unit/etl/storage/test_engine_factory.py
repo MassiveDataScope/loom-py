@@ -134,7 +134,7 @@ class TestMakeBackends:
         config = StorageConfig(
             tables=(TableRoute(name="raw.orders", ref="raw.orders"),),
         )
-        with pytest.raises(ConfigError, match="2-part refs require route.catalog"):
+        with pytest.raises(ConfigError, match="names no catalog"):
             make_backends(config)
 
     def test_make_backends_spark_catalog_route_builds_backends(self) -> None:

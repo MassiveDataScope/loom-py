@@ -11,12 +11,13 @@ from pyspark.errors.exceptions.base import AnalysisException
 from pyspark.sql import DataFrame, DataFrameWriter, SparkSession
 from pyspark.sql import types as T
 
+from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
 from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._schema_aligner import SparkModelSchemaAligner, SparkSchemaAligner
 from loom.etl.schema._schema import SchemaNotFoundError, StructType
-from loom.etl.storage.routing import CatalogTarget, ResolvedTarget
+from loom.etl.storage import CatalogLocation, PathLocation, TableLocation
 
 __all__ = ["apply_schema_spark", "SparkPhysicalSchema", "SparkPhysicalTable"]
 
@@ -55,22 +56,24 @@ class SparkPhysicalTable:
     schema, partition columns, rows, writes and MERGE see the table as it is.
 
     Args:
-        spark:  The session the table is opened in.
-        target: Where the table lives: its catalog name or its path.
+        spark:    The session the table is opened in.
+        ref:      The logical table.
+        location: Where the table lives: its catalog name or its path.
     """
 
     spark: SparkSession
-    target: ResolvedTarget
+    ref: TableRef
+    location: TableLocation
 
     def delta_table(self) -> DeltaTable:
         """The Delta table, opened the first time any fact of the table is asked for.
 
         Raises:
-            SchemaNotFoundError: Storage held no table for :attr:`target` when it was opened.
+            SchemaNotFoundError: Storage held no table at :attr:`location` when it was opened.
         """
         opened = self._opened
         if opened is None:
-            raise SchemaNotFoundError(f"Delta table does not exist: {self.target}")
+            raise SchemaNotFoundError(f"Delta table does not exist: {self.location}")
         return opened
 
     def exists(self) -> bool:
@@ -95,28 +98,68 @@ class SparkPhysicalTable:
         Read by catalog name or Delta path, never through the handle, so a
         view or a non-Delta catalog table can be read too.
         """
-        if isinstance(self.target, CatalogTarget):
-            return self.spark.table(self.target.catalog_ref.ref)
-        return self.spark.read.format("delta").load(self.target.location.uri)
+        return self._access.scan()
 
     def save(self, writer: DataFrameWriter) -> None:
         """Finish *writer* on this table: by catalog name, or at its Delta path."""
-        if isinstance(self.target, CatalogTarget):
-            writer.saveAsTable(self.target.catalog_ref.ref)
-        else:
-            writer.save(self.target.location.uri)
+        self._access.save(writer)
 
     @cached_property
     def _opened(self) -> DeltaTable | None:
-        if isinstance(self.target, CatalogTarget):
-            name = self.target.catalog_ref.ref
-            if not self.spark.catalog.tableExists(name):
-                return None
-            return DeltaTable.forName(self.spark, name)
+        return self._access.open()
+
+    @cached_property
+    def _access(self) -> _CatalogTable | _PathTable:
+        match self.location:
+            case CatalogLocation(name=name):
+                return _CatalogTable(self.spark, name)
+            case PathLocation(uri=uri):
+                return _PathTable(self.spark, uri)
+
+
+@dataclass(frozen=True, slots=True)
+class _CatalogTable:
+    """A table Spark opens, reads and writes by its catalog name."""
+
+    spark: SparkSession
+    name: str
+
+    def open(self) -> DeltaTable | None:
+        """The Delta table, or ``None`` when the catalog holds no table by that name."""
+        if not self.spark.catalog.tableExists(self.name):
+            return None
+        return DeltaTable.forName(self.spark, self.name)
+
+    def scan(self) -> DataFrame:
+        """The rows of the catalog table."""
+        return self.spark.table(self.name)
+
+    def save(self, writer: DataFrameWriter) -> None:
+        """Finish *writer* as the catalog table."""
+        writer.saveAsTable(self.name)
+
+
+@dataclass(frozen=True, slots=True)
+class _PathTable:
+    """A table Spark opens, reads and writes at its Delta path."""
+
+    spark: SparkSession
+    uri: str
+
+    def open(self) -> DeltaTable | None:
+        """The Delta table, or ``None`` when the path holds no Delta table."""
         try:
-            return DeltaTable.forPath(self.spark, self.target.location.uri)
+            return DeltaTable.forPath(self.spark, self.uri)
         except AnalysisException:
             return None
+
+    def scan(self) -> DataFrame:
+        """The rows of the Delta table at the path."""
+        return self.spark.read.format("delta").load(self.uri)
+
+    def save(self, writer: DataFrameWriter) -> None:
+        """Finish *writer* at the path."""
+        writer.save(self.uri)
 
 
 def apply_schema_spark(

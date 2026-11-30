@@ -14,6 +14,7 @@ from loom.etl.lineage._records import (
     RunStatus,
     StepRunRecord,
 )
+from tests.unit.etl.doubles import lake
 
 
 class _FakeSpark:
@@ -29,7 +30,7 @@ class _FakeSpark:
 class TestSparkLineageFrame:
     def test_build_lineage_frame_uses_spark_create_dataframe(self, tmp_path: Path) -> None:
         spark = _FakeSpark()
-        writer = SparkTargetWriter(cast(Any, spark), str(tmp_path))
+        writer = SparkTargetWriter(cast(Any, spark), lake(tmp_path))
         record = StepRunRecord(
             event=EventName.STEP_END,
             run_id="run-1",
