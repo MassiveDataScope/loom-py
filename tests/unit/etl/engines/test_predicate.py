@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.etl.engines._predicate import partition_predicate, sql_literal
 
 
@@ -70,3 +71,16 @@ class TestPartitionFiltering:
         predicate = partition_predicate(rows, ("year", "month"), alias="t")
 
         assert predicate == "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)"
+
+    @pytest.mark.parametrize(
+        ("rows", "partitions"),
+        [
+            pytest.param([], ("year",), id="no-row"),
+            pytest.param([{"year": 2024}], (), id="no-partition"),
+        ],
+    )
+    def test_a_partition_predicate_refuses_to_match_nothing(
+        self, rows: list[dict[str, object]], partitions: tuple[str, ...]
+    ) -> None:
+        with pytest.raises(InvalidValue, match="at least one row and one partition column"):
+            partition_predicate(rows, partitions)

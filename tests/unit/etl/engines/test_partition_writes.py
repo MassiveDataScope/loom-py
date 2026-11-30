@@ -1,4 +1,4 @@
-"""Partial replaces and partitioned MERGEs, the same on every engine."""
+"""Partial replaces and partitioned MERGEs: what every engine does alike, and the policy logs."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from loom.etl.declarative.target import IntoTable
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema import LoomDtype
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.engines.doubles import ModelEngine
+from tests.unit.etl.engines.doubles import ModelEngine, PolarsEngine
 
 _KEYED = "staging.keyed"
 _INTS = {"k": LoomDtype.INT64, "v": LoomDtype.INT64}
@@ -119,6 +119,45 @@ class TestPartialReplace:
         with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
             engine.writer.write(frame, declared._to_spec(), _KeyParams(2024))
 
+    def test_a_streaming_replace_by_two_columns_replaces_only_their_combinations(
+        self, engine: ModelEngine
+    ) -> None:
+        schema = {"k": LoomDtype.INT64, "j": LoomDtype.INT64, "v": LoomDtype.INT64}
+        seed = {"k": [2025, 2026, 2026, 2026], "j": [1, 1, 2, 3], "v": [10, 20, 30, 40]}
+        engine.seed(_KEYED, seed, schema)
+        frame = engine.frame({"k": [2026, 2026], "j": [1, 2], "v": [99, 98]}, schema)
+        spec = IntoTable(_KEYED).replace_by("k", "j", streaming=True)._to_spec()
+
+        engine.writer.write(frame, spec, None)
+
+        assert sorted(row["v"] for row in engine.stored(_KEYED)) == [10, 40, 98, 99]
+
+    @pytest.mark.parametrize(
+        ("declared", "mode"),
+        [
+            pytest.param(_BY, "replace_by", id="by"),
+            pytest.param(_BY_STREAMING, "replace_by", id="by-streaming"),
+            pytest.param(_PARTITIONS, "replace_partitions", id="partitions"),
+            pytest.param(_VALUES, "replace_partitions", id="values"),
+            pytest.param(_WHERE, "replace_where", id="where"),
+        ],
+    )
+    def test_a_partial_replace_logs_the_method_that_declares_it(
+        self,
+        engine: ModelEngine,
+        caplog: pytest.LogCaptureFixture,
+        declared: IntoTable,
+        mode: str,
+    ) -> None:
+        engine.seed(_KEYED, {"k": [2024], "v": [1]}, _INTS, ("k",))
+
+        engine.writer.write(
+            engine.frame({"k": [2024], "v": [2]}, _INTS), declared._to_spec(), _KeyParams(2024)
+        )
+
+        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_WRITE_STARTED)
+        assert fields[EtlKey.MODE] == mode
+
 
 class TestPartitionedMerge:
     def test_a_second_upsert_updates_the_row_of_a_null_partition(self, engine: ModelEngine) -> None:
@@ -130,24 +169,25 @@ class TestPartitionedMerge:
         assert engine.stored(_KEYED) == [{"id": 1, "k": None, "v": 99}]
 
     def test_a_merge_without_partitions_warns_that_it_cannot_prune(
-        self, engine: ModelEngine, caplog: pytest.LogCaptureFixture
+        self, polars_engine: PolarsEngine, caplog: pytest.LogCaptureFixture
     ) -> None:
-        engine.seed(_KEYED, {"id": [1], "k": [2024], "v": [10]}, _MERGED)
+        polars_engine.seed(_KEYED, {"id": [1], "k": [2024], "v": [10]}, _MERGED)
         spec = IntoTable(_KEYED).upsert(keys=("id",))._to_spec()
+        frame = polars_engine.frame({"id": [1], "k": [2024], "v": [99]}, _MERGED)
 
-        engine.writer.write(engine.frame({"id": [1], "k": [2024], "v": [99]}, _MERGED), spec, None)
+        polars_engine.writer.write(frame, spec, None)
 
         assert CapturedLog(caplog).named(EtlEvent.MERGE_PARTITIONS_UNDECLARED)
 
     def test_a_partitioned_merge_counts_the_distinct_partitions_of_its_source(
-        self, engine: ModelEngine, caplog: pytest.LogCaptureFixture
+        self, polars_engine: PolarsEngine, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level("DEBUG")
-        engine.seed(_KEYED, {"id": [1], "k": [2024], "v": [10]}, _MERGED, ("k",))
+        polars_engine.seed(_KEYED, {"id": [1], "k": [2024], "v": [10]}, _MERGED, ("k",))
         spec = IntoTable(_KEYED).upsert(keys=("id",), partitions=("k",))._to_spec()
-        frame = engine.frame({"id": [1, 2, 3], "k": [2024, 2024, 2025], "v": [7, 8, 9]}, _MERGED)
+        rows = {"id": [1, 2, 3], "k": [2024, 2024, 2025], "v": [7, 8, 9]}
 
-        engine.writer.write(frame, spec, None)
+        polars_engine.writer.write(polars_engine.frame(rows, _MERGED), spec, None)
 
         [fields] = CapturedLog(caplog).named(EtlEvent.MERGE_PARTITIONS_FOUND)
         assert fields[EtlKey.PARTITIONS] == 2

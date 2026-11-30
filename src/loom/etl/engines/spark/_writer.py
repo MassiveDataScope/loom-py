@@ -39,7 +39,7 @@ from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._historify import SparkHistorifyOps
 from loom.etl.engines.spark._schema import SparkPhysicalSchema
-from loom.etl.event import EtlEvent
+from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema._schema import ColumnSchema, StructType
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator
@@ -228,34 +228,18 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         schema_mode: SchemaMode,
     ) -> None:
         """Overwrite existing Delta table."""
-        writer = frame.write.format("delta").option("optimizeWrite", "true").mode("overwrite")
-        if schema_mode is SchemaMode.OVERWRITE:
-            writer = writer.option("overwriteSchema", "true")
-        self._sink(writer, target)
+        self._overwrite(
+            frame, target, mode="replace", overwrite_schema=schema_mode is SchemaMode.OVERWRITE
+        )
 
     def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
         """The partition columns the Delta log of *target* records."""
         detail = self._delta_table(target).detail().select("partitionColumns").first()
         return tuple(detail["partitionColumns"]) if detail is not None else ()
 
-    def _replace_by(
-        self,
-        frame: DataFrame,
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        predicate: str,
-        mode: str,
-        schema_mode: SchemaMode,
-    ) -> None:
-        """Overwrite the rows *predicate* matches with *frame*, sorted by *columns* in each task."""
-        self._replace_where(
-            frame.sortWithinPartitions(*columns),
-            target,
-            predicate=predicate,
-            mode=mode,
-            schema_mode=schema_mode,
-        )
+    def _order_for_replace(self, frame: DataFrame, columns: tuple[str, ...]) -> DataFrame:
+        """*frame* sorted by *columns* within each task, so each writes few files per partition."""
+        return frame.sortWithinPartitions(*columns)
 
     def _replace_where(
         self,
@@ -267,12 +251,35 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         schema_mode: SchemaMode,
     ) -> None:
         """Overwrite the rows *predicate* matches with *frame*."""
-        writer = (
-            frame.write.format("delta")
-            .option("optimizeWrite", "true")
-            .mode("overwrite")
-            .option("replaceWhere", predicate)
+        self._overwrite(frame, target, mode=mode, predicate=predicate)
+
+    def _overwrite(
+        self,
+        frame: DataFrame,
+        target: ResolvedTarget,
+        *,
+        mode: str,
+        predicate: str | None = None,
+        overwrite_schema: bool = False,
+    ) -> None:
+        """Overwrite *target* with *frame*, only the rows *predicate* matches when given.
+
+        Args:
+            frame:            The rows written.
+            target:           The Delta table written.
+            mode:             The write-mode name the write is logged under.
+            predicate:        SQL predicate of the replaced rows; ``None`` replaces the table.
+            overwrite_schema: Whether the table schema is replaced alongside the data.
+        """
+        _log.info(
+            EtlEvent.DELTA_WRITE_STARTED,
+            extra={EtlKey.MODE: mode, EtlKey.TABLE: target.logical_ref.ref},
         )
+        writer = frame.write.format("delta").option("optimizeWrite", "true").mode("overwrite")
+        if predicate is not None:
+            writer = writer.option("replaceWhere", predicate)
+        if overwrite_schema:
+            writer = writer.option("overwriteSchema", "true")
         self._sink(writer, target)
 
     def _upsert(

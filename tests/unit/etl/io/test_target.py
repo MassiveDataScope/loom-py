@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from loom.core.errors import InvalidType
 from loom.core.routing import LogicalRef
 from loom.etl import col
 from loom.etl.checkpoint import CheckpointScope
@@ -33,6 +34,17 @@ from loom.etl.declarative.target._table import (
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 
 _ORDERS = TableRef("staging.orders")
+
+
+def _same_spec(spec: object, expected: object) -> bool:
+    """Whether *spec* holds the same fields as *expected*, compared by ``repr``.
+
+    ``==`` cannot tell: it compares a ``ParamExpr`` field with ``ParamExpr.__eq__``,
+    which builds a predicate expression that is always truthy.
+    """
+    return repr(spec) == repr(expected)
+
+
 _MERGE_COLUMNS: dict[str, Any] = {
     "partitions": ("year", "month"),
     "never_update": ("created_at",),
@@ -141,7 +153,7 @@ class TestIntoTableModes:
     def test_each_mode_declares_its_spec(
         self, build: Callable[[IntoTable], IntoTable], expected: object
     ) -> None:
-        assert repr(build(IntoTable("staging.orders"))._to_spec()) == repr(expected)
+        assert _same_spec(build(IntoTable("staging.orders"))._to_spec(), expected)
 
     @pytest.mark.parametrize(
         ("declare", "message"),
@@ -168,6 +180,12 @@ class TestIntoTableModes:
     ) -> None:
         with pytest.raises(ValueError, match=message):
             declare(IntoTable("staging.orders"))
+
+    def test_partition_values_refuse_a_literal_value(self) -> None:
+        values: dict[str, Any] = {"year": params.run_date.year, "month": 1}
+
+        with pytest.raises(InvalidType, match=r"\['month'\] are not"):
+            IntoTable("staging.orders").replace_partitions(values=values)
 
     def test_write_methods_return_new_instance(self) -> None:
         base = IntoTable("staging.orders")

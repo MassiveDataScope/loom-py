@@ -39,7 +39,11 @@ from loom.etl.declarative.target._history import HistorifyRepairReport, Historif
 from loom.etl.engines._historify import HistorifyOps, scd2_transform
 from loom.etl.engines._merge import MergePlan
 from loom.etl.engines._path_template import resolve_file_uri
-from loom.etl.engines._predicate import partition_predicate, predicate_to_sql
+from loom.etl.engines._predicate import (
+    partition_predicate,
+    partition_values_predicate,
+    predicate_to_sql,
+)
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.lineage._records import LineageRecord, get_lineage_schema
 from loom.etl.ports.contracts import TargetWriter
@@ -400,9 +404,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         streaming: bool,
     ) -> None:
         """Partition-value policy: resolve the row → check exists → create OR align → write."""
-        predicate = partition_predicate(
-            [spec.partition_row(params_instance)], spec.physical_partitions
-        )
+        predicate = partition_values_predicate(spec.values, params_instance)
         self._replace_matching(
             frame, target, spec, predicate, streaming, partitions=spec.physical_partitions
         )
@@ -419,14 +421,17 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """Replace the rows whose values of *columns* appear in *frame*, nulls included."""
         predicate = self._rows_predicate(self._distinct_rows(frame, columns), columns, target)
         if predicate is not None:
-            self._replace_by(
-                frame,
+            self._replace_where(
+                self._order_for_replace(frame, columns),
                 target,
-                columns=columns,
                 predicate=predicate,
                 mode=mode,
                 schema_mode=schema_mode,
             )
+
+    def _order_for_replace(self, frame: WriteFrameT, columns: tuple[str, ...]) -> WriteFrameT:
+        """*frame* laid out for replacing the rows of *columns*; as it is unless an engine sorts."""
+        return frame
 
     def _rows_predicate(
         self, rows: list[dict[str, Any]], columns: tuple[str, ...], target: ResolvedTarget
@@ -813,9 +818,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     ) -> Any | None:
         """The engine filter matching exactly the partition *combos*, nulls included.
 
-        ``None`` when there is no combination or no partition column to match.
+        ``None`` when there is no combination to match.
         """
-        if not combos or not partitions:
+        if not combos:
             return None
         matches = (
             reduce(
@@ -948,19 +953,6 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         schema_mode: SchemaMode,
     ) -> None:
         """Replace existing table."""
-
-    @abstractmethod
-    def _replace_by(
-        self,
-        frame: WriteFrameT,
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        predicate: str,
-        mode: str,
-        schema_mode: SchemaMode,
-    ) -> None:
-        """Replace the rows of *columns* that *predicate* matches with *frame*, logged as *mode*."""
 
     @abstractmethod
     def _replace_where(

@@ -22,7 +22,7 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 from loom.etl.engines.polars._schema import PolarsPhysicalSchema
-from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.event import EtlEvent
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema import SchemaNotFoundError
 from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaError
@@ -400,16 +400,7 @@ class TestPolarsReplacePartitions:
         self,
         tmp_path: Path,
     ) -> None:
-        """Empty frame whose schema omits the partition columns must be a no-op.
-
-        This is the case produced by decomposition fallbacks that emit an empty
-        frame with only the root id column when the source field is absent. The
-        create path used to surface a cryptic delta-rs error ("Partition column(s)
-        not found in write schema"); it should silently skip instead, mirroring
-        ``_replace_by`` on the update path.
-        """
         writer = PolarsTargetWriter(tmp_path)
-        # No "year" column at all — empty schema, empty rows. Mimics _empty_frame().
         empty = pl.DataFrame({"transaction_id": []}, schema={"transaction_id": pl.Utf8})
         spec = (
             IntoTable("staging.empty_no_partitions")
@@ -426,14 +417,7 @@ class TestPolarsReplacePartitions:
         self,
         tmp_path: Path,
     ) -> None:
-        """Non-empty frame missing partition columns must raise a clear loom error.
-
-        Without this guard the delta-rs error ``Partition column(s) not found in
-        write schema`` surfaces to callers and gives no hint that the frame is the
-        cause.
-        """
         writer = PolarsTargetWriter(tmp_path)
-        # Has data, but partition column "year" is absent from the schema.
         frame = pl.DataFrame({"v": [1, 2]})
         spec = (
             IntoTable("staging.missing_partition")
@@ -472,46 +456,6 @@ class TestPolarsReplaceWhere:
 
 
 class TestPolarsWriteLog:
-    @pytest.mark.parametrize(
-        ("declared", "mode"),
-        [
-            pytest.param(IntoTable("staging.t").replace_by("k"), "replace_by", id="by"),
-            pytest.param(
-                IntoTable("staging.t").replace_by("k", streaming=True),
-                "replace_by",
-                id="by-streaming",
-            ),
-            pytest.param(
-                IntoTable("staging.t").replace_partitions("k"),
-                "replace_partitions",
-                id="partitions",
-            ),
-            pytest.param(
-                IntoTable("staging.t").replace_partitions(values={"k": p.run_date.year}),
-                "replace_partitions",
-                id="partitions-values",
-            ),
-            pytest.param(
-                IntoTable("staging.t").replace_where(col("k") == p.run_date.year),
-                "replace_where",
-                id="where",
-            ),
-        ],
-    )
-    def test_a_partial_replace_logs_the_method_that_declares_it(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, declared: IntoTable, mode: str
-    ) -> None:
-        path = table_path(tmp_path, TableRef("staging.t"))
-        path.mkdir(parents=True)
-        write_deltalake(str(path), pl.DataFrame({"k": [2024], "v": [1]}), partition_by=["k"])
-
-        PolarsTargetWriter(tmp_path).write(
-            pl.DataFrame({"k": [2024], "v": [2]}).lazy(), declared._to_spec(), RUN_2024
-        )
-
-        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_WRITE_STARTED)
-        assert fields[EtlKey.MODE] == mode
-
     def test_a_replace_where_logs_no_value_of_its_predicate(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:

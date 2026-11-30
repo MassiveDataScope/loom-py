@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.schema import SchemaMode
 from loom.etl.checkpoint import CheckpointScope
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
@@ -194,6 +194,7 @@ class IntoTable:
         Raises:
             InvalidValue: If both *columns* and *values* are given, neither is,
                 or *values* is empty.
+            InvalidType: If a value of *values* is not a params expression.
 
         Example::
 
@@ -211,6 +212,12 @@ class IntoTable:
                 streaming=streaming,
             )
         if values and not columns:
+            literals = [name for name, value in values.items() if not isinstance(value, ParamExpr)]
+            if literals:
+                raise InvalidType(
+                    f"replace_partitions: values must be params expressions such as "
+                    f"params.run_date.year; {literals} are not."
+                )
             return self._with(
                 ReplacePartitionValuesSpec,
                 values=tuple(values.items()),

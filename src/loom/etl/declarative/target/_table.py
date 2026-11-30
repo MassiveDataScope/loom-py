@@ -10,12 +10,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from loom.core.model.introspection import ModelKeys
 from loom.core.schema import SchemaMode
 from loom.etl.declarative._declared_table import ModelBoundSpec
-from loom.etl.declarative.expr._params import ParamExpr, resolve_param_expr
+from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._predicate_dialect import columns_in
 
@@ -136,10 +136,6 @@ class ReplacePartitionValuesSpec(ModelBoundSpec):
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
         """The model columns this spec names, keyed by the name of their declaring method."""
         return {self.method: self.physical_partitions}
-
-    def partition_row(self, params_instance: Any) -> dict[str, Any]:
-        """The replaced partition: each column with its value resolved against *params_instance*."""
-        return {column: resolve_param_expr(value, params_instance) for column, value in self.values}
 
 
 @dataclass(frozen=True)

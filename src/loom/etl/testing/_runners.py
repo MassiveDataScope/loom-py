@@ -17,7 +17,7 @@ from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceS
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._table import ReplacePartitionValuesSpec, ReplaceWhereSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
-from loom.etl.engines._predicate import partition_predicate, predicate_to_sql
+from loom.etl.engines._predicate import partition_values_predicate, predicate_to_sql
 from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.engines.polars._reader import (
     _apply_source_schema,
@@ -413,9 +413,7 @@ class PolarsStepRunner:
             case ReplaceWhereSpec() as spec:
                 return predicate_to_sql(spec.replace_predicate, params_instance)
             case ReplacePartitionValuesSpec() as spec:
-                return partition_predicate(
-                    [spec.partition_row(params_instance)], spec.physical_partitions
-                )
+                return partition_values_predicate(spec.values, params_instance)
             case _:
                 return None
 

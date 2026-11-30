@@ -55,18 +55,6 @@ class _UnsupportedWriter(
     ) -> None:
         return None
 
-    def _replace_by(
-        self,
-        frame: list[int],
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        predicate: str,
-        mode: str,
-        schema_mode: SchemaMode,
-    ) -> None:
-        return None
-
     def _replace_where(
         self,
         frame: list[int],

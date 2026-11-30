@@ -331,8 +331,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec: ReplaceBySpec,
         streaming: bool,
     ) -> None:
-        existing = self._physical_schema(target) if spec.streaming else None
-        if existing is None:
+        if not spec.streaming or (existing := self._physical_schema(target)) is None:
             super()._do_replace_by(frame, target, spec, streaming)
             return
         self._check_physical_partitions(target, spec.physical_partitions)
@@ -446,19 +445,6 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         location = _require_path_target(target).location
         dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
         return tuple(dt.metadata().partition_columns)
-
-    def _replace_by(
-        self,
-        frame: pl.DataFrame,
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        predicate: str,
-        mode: str,
-        schema_mode: SchemaMode,
-    ) -> None:
-        """Overwrite the rows *predicate* matches with *frame*."""
-        self._replace_where(frame, target, predicate=predicate, mode=mode, schema_mode=schema_mode)
 
     def _replace_where(
         self,

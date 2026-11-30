@@ -60,6 +60,12 @@ class TestParamExprFields:
             AppendOutStep, RunDateCountryETLParams, (_source_binding(pred),), _append_target()
         )
 
+    def test_a_literal_partition_value_names_no_param(self) -> None:
+        values: Any = (("country", "es"),)
+        spec = ReplacePartitionValuesSpec(table_ref=TableRef("t.out"), values=values)
+
+        validate_param_exprs(AppendOutStep, RunDateCountryETLParams, (), TargetBinding(spec=spec))
+
     def test_valid_replace_where_predicate_passes(self) -> None:
         pred = col("country") == p.country  # country is a declared field
         validate_param_exprs(
