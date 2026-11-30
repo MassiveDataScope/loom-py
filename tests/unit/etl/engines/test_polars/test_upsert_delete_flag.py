@@ -7,6 +7,7 @@ Requires polars and deltalake. The module is skipped when either is absent
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,39 +19,22 @@ from deltalake.exceptions import DeltaError
 from deltalake.table import TableMerger
 
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import SchemaMode, UpsertDeleteFlagError
-from loom.etl.declarative.target._table import UpsertSpec
+from loom.etl.declarative.target import SchemaMode, UpsertDeleteFlagError, UpsertSpec
 from loom.etl.event import EtlEvent
 from loom.etl.schema._schema import SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
 from tests.helpers.loggers import CapturedLog
+from tests.unit.etl.doubles import UPSERT
+from tests.unit.etl.engines.doubles import table_path
 
-from .conftest import table_path
 from .doubles import make_polars_writer
 
 _FLAG = "_deleted"
 _REF = "test.orders"
 
 
-def _spec(
-    ref: str = _REF,
-    *,
-    keys: tuple[str, ...] = ("id",),
-    partition_cols: tuple[str, ...] = (),
-    exclude: tuple[str, ...] = (),
-    include: tuple[str, ...] = (),
-    schema_mode: SchemaMode = SchemaMode.STRICT,
-    delete_flag: str | None = _FLAG,
-) -> UpsertSpec:
-    return UpsertSpec(
-        table_ref=TableRef(ref),
-        declared_keys=keys,
-        partition_cols=partition_cols,
-        upsert_exclude=exclude,
-        upsert_include=include,
-        schema_mode=schema_mode,
-        delete_flag=delete_flag,
-    )
+_FLAGGED = replace(UPSERT, table_ref=TableRef(_REF), delete_flag=_FLAG)
+"""An upsert into ``test.orders`` that deletes rows flagged in ``_deleted``."""
 
 
 def _read_table(root: Path, ref: str = _REF) -> pl.DataFrame:
@@ -129,7 +113,7 @@ class TestUpsertWithoutDeleteFlag:
         _seed_table(tmp_path, pl.DataFrame({"id": [1, 2], "status": ["pending", "pending"]}))
         writer = make_polars_writer(tmp_path)
         batch = pl.LazyFrame({"id": [2, 3], "status": ["done", "new"]})
-        writer.write(batch, _spec(delete_flag=None), None)
+        writer.write(batch, replace(_FLAGGED, delete_flag=None), None)
 
         result = _sorted(_read_table(tmp_path))
         assert result["id"].to_list() == [1, 2, 3]
@@ -151,7 +135,7 @@ class TestUpsertDeleteFlagOnExistingRows:
         _seed_table(tmp_path, pl.DataFrame({"id": [1], "status": ["keep"]}))
         make_polars_writer(tmp_path).write(
             _frame([2], ["fresh"], [False]),
-            _spec(),
+            _FLAGGED,
             None,
         )
 
@@ -164,7 +148,7 @@ class TestUpsertDeleteFlagOnExistingRows:
         _seed_table(tmp_path, pl.DataFrame({"id": [1], "status": ["old"]}))
         make_polars_writer(tmp_path).write(
             _frame([1], ["new"], [False]),
-            _spec(),
+            _FLAGGED,
             None,
         )
 
@@ -177,7 +161,7 @@ class TestUpsertDeleteFlagOnExistingRows:
         _seed_table(tmp_path, pl.DataFrame({"id": [1, 2], "status": ["keep", "gone"]}))
         make_polars_writer(tmp_path).write(
             _frame([2], ["ignored"], [True]),
-            _spec(),
+            _FLAGGED,
             None,
         )
 
@@ -191,7 +175,7 @@ class TestUpsertDeleteFlagOnExistingRows:
         _seed_table(tmp_path, pl.DataFrame({"id": [1], "status": ["keep"]}))
         make_polars_writer(tmp_path).write(
             _frame([9], ["nope"], [True]),
-            _spec(),
+            _FLAGGED,
             None,
         )
 
@@ -205,7 +189,7 @@ class TestUpsertDeleteFlagOnExistingRows:
         _seed_table(tmp_path, pl.DataFrame({"id": [1], "status": ["old"]}))
         make_polars_writer(tmp_path).write(
             _frame([1, 2], ["edited", "created"], [None, None]),
-            _spec(),
+            _FLAGGED,
             None,
         )
 
@@ -226,7 +210,7 @@ class TestUpsertDeleteFlagOnExistingRows:
                 ["edited", "ignored", "created", "skipped"],
                 [False, True, False, True],
             ),
-            _spec(),
+            _FLAGGED,
             None,
         )
 
@@ -241,11 +225,10 @@ class TestUpsertDeleteFlagOnExistingRows:
             pl.DataFrame({"id": [1, 2], "status": ["old", "gone"]}),
         )
         batch = _frame([1, 2, 4], ["edited", "ignored", "created"], [False, True, False])
-        spec = _spec()
         writer = make_polars_writer(tmp_path)
-        writer.write(batch, spec, None)
+        writer.write(batch, _FLAGGED, None)
         first = _sorted(_read_table(tmp_path))
-        writer.write(batch, spec, None)
+        writer.write(batch, _FLAGGED, None)
         second = _sorted(_read_table(tmp_path))
 
         assert first.equals(second)
@@ -260,7 +243,7 @@ class TestUpsertDeleteFlagFirstWrite:
         writer = make_polars_writer(tmp_path, missing_table_policy=MissingTablePolicy.CREATE)
         writer.write(
             _frame([1, 2], ["kept", "skipped"], [False, True]),
-            _spec(),
+            _FLAGGED,
             None,
         )
 
@@ -273,7 +256,7 @@ class TestUpsertDeleteFlagFirstWrite:
         _seed_table(tmp_path, pl.DataFrame({"id": [1], "status": ["old"]}))
         make_polars_writer(tmp_path).write(
             _frame([1], ["new"], [False]),
-            _spec(schema_mode=SchemaMode.EVOLVE),
+            replace(_FLAGGED, schema_mode=SchemaMode.EVOLVE),
             None,
         )
 
@@ -286,7 +269,7 @@ class TestUpsertDeleteFlagFirstWrite:
     ) -> None:
         writer = make_polars_writer(tmp_path, missing_table_policy=MissingTablePolicy.CREATE)
         with caplog.at_level(logging.WARNING):
-            writer.write(_frame([1, 2], ["a", "b"], [True, True]), _spec(), None)
+            writer.write(_frame([1, 2], ["a", "b"], [True, True]), _FLAGGED, None)
 
         result = _read_table(tmp_path)
         assert result.is_empty()
@@ -297,7 +280,7 @@ class TestUpsertDeleteFlagFirstWrite:
         self, tmp_path: Path
     ) -> None:
         writer = make_polars_writer(tmp_path, missing_table_policy=MissingTablePolicy.CREATE)
-        writer.write(_frame([1, 2], ["a", "b"], [None, None]), _spec(), None)
+        writer.write(_frame([1, 2], ["a", "b"], [None, None]), _FLAGGED, None)
 
         result = _sorted(_read_table(tmp_path))
         assert result["id"].to_list() == [1, 2]
@@ -315,7 +298,9 @@ class TestUpsertDeleteFlagFirstWrite:
                 _FLAG: [False, True, False],
             }
         )
-        writer.write(frame, _spec(keys=("p", "id"), partition_cols=("p",)), None)
+        writer.write(
+            frame, replace(_FLAGGED, declared_keys=("p", "id"), partition_cols=("p",)), None
+        )
 
         result = _sorted(_read_table(tmp_path))
         assert result["id"].to_list() == [1, 3]
@@ -327,7 +312,7 @@ class TestUpsertDeleteFlagFirstWrite:
     ) -> None:
         writer = make_polars_writer(tmp_path, missing_table_policy=MissingTablePolicy.SCHEMA_MODE)
         with pytest.raises(SchemaNotFoundError):
-            writer.write(_frame([1], ["a"], [False]), _spec(schema_mode=SchemaMode.STRICT), None)
+            writer.write(_frame([1], ["a"], [False]), _FLAGGED, None)
 
         assert not table_path(tmp_path, TableRef(_REF)).exists()
 
@@ -348,7 +333,7 @@ class TestUpsertDeleteFlagPartitionMerge:
             }
         )
         make_polars_writer(tmp_path).write(
-            frame, _spec(keys=("p", "id"), partition_cols=("p",)), None
+            frame, replace(_FLAGGED, declared_keys=("p", "id"), partition_cols=("p",)), None
         )
 
         result = _sorted(_read_table(tmp_path))
@@ -386,7 +371,7 @@ class TestUpsertDeleteFlagPartitionMerge:
             .with_columns((pl.col("id") % 3 == 0).alias(_FLAG))
             .with_columns(pl.col("id").cast(pl.Int32))
         )
-        make_polars_writer(tmp_path).write(frame, _spec(), None)
+        make_polars_writer(tmp_path).write(frame, _FLAGGED, None)
 
         result = _sorted(_read_table(tmp_path))
         assert result["id"].to_list() == [i for i in ids if i % 3 != 0]
@@ -399,7 +384,7 @@ class TestUpsertDeleteFlagGuards:
         _seed_table(tmp_path, initial)
         frame = pl.LazyFrame({"id": [1], _FLAG: [True]})
         with pytest.raises(UpsertDeleteFlagError, match="is also a column of the target table"):
-            make_polars_writer(tmp_path).write(frame, _spec(), None)
+            make_polars_writer(tmp_path).write(frame, _FLAGGED, None)
 
         assert _read_table(tmp_path).equals(initial)
 
@@ -411,7 +396,7 @@ class TestUpsertDeleteFlagGuards:
         _seed_table(tmp_path, initial)
         with pytest.raises(DeltaError, match="multiple source rows"):
             make_polars_writer(tmp_path).write(
-                _frame([1, 1], ["x", "y"], [True, False]), _spec(), None
+                _frame([1, 1], ["x", "y"], [True, False]), _FLAGGED, None
             )
 
         assert _read_table(tmp_path).equals(initial)
@@ -431,7 +416,7 @@ class TestUpsertDeleteFlagGuards:
             {"id": [1, 3], "status": [None, "c"], _FLAG: [True, False]},
             schema={"id": pl.Int64, "status": pl.String, _FLAG: pl.Boolean},
         )
-        make_polars_writer(tmp_path).write(tombstone, _spec(), None)
+        make_polars_writer(tmp_path).write(tombstone, _FLAGGED, None)
 
         result = _sorted(_read_table(tmp_path))
         assert result.rows() == [(2, "b"), (3, "c")]
@@ -442,7 +427,7 @@ class TestUpsertDeleteFlagGuards:
         _seed_table(tmp_path, initial)
         with pytest.raises(UpsertDeleteFlagError, match="must name a source column"):
             make_polars_writer(tmp_path).write(
-                _frame([1], ["x"], [True]), _spec(delete_flag=flag), None
+                _frame([1], ["x"], [True]), replace(_FLAGGED, delete_flag=flag), None
             )
 
         assert _read_table(tmp_path).equals(initial)
@@ -452,32 +437,32 @@ class TestUpsertDeleteFlagGuards:
         [
             (
                 pl.LazyFrame({"id": [1], "status": ["x"]}),
-                _spec(),
+                _FLAGGED,
                 "missing from the source frame",
             ),
             (
                 pl.LazyFrame({"id": [1], "status": ["x"], _FLAG: ["yes"]}),
-                _spec(),
+                _FLAGGED,
                 "must be a boolean column",
             ),
             (
                 pl.LazyFrame({"id": [1], "status": ["x"]}),
-                _spec(keys=("id",), delete_flag="id"),
+                replace(_FLAGGED, delete_flag="id"),
                 "conflicts with keys",
             ),
             (
                 _frame([1], ["x"], [False]),
-                _spec(exclude=(_FLAG,)),
+                replace(_FLAGGED, exclude=(_FLAG,)),
                 "conflicts with exclude",
             ),
             (
                 _frame([1], ["x"], [False]),
-                _spec(include=(_FLAG, "status")),
+                replace(_FLAGGED, include=(_FLAG, "status")),
                 "conflicts with include",
             ),
             (
                 _frame([1], ["x"], [True]),
-                _spec(partition_cols=(_FLAG,)),
+                replace(_FLAGGED, partition_cols=(_FLAG,)),
                 "conflicts with partition_cols",
             ),
         ],
@@ -500,7 +485,7 @@ class TestUpsertDeleteFlagGuards:
         """A source column of dtype Null is cast to the table type before the write check."""
         _seed_table(tmp_path, pl.DataFrame({"id": [1, 2], "status": ["a", "b"]}))
         frame = pl.LazyFrame({"id": [1, 3], _FLAG: [True, False]}).with_columns(status=pl.lit(None))
-        make_polars_writer(tmp_path).write(frame, _spec(), None)
+        make_polars_writer(tmp_path).write(frame, _FLAGGED, None)
 
         result = _sorted(_read_table(tmp_path))
         assert result.rows() == [(2, "b"), (3, None)]

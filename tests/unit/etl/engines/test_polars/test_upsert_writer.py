@@ -6,38 +6,20 @@ either is absent (see conftest.py).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import polars as pl
 
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import SchemaMode
-from loom.etl.declarative.target._table import UpsertSpec
 from loom.etl.storage._config import MissingTablePolicy
+from tests.unit.etl.doubles import UPSERT
 
 from .doubles import make_polars_writer, read_delta_table, seed_delta_table
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _upsert_spec(
-    ref: str,
-    keys: tuple[str, ...],
-    partition_cols: tuple[str, ...] = (),
-    exclude: tuple[str, ...] = (),
-    include: tuple[str, ...] = (),
-    schema_mode: SchemaMode = SchemaMode.STRICT,
-) -> UpsertSpec:
-    return UpsertSpec(
-        table_ref=TableRef(ref),
-        declared_keys=keys,
-        partition_cols=partition_cols,
-        upsert_exclude=exclude,
-        upsert_include=include,
-        schema_mode=schema_mode,
-    )
 
 
 class TestUpsertCreatesTheTable:
@@ -48,7 +30,7 @@ class TestUpsertCreatesTheTable:
     def test_upsert_first_run_creates_table(self, tmp_path: Path) -> None:
         writer = make_polars_writer(tmp_path, missing_table_policy=MissingTablePolicy.CREATE)
         frame = pl.LazyFrame({"id": [1, 2], "name": ["alice", "bob"]})
-        spec = _upsert_spec("test.orders", keys=("id",))
+        spec = replace(UPSERT, table_ref=TableRef("test.orders"))
 
         writer.write(frame, spec, None)
 
@@ -67,7 +49,7 @@ class TestUpsertUpdatesMatchedRows:
         writer = make_polars_writer(tmp_path)
 
         batch = pl.LazyFrame({"id": [2, 3], "status": ["done", "new"]})
-        spec = _upsert_spec("test.orders", keys=("id",))
+        spec = replace(UPSERT, table_ref=TableRef("test.orders"))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.orders").sort("id")
@@ -98,7 +80,7 @@ class TestUpsertExclude:
                 "created_at": ["9999-99-99"],
             }
         )
-        spec = _upsert_spec("test.orders", keys=("id",), exclude=("created_at",))
+        spec = replace(UPSERT, table_ref=TableRef("test.orders"), exclude=("created_at",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.orders")
@@ -129,7 +111,7 @@ class TestUpsertInclude:
                 "notes": ["should not change"],
             }
         )
-        spec = _upsert_spec("test.orders", keys=("id",), include=("status",))
+        spec = replace(UPSERT, table_ref=TableRef("test.orders"), include=("status",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.orders")
@@ -161,7 +143,7 @@ class TestUpsertAcrossPartitions:
                 "value": [99, 40],
             }
         )
-        spec = _upsert_spec("test.events", keys=("id",), partition_cols=("year",))
+        spec = replace(UPSERT, table_ref=TableRef("test.events"), partition_cols=("year",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.events").sort("id")
@@ -180,7 +162,7 @@ class TestUpsertInsertsNewRows:
         writer = make_polars_writer(tmp_path)
 
         batch = pl.LazyFrame({"id": [2], "name": ["bob"]})
-        spec = _upsert_spec("test.users", keys=("id",))
+        spec = replace(UPSERT, table_ref=TableRef("test.users"))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.users")

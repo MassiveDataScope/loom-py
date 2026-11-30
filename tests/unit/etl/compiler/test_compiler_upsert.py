@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -63,6 +62,13 @@ class _EmptyKeys(ETLStep[EmptyIgnoredParams]):
         return None
 
 
+class _NoParamsAndNoKeys(ETLStep[EmptyIgnoredParams]):
+    target = IntoTable("test.orders").upsert(keys=())
+
+    def execute(self) -> Any:  # type: ignore[override]
+        return None
+
+
 class _ExcludeAndInclude(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("id",),
@@ -86,38 +92,23 @@ class _ExcludeOverlapsKeys(ETLStep[EmptyIgnoredParams]):
 
 class TestCompileUpsertSpecs:
     @pytest.mark.parametrize(
-        "step_type,assertion",
+        "step_type",
         [
-            (
-                OrdersValidUpsert,
-                lambda spec: spec.upsert_keys == ("order_id",),
-            ),
-            (
-                _UpsertWithPartitions,
-                lambda spec: (
-                    spec.upsert_keys == ("order_id",) and spec.partition_cols == ("year", "month")
-                ),
-            ),
-            (
-                OrdersUpsertExcludingCreatedAt,
-                lambda spec: spec.upsert_exclude == ("created_at",),
-            ),
-            (
-                OrdersUpsertIncludingStatus,
-                lambda spec: spec.upsert_include == ("status", "updated_at"),
-            ),
+            pytest.param(OrdersValidUpsert, id="keys"),
+            pytest.param(_UpsertWithPartitions, id="partitions"),
+            pytest.param(OrdersUpsertExcludingCreatedAt, id="exclude"),
+            pytest.param(OrdersUpsertIncludingStatus, id="include"),
         ],
     )
-    def test_valid_specs_compile(
-        self,
-        step_type: type[ETLStep[EmptyIgnoredParams]],
-        assertion: Callable[[Any], bool],
+    def test_a_valid_upsert_passes_its_declared_spec_through(
+        self, step_type: type[ETLStep[EmptyIgnoredParams]]
     ) -> None:
         spec = _compiler().compile_step(step_type).target_binding.spec
-        assert assertion(spec)
+
+        assert spec == step_type.target._to_spec()
 
     @pytest.mark.parametrize(
-        "step_type,error,code",
+        ("step_type", "error", "code"),
         [
             (_EmptyKeys, "requires at least one key", ETLErrorCode.UPSERT_NO_KEYS),
             (
@@ -139,3 +130,9 @@ class TestCompileUpsertSpecs:
             compiler.compile_step(step_type)
 
         assert exc_info.value.code is code
+
+    def test_a_bad_signature_is_reported_before_a_merge_rule(self) -> None:
+        with pytest.raises(ETLCompilationError) as exc_info:
+            _compiler().compile_step(_NoParamsAndNoKeys)
+
+        assert exc_info.value.code is ETLErrorCode.INVALID_PARAMS_TYPE

@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import Sequence
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import polars as pl
 from deltalake import CommitProperties, DeltaTable, WriterProperties, write_deltalake
@@ -18,6 +18,7 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
+    MergeSpec,
     ReplacePartitionsSpec,
     UpdateSpec,
     UpsertSpec,
@@ -25,11 +26,10 @@ from loom.etl.declarative.target._table import (
 from loom.etl.engines._merge import (
     SOURCE_ALIAS,
     TARGET_ALIAS,
-    _build_merge_plan,
-    _build_partition_predicate,
-    _log_partition_combos,
-    _MergePlan,
-    _warn_no_partition_cols,
+    MergePlan,
+    log_partitions_found,
+    partition_predicate,
+    warn_partitions_undeclared,
 )
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import predicate_to_sql
@@ -238,10 +238,10 @@ def _collect_partition_combos(
 ) -> list[dict[str, Any]]:
     """Return the unique partition value combinations in ``frame``."""
     if not partition_cols:
-        _warn_no_partition_cols(table_ref)
+        warn_partitions_undeclared(table_ref)
         return []
     combos = frame.unique(subset=list(partition_cols)).select(list(partition_cols)).to_dicts()
-    _log_partition_combos(combos, table_ref)
+    log_partitions_found(combos, table_ref)
     return combos
 
 
@@ -282,14 +282,14 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         """Convert lineage records into a Polars LazyFrame."""
         if not records:
             raise InvalidValue("PolarsTargetWriter.to_frame requires at least one record.")
-        first = records[0]
-        record_type = type(first)
+        record_type = type(records[0])
         if any(type(record) is not record_type for record in records):
             raise InvalidType(
                 "PolarsTargetWriter.to_frame requires homogeneous record types per batch."
             )
         rows = [record.to_row() for record in records]
-        return pl.from_dicts(rows, schema=_polars_lineage_schema(first)).lazy()
+        lineage = StructType.of_columns(get_lineage_schema(record_type))
+        return pl.from_dicts(rows, schema=PolarsPhysicalSchema.of_model(lineage).schema).lazy()
 
     def _physical_schema(self, target: ResolvedTarget) -> PolarsPhysicalSchema | None:
         """Read physical schema from Delta log."""
@@ -361,7 +361,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                     f"values cannot be used as a replace predicate. Ensure all "
                     f"partition columns are non-null before writing."
                 )
-            predicate = _build_partition_predicate(iter(partition_rows), spec.partition_cols)
+            predicate = partition_predicate(iter(partition_rows), spec.partition_cols)
             _log_write_start("replace_partitions", location)
             write_deltalake(
                 location.uri,
@@ -501,7 +501,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 "Null partition values cannot be used as a replace predicate. "
                 "Ensure all partition columns are non-null before writing."
             )
-        predicate = _build_partition_predicate(
+        predicate = partition_predicate(
             iter(partition_rows),
             partition_cols,
         )
@@ -618,10 +618,10 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         self,
         frame: pl.DataFrame,
         target: ResolvedTarget,
-        spec: UpsertSpec | UpdateSpec,
+        spec: MergeSpec,
         *,
         mode: str,
-    ) -> tuple[TableMerger, _MergePlan, TableLocation]:
+    ) -> tuple[TableMerger, MergePlan, TableLocation]:
         """Build the Delta MERGE up to the shared ``when_matched_update`` clause.
 
         Both :meth:`_upsert` and :meth:`_update` start from the same merge:
@@ -631,7 +631,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         Args:
             frame:  Materialised source frame.
             target: Resolved path target.
-            spec:   Upsert or update spec (identical merge fields).
+            spec:   Upsert or update spec.
             mode:   Write-mode label for logging.
 
         Returns:
@@ -647,13 +647,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             path_target.logical_ref.ref,
         )
 
-        merge_plan = _build_merge_plan(
-            combos=combos,
-            spec=spec,
-            df_columns=tuple(frame.columns),
-            target_alias=TARGET_ALIAS,
-            source_alias=SOURCE_ALIAS,
-        )
+        merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
 
         dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
         _log_write_start(mode, location, frame)
@@ -817,9 +811,3 @@ def _partition_filter(
     for expr in exprs[1:]:
         result = result | expr
     return result
-
-
-def _polars_lineage_schema(record: LineageRecord) -> pl.Schema:
-    columns = get_lineage_schema(type(record))
-    polars_struct = cast(pl.Struct, frame_type_to_polars(StructType.of_columns(columns)))
-    return pl.Schema(polars_struct.to_schema())

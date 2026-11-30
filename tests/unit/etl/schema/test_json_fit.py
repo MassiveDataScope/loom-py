@@ -56,15 +56,20 @@ class TestJsonFit:
     @pytest.mark.parametrize(
         ("frame_type", "document", "expected"),
         [
-            (DecimalType(10, 2), '"12.5"', Decimal("12.50")),
-            (
+            pytest.param(DecimalType(10, 2), '"12.5"', Decimal("12.50"), id="decimal"),
+            pytest.param(
                 DatetimeType("us", "UTC"),
                 '"2026-11-28T12:00:00+02:00"',
                 datetime(2026, 11, 28, 10, tzinfo=UTC),
+                id="zoned-instant",
             ),
-            (DatetimeType("us"), '"2026-11-28T12:00:00+02:00"', datetime(2026, 11, 28, 10)),
+            pytest.param(
+                DatetimeType("us"),
+                '"2026-11-28T12:00:00+02:00"',
+                datetime(2026, 11, 28, 10),
+                id="naive-instant",
+            ),
         ],
-        ids=["decimal", "zoned-instant", "naive-instant"],
     )
     def test_a_leaf_fits_to_its_domain_value(
         self, frame_type: FrameType, document: str, expected: object

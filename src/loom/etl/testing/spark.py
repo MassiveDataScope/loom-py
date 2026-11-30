@@ -430,6 +430,15 @@ class _UtcInstants:
         return value if self._convert is None else self._convert(value)
 
     @classmethod
+    def rows_of(cls, frame: Any) -> list[dict[str, Any]]:
+        """The rows of the Spark *frame* as dicts, every ``TimestampType`` value a UTC instant."""
+        readers = {field.name: cls(field.dataType) for field in frame.schema.fields}
+        return [
+            {name: readers[name](value) for name, value in row.asDict(recursive=True).items()}
+            for row in frame.collect()
+        ]
+
+    @classmethod
     def _converter(cls, spark_type: Any) -> Callable[[Any], Any] | None:
         match spark_type.typeName():
             case "timestamp":
@@ -481,11 +490,7 @@ class _UtcInstants:
 def _spark_frame_to_polars(frame: Any) -> pl.DataFrame:
     import polars as pl
 
-    readers = {field.name: _UtcInstants(field.dataType) for field in frame.schema.fields}
-    records = [
-        {name: readers[name](value) for name, value in row.asDict().items()}
-        for row in frame.collect()
-    ]
+    records = _UtcInstants.rows_of(frame)
     if not records:
         return pl.DataFrame({column: [] for column in frame.columns})
     return pl.DataFrame(records)

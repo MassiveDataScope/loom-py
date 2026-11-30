@@ -8,14 +8,31 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    ClassVar,
+    Final,
+    Literal,
+    NotRequired,
+    Required,
+    TypedDict,
+)
 
 import msgspec
 import pytest
+from typing_extensions import ReadOnly
 
 from loom.core.model.field import ColumnFieldSpec
-from loom.core.model.inference import AnnotatedClass, ListShape, Opaque
-from loom.core.model.types import Float, JsonStr, Numeric, String
+from loom.core.model.inference import (
+    AnnotatedClass,
+    Annotation,
+    ListShape,
+    Opaque,
+    ResolvedField,
+)
+from loom.core.model.types import JSON, BigInteger, ColumnType, Float, JsonStr, Numeric, String
 
 if TYPE_CHECKING:
     from fractions import Fraction as NotImported
@@ -59,6 +76,23 @@ class _Scalars(msgspec.Struct):
     payload: JsonStr
 
 
+class _Address(TypedDict, total=False):
+    street: Required[str]
+    zip: NotRequired[str]
+    floor: ReadOnly[int]
+    unit: Required[Annotated[int, Float]]
+    note: Required[str | None]
+
+
+class _Letter(msgspec.Struct):
+    count: Final[int]
+    address: _Address
+
+
+def _fields(cls: type) -> dict[str, ResolvedField]:
+    return {field.name: field for field in AnnotatedClass(cls).resolve()}
+
+
 _UNDECLARED_REASONS = {
     "amount": "a Decimal",
     "span": "a timedelta",
@@ -75,9 +109,53 @@ class TestColumnTypes:
     def test_a_field_with_no_rule_is_undeclared_with_its_reason(
         self, name: str, reason: str
     ) -> None:
-        field = {f.name: f for f in AnnotatedClass(_Scalars).resolve()}[name]
+        field = _fields(_Scalars)[name]
 
         assert (field.column_type, field.reason) == (None, reason)
+
+    def test_an_annotation_that_is_not_a_class_is_undeclared(self) -> None:
+        assert AnnotatedClass(list[int]).column_type.reason == "the annotation list[int]"
+
+    def test_an_unhashable_annotation_is_undeclared(self) -> None:
+        assert Annotation(([1],)).resolved.reason == "the annotation ([1],)"
+
+    def test_a_union_of_json_members_infers_json(self) -> None:
+        assert Annotation(dict | list).resolved.column_type == JSON
+
+    @pytest.mark.parametrize(
+        ("record", "name", "column_type"),
+        [
+            pytest.param(_Letter, "count", BigInteger, id="final"),
+            pytest.param(_Address, "street", String(), id="required"),
+            pytest.param(_Address, "zip", String(), id="not-required"),
+            pytest.param(_Address, "floor", BigInteger, id="read-only"),
+            pytest.param(_Address, "unit", Float, id="required-declared"),
+        ],
+    )
+    def test_a_qualified_field_infers_the_type_it_qualifies(
+        self, record: type, name: str, column_type: ColumnType
+    ) -> None:
+        assert _fields(record)[name].column_type == column_type
+
+    def test_a_required_optional_member_is_nullable(self) -> None:
+        assert _fields(_Address)["note"].nullable
+
+    @pytest.mark.parametrize(
+        ("hint", "origin_type"),
+        [
+            pytest.param(Final[int | None], int, id="qualifier-outside-optional"),
+            pytest.param(Annotated[Final[str], String()], str, id="qualifier-inside-annotated"),
+            pytest.param(
+                Required[Annotated[int | None, Float]], int, id="annotated-inside-qualifier"
+            ),
+            pytest.param(list[int], list, id="generic"),
+            pytest.param(int | str, object, id="union"),
+        ],
+    )
+    def test_an_annotation_stands_for_the_class_inside_its_layers(
+        self, hint: object, origin_type: type
+    ) -> None:
+        assert Annotation(hint).origin_type is origin_type
 
     def test_a_column_field_type_wins_over_the_annotation(self) -> None:
         class Reading(msgspec.Struct):

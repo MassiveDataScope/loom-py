@@ -4,16 +4,17 @@ from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
-from loom.etl import ETLParams, ETLStep, FromConfig, IntoTable
+from loom.core.errors.base import InternalError, InvalidUse
+from loom.etl import ETLParams, ETLStep, FromConfig, FromTable, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._table import ReplaceSpec
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing import spark as spark_testing
+from tests.unit.etl.testing.doubles import CollectedFrame, StubSparkSession, plain_schema
 
 
 class TestSparkDeltaJarResolution:
@@ -55,47 +56,11 @@ class TestSparkDeltaJarResolution:
         assert all(path.exists() for path in jars)
 
 
-class _PlainType:
-    @staticmethod
-    def typeName() -> str:
-        return "long"
-
-
-def _plain_schema(columns: list[str]) -> SimpleNamespace:
-    return SimpleNamespace(
-        fields=[SimpleNamespace(name=name, dataType=_PlainType()) for name in columns]
-    )
-
-
 class TestSparkFrameConversionsAndStubs:
-    def test_spark_frame_to_polars_handles_empty_and_rows(self) -> None:
-        class _Row:
-            def __init__(self, data: dict[str, Any]) -> None:
-                self._data = data
+    def test_an_empty_frame_converts_to_polars_keeping_its_columns(self) -> None:
+        empty = spark_testing._spark_frame_to_polars(CollectedFrame(plain_schema(["id"]), []))
 
-            def asDict(self) -> dict[str, Any]:
-                return self._data
-
-        class _Frame:
-            columns = ["id", "amount"]
-            schema = _plain_schema(["id", "amount"])
-
-            def collect(self) -> list[_Row]:
-                return [_Row({"id": 1, "amount": 10.0}), _Row({"id": 2, "amount": 20.0})]
-
-        df = spark_testing._spark_frame_to_polars(_Frame())
-        assert df.to_dict(as_series=False) == {"id": [1, 2], "amount": [10.0, 20.0]}
-
-        class _EmptyFrame:
-            columns = ["id"]
-            schema = _plain_schema(["id"])
-
-            def collect(self) -> list[Any]:
-                return []
-
-        empty = spark_testing._spark_frame_to_polars(_EmptyFrame())
-        assert empty.columns == ["id"]
-        assert empty.is_empty()
+        assert (empty.columns, empty.height) == (["id"], 0)
 
     def test_spark_stub_reader_and_writer_store_and_return_values(self) -> None:
         frame = object()
@@ -111,116 +76,86 @@ class TestSparkFrameConversionsAndStubs:
         assert writer.spec is target
 
 
+class _Params(ETLParams):  # type: ignore[misc]
+    pass
+
+
+class _OrdersStep(ETLStep[_Params]):
+    target = IntoTable("staging.out").replace()
+
+    def execute(self, params: _Params) -> Any:  # type: ignore[override]
+        return StubSparkSession().createDataFrame([(1, 20.0)], ["id", "amount"])
+
+
+class _PassThroughStep(ETLStep[_Params]):
+    orders = FromTable("raw.orders")
+    target = IntoTable("staging.out").replace()
+
+    def execute(self, params: _Params, *, orders: Any) -> Any:  # type: ignore[override]
+        return orders
+
+
+class _SilentStep(ETLStep[_Params]):
+    target = IntoTable("staging.out").replace()
+
+    def execute(self, params: _Params) -> Any:  # type: ignore[override]
+        return None
+
+
+class _TokenStep(ETLStep[_Params]):
+    api_token = FromConfig("billing.api_token")
+    target = IntoTable("staging.out").replace()
+
+    def execute(self, params: _Params, *, api_token: str) -> Any:  # type: ignore[override]
+        return StubSparkSession().createDataFrame([(api_token,)], ["token"])
+
+
+@pytest.fixture
+def runner() -> spark_testing.SparkStepRunner:
+    return spark_testing.SparkStepRunner(cast(Any, StubSparkSession()))
+
+
 class TestSparkStepRunner:
-    def test_target_spec_guard_and_run_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        class _Spark:
-            def _create_dataframe(self, data: list[tuple[Any, ...]], columns: list[str]) -> Any:
-                class _Row:
-                    def __init__(self, d: dict[str, Any]) -> None:
-                        self._d = d
-
-                    def asDict(self) -> dict[str, Any]:
-                        return self._d
-
-                class _Frame:
-                    def __init__(self, records: list[dict[str, Any]]) -> None:
-                        self.columns = list(records[0].keys()) if records else list(columns)
-                        self._records = records
-                        self.schema = _plain_schema(self.columns)
-
-                    def collect(self) -> list[Any]:
-                        return [_Row(rec) for rec in self._records]
-
-                records = [dict(zip(columns, row, strict=True)) for row in data]
-                return _Frame(records)
-
-            def __getattr__(self, name: str) -> Any:
-                if name == "createDataFrame":
-                    return self._create_dataframe
-                raise AttributeError(name)
-
-        runner = spark_testing.SparkStepRunner(_Spark())
-        with pytest.raises(RuntimeError, match="No spec"):
+    def test_the_target_spec_needs_a_run_first(self, runner: spark_testing.SparkStepRunner) -> None:
+        with pytest.raises(InvalidUse, match="No spec"):
             _ = runner.target_spec
 
+    def test_a_run_returns_the_frame_the_step_wrote(
+        self, runner: spark_testing.SparkStepRunner
+    ) -> None:
+        result = runner.run(_OrdersStep, _Params())
+
+        assert result.to_polars().to_dicts() == [{"id": 1, "amount": 20.0}]
+
+    def test_a_run_records_the_target_spec(self, runner: spark_testing.SparkStepRunner) -> None:
+        runner.run(_OrdersStep, _Params())
+
+        assert runner.target_spec == ReplaceSpec(table_ref=TableRef("staging.out"))
+
+    def test_a_step_reads_what_was_seeded(self, runner: spark_testing.SparkStepRunner) -> None:
         runner.seed("raw.orders", [(1, 10.0)], ["id", "amount"])
 
-        monkeypatch.setattr(spark_testing.ETLCompiler, "compile_step", lambda _self, _cls: object())
+        result = runner.run(_PassThroughStep, _Params())
 
-        def _fake_run_step(self: Any, _plan: Any, _params: Any) -> None:
-            frame = _Spark()._create_dataframe([(1, 20.0)], ["id", "amount"])
-            writer = self._writer
-            writer.write(frame, ReplaceSpec(table_ref=TableRef("staging.out")), None)
+        assert result.to_polars().to_dicts() == [{"id": 1, "amount": 10.0}]
 
-        monkeypatch.setattr(spark_testing.ETLExecutor, "run_step", _fake_run_step)
-
-        result = runner.run(type("DummyStep", (), {}), object())
-        assert result.to_polars().shape == (1, 2)
-        assert isinstance(runner.target_spec, ReplaceSpec)
-
-    def test_raises_when_step_produces_no_output(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_a_step_that_writes_nothing_is_refused(
+        self, runner: spark_testing.SparkStepRunner
     ) -> None:
-        class _Spark:
-            def _create_dataframe(
-                self,
-                data: list[tuple[Any, ...]],
-                columns: list[str],  # noqa: ARG002
-            ) -> Any:
-                return object()
+        with pytest.raises(InternalError, match="Step produced no output"):
+            runner.run(_SilentStep, _Params())
 
-            def __getattr__(self, name: str) -> Any:
-                if name == "createDataFrame":
-                    return self._create_dataframe
-                raise AttributeError(name)
+    def test_with_config_injects_fake_values(self, runner: spark_testing.SparkStepRunner) -> None:
+        runner.with_config({"billing": {"api_token": "fake"}})
 
-        runner = spark_testing.SparkStepRunner(_Spark()).seed("raw.orders", [(1,)], ["id"])
-        monkeypatch.setattr(spark_testing.ETLCompiler, "compile_step", lambda _self, _cls: object())
-        monkeypatch.setattr(
-            spark_testing.ETLExecutor, "run_step", lambda _self, _plan, _params: None
-        )
-
-        step_type = type("DummyStep", (), {})
-        params = object()
-        with pytest.raises(RuntimeError, match="Step produced no output"):
-            runner.run(step_type, params)
-
-    def test_with_config_injects_fake_values(self) -> None:
-        class _Params(ETLParams):  # type: ignore[misc]
-            pass
-
-        class _Frame:
-            def __init__(self, token: str) -> None:
-                self.columns = ["token"]
-                self.schema = _plain_schema(self.columns)
-                self._token = token
-
-            def collect(self) -> list[Any]:
-                return [type("_Row", (), {"asDict": lambda _: {"token": self._token}})()]
-
-        class _Step(ETLStep[_Params]):
-            api_token = FromConfig("respondio.api_token")
-            target = IntoTable("staging.out").replace()
-
-            def execute(self, params: _Params, *, api_token: str) -> Any:  # type: ignore[override]
-                return _Frame(api_token)
-
-        runner = spark_testing.SparkStepRunner(cast(Any, object()))
-        runner.with_config({"respondio": {"api_token": "fake"}})
-
-        result = runner.run(_Step, _Params())
+        result = runner.run(_TokenStep, _Params())
 
         assert result.to_polars()["token"].to_list() == ["fake"]
 
-    def test_seed_temp_is_not_supported(self) -> None:
-        runner = spark_testing.SparkStepRunner(cast(Any, object()))
-
+    def test_seed_temp_is_not_supported(self, runner: spark_testing.SparkStepRunner) -> None:
         with pytest.raises(NotImplementedError, match="seed_temp"):
             runner.seed_temp("normalized", [(1,)], ["id"])
 
-    def test_typed_seeds_are_not_supported(self) -> None:
-        runner = spark_testing.SparkStepRunner(cast(Any, object()))
-
+    def test_typed_seeds_are_not_supported(self, runner: spark_testing.SparkStepRunner) -> None:
         with pytest.raises(NotImplementedError, match="schema="):
             runner.seed("raw.orders", [(1,)], ["id"], schema={"id": LoomDtype.INT64})

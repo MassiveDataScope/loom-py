@@ -103,7 +103,7 @@ class ETLErrorCode(IssueCode):
     UPDATE_EMPTY_UPDATE_SET = (
         "UPDATE_EMPTY_UPDATE_SET",
         Template(
-            "{component}: update() include={include} is fully covered by keys/partition_cols, "
+            "{component}: {method}() include={include} is fully covered by keys/partition_cols, "
             "which are always excluded from UPDATE SET — the MERGE would update no columns "
             "and the write would be a guaranteed no-op. List at least one non-key, "
             "non-partition column."

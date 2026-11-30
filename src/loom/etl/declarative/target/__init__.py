@@ -16,6 +16,7 @@ TABLE targets (Delta Lake):
 * :class:`ReplaceSpec`            — full table overwrite
 * :class:`ReplacePartitionsSpec`  — overwrite partitions present in the frame
 * :class:`ReplaceWhereSpec`       — overwrite rows matching a static predicate
+* :class:`MergeSpec`              — what upsert and update MERGE specs share
 * :class:`UpsertSpec`             — MERGE with explicit merge keys
 * :class:`UpdateSpec`             — matched-only MERGE (never inserts)
 * :class:`HistorifySpec`          — SCD Type 2 merge with history tracking
@@ -67,6 +68,7 @@ from loom.etl.declarative.target._history import (
 from loom.etl.declarative.target._into import IntoFile, IntoTable, IntoTemp
 from loom.etl.declarative.target._table import (
     AppendSpec,
+    MergeSpec,
     ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
@@ -118,6 +120,7 @@ __all__ = [
     "ReplaceSpec",
     "ReplacePartitionsSpec",
     "ReplaceWhereSpec",
+    "MergeSpec",
     "UpsertSpec",
     "UpdateSpec",
     "HistorifySpec",

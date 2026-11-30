@@ -31,83 +31,105 @@ from loom.etl.declarative.target._table import (
 )
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 
+_ORDERS = TableRef("staging.orders")
+
 
 class TestIntoTableModes:
     @pytest.mark.parametrize(
-        "build,expected_type,expected_partitions,expect_predicate",
+        ("build", "expected"),
         [
-            (lambda t: t, ReplaceSpec, (), False),
-            (lambda t: t.append(), AppendSpec, (), False),
-            (lambda t: t.replace(), ReplaceSpec, (), False),
-            (
+            pytest.param(lambda t: t, ReplaceSpec(table_ref=_ORDERS), id="default"),
+            pytest.param(lambda t: t.append(), AppendSpec(table_ref=_ORDERS), id="append"),
+            pytest.param(lambda t: t.replace(), ReplaceSpec(table_ref=_ORDERS), id="replace"),
+            pytest.param(
                 lambda t: t.replace_partitions("year", "month"),
-                ReplacePartitionsSpec,
-                ("year", "month"),
-                False,
+                ReplacePartitionsSpec(table_ref=_ORDERS, partition_cols=("year", "month")),
+                id="replace-partitions",
             ),
-            (
+            pytest.param(
                 lambda t: t.replace_matching("day"),
-                ReplacePartitionsSpec,
-                ("day",),
-                False,
+                ReplacePartitionsSpec(table_ref=_ORDERS, partition_cols=("day",)),
+                id="replace-matching",
             ),
-            (
+            pytest.param(
                 lambda t: t.replace_physical_partitions("year", "month"),
-                ReplacePartitionsSpec,
-                ("year", "month"),
-                False,
-            ),
-            (
-                lambda t: t.replace_partition(
-                    year=params.run_date.year, month=params.run_date.month
+                ReplacePartitionsSpec(
+                    table_ref=_ORDERS, partition_cols=("year", "month"), require_physical=True
                 ),
-                ReplaceWhereSpec,
-                (),  # columns encoded in predicate, not in partition_cols
-                True,
+                id="replace-physical-partitions",
             ),
-            (
-                lambda t: t.replace_where(col("date") >= params.run_date),
-                ReplaceWhereSpec,
-                (),
-                True,
-            ),
-            (
+            pytest.param(
                 lambda t: t.upsert(keys=("order_id",)),
-                UpsertSpec,
-                (),
-                False,
+                UpsertSpec(table_ref=_ORDERS, declared_keys=("order_id",)),
+                id="upsert",
             ),
-            (
+            pytest.param(
+                lambda t: t.upsert(
+                    keys=("order_id",),
+                    partition_cols=("year", "month"),
+                    exclude=("created_at",),
+                    include=("status",),
+                ),
+                UpsertSpec(
+                    table_ref=_ORDERS,
+                    declared_keys=("order_id",),
+                    partition_cols=("year", "month"),
+                    exclude=("created_at",),
+                    include=("status",),
+                ),
+                id="upsert-with-columns",
+            ),
+            pytest.param(
+                lambda t: t.upsert(keys=("id",), delete_flag="_deleted"),
+                UpsertSpec(table_ref=_ORDERS, declared_keys=("id",), delete_flag="_deleted"),
+                id="upsert-with-delete-flag",
+            ),
+            pytest.param(
                 lambda t: t.update(keys=("order_id",)),
-                UpdateSpec,
-                (),
-                False,
+                UpdateSpec(table_ref=_ORDERS, declared_keys=("order_id",)),
+                id="update",
+            ),
+            pytest.param(
+                lambda t: t.update(
+                    keys=("order_id",),
+                    partition_cols=("year", "month"),
+                    exclude=("created_at",),
+                    include=("status",),
+                ),
+                UpdateSpec(
+                    table_ref=_ORDERS,
+                    declared_keys=("order_id",),
+                    partition_cols=("year", "month"),
+                    exclude=("created_at",),
+                    include=("status",),
+                ),
+                id="update-with-columns",
             ),
         ],
     )
-    def test_into_table_mode_contract(
-        self,
-        build: Callable[[IntoTable], IntoTable],
-        expected_type: type,
-        expected_partitions: tuple[str, ...],
-        expect_predicate: bool,
+    def test_each_mode_declares_its_spec(
+        self, build: Callable[[IntoTable], IntoTable], expected: object
+    ) -> None:
+        assert build(IntoTable("staging.orders"))._to_spec() == expected
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(
+                lambda t: t.replace_partition(
+                    year=params.run_date.year, month=params.run_date.month
+                ),
+                id="replace-partition",
+            ),
+            pytest.param(lambda t: t.replace_where(col("date") >= params.run_date), id="where"),
+        ],
+    )
+    def test_a_predicate_mode_declares_a_replace_where(
+        self, build: Callable[[IntoTable], IntoTable]
     ) -> None:
         spec = build(IntoTable("staging.orders"))._to_spec()
-        assert isinstance(spec, expected_type)
-        assert getattr(spec, "partition_cols", ()) == expected_partitions
-        assert (getattr(spec, "replace_predicate", None) is not None) is expect_predicate
-        if isinstance(spec, (UpsertSpec, UpdateSpec)):
-            assert spec.upsert_keys == ("order_id",)
 
-    def test_replace_physical_partitions_sets_the_flag(self) -> None:
-        spec = IntoTable("staging.orders").replace_physical_partitions("year")._to_spec()
-        assert isinstance(spec, ReplacePartitionsSpec)
-        assert spec.require_physical is True
-
-    def test_replace_matching_does_not_set_the_flag(self) -> None:
-        spec = IntoTable("staging.orders").replace_matching("day")._to_spec()
-        assert isinstance(spec, ReplacePartitionsSpec)
-        assert spec.require_physical is False
+        assert (type(spec), spec.replace_predicate is not None) == (ReplaceWhereSpec, True)
 
     def test_replace_physical_partitions_raises_when_no_cols(self) -> None:
         table = IntoTable("staging.orders")
@@ -190,50 +212,11 @@ class TestIntoTableModes:
         assert isinstance(spec, ReplaceWhereSpec)
         assert spec.schema_mode is schema
 
-    def test_upsert_propagates_include_exclude_and_partitions(self) -> None:
-        spec = (
-            IntoTable("staging.orders")
-            .upsert(
-                keys=("order_id",),
-                partition_cols=("year", "month"),
-                exclude=("created_at",),
-                include=("status",),
-            )
-            ._to_spec()
-        )
-        assert isinstance(spec, UpsertSpec)
-        assert spec.upsert_keys == ("order_id",)
-        assert spec.partition_cols == ("year", "month")
-        assert spec.upsert_exclude == ("created_at",)
-        assert spec.upsert_include == ("status",)
-
-    def test_upsert_propagates_delete_flag(self) -> None:
-        spec = IntoTable("staging.orders").upsert(keys=("id",), delete_flag="_deleted")._to_spec()
-        assert isinstance(spec, UpsertSpec)
-        assert spec.delete_flag == "_deleted"
-
     @pytest.mark.parametrize("flag", ["", "   "])
     def test_upsert_rejects_a_blank_delete_flag(self, flag: str) -> None:
         with pytest.raises(UpsertDeleteFlagError, match="must name a source column") as info:
             IntoTable("staging.orders").upsert(keys=("id",), delete_flag=flag)
         assert info.value.column == flag
-
-    def test_update_propagates_include_exclude_and_partitions(self) -> None:
-        spec = (
-            IntoTable("staging.orders")
-            .update(
-                keys=("order_id",),
-                partition_cols=("year", "month"),
-                exclude=("created_at",),
-                include=("status",),
-            )
-            ._to_spec()
-        )
-        assert isinstance(spec, UpdateSpec)
-        assert spec.keys == ("order_id",)
-        assert spec.partition_cols == ("year", "month")
-        assert spec.exclude == ("created_at",)
-        assert spec.include == ("status",)
 
     def test_repr_includes_mode(self) -> None:
         repr_value = repr(IntoTable("staging.orders").append())

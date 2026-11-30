@@ -19,6 +19,8 @@ from typing import (
     ClassVar,
     Final,
     Literal,
+    NotRequired,
+    Required,
     Union,
     get_args,
     get_origin,
@@ -28,6 +30,7 @@ from typing import (
 from uuid import UUID
 
 import msgspec
+from typing_extensions import ReadOnly
 
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.field import ColumnFieldSpec, Field
@@ -97,7 +100,7 @@ class ResolvedField:
     @property
     def stores_json_text(self) -> bool:
         """Whether the field is JSON whose structure is not described, so it is kept as text."""
-        return isinstance(self.shape, Opaque) and self.column_type is not None
+        return isinstance(self.shape, Opaque)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,10 +140,30 @@ class FieldSource:
 
 @dataclass(frozen=True, slots=True)
 class ColumnBase:
-    """An annotation stripped of ``Optional`` and ``Annotated`` layers, and the metadata found."""
+    """An annotation stripped of its ``Optional``, ``Annotated`` and qualifier layers.
+
+    ``metadata`` holds what its ``Annotated`` layers carried.
+    """
 
     annotation: Any
     metadata: tuple[Any, ...]
+
+    @property
+    def is_json_text(self) -> bool:
+        """Whether its metadata marks it as JSON kept as text."""
+        return any(isinstance(entry, JsonMarker) for entry in self.metadata)
+
+    @property
+    def column_type(self) -> ColumnType | _Undeclared:
+        """The column type this annotation infers, else why it has none."""
+        if self.is_json_text:
+            return Text
+        union = Annotation(self.annotation).union_column_type
+        if union is not None:
+            return union
+        form = get_origin(self.annotation) or self.annotation
+        undeclared = next((reason for known, reason in _UNDECLARED_FORMS if form is known), None)
+        return undeclared or AnnotatedClass(form).column_type
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,24 +191,44 @@ class Annotation:
 
     @property
     def without_optional(self) -> Any:
-        """The single type of a union once ``None`` and ``UnsetType`` are dropped.
-
-        ``UNSET`` means "not provided", not another type, so ``X | UnsetType``
-        and ``X | None | UnsetType`` unwrap to ``X``; whether ``None`` is admitted
-        is decided apart, by :attr:`admits_none`.
-        """
+        """The single type of a union once ``None`` and ``UnsetType`` are dropped, else the hint."""
         args = self.inner_args
         if args is not None and len(args) == 1:
             return args[0]
         return self.hint
 
     @property
-    def admits_none(self) -> bool:
-        """Whether the annotation accepts ``None``, through ``Annotated``, ``Literal``, unions."""
+    def union_column_type(self) -> ColumnType | _Undeclared | None:
+        """The column type of a union: ``JSON`` when every member infers it, else undeclared.
+
+        ``None`` and ``UnsetType`` members are ignored; ``None`` when it is not a union.
+        """
+        members = self.inner_args
+        if members is None:
+            return None
+        found = {Annotation(member).column_base.column_type for member in members}
+        if found == {JSON}:
+            return JSON
+        return _Undeclared("a union of types that are not all JSON")
+
+    @property
+    def inner_layer(self) -> Any:
+        """The annotation inside one ``Annotated`` or qualifier layer, else ``None``."""
         origin = get_origin(self.hint)
-        if origin is Annotated:
-            return Annotation(get_args(self.hint)[0]).admits_none
-        if origin is Literal:
+        if origin is Annotated or origin in _QUALIFIERS:
+            return get_args(self.hint)[0]
+        return None
+
+    @property
+    def admits_none(self) -> bool:
+        """Whether the annotation accepts ``None``.
+
+        It looks through ``Annotated``, qualifiers, ``Literal`` and unions.
+        """
+        inner = self.inner_layer
+        if inner is not None:
+            return Annotation(inner).admits_none
+        if get_origin(self.hint) is Literal:
             return None in get_args(self.hint)
         members = self.members
         if members is None:
@@ -194,27 +237,31 @@ class Annotation:
 
     @property
     def column_base(self) -> ColumnBase:
-        """Strip ``Optional`` and ``Annotated`` layers, in either order."""
-        annotation = self.hint
+        """Strip ``Optional``, ``Annotated`` and qualifier layers, in any order.
+
+        The qualifiers are ``Required``, ``NotRequired``, ``ReadOnly`` and ``Final``.
+        """
+        layer = self
         metadata: tuple[Any, ...] = ()
         while True:
-            unwrapped = Annotation(annotation).without_optional
-            if get_origin(unwrapped) is Annotated:
-                metadata += unwrapped.__metadata__
-                unwrapped = get_args(unwrapped)[0]
-            if unwrapped is annotation:
-                return ColumnBase(annotation, metadata)
-            annotation = unwrapped
+            layer = Annotation(layer.without_optional)
+            inner = layer.inner_layer
+            if inner is None:
+                return ColumnBase(layer.hint, metadata)
+            if get_origin(layer.hint) is Annotated:
+                metadata += layer.hint.__metadata__
+            layer = Annotation(inner)
 
     @property
     def origin_type(self) -> type[Any]:
-        """The class the annotation stands for, ``object`` when it is not one."""
-        args = getattr(self.hint, "__args__", ())
-        if getattr(self.hint, "__origin__", None) is not None and args:
-            candidate = args[0]
-        else:
-            raw = self.without_optional
-            candidate = get_origin(raw) or raw
+        """The class the stripped annotation stands for, ``object`` when it is not one.
+
+        A generic stands for its origin, so ``list[int]`` stands for ``list``.
+        """
+        base = Annotation(self.column_base.annotation)
+        if base.members is not None:
+            return object
+        candidate = get_origin(base.hint) or base.hint
         return candidate if isinstance(candidate, type) else object
 
     @property
@@ -273,6 +320,35 @@ class AnnotatedClass:
         """Whether it is a class with at least one readable annotated field."""
         return isinstance(self.target, type) and self.is_readable and bool(self.fields)
 
+    @property
+    def column_type(self) -> ColumnType | _Undeclared:
+        """The column type a field annotated with this class infers, else why it has none."""
+        if not isinstance(self.target, type):
+            return _Undeclared(f"the annotation {self.target!r}")
+        rule = self._scalar_rule
+        if rule is not None:
+            return rule
+        if issubclass(self.target, _CONTAINERS) or self.is_record or is_typeddict(self.target):
+            return JSON
+        if not self.is_readable:
+            return _Undeclared(
+                f"{self.target.__name__}, a class whose annotations could not be resolved"
+            )
+        return _Undeclared(f"{self.target.__name__}, a class that is not a record")
+
+    @property
+    def _scalar_rule(self) -> ColumnType | _Undeclared | None:
+        if not issubclass(self.target, Enum):
+            return _SCALAR_COLUMN_TYPES.get(self.target)
+        return next(
+            (
+                _SCALAR_COLUMN_TYPES[mixin]
+                for mixin in self.target.__mro__
+                if mixin in _SCALAR_COLUMN_TYPES
+            ),
+            None,
+        )
+
     def resolve(
         self,
         declared: Mapping[str, ColumnFieldSpec] | None = None,
@@ -291,12 +367,15 @@ class AnnotatedClass:
             exclude: Field names that are not columns, such as relations.
         """
         declared = declared or {}
-        resolver = _Resolver(frozenset({self.target}))
         return tuple(
-            resolver.resolve(source, declared.get(source.name))
+            self.resolve_field(source, source.declaration(declared.get(source.name)))
             for source in self.fields
             if source.name not in exclude
         )
+
+    def resolve_field(self, source: FieldSource, declaration: FieldDeclaration) -> ResolvedField:
+        """The column type of *source*, one of these fields, under its *declaration*."""
+        return _Resolver(frozenset({self.target})).resolve(source, declaration)
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,7 +396,15 @@ _SCALAR_COLUMN_TYPES: Final[Mapping[type, ColumnType | _Undeclared]] = {
     UUID: Uuid,
     Decimal: _Undeclared("a Decimal"),
     timedelta: _Undeclared("a timedelta"),
+    Enum: _Undeclared("a plain Enum"),
 }
+
+_UNDECLARED_FORMS: Final[tuple[tuple[Any, _Undeclared], ...]] = (
+    (Any, _Undeclared("Any")),
+    (Literal, _Undeclared("a Literal")),
+)
+
+_QUALIFIERS: Final = (Required, NotRequired, ReadOnly, Final)
 
 _CONTAINERS: Final = (list, tuple, set, frozenset, dict)
 
@@ -333,14 +420,16 @@ class _Resolver:
     path: frozenset[type]
 
     def resolve(
-        self, source: FieldSource, declared: ColumnFieldSpec | None = None
+        self, source: FieldSource, declaration: FieldDeclaration | None = None
     ) -> ResolvedField:
-        declaration = source.declaration(declared)
+        """The column type of *source* under *declaration*, by default its own."""
+        if declaration is None:
+            declaration = source.declaration()
         column_base = Annotation(source.annotation).column_base
         base = column_base.annotation
         if declaration.column_type is not None:
             return self._resolved_field(source, base, declaration.column_type)
-        found = self._infer(column_base)
+        found = column_base.column_type
         if isinstance(found, _Undeclared):
             return self._resolved_field(source, base, None, found.reason)
         if declaration.field.length is not None and found == String():
@@ -363,51 +452,9 @@ class _Resolver:
             shape=None if column_type is None else self._shape(column_type, base),
         )
 
-    def _infer(self, column_base: ColumnBase) -> ColumnType | _Undeclared:
-        base = column_base.annotation
-        if any(isinstance(entry, JsonMarker) for entry in column_base.metadata):
-            return Text
-        if base is Any or get_origin(base) is Literal:
-            return _Undeclared("Any" if base is Any else "a Literal")
-        members = Annotation(base).inner_args
-        if members is not None:
-            return self._infer_union(members)
-        cls = get_origin(base) or base
-        if not isinstance(cls, type):
-            return _Undeclared(f"the annotation {base!r}")
-        rule = self._scalar_rule(cls)
-        if rule is not None:
-            return rule
-        if issubclass(cls, Enum):
-            return _Undeclared("a plain Enum")
-        if issubclass(cls, _CONTAINERS) or AnnotatedClass(cls).is_record or is_typeddict(cls):
-            return JSON
-        if not AnnotatedClass(cls).is_readable:
-            return _Undeclared(f"{cls.__name__}, a class whose annotations could not be resolved")
-        return _Undeclared(f"{cls.__name__}, a class that is not a record")
-
-    @staticmethod
-    def _scalar_rule(scalar: type) -> ColumnType | _Undeclared | None:
-        if not issubclass(scalar, Enum):
-            return _SCALAR_COLUMN_TYPES.get(scalar)
-        return next(
-            (
-                _SCALAR_COLUMN_TYPES[mixin]
-                for mixin in scalar.__mro__
-                if mixin in _SCALAR_COLUMN_TYPES
-            ),
-            None,
-        )
-
-    def _infer_union(self, members: tuple[Any, ...]) -> ColumnType | _Undeclared:
-        found = {self._infer(Annotation(member).column_base) for member in members}
-        if found == {JSON}:
-            return JSON
-        return _Undeclared("a union of types that are not all JSON")
-
     def _shape(self, column_type: ColumnType, base: Any) -> JsonShape | None:
         if column_type.kind is ColumnKind.POSTGRES_ARRAY:
-            return ListShape(self._declared_item(column_type.args[0]))
+            return ListShape(ResolvedField("item", "item", column_type.args[0], nullable=True))
         if column_type.portable() != JSON:
             return None
         return self._annotation_shape(base)
@@ -425,7 +472,3 @@ class _Resolver:
                 tuple(below.resolve(source) for source in AnnotatedClass(base).fields)
             )
         return Opaque()
-
-    @staticmethod
-    def _declared_item(item: ColumnType) -> ResolvedField:
-        return ResolvedField("item", "item", item, nullable=True)
