@@ -21,7 +21,6 @@ from loom.etl.declarative.target import IntoTable, SchemaMode
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
-    ReplaceBySpec,
     ReplacePartitionsSpec,
     ReplaceSpec,
 )
@@ -400,20 +399,44 @@ class TestPolarsWriteKwargs:
         assert kwargs["commit_properties"] is not None
 
 
+_RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
+
+
 class TestPolarsReplacePartitions:
-    def test_writer_replace_by_overwrites_matching_rows(self, tmp_path: Path) -> None:
-        initial = pl.DataFrame({"year": [2023, 2024], "v": [10, 20]})
-        seed_delta_table(tmp_path, "staging.facts", initial)
-        writer = PolarsTargetWriter(tmp_path)
-        new_data = pl.DataFrame({"year": [2024], "v": [99]})
-        spec = ReplaceBySpec(
-            table_ref=TableRef("staging.facts"),
-            columns=("year",),
-        )
-        writer.write(new_data.lazy(), spec, None)
-        result = read_delta_table(tmp_path, "staging.facts")
-        assert result.filter(pl.col("year") == 2024)["v"].to_list() == [99]
-        assert result.filter(pl.col("year") == 2023)["v"].to_list() == [10]
+    @pytest.mark.parametrize(
+        ("declared", "partition_by", "keys"),
+        [
+            pytest.param(IntoTable("staging.t").replace_by("k"), None, (2023, 2024), id="by-int"),
+            pytest.param(IntoTable("staging.t").replace_by("k"), None, ("eu", "us"), id="by-str"),
+            pytest.param(IntoTable("staging.t").replace_by("k"), None, (False, True), id="by-bool"),
+            pytest.param(
+                IntoTable("staging.t").replace_partitions("k"), ["k"], (2023, 2024), id="partitions"
+            ),
+            pytest.param(
+                IntoTable("staging.t").replace_where(col("k") == p.run_date.year),
+                None,
+                (2023, 2024),
+                id="where",
+            ),
+        ],
+    )
+    def test_a_partial_replace_overwrites_only_the_matching_rows(
+        self,
+        tmp_path: Path,
+        declared: IntoTable,
+        partition_by: list[str] | None,
+        keys: tuple[object, object],
+    ) -> None:
+        kept, replaced = keys
+        path = table_path(tmp_path, TableRef("staging.t"))
+        path.mkdir(parents=True)
+        seed = pl.DataFrame({"k": [kept, replaced], "v": [10, 20]})
+        write_deltalake(str(path), seed, mode="overwrite", partition_by=partition_by)
+        frame = pl.DataFrame({"k": [replaced], "v": [99]}).lazy()
+
+        PolarsTargetWriter(tmp_path).write(frame, declared._to_spec(), _RUN_2024)
+
+        assert set(read_delta_table(tmp_path, "staging.t").rows()) == {(kept, 10), (replaced, 99)}
 
     @pytest.mark.parametrize(
         "declared",
@@ -438,67 +461,33 @@ class TestPolarsReplacePartitions:
         frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
 
         with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
-            writer.write(frame, declared._to_spec(), RunDateETLParams(run_date=date(2024, 1, 1)))
+            writer.write(frame, declared._to_spec(), _RUN_2024)
 
-    def test_writer_replace_partitions_writes_on_a_partitioned_table(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        path = table_path(tmp_path, TableRef("staging.partfacts"))
-        path.mkdir(parents=True, exist_ok=True)
-        initial = pl.DataFrame({"year": [2023, 2024], "v": [10, 20]})
-        write_deltalake(str(path), initial, mode="overwrite", partition_by=["year"])
-        writer = PolarsTargetWriter(tmp_path)
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.partfacts"),
-            columns=("year",),
-        )
-        writer.write(pl.DataFrame({"year": [2024], "v": [99]}).lazy(), spec, None)
-        result = read_delta_table(tmp_path, "staging.partfacts")
-        assert result.filter(pl.col("year") == 2024)["v"].to_list() == [99]
-        assert result.filter(pl.col("year") == 2023)["v"].to_list() == [10]
-
-    def test_writer_replace_by_with_string_values(self, tmp_path: Path) -> None:
-        initial = pl.DataFrame({"region": ["us", "eu"], "v": [1, 2]})
-        seed_delta_table(tmp_path, "staging.regions", initial)
-        writer = PolarsTargetWriter(tmp_path)
-        new_data = pl.DataFrame({"region": ["us"], "v": [99]})
-        spec = ReplaceBySpec(
-            table_ref=TableRef("staging.regions"),
-            columns=("region",),
-        )
-        writer.write(new_data.lazy(), spec, None)
-        result = read_delta_table(tmp_path, "staging.regions")
-        assert result.filter(pl.col("region") == "us")["v"].to_list() == [99]
-        assert result.filter(pl.col("region") == "eu")["v"].to_list() == [2]
-
-    def test_writer_replace_by_with_bool_values(self, tmp_path: Path) -> None:
-        initial = pl.DataFrame({"active": [True, False], "v": [1, 2]})
-        seed_delta_table(tmp_path, "staging.flags", initial)
-        writer = PolarsTargetWriter(tmp_path)
-        new_data = pl.DataFrame({"active": [True], "v": [99]})
-        spec = ReplaceBySpec(
-            table_ref=TableRef("staging.flags"),
-            columns=("active",),
-        )
-        writer.write(new_data.lazy(), spec, None)
-        result = read_delta_table(tmp_path, "staging.flags")
-        assert result.filter(pl.col("active"))["v"].to_list() == [99]
-        assert result.filter(~pl.col("active"))["v"].to_list() == [2]
-
+    @pytest.mark.parametrize(
+        "declared",
+        [
+            pytest.param(
+                IntoTable("staging.fresh").replace_partitions(
+                    "year", schema_mode=SchemaMode.OVERWRITE
+                ),
+                id="batch",
+            ),
+            pytest.param(
+                IntoTable("staging.fresh").replace_partitions(
+                    year=p.run_date.year, schema_mode=SchemaMode.OVERWRITE
+                ),
+                id="values",
+            ),
+        ],
+    )
     def test_writer_replace_partitions_first_run_creates_partitioned_table(
-        self, tmp_path: Path
+        self, tmp_path: Path, declared: IntoTable
     ) -> None:
-        writer = PolarsTargetWriter(tmp_path)
-        new_data = pl.DataFrame({"year": [2024], "v": [99]})
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.partitioned"),
-            columns=("year",),
-            schema_mode=SchemaMode.OVERWRITE,
-        )
-        writer.write(new_data.lazy(), spec, None)
+        frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
 
-        dt = DeltaTable(str(table_path(tmp_path, TableRef("staging.partitioned"))))
+        PolarsTargetWriter(tmp_path).write(frame, declared._to_spec(), _RUN_2024)
+
+        dt = DeltaTable(str(table_path(tmp_path, TableRef("staging.fresh"))))
         assert dt.metadata().partition_columns == ["year"]
 
     def test_writer_replace_partitions_first_run_empty_frame_missing_partitions_skips(
@@ -552,18 +541,6 @@ class TestPolarsReplacePartitions:
 
 
 class TestPolarsReplaceWhere:
-    def test_writer_replace_where_overwrites_matching_rows(self, tmp_path: Path) -> None:
-        initial = pl.DataFrame({"year": [2023, 2024], "v": [10, 20]})
-        seed_delta_table(tmp_path, "staging.yearly", initial)
-        writer = PolarsTargetWriter(tmp_path)
-        new_data = pl.DataFrame({"year": [2024], "v": [99]})
-        pred = col("year") == p.run_date.year
-        spec = IntoTable("staging.yearly").replace_where(pred)._to_spec()
-        writer.write(new_data.lazy(), spec, RunDateETLParams(run_date=date(2024, 1, 1)))
-        result = read_delta_table(tmp_path, "staging.yearly")
-        assert result.filter(pl.col("year") == 2024)["v"].to_list() == [99]
-        assert result.filter(pl.col("year") == 2023)["v"].to_list() == [10]
-
     def test_writer_replace_where_with_an_empty_frame_deletes_the_matching_rows(
         self,
         tmp_path: Path,
@@ -586,20 +563,6 @@ class TestPolarsReplaceWhere:
         spec = replace(declared._to_spec(), schema_mode=SchemaMode.OVERWRITE)
         writer.write(new_data.lazy(), spec, RunDateETLParams(run_date=date(2024, 1, 1)))
         assert read_delta_table(tmp_path, "staging.fresh")["v"].to_list() == [99]
-
-    def test_writer_replace_partitions_values_creates_a_partitioned_table(
-        self, tmp_path: Path
-    ) -> None:
-        writer = PolarsTargetWriter(tmp_path)
-        declared = IntoTable("staging.fresh").replace_partitions(
-            year=p.run_date.year, schema_mode=SchemaMode.OVERWRITE
-        )
-        frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
-
-        writer.write(frame, declared._to_spec(), RunDateETLParams(run_date=date(2024, 1, 1)))
-
-        dt = DeltaTable(str(table_path(tmp_path, TableRef("staging.fresh"))))
-        assert dt.metadata().partition_columns == ["year"]
 
 
 class TestPolarsWriteLog:
