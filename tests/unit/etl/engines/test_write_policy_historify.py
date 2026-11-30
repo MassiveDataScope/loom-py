@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -46,9 +47,11 @@ from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
-from loom.etl.storage.routing import ResolvedTarget
+from loom.etl.storage._locator import TableLocation
+from loom.etl.storage.routing import PathTarget, ResolvedTarget
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
+from tests.unit.etl.doubles import RunDateETLParams
 from tests.unit.etl.engines.doubles import PassthroughSchema, PassthroughSchemaWriter
 
 # ---------------------------------------------------------------------------
@@ -109,9 +112,6 @@ class _StubWritePolicy(
 
     def _pin_rows(self, frame: list[int]) -> tuple[list[int], bool]:
         return frame, not frame
-
-    def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
-        return ""
 
     def _create(
         self,
@@ -435,6 +435,7 @@ _HOOKS = (
 )
 
 _TABLE_REF = TableRef("wh.players")
+_RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
 
 _WRITE_MODES: tuple[tuple[Any, str], ...] = (
     (AppendSpec(table_ref=_TABLE_REF), "_append"),
@@ -476,7 +477,7 @@ class TestWriteModeRouting:
         for name in _HOOKS:
             monkeypatch.setattr(writer, name, _recorder(reached, name))
 
-        writer.write([1], spec, None)
+        writer.write([1], spec, _RUN_2024)
 
         writes_history = hook == "_historify_ops"
         assert reached == ([hook, "_replace"] if writes_history else [hook])
@@ -488,13 +489,38 @@ class TestWriteModeRouting:
             writer.write([1], spec, None)
 
 
+class _UnreadableFrame:
+    """A source frame that fails the test when it is read."""
+
+    def __iter__(self) -> Any:
+        raise AssertionError("the MERGE source was read")
+
+
+_PLAYERS = PathTarget(logical_ref=_TABLE_REF, location=TableLocation(uri="/tmp/players"))
+
+
+class TestMergePartitionCombos:
+    def test_a_merge_without_partitions_reads_no_combo_from_the_source(self) -> None:
+        spec = UpsertSpec(table_ref=_TABLE_REF, declared_keys=("player_id",))
+
+        combos = _StubWritePolicy()._merge_partition_combos(_UnreadableFrame(), spec, _PLAYERS)
+
+        assert combos == []
+
+    def test_a_merge_with_partitions_reads_each_distinct_combo(self) -> None:
+        spec = UpsertSpec(
+            table_ref=_TABLE_REF, declared_keys=("player_id",), partitions=("season",)
+        )
+
+        combos = _StubWritePolicy()._merge_partition_combos([2024, 2024, 2025], spec, _PLAYERS)
+
+        assert combos == [{"season": 2024}, {"season": 2025}]
+
+
 class TestReplaceWherePredicateOrder:
     """The predicate is compiled before the frame is materialised."""
 
     class _FailingWriter(_StubWritePolicy):
-        def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
-            raise ValueError("unresolvable predicate")
-
         def _materialize_for_write(self, frame: list[int], streaming: bool) -> list[int]:
             raise SchemaError("null-dtype column")
 
@@ -505,5 +531,5 @@ class TestReplaceWherePredicateOrder:
             replace_predicate=col("season") == params.run_date.year,
         )
 
-        with pytest.raises(ValueError, match="unresolvable predicate"):
+        with pytest.raises(AttributeError, match="run_date"):
             writer.write([1], spec, None)

@@ -41,6 +41,14 @@ class PassthroughSchemaWriter:
         """Ignore *schema*: nothing is aligned to it."""
         return PassthroughSchema()
 
+    def _distinct_rows(self, frame: list[int], columns: tuple[str, ...]) -> list[dict[str, Any]]:
+        """Read each distinct value of *frame* as the value of every one of *columns*."""
+        return [dict.fromkeys(columns, value) for value in dict.fromkeys(frame)]
+
+    def _lineage_frame(self, rows: list[dict[str, Any]], columns: tuple[Any, ...]) -> Any:
+        """Return the lineage *rows* themselves as the frame."""
+        return rows
+
 
 class ModelEngine(Protocol):
     """What a test needs of a backend: a reader, a writer, frames, and what a table stores."""

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Sequence
-from functools import partial
 from typing import Any, Literal
 
 import polars as pl
@@ -24,14 +22,8 @@ from loom.etl.declarative.target._table import (
     UpdateSpec,
     UpsertSpec,
 )
-from loom.etl.engines._merge import (
-    SOURCE_ALIAS,
-    TARGET_ALIAS,
-    MergePlan,
-    merge_partition_combos,
-)
-from loom.etl.engines._path_template import resolve_file_uri
-from loom.etl.engines._predicate import partition_filter, partition_predicate, predicate_to_sql
+from loom.etl.engines._merge import SOURCE_ALIAS, TARGET_ALIAS, MergePlan
+from loom.etl.engines._predicate import partition_filter, partition_predicate
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.engines.polars._historify import PolarsHistorifyOps
 from loom.etl.engines.polars._schema import (
@@ -39,7 +31,7 @@ from loom.etl.engines.polars._schema import (
     read_delta_physical_schema,
 )
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.lineage._records import LineageRecord, WriteContext, get_lineage_schema
+from loom.etl.lineage._records import WriteContext
 from loom.etl.schema._schema import ColumnSchema, SchemaError, StructType
 from loom.etl.storage import (
     MissingTablePolicy,
@@ -55,7 +47,7 @@ from loom.etl.storage._locator import TableLocator, _as_locator
 
 from ._dtype import frame_type_to_polars
 from ._file_writer import PolarsFileWriter
-from ._streaming import partition_rows_from_spool, spool_lazy_to_arrow_reader
+from ._streaming import distinct_rows_from_spool, spool_lazy_to_arrow_reader
 
 _log = logging.getLogger(__name__)
 _DELTA_SCHEMA_MODES: dict[SchemaMode, Literal["merge", "overwrite"]] = {
@@ -230,11 +222,6 @@ def _delta_write_kwargs(location: TableLocation) -> dict[str, Any]:
     }
 
 
-def _distinct_rows(frame: pl.DataFrame, columns: tuple[str, ...]) -> list[dict[str, Any]]:
-    """The distinct rows of *columns* in *frame*."""
-    return frame.select(list(columns)).unique().to_dicts()
-
-
 class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysicalSchema]):
     """Polars target writer using delta-rs for Delta tables."""
 
@@ -252,9 +239,9 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             resolver=route_resolver or PathRouteResolver(self._locator),
             missing_table_policy=missing_table_policy,
             audit_config=audit_config,
+            file_locator=file_locator,
         )
         self._file_writer = PolarsFileWriter()
-        self._file_locator = file_locator
 
     def append(
         self,
@@ -268,21 +255,16 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec = AppendSpec(table_ref=table_ref, schema_mode=SchemaMode.EVOLVE)
         self.write(frame, spec, params_instance, streaming=streaming)
 
-    def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> pl.LazyFrame:
-        """Convert lineage records into a Polars LazyFrame."""
-        if not records:
-            raise InvalidValue(
-                "PolarsTargetWriter.build_lineage_frame requires at least one record."
-            )
-        record_type = type(records[0])
-        if any(type(record) is not record_type for record in records):
-            raise InvalidType(
-                "PolarsTargetWriter.build_lineage_frame requires homogeneous record types "
-                "per batch."
-            )
-        rows = [record.to_row() for record in records]
-        lineage = StructType.of_columns(get_lineage_schema(record_type))
-        return pl.from_dicts(rows, schema=PolarsPhysicalSchema.of_model(lineage).schema).lazy()
+    def _lineage_frame(
+        self, rows: list[dict[str, Any]], columns: tuple[ColumnSchema, ...]
+    ) -> pl.LazyFrame:
+        """The lazy frame of lineage *rows* typed by *columns*."""
+        schema = PolarsPhysicalSchema.of_model(StructType.of_columns(columns)).schema
+        return pl.from_dicts(rows, schema=schema).lazy()
+
+    def _distinct_rows(self, frame: pl.DataFrame, columns: tuple[str, ...]) -> list[dict[str, Any]]:
+        """The distinct rows of *columns* in *frame*."""
+        return frame.select(list(columns)).unique().to_dicts()
 
     def _physical_schema(self, target: ResolvedTarget) -> PolarsPhysicalSchema | None:
         """Read physical schema from Delta log."""
@@ -336,11 +318,11 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         path_target = _require_path_target(target)
         location = path_target.location
         with spool_lazy_to_arrow_reader(frame) as spool:
-            partition_rows = partition_rows_from_spool(spool.spool_path, spec.columns)
-            if not partition_rows:
+            rows = distinct_rows_from_spool(spool.spool_path, spec.columns)
+            if not rows:
                 _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.URI: location.uri})
                 return
-            predicate = partition_predicate(partition_rows, spec.columns)
+            predicate = partition_predicate(rows, spec.columns)
             _log_write_start(spec.method, location)
             write_deltalake(
                 location.uri,
@@ -351,10 +333,6 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 **_delta_write_kwargs(location),
             )
         _log_write_commit(spec.method, location)
-
-    def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
-        """Convert predicate to SQL (Polars uses internal SQL representation)."""
-        return predicate_to_sql(predicate, params)
 
     def _create(
         self,
@@ -461,7 +439,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         if frame.is_empty():
             _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.URI: location.uri})
             return
-        predicate = partition_predicate(_distinct_rows(frame, spec.columns), spec.columns)
+        predicate = partition_predicate(self._distinct_rows(frame, spec.columns), spec.columns)
         _log_write_start(spec.method, location, frame)
         write_deltalake(
             location.uri,
@@ -598,10 +576,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         path_target = _require_path_target(target)
         location = path_target.location
 
-        combos = merge_partition_combos(
-            spec.partitions, path_target.logical_ref.ref, partial(_distinct_rows, frame)
-        )
-
+        combos = self._merge_partition_combos(frame, spec, target)
         merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
 
         dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
@@ -677,21 +652,6 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         """Write to file (CSV, JSON, Parquet), resolving alias and template."""
         resolved = self._resolve_file_spec(spec, params_instance)
         self._file_writer.write(frame, resolved, streaming=streaming)
-
-    def _resolve_file_spec(self, spec: FileSpec, params_instance: Any) -> FileSpec:
-        """Return a FileSpec with a physical URI, resolving alias and template."""
-        return FileSpec(
-            path=resolve_file_uri(
-                spec.path,
-                is_alias=spec.is_alias,
-                locator=self._file_locator,
-                params_instance=params_instance,
-                role="IntoFile.from_alias",
-            ),
-            format=spec.format,
-            is_alias=False,
-            write_options=spec.write_options,
-        )
 
     def _stamped_columns(self, frame: pl.LazyFrame | pl.DataFrame) -> tuple[ColumnSchema, ...]:
         """The audit columns *frame* carries, so a model schema keeps them."""

@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import logging
 from abc import abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
 
-from loom.core.errors import InternalError, InvalidValue
+from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.etl.declarative.target import (
     AppendSpec,
     ClientSpec,
     EmptyReplaceError,
     FileSpec,
+    MergeSpec,
     ReplaceBySpec,
     ReplaceSpec,
     ReplaceWhereSpec,
@@ -32,15 +34,18 @@ from loom.etl.declarative.target import (
 )
 from loom.etl.declarative.target._history import HistorifyRepairReport, HistorifySpec
 from loom.etl.engines._historify import HistorifyOps, scd2_transform
+from loom.etl.engines._path_template import resolve_file_uri
+from loom.etl.engines._predicate import predicate_to_sql
+from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.lineage._records import LineageRecord, get_lineage_schema
 from loom.etl.ports.contracts import TargetWriter
 from loom.etl.schema._schema import ColumnSchema, SchemaNotFoundError, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
+from loom.etl.storage._file_locator import FileLocator
 from loom.etl.storage.routing import ResolvedTarget, TableRouteResolver
 
 if TYPE_CHECKING:
     from loom.etl.lineage._records import WriteContext
-
-from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
 
@@ -127,10 +132,32 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         resolver: TableRouteResolver,
         missing_table_policy: MissingTablePolicy,
         audit_config: AuditConfig | None = None,
+        file_locator: FileLocator | None = None,
     ) -> None:
         self._resolver = resolver
         self._missing_table_policy = missing_table_policy
         self._audit_config: AuditConfig = audit_config or AuditConfig()
+        self._file_locator = file_locator
+
+    def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> InputFrameT:
+        """Convert a batch of lineage records of one type into a frame of their schema.
+
+        Raises:
+            InvalidValue: *records* is empty.
+            InvalidType: *records* mixes record types.
+        """
+        if not records:
+            raise InvalidValue(
+                f"{type(self).__name__}.build_lineage_frame requires at least one record."
+            )
+        record_type = type(records[0])
+        if any(type(record) is not record_type for record in records):
+            raise InvalidType(
+                f"{type(self).__name__}.build_lineage_frame requires homogeneous record "
+                "types per batch."
+            )
+        rows = [record.to_row() for record in records]
+        return self._lineage_frame(rows, get_lineage_schema(record_type))
 
     def write(
         self,
@@ -394,7 +421,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         streaming: bool,
     ) -> None:
         """Replace where policy: compile predicate → check exists → create OR align → write."""
-        predicate = self._predicate_to_sql(spec.replace_predicate, params_instance)
+        predicate = predicate_to_sql(spec.replace_predicate, params_instance)
         prepared = self._prepare_write(
             frame,
             target,
@@ -678,6 +705,50 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             },
         )
 
+    def _merge_partition_combos(
+        self, frame: WriteFrameT, spec: MergeSpec, target: ResolvedTarget
+    ) -> list[dict[str, Any]]:
+        """The distinct values of the partitions *spec* declares that the MERGE source holds.
+
+        Without partitions it warns that the MERGE cannot prune and returns ``[]``
+        without reading *frame*; otherwise it logs how many combinations it found.
+        """
+        table_ref = target.logical_ref.ref
+        if not spec.partitions:
+            _log.warning(EtlEvent.MERGE_PARTITIONS_UNDECLARED, extra={EtlKey.TABLE: table_ref})
+            return []
+        combos = self._distinct_rows(frame, spec.partitions)
+        _log.debug(
+            EtlEvent.MERGE_PARTITIONS_FOUND,
+            extra={EtlKey.TABLE: table_ref, EtlKey.PARTITIONS: len(combos)},
+        )
+        return combos
+
+    def _resolve_file_spec(self, spec: FileSpec, params_instance: Any) -> FileSpec:
+        """Return a FileSpec with a physical URI, resolving alias and template."""
+        return FileSpec(
+            path=resolve_file_uri(
+                spec.path,
+                is_alias=spec.is_alias,
+                locator=self._file_locator,
+                params_instance=params_instance,
+                role="IntoFile.from_alias",
+            ),
+            format=spec.format,
+            is_alias=False,
+            write_options=spec.write_options,
+        )
+
+    @abstractmethod
+    def _distinct_rows(self, frame: WriteFrameT, columns: tuple[str, ...]) -> list[dict[str, Any]]:
+        """The distinct rows of *columns* in *frame*."""
+
+    @abstractmethod
+    def _lineage_frame(
+        self, rows: list[dict[str, Any]], columns: tuple[ColumnSchema, ...]
+    ) -> InputFrameT:
+        """Build the engine frame of lineage *rows* typed by *columns*."""
+
     def _row_count_if_cheap(self, frame: WriteFrameT) -> int | None:
         """Rows in *frame*, or ``None`` when the backend cannot tell without a scan."""
         _ = frame
@@ -740,10 +811,6 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     @abstractmethod
     def _materialize_for_write(self, frame: InputFrameT, streaming: bool) -> WriteFrameT:
         """Convert input frame into write-ready frame for backend sinks."""
-
-    @abstractmethod
-    def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
-        """Convert predicate to SQL string."""
 
     @abstractmethod
     def _create(

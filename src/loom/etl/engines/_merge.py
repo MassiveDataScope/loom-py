@@ -1,4 +1,4 @@
-"""The MERGE clauses both writers share, and the partition combinations they prune by.
+"""The MERGE clauses both writers share.
 
 With partition values, the MERGE ON predicate starts with a literal partition filter::
 
@@ -8,16 +8,11 @@ With partition values, the MERGE ON predicate starts with a literal partition fi
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from loom.etl.declarative.target import MergeSpec
 from loom.etl.engines._predicate import partition_predicate
-from loom.etl.event import EtlEvent, EtlKey
-
-_log = logging.getLogger(__name__)
 
 TARGET_ALIAS = "t"
 SOURCE_ALIAS = "s"
@@ -72,29 +67,3 @@ class MergePlan:
         if not combos or not spec.partitions:
             return join
         return f"({partition_predicate(combos, spec.partitions, alias=TARGET_ALIAS)}) AND ({join})"
-
-
-def merge_partition_combos(
-    partitions: tuple[str, ...],
-    table_ref: str,
-    distinct_rows: Callable[[tuple[str, ...]], list[dict[str, Any]]],
-) -> list[dict[str, Any]]:
-    """The distinct values of *partitions* the MERGE source into *table_ref* holds.
-
-    Without partitions it warns that the MERGE cannot prune and returns ``[]``
-    without reading the source; otherwise it logs how many combinations it found.
-
-    Args:
-        partitions: The partition columns the MERGE declares.
-        table_ref: The logical reference of the target table.
-        distinct_rows: Reads the distinct rows of the given columns from the source.
-    """
-    if not partitions:
-        _log.warning(EtlEvent.MERGE_PARTITIONS_UNDECLARED, extra={EtlKey.TABLE: table_ref})
-        return []
-    combos = distinct_rows(partitions)
-    _log.debug(
-        EtlEvent.MERGE_PARTITIONS_FOUND,
-        extra={EtlKey.TABLE: table_ref, EtlKey.PARTITIONS: len(combos)},
-    )
-    return combos
