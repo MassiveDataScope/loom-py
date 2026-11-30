@@ -206,7 +206,7 @@ class TestReloadedModuleUsage:
         assert file_spec.json_columns[0].column == "body"
 
         target = target_mod.IntoTable("staging.orders").replace_partitions(
-            year=params.run_date.year
+            values={"year": params.run_date.year}
         )
         compiled_target = target._to_spec()
         assert compiled_target.table_ref.ref == "staging.orders"

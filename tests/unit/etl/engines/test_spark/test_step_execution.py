@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import msgspec
@@ -24,17 +25,18 @@ from loom.etl import (
 )
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative._read_options import CsvReadOptions
+from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.declarative.target._table import ReplacePartitionsSpec
 from loom.etl.engines.spark._dtype import spark_to_frame_type
 from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._records import EventName, RunStatus
 from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.testing import RecordingRunObserver
+from tests.unit.etl.doubles import RunDateETLParams
 from tests.unit.etl.engines.doubles import NoParams, table_path
 from tests.unit.etl.models import Buyer
 
@@ -88,24 +90,95 @@ def _read(spark: SparkSession, root: Path, ref: str) -> DataFrame:
     return spark.read.format("delta").load(str(path))
 
 
-class TestSparkWriterFirstWrite:
-    def test_writer_replace_partitions_first_run_creates_partitioned_table(
+_RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
+_KEYED = TableRef("staging.keyed")
+
+
+class TestSparkPartialReplace:
+    @pytest.mark.parametrize(
+        ("declared", "partition_by", "schema", "keys"),
+        [
+            pytest.param(
+                IntoTable(_KEYED).replace_by("k"), (), "k int, v int", (2023, 2024), id="by-int"
+            ),
+            pytest.param(
+                IntoTable(_KEYED).replace_partitions("k"),
+                ("k",),
+                "k int, v int",
+                (2023, 2024),
+                id="partitions",
+            ),
+            pytest.param(
+                IntoTable(_KEYED).replace_partitions(values={"k": p.run_date.year}),
+                ("k",),
+                "k int, v int",
+                (2023, 2024),
+                id="partitions-values",
+            ),
+        ],
+    )
+    def test_a_partial_replace_overwrites_only_the_matching_rows(
         self,
         spark: SparkSession,
         spark_writer: SparkTargetWriter,
         spark_root: Path,
+        declared: IntoTable,
+        partition_by: tuple[str, ...],
+        schema: str,
+        keys: tuple[object, object],
     ) -> None:
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.partitioned"),
-            columns=("year",),
-            schema_mode=SchemaMode.OVERWRITE,
+        kept, replaced = keys
+        seed = spark.createDataFrame([(kept, 10), (replaced, 20)], schema)
+        seed.write.format("delta").partitionBy(*partition_by).save(
+            str(table_path(spark_root, _KEYED))
         )
-        frame = spark.createDataFrame([(2024, 99.0)], ["year", "v"])
-        spark_writer.write(frame, spec, None)
+        frame = spark.createDataFrame([(replaced, 99)], schema)
 
-        path = table_path(spark_root, TableRef("staging.partitioned"))
+        spark_writer.write(frame, declared._to_spec(), _RUN_2024)
+
+        assert set(_read(spark, spark_root, _KEYED.ref).collect()) == {(kept, 10), (replaced, 99)}
+
+
+class TestSparkWriterFirstWrite:
+    @pytest.mark.parametrize(
+        ("declared", "partition_columns"),
+        [
+            pytest.param(
+                IntoTable("staging.fresh").replace_partitions(
+                    "year", schema_mode=SchemaMode.OVERWRITE
+                ),
+                ["year"],
+                id="partitions",
+            ),
+            pytest.param(
+                IntoTable("staging.fresh").replace_partitions(
+                    values={"year": p.run_date.year}, schema_mode=SchemaMode.OVERWRITE
+                ),
+                ["year"],
+                id="partitions-values",
+            ),
+            pytest.param(
+                IntoTable("staging.fresh").replace_by("year", schema_mode=SchemaMode.OVERWRITE),
+                [],
+                id="by",
+            ),
+        ],
+    )
+    def test_a_first_partial_replace_creates_the_table_partitioned_by_its_physical_partitions(
+        self,
+        spark: SparkSession,
+        spark_writer: SparkTargetWriter,
+        spark_root: Path,
+        declared: IntoTable,
+        partition_columns: list[str],
+    ) -> None:
+        frame = spark.createDataFrame([(2024, 99.0)], ["year", "v"])
+
+        spark_writer.write(frame, declared._to_spec(), _RUN_2024)
+
+        path = table_path(spark_root, TableRef("staging.fresh"))
         detail = spark.sql(f"DESCRIBE DETAIL delta.`{path}`").collect()[0].asDict()
-        assert detail["partitionColumns"] == ["year"]
+        assert detail["partitionColumns"] == partition_columns
 
     def test_writer_replace_partitions_refuses_an_unpartitioned_table(
         self,
@@ -115,7 +188,7 @@ class TestSparkWriterFirstWrite:
     ) -> None:
         frame = spark.createDataFrame([(2024, 99.0)], ["year", "v"])
         frame.write.format("delta").save(str(table_path(spark_root, TableRef("staging.flat"))))
-        spec = ReplacePartitionsSpec(table_ref=TableRef("staging.flat"), columns=("year",))
+        spec = IntoTable("staging.flat").replace_partitions("year")._to_spec()
 
         with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
             spark_writer.write(frame, spec, None)

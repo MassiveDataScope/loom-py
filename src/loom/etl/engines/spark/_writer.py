@@ -26,6 +26,7 @@ from loom.etl.declarative._write_options import (
 from loom.etl.declarative.target import (
     AppendSpec,
     MergeSpec,
+    ReplaceBySpec,
     SchemaMode,
     UnsupportedUpsertDeleteFlagError,
     UpdateSpec,
@@ -250,15 +251,9 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         detail = self._delta_table(target).detail().select("partitionColumns").first()
         return tuple(detail["partitionColumns"]) if detail is not None else ()
 
-    def _replace_by(
-        self,
-        frame: DataFrame,
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        schema_mode: SchemaMode,
-    ) -> None:
-        """Overwrite the rows whose values of *columns* appear in *frame*."""
+    def _replace_by(self, frame: DataFrame, target: ResolvedTarget, *, spec: ReplaceBySpec) -> None:
+        """Overwrite the rows whose values of ``spec.columns`` appear in *frame*."""
+        columns = spec.columns
         rows = _distinct_rows(frame, columns)
         if not rows:
             return

@@ -10,6 +10,7 @@ set by chaining a write-intent method::
     IntoTable("staging.orders").replace(schema_mode=SchemaMode.EVOLVE)
     IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
     IntoTable("staging.orders").replace_partitions("year", "month")
+    IntoTable("staging.orders").replace_partitions(values={"year": params.run_date.year})
     IntoTable("staging.orders").replace_by("day")
     IntoTable("staging.orders").replace_where(
         (col("year") == params.run_date.year) & (col("month") == params.run_date.month)
@@ -21,6 +22,7 @@ set by chaining a write-intent method::
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from loom.core.errors import InvalidValue
@@ -38,7 +40,6 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
     ReplaceBySpec,
-    ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpdateSpec,
@@ -47,7 +48,7 @@ from loom.etl.declarative.target._table import (
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 
 
-def _build_eq_predicate(values: dict[str, ParamExpr]) -> PredicateNode:
+def _build_eq_predicate(values: Mapping[str, ParamExpr]) -> PredicateNode:
     items = list(values.items())
     head_col, head_expr = items[0]
     result: PredicateNode = EqPred(left=UnboundColumnRef(head_col), right=head_expr)
@@ -57,13 +58,7 @@ def _build_eq_predicate(values: dict[str, ParamExpr]) -> PredicateNode:
 
 
 _IntoTableSpec = (
-    AppendSpec
-    | ReplaceSpec
-    | ReplacePartitionsSpec
-    | ReplaceBySpec
-    | ReplaceWhereSpec
-    | UpsertSpec
-    | UpdateSpec
+    AppendSpec | ReplaceSpec | ReplaceBySpec | ReplaceWhereSpec | UpsertSpec | UpdateSpec
 )
 
 
@@ -114,9 +109,7 @@ class IntoTable:
             schema_mode: Schema evolution strategy.  Defaults to
                          :attr:`~SchemaMode.STRICT`.
             streaming:   Kept on the :class:`AppendSpec`; an append does not
-                         read it.  The Polars backend collects the frame with
-                         the streaming engine when the step sets
-                         ``streaming = True``.
+                         read it.
 
         Returns:
             New ``IntoTable`` with APPEND mode.
@@ -140,17 +133,16 @@ class IntoTable:
                          :attr:`~SchemaMode.OVERWRITE` to replace the table
                          schema entirely alongside the data.
             streaming:   Kept on the :class:`ReplaceSpec`; a full replace
-                         does not read it.  The Polars backend collects the
-                         frame with the streaming engine when the step sets
-                         ``streaming = True``.
+                         does not read it.
             allow_empty: When ``False``, a frame with no rows raises
                          :class:`~loom.etl.EmptyReplaceError` and the table
                          is neither replaced nor created.  Use it for a
                          table, such as a dimension, that an empty read must
                          never wipe.  Defaults to ``True``: an empty frame
-                         replaces the table with an empty one.  The Spark
-                         backend refuses a streaming DataFrame with
-                         :exc:`ValueError`, since it cannot count its rows.
+                         replaces the table with an empty one.  A frame
+                         whose rows cannot be counted before the write, such
+                         as a streaming source, is refused with
+                         :exc:`ValueError`.
 
         Returns:
             New ``IntoTable`` with REPLACE mode.
@@ -168,21 +160,22 @@ class IntoTable:
 
     def replace_partitions(
         self,
-        *cols: str,
+        *columns: str,
+        values: Mapping[str, ParamExpr] | None = None,
         schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
-        **values: ParamExpr,
     ) -> IntoTable:
         """Write mode: replace whole physical partitions of the target table.
 
-        Two forms, never mixed in one call:
+        Takes exactly one of two forms:
 
-        * ``replace_partitions("year", "month")`` replaces the partitions
-          present in the batch: the writer collects the distinct values of
-          the columns from the frame and builds the replace predicate.
-        * ``replace_partitions(year=params.run_date.year)`` replaces that one
-          partition: each value is resolved against the run params and the
-          writer replaces the rows equal to them.
+        * ``replace_partitions("year", "month")`` replaces every partition the
+          batch holds: the writer collects the distinct values of *columns*
+          from the frame and replaces the rows equal to one of them.
+        * ``replace_partitions(values={"year": params.run_date.year})``
+          replaces the one partition *values* names: each value is resolved
+          against the run params and the writer replaces the rows equal to
+          all of them.
 
         Either way the table must be physically partitioned by every named
         column; the write refuses otherwise, and a missing table is created
@@ -190,72 +183,69 @@ class IntoTable:
         table is not partitioned by, use :meth:`replace_by`.
 
         Args:
-            *cols:       Partition column names to collect from the frame.
+            *columns:    Partition columns whose batch values pick the
+                         replaced partitions.
+            values:      Partition column name →
+                         :class:`~loom.etl.declarative.expr._params.ParamExpr`,
+                         naming the one replaced partition.
             schema_mode: Schema evolution strategy.
-            streaming:   When ``True`` the Polars backend streams the batch
-                         form through an Arrow spool.
-            **values:    Partition column name →
-                         :class:`~loom.etl.declarative.expr._params.ParamExpr`
-                         pairs (e.g. ``year=params.run_date.year``).
+            streaming:   When ``True`` the column form spools the frame and
+                         writes it as a stream, bounding peak memory.
 
         Returns:
             New ``IntoTable`` with REPLACE_PARTITIONS mode.
 
         Raises:
-            InvalidValue: If both column names and column=value pairs are
-                passed, or neither.
+            InvalidValue: If both *columns* and *values* are given, or neither.
 
         Example::
 
             target = IntoTable("staging.orders").replace_partitions("year", "month")
             target = IntoTable("staging.orders").replace_partitions(
-                year=params.run_date.year,
-                month=params.run_date.month,
+                values={"year": params.run_date.year, "month": params.run_date.month},
             )
         """
-        if cols and values:
+        if bool(columns) == bool(values):
             raise InvalidValue(
-                "replace_partitions: pass partition column names or column=value pairs, not both."
+                "replace_partitions: pass either partition column names or "
+                "values={column: param}, exactly one of the two."
             )
         if values:
             return self._with(
                 ReplaceWhereSpec,
                 replace_predicate=_build_eq_predicate(values),
-                partitions=tuple(values),
+                physical_partitions=tuple(values),
                 schema_mode=schema_mode,
                 streaming=streaming,
             )
-        if not cols:
-            raise InvalidValue(
-                "replace_partitions: at least one partition column name or column=value "
-                "pair is required."
-            )
         return self._with(
-            ReplacePartitionsSpec,
-            columns=cols,
+            ReplaceBySpec,
+            columns=columns,
+            physical_partitions=columns,
             schema_mode=schema_mode,
             streaming=streaming,
         )
 
     def replace_by(
         self,
-        *cols: str,
+        *columns: str,
         schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
     ) -> IntoTable:
-        """Write mode: replace the rows whose values of *cols* appear in the batch.
+        """Write mode: replace the rows whose values of *columns* appear in the batch.
 
-        The writer collects the distinct values of *cols* from the frame and
-        issues a Delta replaceWhere over them; the table need not be
-        partitioned by *cols*.  This is the natural write mode for a table
-        built slice by slice (a fact keyed by day): the run recomputes its
-        slices whole and substitutes exactly those rows, idempotently.
+        The writer collects the distinct values of *columns* from the frame
+        and replaces the rows equal to one of them; the table need not be
+        partitioned by *columns*, and a missing table is created
+        unpartitioned.  This is the natural write mode for a table built
+        slice by slice (a fact keyed by day): the run recomputes its slices
+        whole and substitutes exactly those rows, idempotently.
 
         Args:
-            *cols:       Column names whose frame values pick the replaced rows.
+            *columns:    Column names whose frame values pick the replaced rows.
             schema_mode: Schema evolution strategy.
-            streaming:   When ``True`` the Polars backend streams the frame
-                         through an Arrow spool.
+            streaming:   When ``True`` the writer spools the frame and writes
+                         it as a stream, bounding peak memory.
 
         Returns:
             New ``IntoTable`` with REPLACE_BY mode.
@@ -267,11 +257,11 @@ class IntoTable:
 
             target = IntoTable("mart.fact_daily_orders").replace_by("day")
         """
-        if not cols:
+        if not columns:
             raise InvalidValue("replace_by: at least one column name is required.")
         return self._with(
             ReplaceBySpec,
-            columns=cols,
+            columns=columns,
             schema_mode=schema_mode,
             streaming=streaming,
         )
@@ -285,9 +275,8 @@ class IntoTable:
     ) -> IntoTable:
         """Write mode: replace rows matching an explicit predicate.
 
-        The predicate is resolved against the run params and passed to Delta as
-        ``replaceWhere``.  Only the matching data is overwritten — Delta uses
-        partition pruning so only affected files are rewritten.
+        The predicate is resolved against the run params and only the rows it
+        matches are overwritten.
 
         Typical use case: backfill / reprocessing a date range.
 
@@ -345,7 +334,7 @@ class IntoTable:
         flag is false or null, so a batch where every row is flagged creates
         an empty table.  Each key may appear once in the source: a key carried
         by a flagged row and an unflagged row in the same batch fails the
-        MERGE.  The Polars writer accepts it; any other writer raises
+        MERGE.  A writer that cannot apply it raises
         :class:`UnsupportedUpsertDeleteFlagError`.
 
         With :attr:`~SchemaMode.EVOLVE` the MERGE does not add new source
@@ -473,8 +462,7 @@ class IntoTable:
         return self._spec
 
     def __repr__(self) -> str:
-        mode = type(self._spec).__name__.removesuffix("Spec").lower()
-        return f"IntoTable({self._table.ref.ref!r}, mode={mode!r})"
+        return f"IntoTable({self._table.ref.ref!r}, mode={self._spec.method!r})"
 
 
 class IntoFile:

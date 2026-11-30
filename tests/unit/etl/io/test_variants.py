@@ -16,7 +16,7 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
     MergeSpec,
-    ReplacePartitionsSpec,
+    ReplaceBySpec,
     ReplaceSpec,
     ReplaceWhereSpec,
 )
@@ -50,7 +50,7 @@ class TestTableVariants:
         [
             AppendSpec(table_ref=_REF),
             ReplaceSpec(table_ref=_REF),
-            ReplacePartitionsSpec(table_ref=_REF, columns=("year",)),
+            ReplaceBySpec(table_ref=_REF, columns=("year",)),
             ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED),
             UPSERT,
             UPDATE,
@@ -65,7 +65,7 @@ class TestTableVariants:
         [
             AppendSpec(table_ref=_REF),
             ReplaceSpec(table_ref=_REF),
-            ReplacePartitionsSpec(table_ref=_REF, columns=("year",)),
+            ReplaceBySpec(table_ref=_REF, columns=("year",)),
             ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED),
             UPSERT,
             UPDATE,

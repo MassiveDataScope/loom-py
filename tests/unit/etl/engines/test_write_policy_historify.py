@@ -131,15 +131,8 @@ class _StubWritePolicy(
     ) -> None:
         self.replace_calls.append((frame, schema_mode))
 
-    def _replace_by(
-        self,
-        frame: list[int],
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        schema_mode: SchemaMode,
-    ) -> None:
-        self.replace_by_calls.append((frame, columns, schema_mode))
+    def _replace_by(self, frame: list[int], target: ResolvedTarget, *, spec: ReplaceBySpec) -> None:
+        self.replace_by_calls.append((frame, spec))
 
     def _replace_where(
         self,
@@ -398,7 +391,16 @@ class TestHistorifyResultWrite:
     ) -> None:
         writer = _StubWritePolicy(schema_exists=True)
         writer.write([1], _spec(partition_scope=("season",)), None)
-        assert writer.replace_by_calls == [([1, -1], ("season",), SchemaMode.STRICT)]
+        assert writer.replace_by_calls == [
+            (
+                [1, -1],
+                ReplaceBySpec(
+                    table_ref=TableRef("wh.dim_players"),
+                    columns=("season",),
+                    physical_partitions=("season",),
+                ),
+            )
+        ]
 
     def test_existing_frame_is_released_before_the_write(self, fake_scd2_transform: None) -> None:
         class _TrackingWriter(_StubWritePolicy):

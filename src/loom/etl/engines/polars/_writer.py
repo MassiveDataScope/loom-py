@@ -334,17 +334,11 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec: ReplaceBySpec,
         streaming: bool,
     ) -> None:
-        if not spec.streaming:
-            super()._do_replace_by(frame, target, spec, streaming)
-            return
-
-        existing = self._physical_schema(target)
+        existing = self._physical_schema(target) if spec.streaming else None
         if existing is None:
             super()._do_replace_by(frame, target, spec, streaming)
             return
-
-        if spec.physical_partitions:
-            self._check_physical_partitions(target, spec.physical_partitions)
+        self._check_physical_partitions(target, spec.physical_partitions)
         aligned = self._align(frame, existing, spec)
         _check_null_dtype_columns_lazy(aligned)
         self._streaming_replace_by(aligned, target, spec)
@@ -363,7 +357,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.URI: location.uri})
                 return
             predicate = _replace_by_predicate(partition_rows, spec.columns)
-            _log_write_start("replace_partitions", location)
+            _log_write_start(spec.method, location)
             write_deltalake(
                 location.uri,
                 spool.reader,
@@ -372,7 +366,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 schema_mode=_DELTA_SCHEMA_MODES.get(spec.schema_mode),
                 **_delta_write_kwargs(location),
             )
-        _log_write_commit("replace_partitions", location)
+        _log_write_commit(spec.method, location)
 
     def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
         """Convert predicate to SQL (Polars uses internal SQL representation)."""
@@ -476,33 +470,24 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         return tuple(dt.metadata().partition_columns)
 
     def _replace_by(
-        self,
-        frame: pl.DataFrame,
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        schema_mode: SchemaMode,
+        self, frame: pl.DataFrame, target: ResolvedTarget, *, spec: ReplaceBySpec
     ) -> None:
-        """Overwrite the rows whose values of *columns* appear in *frame*."""
-        path_target = _require_path_target(target)
+        """Overwrite the rows whose values of ``spec.columns`` appear in *frame*."""
+        location = _require_path_target(target).location
         if frame.is_empty():
-            _log.warning(
-                EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.URI: path_target.location.uri}
-            )
+            _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.URI: location.uri})
             return
-
-        location = path_target.location
-        predicate = _replace_by_predicate(_distinct_rows(frame, columns), columns)
-        _log_write_start("replace_partitions", location, frame)
+        predicate = _replace_by_predicate(_distinct_rows(frame, spec.columns), spec.columns)
+        _log_write_start(spec.method, location, frame)
         write_deltalake(
             location.uri,
             frame,
             mode="overwrite",
             predicate=predicate,
-            schema_mode=_DELTA_SCHEMA_MODES.get(schema_mode),
+            schema_mode=_DELTA_SCHEMA_MODES.get(spec.schema_mode),
             **_delta_write_kwargs(location),
         )
-        _log_write_commit("replace_partitions", location)
+        _log_write_commit(spec.method, location)
 
     def _replace_where(
         self,

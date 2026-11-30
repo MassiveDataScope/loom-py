@@ -14,7 +14,6 @@ from loom.etl.declarative.target import (
     AppendSpec,
     IntoTable,
     ReplaceBySpec,
-    ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpsertSpec,
@@ -32,7 +31,7 @@ class TestStreamingSpecField:
             (AppendSpec, {"table_ref": TableRef("t.a")}),
             (ReplaceSpec, {"table_ref": TableRef("t.a")}),
             (
-                ReplacePartitionsSpec,
+                ReplaceBySpec,
                 {"table_ref": TableRef("t.a"), "columns": ("year",)},
             ),
         ],
@@ -54,7 +53,7 @@ class TestStreamingSpecField:
             (AppendSpec, {"table_ref": TableRef("t.a"), "streaming": True}),
             (ReplaceSpec, {"table_ref": TableRef("t.a"), "streaming": True}),
             (
-                ReplacePartitionsSpec,
+                ReplaceBySpec,
                 {
                     "table_ref": TableRef("t.a"),
                     "columns": ("year",),
@@ -85,7 +84,7 @@ class TestStreamingBuilders:
 
     def test_replace_partitions_propagates_streaming(self) -> None:
         spec = IntoTable("t.orders").replace_partitions("year", "month", streaming=True)._to_spec()
-        assert isinstance(spec, ReplacePartitionsSpec)
+        assert isinstance(spec, ReplaceBySpec)
         assert spec.streaming is True
         assert spec.columns == ("year", "month")
 

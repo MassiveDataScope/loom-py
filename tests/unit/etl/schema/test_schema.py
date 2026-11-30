@@ -11,7 +11,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import IntoTable, SchemaMode
 from loom.etl.declarative.target._table import (
     AppendSpec,
-    ReplacePartitionsSpec,
+    ReplaceBySpec,
     ReplaceSpec,
     UpsertSpec,
 )
@@ -111,7 +111,7 @@ class TestSchemaModeAndIntoTable:
             (lambda t: t.append(schema_mode=SchemaMode.EVOLVE), AppendSpec, SchemaMode.EVOLVE),
             (
                 lambda t: t.replace_partitions("year", schema_mode=SchemaMode.EVOLVE),
-                ReplacePartitionsSpec,
+                ReplaceBySpec,
                 SchemaMode.EVOLVE,
             ),
             (

@@ -252,8 +252,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 allow_empty=allow_empty,
             )
             return None
-        if physical_partitions:
-            self._check_physical_partitions(target, physical_partitions)
+        self._check_physical_partitions(target, physical_partitions)
         aligned = self._align(frame, existing, spec)
         return _PreparedWrite(
             frame=self._materialize_checked(aligned, target, streaming, allow_empty=allow_empty),
@@ -346,17 +345,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             target,
             spec=spec,
             streaming=streaming,
-            create_partitions=spec.columns,
+            create_partitions=spec.physical_partitions,
             physical_partitions=spec.physical_partitions,
         )
         if prepared is None:
             return
-        self._replace_by(
-            prepared.frame,
-            target,
-            columns=spec.columns,
-            schema_mode=spec.schema_mode,
-        )
+        self._replace_by(prepared.frame, target, spec=spec)
 
     def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
         """The table's physical partition columns, or ``None`` when the backend cannot tell.
@@ -368,6 +362,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     def _check_physical_partitions(
         self, target: ResolvedTarget, partitions: tuple[str, ...]
     ) -> None:
+        """Refuse a write whose *partitions* the table is not physically partitioned by.
+
+        Raises:
+            InvalidValue: The backend cannot tell the table's partitioning, or
+                the table lacks one of *partitions*.
+        """
+        if not partitions:
+            return
         physical = self._physical_partition_columns(target)
         if physical is None:
             raise InvalidValue(
@@ -398,8 +400,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             target,
             spec=spec,
             streaming=streaming,
-            create_partitions=spec.partitions,
-            physical_partitions=spec.partitions,
+            create_partitions=spec.physical_partitions,
+            physical_partitions=spec.physical_partitions,
         )
         if prepared is None:
             return
@@ -563,9 +565,13 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 partitions=spec.partition_scope or (),
             )
         elif spec.partition_scope:
-            self._replace_by(
-                result, target, columns=spec.partition_scope, schema_mode=spec.schema_mode
+            scope = ReplaceBySpec(
+                table_ref=spec.table_ref,
+                columns=spec.partition_scope,
+                physical_partitions=spec.partition_scope,
+                schema_mode=spec.schema_mode,
             )
+            self._replace_by(result, target, spec=scope)
         else:
             self._replace(result, target, schema_mode=spec.schema_mode)
 
@@ -772,14 +778,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
 
     @abstractmethod
     def _replace_by(
-        self,
-        frame: WriteFrameT,
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        schema_mode: SchemaMode,
+        self, frame: WriteFrameT, target: ResolvedTarget, *, spec: ReplaceBySpec
     ) -> None:
-        """Replace the rows whose values of *columns* appear in *frame*."""
+        """Replace the rows whose values of ``spec.columns`` appear in *frame*."""
 
     @abstractmethod
     def _replace_where(

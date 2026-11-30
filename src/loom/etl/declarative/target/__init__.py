@@ -14,8 +14,7 @@ TABLE targets (Delta Lake):
 
 * :class:`AppendSpec`             — append rows
 * :class:`ReplaceSpec`            — full table overwrite
-* :class:`ReplaceBySpec`          — overwrite rows whose column values are in the frame
-* :class:`ReplacePartitionsSpec`  — overwrite physical partitions present in the frame
+* :class:`ReplaceBySpec`          — overwrite rows or partitions whose values are in the frame
 * :class:`ReplaceWhereSpec`       — overwrite rows matching a static predicate
 * :class:`MergeSpec`              — what upsert and update MERGE specs share
 * :class:`UpsertSpec`             — MERGE with explicit merge keys
@@ -71,7 +70,6 @@ from loom.etl.declarative.target._table import (
     AppendSpec,
     MergeSpec,
     ReplaceBySpec,
-    ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpdateSpec,
@@ -82,7 +80,6 @@ from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 TableSpec = (
     AppendSpec
     | ReplaceSpec
-    | ReplacePartitionsSpec
     | ReplaceBySpec
     | ReplaceWhereSpec
     | UpsertSpec
@@ -121,7 +118,6 @@ __all__ = [
     "ClientSpec",
     "AppendSpec",
     "ReplaceSpec",
-    "ReplacePartitionsSpec",
     "ReplaceBySpec",
     "ReplaceWhereSpec",
     "MergeSpec",

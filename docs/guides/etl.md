@@ -246,7 +246,7 @@ target = IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
 
 Replaces whole **physical partitions**. The table must be partitioned by every
 named column: the write refuses otherwise, and a missing table is created
-partitioned by them. Two forms, never mixed in one call.
+partitioned by them. It takes exactly one of two forms.
 
 With column names, it replaces the partitions **present in the batch**: the
 writer collects the distinct partition values from the frame at write time — no
@@ -256,20 +256,19 @@ params required.
 target = IntoTable("staging.orders").replace_partitions("year", "month")
 ```
 
-With `column=value` pairs, it replaces that **one partition**, whose values
-come from run params. The equality predicate is resolved at runtime without
+With `values={column: param}`, it replaces that **one partition**, whose
+values come from run params. The equality predicate is resolved at runtime without
 collecting from the frame.
 
 ```python
 from loom.etl import params
 
 target = IntoTable("staging.orders").replace_partitions(
-    year=params.run_date.year,
-    month=params.run_date.month,
+    values={"year": params.run_date.year, "month": params.run_date.month},
 )
 ```
 
-| | `replace_partitions("year")` | `replace_partitions(year=...)` |
+| | `replace_partitions("year")` | `replace_partitions(values={"year": ...})` |
 |---|---|---|
 | Partition values | Collected from frame | Resolved from params |
 | Collect step | Yes (distinct) | No |
@@ -279,7 +278,8 @@ target = IntoTable("staging.orders").replace_partitions(
 
 Replaces the rows whose values of the named columns **appear in the batch**.
 The writer collects the distinct values from the frame and replaces exactly
-those rows; the table need not be partitioned by the columns.
+those rows; the table need not be partitioned by the columns, and a missing
+table is created unpartitioned.
 
 ```python
 target = IntoTable("mart.fact_daily_orders").replace_by("day")

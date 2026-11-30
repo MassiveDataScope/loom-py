@@ -19,11 +19,7 @@ from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec
 from loom.etl.declarative.target import IntoTable, SchemaMode
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.declarative.target._table import (
-    AppendSpec,
-    ReplacePartitionsSpec,
-    ReplaceSpec,
-)
+from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 from loom.etl.engines.polars._schema import PolarsPhysicalSchema
 from loom.etl.event import EtlEvent
@@ -37,6 +33,8 @@ from tests.unit.etl.doubles import RunDateETLParams
 from tests.unit.etl.engines.doubles import table_path
 
 from .doubles import read_delta_table, seed_delta_table
+
+_RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
 
 
 class _MissingSchemaReader:
@@ -399,10 +397,7 @@ class TestPolarsWriteKwargs:
         assert kwargs["commit_properties"] is not None
 
 
-_RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
-
-
-class TestPolarsReplacePartitions:
+class TestPolarsPartialReplace:
     @pytest.mark.parametrize(
         ("declared", "partition_by", "keys"),
         [
@@ -411,6 +406,12 @@ class TestPolarsReplacePartitions:
             pytest.param(IntoTable("staging.t").replace_by("k"), None, (False, True), id="by-bool"),
             pytest.param(
                 IntoTable("staging.t").replace_partitions("k"), ["k"], (2023, 2024), id="partitions"
+            ),
+            pytest.param(
+                IntoTable("staging.t").replace_partitions(values={"k": p.run_date.year}),
+                ["k"],
+                (2023, 2024),
+                id="partitions-values",
             ),
             pytest.param(
                 IntoTable("staging.t").replace_where(col("k") == p.run_date.year),
@@ -447,7 +448,8 @@ class TestPolarsReplacePartitions:
                 id="batch-streaming",
             ),
             pytest.param(
-                IntoTable("staging.flat").replace_partitions(year=p.run_date.year), id="values"
+                IntoTable("staging.flat").replace_partitions(values={"year": p.run_date.year}),
+                id="values",
             ),
         ],
     )
@@ -464,31 +466,38 @@ class TestPolarsReplacePartitions:
             writer.write(frame, declared._to_spec(), _RUN_2024)
 
     @pytest.mark.parametrize(
-        "declared",
+        ("declared", "partition_columns"),
         [
             pytest.param(
                 IntoTable("staging.fresh").replace_partitions(
                     "year", schema_mode=SchemaMode.OVERWRITE
                 ),
-                id="batch",
+                ["year"],
+                id="partitions",
             ),
             pytest.param(
                 IntoTable("staging.fresh").replace_partitions(
-                    year=p.run_date.year, schema_mode=SchemaMode.OVERWRITE
+                    values={"year": p.run_date.year}, schema_mode=SchemaMode.OVERWRITE
                 ),
-                id="values",
+                ["year"],
+                id="partitions-values",
+            ),
+            pytest.param(
+                IntoTable("staging.fresh").replace_by("year", schema_mode=SchemaMode.OVERWRITE),
+                [],
+                id="by",
             ),
         ],
     )
-    def test_writer_replace_partitions_first_run_creates_partitioned_table(
-        self, tmp_path: Path, declared: IntoTable
+    def test_a_first_partial_replace_creates_the_table_partitioned_by_its_physical_partitions(
+        self, tmp_path: Path, declared: IntoTable, partition_columns: list[str]
     ) -> None:
         frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
 
         PolarsTargetWriter(tmp_path).write(frame, declared._to_spec(), _RUN_2024)
 
         dt = DeltaTable(str(table_path(tmp_path, TableRef("staging.fresh"))))
-        assert dt.metadata().partition_columns == ["year"]
+        assert dt.metadata().partition_columns == partition_columns
 
     def test_writer_replace_partitions_first_run_empty_frame_missing_partitions_skips(
         self,
@@ -505,10 +514,10 @@ class TestPolarsReplacePartitions:
         writer = PolarsTargetWriter(tmp_path)
         # No "year" column at all — empty schema, empty rows. Mimics _empty_frame().
         empty = pl.DataFrame({"transaction_id": []}, schema={"transaction_id": pl.Utf8})
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.empty_no_partitions"),
-            columns=("year",),
-            schema_mode=SchemaMode.OVERWRITE,
+        spec = (
+            IntoTable("staging.empty_no_partitions")
+            .replace_partitions("year", schema_mode=SchemaMode.OVERWRITE)
+            ._to_spec()
         )
 
         writer.write(empty.lazy(), spec, None)
@@ -529,10 +538,10 @@ class TestPolarsReplacePartitions:
         writer = PolarsTargetWriter(tmp_path)
         # Has data, but partition column "year" is absent from the schema.
         frame = pl.DataFrame({"v": [1, 2]})
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.missing_partition"),
-            columns=("year",),
-            schema_mode=SchemaMode.OVERWRITE,
+        spec = (
+            IntoTable("staging.missing_partition")
+            .replace_partitions("year", schema_mode=SchemaMode.OVERWRITE)
+            ._to_spec()
         )
 
         lazy_frame = frame.lazy()

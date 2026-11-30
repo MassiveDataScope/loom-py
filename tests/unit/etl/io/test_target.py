@@ -12,7 +12,8 @@ from loom.etl import col
 from loom.etl.checkpoint import CheckpointScope
 from loom.etl.declarative._format import Format
 from loom.etl.declarative.expr._params import params
-from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.expr._predicate import AndPred, EqPred
+from loom.etl.declarative.expr._refs import TableRef, UnboundColumnRef
 from loom.etl.declarative.target import (
     IntoFile,
     IntoTable,
@@ -24,7 +25,6 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
     ReplaceBySpec,
-    ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpdateSpec,
@@ -54,13 +54,60 @@ class TestIntoTableModes:
             ),
             pytest.param(
                 lambda t: t.replace_partitions("year", "month"),
-                ReplacePartitionsSpec(table_ref=_ORDERS, columns=("year", "month")),
+                ReplaceBySpec(
+                    table_ref=_ORDERS,
+                    columns=("year", "month"),
+                    physical_partitions=("year", "month"),
+                ),
                 id="replace-partitions",
             ),
             pytest.param(
                 lambda t: t.replace_by("day"),
                 ReplaceBySpec(table_ref=_ORDERS, columns=("day",)),
                 id="replace-by",
+            ),
+            pytest.param(
+                lambda t: t.replace_by("streaming", streaming=True),
+                ReplaceBySpec(table_ref=_ORDERS, columns=("streaming",), streaming=True),
+                id="replace-by-a-column-named-streaming",
+            ),
+            pytest.param(
+                lambda t: t.replace_partitions(
+                    values={"year": params.run_date.year, "month": params.run_date.month},
+                    schema_mode=SchemaMode.EVOLVE,
+                ),
+                ReplaceWhereSpec(
+                    table_ref=_ORDERS,
+                    replace_predicate=AndPred(
+                        left=EqPred(left=UnboundColumnRef("year"), right=params.run_date.year),
+                        right=EqPred(left=UnboundColumnRef("month"), right=params.run_date.month),
+                    ),
+                    physical_partitions=("year", "month"),
+                    schema_mode=SchemaMode.EVOLVE,
+                ),
+                id="replace-partitions-values",
+            ),
+            pytest.param(
+                lambda t: t.replace_partitions(values={"streaming": params.run_date.year}),
+                ReplaceWhereSpec(
+                    table_ref=_ORDERS,
+                    replace_predicate=EqPred(
+                        left=UnboundColumnRef("streaming"), right=params.run_date.year
+                    ),
+                    physical_partitions=("streaming",),
+                ),
+                id="replace-partitions-values-a-column-named-streaming",
+            ),
+            pytest.param(
+                lambda t: t.replace_where(
+                    col("date") >= params.run_date, schema_mode=SchemaMode.EVOLVE
+                ),
+                ReplaceWhereSpec(
+                    table_ref=_ORDERS,
+                    replace_predicate=col("date") >= params.run_date,
+                    schema_mode=SchemaMode.EVOLVE,
+                ),
+                id="replace-where",
             ),
             pytest.param(
                 lambda t: t.upsert(keys=("order_id",)),
@@ -92,55 +139,21 @@ class TestIntoTableModes:
     def test_each_mode_declares_its_spec(
         self, build: Callable[[IntoTable], IntoTable], expected: object
     ) -> None:
-        assert build(IntoTable("staging.orders"))._to_spec() == expected
-
-    @pytest.mark.parametrize(
-        ("build", "partitions"),
-        [
-            pytest.param(
-                lambda t: t.replace_partitions(
-                    schema_mode=SchemaMode.EVOLVE,
-                    year=params.run_date.year,
-                    month=params.run_date.month,
-                ),
-                ("year", "month"),
-                id="replace-partitions-values",
-            ),
-            pytest.param(
-                lambda t: t.replace_where(
-                    col("date") >= params.run_date, schema_mode=SchemaMode.EVOLVE
-                ),
-                (),
-                id="where",
-            ),
-        ],
-    )
-    def test_a_predicate_mode_declares_a_replace_where(
-        self, build: Callable[[IntoTable], IntoTable], partitions: tuple[str, ...]
-    ) -> None:
-        spec = build(IntoTable("staging.orders"))._to_spec()
-
-        assert (type(spec), spec.partitions, spec.schema_mode) == (
-            ReplaceWhereSpec,
-            partitions,
-            SchemaMode.EVOLVE,
-        )
+        assert repr(build(IntoTable("staging.orders"))._to_spec()) == repr(expected)
 
     @pytest.mark.parametrize(
         ("declare", "message"),
         [
+            pytest.param(lambda t: t.replace_partitions(), "exactly one", id="partitions-neither"),
             pytest.param(
-                lambda t: t.replace_partitions(), "at least one partition column", id="partitions"
+                lambda t: t.replace_partitions("year", values={"month": params.run_date.month}),
+                "exactly one",
+                id="partitions-both",
             ),
-            pytest.param(lambda t: t.replace_by(), "at least one column", id="by"),
-            pytest.param(
-                lambda t: t.replace_partitions("year", month=params.run_date.month),
-                "not both",
-                id="partitions-mixed",
-            ),
+            pytest.param(lambda t: t.replace_by(), "at least one column", id="by-no-column"),
         ],
     )
-    def test_replace_by_columns_refuses_a_bad_declaration(
+    def test_a_partial_replace_refuses_a_declaration_naming_no_rows(
         self, declare: Callable[[IntoTable], IntoTable], message: str
     ) -> None:
         with pytest.raises(ValueError, match=message):
@@ -185,10 +198,32 @@ class TestIntoTableModes:
             IntoTable("staging.orders").upsert(keys=("id",), delete_flag=flag)
         assert info.value.column == flag
 
-    def test_repr_includes_mode(self) -> None:
-        repr_value = repr(IntoTable("staging.orders").append())
-        assert "IntoTable('staging.orders'" in repr_value
-        assert "append" in repr_value
+    @pytest.mark.parametrize(
+        ("build", "method"),
+        [
+            pytest.param(lambda t: t.append(), "append", id="append"),
+            pytest.param(lambda t: t.replace_by("day"), "replace_by", id="replace-by"),
+            pytest.param(
+                lambda t: t.replace_partitions("year"), "replace_partitions", id="partitions"
+            ),
+            pytest.param(
+                lambda t: t.replace_partitions(values={"year": params.run_date.year}),
+                "replace_partitions",
+                id="partitions-values",
+            ),
+            pytest.param(
+                lambda t: t.replace_where(col("year") == params.run_date.year),
+                "replace_where",
+                id="where",
+            ),
+        ],
+    )
+    def test_repr_names_the_declaring_method(
+        self, build: Callable[[IntoTable], IntoTable], method: str
+    ) -> None:
+        assert repr(build(IntoTable("staging.orders"))) == (
+            f"IntoTable('staging.orders', mode={method!r})"
+        )
 
 
 class TestIntoFile:
