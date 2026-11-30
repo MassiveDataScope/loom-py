@@ -244,40 +244,49 @@ target = IntoTable("staging.orders").replace(schema=SchemaMode.OVERWRITE)
 
 ### replace\_partitions
 
-Replaces only the partitions **present in the batch**. The writer collects
-the distinct partition values from the frame at write time — no params required.
+Replaces whole **physical partitions**. The table must be partitioned by every
+named column: the write refuses otherwise, and a missing table is created
+partitioned by them. Two forms, never mixed in one call.
+
+With column names, it replaces the partitions **present in the batch**: the
+writer collects the distinct partition values from the frame at write time — no
+params required.
 
 ```python
 target = IntoTable("staging.orders").replace_partitions("year", "month")
 ```
 
-Use this for incremental loads where the batch carries its own partition identity
-(e.g. daily runs writing the day's data).
-
-### replace\_partition
-
-Replaces a **specific partition** whose values come from run params. Resolves
-the equality predicate at runtime without collecting from the frame.
+With `column=value` pairs, it replaces that **one partition**, whose values
+come from run params. The equality predicate is resolved at runtime without
+collecting from the frame.
 
 ```python
 from loom.etl import params
 
-target = IntoTable("staging.orders").replace_partition(
+target = IntoTable("staging.orders").replace_partitions(
     year=params.run_date.year,
     month=params.run_date.month,
 )
 ```
 
-Use this when the partition to replace is known at pipeline design time (e.g.
-reprocessing a single day).
-
-**Difference from `replace_partitions`:**
-
-| | `replace_partitions` | `replace_partition` |
+| | `replace_partitions("year")` | `replace_partitions(year=...)` |
 |---|---|---|
 | Partition values | Collected from frame | Resolved from params |
 | Collect step | Yes (distinct) | No |
 | Use case | Batch carries its partition | Reprocessing a known partition |
+
+### replace\_by
+
+Replaces the rows whose values of the named columns **appear in the batch**.
+The writer collects the distinct values from the frame and replaces exactly
+those rows; the table need not be partitioned by the columns.
+
+```python
+target = IntoTable("mart.fact_daily_orders").replace_by("day")
+```
+
+Use this for a table built slice by slice (a fact keyed by day) that is not
+physically partitioned by the slice column.
 
 ### replace\_where
 
@@ -362,8 +371,8 @@ SNAPSHOT vs LOG mode, and configuration of boundary columns.
 |---|---|---|
 | `IntoTable(...).append()` | Add rows | Above |
 | `IntoTable(...).replace()` | Full overwrite | Above |
-| `IntoTable(...).replace_partitions(...)` | Replace batch partitions | Above |
-| `IntoTable(...).replace_partition(...)` | Replace known partition | Above |
+| `IntoTable(...).replace_partitions(...)` | Replace physical partitions | Above |
+| `IntoTable(...).replace_by(...)` | Replace rows by batch column values | Above |
 | `IntoTable(...).replace_where(...)` | Predicate-based overwrite | Above |
 | `IntoTable(...).upsert(...)` | Merge by key | Above |
 | `IntoTable(...).update(...)` | Update matches only, never insert | Above |

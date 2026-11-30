@@ -19,7 +19,7 @@ from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
     MergeSpec,
-    ReplacePartitionsSpec,
+    ReplaceBySpec,
     UpdateSpec,
     UpsertSpec,
 )
@@ -231,6 +231,20 @@ def _delta_write_kwargs(location: TableLocation) -> dict[str, Any]:
     }
 
 
+def _replace_by_predicate(rows: list[dict[str, Any]], columns: tuple[str, ...]) -> str:
+    """The replaceWhere predicate matching the distinct *rows* of *columns*.
+
+    Raises:
+        InvalidValue: A row holds a null, which a replace predicate cannot match.
+    """
+    if any(value is None for row in rows for value in row.values()):
+        raise InvalidValue(
+            f"replace: null values in columns {columns}. Null values cannot be used "
+            "as a replace predicate. Ensure these columns are non-null before writing."
+        )
+    return partition_predicate(rows, columns)
+
+
 def _collect_partition_combos(
     frame: pl.DataFrame,
     partition_cols: tuple[str, ...],
@@ -318,50 +332,42 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         _check_null_dtype_columns(df)
         return df
 
-    def _do_replace_partitions(
+    def _do_replace_by(
         self,
         frame: pl.LazyFrame,
         target: ResolvedTarget,
-        spec: ReplacePartitionsSpec,
+        spec: ReplaceBySpec,
         streaming: bool,
     ) -> None:
         if not spec.streaming:
-            super()._do_replace_partitions(frame, target, spec, streaming)
+            super()._do_replace_by(frame, target, spec, streaming)
             return
 
         existing = self._physical_schema(target)
         if existing is None:
-            super()._do_replace_partitions(frame, target, spec, streaming)
+            super()._do_replace_by(frame, target, spec, streaming)
             return
 
-        if spec.require_physical:
-            self._require_physical_partitions(target, spec.partition_cols)
+        if spec.physical_partitions:
+            self._check_physical_partitions(target, spec.physical_partitions)
         aligned = self._align(frame, existing, spec)
         _check_null_dtype_columns_lazy(aligned)
-        self._streaming_replace_partitions(aligned, target, spec)
+        self._streaming_replace_by(aligned, target, spec)
 
-    def _streaming_replace_partitions(
+    def _streaming_replace_by(
         self,
         frame: pl.LazyFrame,
         target: ResolvedTarget,
-        spec: ReplacePartitionsSpec,
+        spec: ReplaceBySpec,
     ) -> None:
         path_target = _require_path_target(target)
         location = path_target.location
         with spool_lazy_to_arrow_reader(frame) as spool:
-            partition_rows = partition_rows_from_spool(spool.spool_path, spec.partition_cols)
+            partition_rows = partition_rows_from_spool(spool.spool_path, spec.columns)
             if not partition_rows:
                 _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.URI: location.uri})
                 return
-            null_rows = [r for r in partition_rows if any(v is None for v in r.values())]
-            if null_rows:
-                raise InvalidValue(
-                    f"replace_partitions: null values in partition columns "
-                    f"{spec.partition_cols}. Null partition "
-                    f"values cannot be used as a replace predicate. Ensure all "
-                    f"partition columns are non-null before writing."
-                )
-            predicate = partition_predicate(iter(partition_rows), spec.partition_cols)
+            predicate = _replace_by_predicate(partition_rows, spec.columns)
             _log_write_start("replace_partitions", location)
             write_deltalake(
                 location.uri,
@@ -383,14 +389,14 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
-        partition_cols: tuple[str, ...] = (),
+        partitions: tuple[str, ...] = (),
     ) -> None:
         """Create new Delta table."""
         path_target = _require_path_target(target)
         _ = schema_mode
         location = path_target.location
-        if partition_cols:
-            missing = tuple(c for c in partition_cols if c not in frame.columns)
+        if partitions:
+            missing = tuple(c for c in partitions if c not in frame.columns)
             if missing:
                 if frame.is_empty():
                     _log.warning(
@@ -410,12 +416,12 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         kwargs = _delta_write_kwargs(location)
 
         _log_write_start("create", location, frame)
-        if partition_cols:
+        if partitions:
             write_deltalake(
                 location.uri,
                 frame,
                 mode="overwrite",
-                partition_by=list(partition_cols),
+                partition_by=list(partitions),
                 schema_mode="overwrite",
                 **kwargs,
             )
@@ -474,15 +480,15 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
         return tuple(dt.metadata().partition_columns)
 
-    def _replace_partitions(
+    def _replace_by(
         self,
         frame: pl.DataFrame,
         target: ResolvedTarget,
         *,
-        partition_cols: tuple[str, ...],
+        columns: tuple[str, ...],
         schema_mode: SchemaMode,
     ) -> None:
-        """Overwrite partitions present in frame."""
+        """Overwrite the rows whose values of *columns* appear in *frame*."""
         path_target = _require_path_target(target)
         if frame.is_empty():
             _log.warning(
@@ -492,19 +498,9 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
 
         location = path_target.location
         partition_rows: list[dict[str, Any]] = list(
-            frame.select(list(partition_cols)).unique().iter_rows(named=True)
+            frame.select(list(columns)).unique().iter_rows(named=True)
         )
-        null_rows = [r for r in partition_rows if any(v is None for v in r.values())]
-        if null_rows:
-            raise InvalidValue(
-                f"replace_partitions: null values in partition columns {partition_cols}. "
-                "Null partition values cannot be used as a replace predicate. "
-                "Ensure all partition columns are non-null before writing."
-            )
-        predicate = partition_predicate(
-            iter(partition_rows),
-            partition_cols,
-        )
+        predicate = _replace_by_predicate(partition_rows, columns)
         _log_write_start("replace_partitions", location, frame)
         write_deltalake(
             location.uri,
@@ -581,7 +577,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 target,
                 spec=spec,
                 streaming=False,
-                partition_cols=spec.partition_cols,
+                partitions=spec.partition_cols,
             )
             return
         _require_flag_not_in_target(flag, existing)

@@ -23,6 +23,7 @@ from loom.etl.declarative.target import (
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
+    ReplaceBySpec,
     ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
@@ -43,20 +44,13 @@ class TestIntoTableModes:
             pytest.param(lambda t: t.replace(), ReplaceSpec(table_ref=_ORDERS), id="replace"),
             pytest.param(
                 lambda t: t.replace_partitions("year", "month"),
-                ReplacePartitionsSpec(table_ref=_ORDERS, partition_cols=("year", "month")),
+                ReplacePartitionsSpec(table_ref=_ORDERS, columns=("year", "month")),
                 id="replace-partitions",
             ),
             pytest.param(
-                lambda t: t.replace_matching("day"),
-                ReplacePartitionsSpec(table_ref=_ORDERS, partition_cols=("day",)),
-                id="replace-matching",
-            ),
-            pytest.param(
-                lambda t: t.replace_physical_partitions("year", "month"),
-                ReplacePartitionsSpec(
-                    table_ref=_ORDERS, partition_cols=("year", "month"), require_physical=True
-                ),
-                id="replace-physical-partitions",
+                lambda t: t.replace_by("day"),
+                ReplaceBySpec(table_ref=_ORDERS, columns=("day",)),
+                id="replace-by",
             ),
             pytest.param(
                 lambda t: t.upsert(keys=("order_id",)),
@@ -113,43 +107,44 @@ class TestIntoTableModes:
         assert build(IntoTable("staging.orders"))._to_spec() == expected
 
     @pytest.mark.parametrize(
-        "build",
+        ("build", "partitions"),
         [
             pytest.param(
-                lambda t: t.replace_partition(
+                lambda t: t.replace_partitions(
                     year=params.run_date.year, month=params.run_date.month
                 ),
-                id="replace-partition",
+                ("year", "month"),
+                id="replace-partitions-values",
             ),
-            pytest.param(lambda t: t.replace_where(col("date") >= params.run_date), id="where"),
+            pytest.param(lambda t: t.replace_where(col("date") >= params.run_date), (), id="where"),
         ],
     )
     def test_a_predicate_mode_declares_a_replace_where(
-        self, build: Callable[[IntoTable], IntoTable]
+        self, build: Callable[[IntoTable], IntoTable], partitions: tuple[str, ...]
     ) -> None:
         spec = build(IntoTable("staging.orders"))._to_spec()
 
-        assert (type(spec), spec.replace_predicate is not None) == (ReplaceWhereSpec, True)
+        assert (type(spec), spec.partitions) == (ReplaceWhereSpec, partitions)
 
-    def test_replace_physical_partitions_raises_when_no_cols(self) -> None:
-        table = IntoTable("staging.orders")
-        with pytest.raises(ValueError, match="at least one partition column"):
-            table.replace_physical_partitions()
-
-    def test_replace_matching_raises_when_no_cols(self) -> None:
-        table = IntoTable("staging.orders")
-        with pytest.raises(ValueError, match="at least one column"):
-            table.replace_matching()
-
-    def test_replace_partitions_raises_when_no_cols(self) -> None:
-        table = IntoTable("staging.orders")
-        with pytest.raises(ValueError, match="at least one partition column"):
-            table.replace_partitions()
-
-    def test_replace_partition_raises_when_no_pairs(self) -> None:
-        table = IntoTable("staging.orders")
-        with pytest.raises(ValueError, match="at least one column=value pair"):
-            table.replace_partition()
+    @pytest.mark.parametrize(
+        ("declare", "message"),
+        [
+            pytest.param(
+                lambda t: t.replace_partitions(), "at least one partition column", id="partitions"
+            ),
+            pytest.param(lambda t: t.replace_by(), "at least one column", id="by"),
+            pytest.param(
+                lambda t: t.replace_partitions("year", month=params.run_date.month),
+                "not both",
+                id="partitions-mixed",
+            ),
+        ],
+    )
+    def test_replace_by_columns_refuses_a_bad_declaration(
+        self, declare: Callable[[IntoTable], IntoTable], message: str
+    ) -> None:
+        with pytest.raises(ValueError, match=message):
+            declare(IntoTable("staging.orders"))
 
     def test_write_methods_return_new_instance(self) -> None:
         base = IntoTable("staging.orders")
@@ -200,10 +195,10 @@ class TestIntoTableModes:
             declare()
 
     @pytest.mark.parametrize("schema", [SchemaMode.STRICT, SchemaMode.EVOLVE, SchemaMode.OVERWRITE])
-    def test_replace_partition_propagates_schema_mode(self, schema: SchemaMode) -> None:
+    def test_replace_partitions_values_propagates_schema_mode(self, schema: SchemaMode) -> None:
         spec = (
             IntoTable("staging.orders")
-            .replace_partition(
+            .replace_partitions(
                 schema=schema,
                 year=params.run_date.year,
             )

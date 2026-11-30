@@ -28,8 +28,8 @@ class AppendSpec(ModelBoundSpec):
         schema_mode: Schema evolution strategy.  Defaults to ``STRICT``.
         streaming:   When ``True`` requests a streaming Arrow write.  In
                      this release the Polars backend honours the flag
-                     only for :class:`ReplacePartitionsSpec`; other modes
-                     accept the flag but still materialise the frame.
+                     only for :class:`ReplaceBySpec`; other modes accept
+                     the flag but still materialise the frame.
     """
 
     schema_mode: SchemaMode = SchemaMode.STRICT
@@ -59,35 +59,57 @@ class ReplaceSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplacePartitionsSpec(ModelBoundSpec):
-    """Overwrite only the partitions present in the source frame.
+class ReplaceBySpec(ModelBoundSpec):
+    """Overwrite the rows whose values of ``columns`` appear in the source frame.
 
-    The writer collects distinct partition-column combinations from the
-    frame and builds the ``replaceWhere`` predicate at write time.
+    The writer collects the distinct combinations of ``columns`` from the
+    frame and builds the ``replaceWhere`` predicate at write time.  The
+    table need not be partitioned by ``columns``.
 
     Args:
-        table_ref:      Logical table reference.
-        partition_cols: Partition columns used to build the predicate.
-        schema_mode:    Schema evolution strategy.
-        streaming:      When ``True`` the Polars backend writes via an
-                        Arrow ``RecordBatchReader`` and computes the
-                        partition predicate via a cheap projection over
-                        the spool, bounding peak memory.
+        table_ref:   Logical table reference.
+        columns:     Columns whose frame values pick the replaced rows.
+        schema_mode: Schema evolution strategy.
+        streaming:   When ``True`` the Polars backend writes via an
+                     Arrow ``RecordBatchReader`` and computes the
+                     predicate via a cheap projection over the spool,
+                     bounding peak memory.
+
+    Attributes:
+        method: The ``IntoTable`` method that declares this spec.
     """
 
-    partition_cols: tuple[str, ...]
+    method: ClassVar[str] = "replace_by"
+    columns: tuple[str, ...]
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
-    require_physical: bool = False
-    """When ``True`` the writer refuses unless the table is PHYSICALLY
-    partitioned by every column in ``partition_cols`` — the true
-    partition-replace, where the predicate maps to whole-partition file
-    pruning instead of a row-level rewrite."""
+
+    @property
+    def physical_partitions(self) -> tuple[str, ...]:
+        """The columns the table must be physically partitioned by: none."""
+        return ()
 
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
         """The model columns this spec names, by the argument that names them."""
-        return {"partition_cols": self.partition_cols}
+        return {self.method: self.columns}
+
+
+@dataclass(frozen=True)
+class ReplacePartitionsSpec(ReplaceBySpec):
+    """Overwrite the physical partitions present in the source frame.
+
+    A :class:`ReplaceBySpec` whose ``columns`` are partition columns: the
+    writer refuses unless the table is physically partitioned by every one
+    of them, and creates a missing table partitioned by them.
+    """
+
+    method: ClassVar[str] = "replace_partitions"
+
+    @property
+    def physical_partitions(self) -> tuple[str, ...]:
+        """The columns the table must be physically partitioned by: ``columns``."""
+        return self.columns
 
 
 @dataclass(frozen=True)
@@ -100,15 +122,18 @@ class ReplaceWhereSpec(ModelBoundSpec):
     Args:
         table_ref:         Logical table reference.
         replace_predicate: Predicate node built with the col/params DSL.
+        partitions:        Columns the table must be physically partitioned
+                           by, and a missing table is created partitioned
+                           by; empty for a free predicate.
         schema_mode:       Schema evolution strategy.
         streaming:         When ``True`` requests a streaming Arrow write.
-                           In this release the Polars backend honours
-                           the flag only for
-                           :class:`ReplacePartitionsSpec`; other modes
-                           accept the flag but still materialise the frame.
+                           The Polars backend honours the flag only for
+                           :class:`ReplaceBySpec`; other modes accept the
+                           flag but still materialise the frame.
     """
 
     replace_predicate: PredicateNode
+    partitions: tuple[str, ...] = ()
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
 

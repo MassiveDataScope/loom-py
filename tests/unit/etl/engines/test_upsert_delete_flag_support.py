@@ -46,7 +46,7 @@ class _UnsupportedWriter(
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
-        partition_cols: tuple[str, ...] = (),
+        partitions: tuple[str, ...] = (),
     ) -> None:
         return None
 
@@ -58,12 +58,12 @@ class _UnsupportedWriter(
     ) -> None:
         return None
 
-    def _replace_partitions(
+    def _replace_by(
         self,
         frame: list[int],
         target: ResolvedTarget,
         *,
-        partition_cols: tuple[str, ...],
+        columns: tuple[str, ...],
         schema_mode: SchemaMode,
     ) -> None:
         return None

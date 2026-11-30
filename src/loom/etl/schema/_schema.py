@@ -280,7 +280,7 @@ class SchemaNotFoundError(InvalidUse):
     """Raised when a table's schema is needed but the table does not exist.
 
     * A write that may create its table (append, replace, replace_partitions,
-      replace_where, upsert, historify) raises it for a missing table unless
+      replace_by, replace_where, upsert, historify) raises it for a missing table unless
       ``storage.missing_table_policy`` is ``"create"``, or is
       ``"schema_mode"`` (the default) and the write uses
       :attr:`~loom.core.schema.SchemaMode.OVERWRITE`.  With ``"error"`` it

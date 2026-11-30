@@ -205,7 +205,9 @@ class TestReloadedModuleUsage:
         assert file_spec.columns == ("id",)
         assert file_spec.json_columns[0].column == "body"
 
-        target = target_mod.IntoTable("staging.orders").replace_partition(year=params.run_date.year)
+        target = target_mod.IntoTable("staging.orders").replace_partitions(
+            year=params.run_date.year
+        )
         compiled_target = target._to_spec()
         assert compiled_target.table_ref.ref == "staging.orders"
         assert compiled_target.replace_predicate is not None

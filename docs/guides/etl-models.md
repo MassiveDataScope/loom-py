@@ -227,7 +227,7 @@ differ in these values, which the Polars rule table refuses or nulls:
 ## What a write does
 
 A write casts the frame to the model's lake schema, and that is all:
-`replace`, `append`, `upsert`, `update`, `replace_partitions` and historify share
+`replace`, `append`, `upsert`, `update`, `replace_partitions`, `replace_by` and historify share
 it. Input-only columns (`delete_flag`, `delete_marker`), the boundary columns
 historify computes and the audit columns a Polars write stamps (`audit.enabled`) are
 kept, with the types the stamp gives them. If the existing table's physical schema disagrees

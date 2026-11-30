@@ -202,7 +202,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
-        partition_cols: tuple[str, ...] = (),
+        partitions: tuple[str, ...] = (),
     ) -> None:
         """Create new Delta table."""
         writer = (
@@ -211,8 +211,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             .mode("overwrite")
             .option("overwriteSchema", "true")
         )
-        if partition_cols:
-            writer = writer.partitionBy(*partition_cols)
+        if partitions:
+            writer = writer.partitionBy(*partitions)
         self._sink(writer, target)
 
     def _append(
@@ -241,27 +241,31 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             writer = writer.option("overwriteSchema", "true")
         self._sink(writer, target)
 
-    def _replace_partitions(
+    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
+        """The partition columns the Delta log of *target* records."""
+        detail = self._delta_table(target).detail().select("partitionColumns").first()
+        return tuple(detail["partitionColumns"]) if detail is not None else ()
+
+    def _replace_by(
         self,
         frame: DataFrame,
         target: ResolvedTarget,
         *,
-        partition_cols: tuple[str, ...],
+        columns: tuple[str, ...],
         schema_mode: SchemaMode,
     ) -> None:
-        """Overwrite partitions present in frame."""
-        rows = frame.select(*partition_cols).distinct().collect()
+        """Overwrite the rows whose values of *columns* appear in *frame*."""
+        rows = frame.select(*columns).distinct().collect()
         if not rows:
             return
 
         predicates = [
-            f"({' AND '.join(f'{c} = {_sql_literal(row[c])}' for c in partition_cols)})"
-            for row in rows
+            f"({' AND '.join(f'{c} = {_sql_literal(row[c])}' for c in columns)})" for row in rows
         ]
         predicate = " OR ".join(predicates)
 
         writer = (
-            frame.sortWithinPartitions(*partition_cols)
+            frame.sortWithinPartitions(*columns)
             .write.format("delta")
             .option("optimizeWrite", "true")
             .mode("overwrite")
@@ -332,11 +336,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         partition-combo pre-filter, ON predicate, and the matched-update
         column map.  The caller chains its remaining clauses and executes.
         """
-        if isinstance(target, CatalogTarget):
-            dt = DeltaTable.forName(self._spark, target.catalog_ref.ref)
-        else:
-            dt = DeltaTable.forPath(self._spark, target.location.uri)
-
+        dt = self._delta_table(target)
         combos = _collect_partition_combos(frame, spec.partition_cols, target.logical_ref.ref)
         merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
 
@@ -421,6 +421,12 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             is_alias=False,
             write_options=spec.write_options,
         )
+
+    def _delta_table(self, target: ResolvedTarget) -> DeltaTable:
+        """The Delta table *target* names, by catalog name or by path."""
+        if isinstance(target, CatalogTarget):
+            return DeltaTable.forName(self._spark, target.catalog_ref.ref)
+        return DeltaTable.forPath(self._spark, target.location.uri)
 
     def _sink(self, writer: Any, target: ResolvedTarget) -> None:
         """Finalize write based on target type."""

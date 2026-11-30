@@ -83,8 +83,9 @@ _UNKNOWN_COLUMNS = {
     "unknown-partition": (
         IntoTable(Order).replace_partitions("status"),
         "status",
-        "partition_cols",
+        "replace_partitions",
     ),
+    "unknown-replace-by": (IntoTable(Order).replace_by("status"), "status", "replace_by"),
     "unknown-track": (
         IntoHistory(Rate, keys=(Rate.c.rate_id,), track=("tier",), effective_date="d"),
         "tier",

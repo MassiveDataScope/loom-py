@@ -18,7 +18,7 @@ from loom.etl.declarative.target import (
     ClientSpec,
     EmptyReplaceError,
     FileSpec,
-    ReplacePartitionsSpec,
+    ReplaceBySpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     SchemaMode,
@@ -186,8 +186,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 self._do_append(frame, target, spec, streaming)
             case ReplaceSpec():
                 self._do_replace(frame, target, spec, streaming)
-            case ReplacePartitionsSpec():
-                self._do_replace_partitions(frame, target, spec, streaming)
+            case ReplaceBySpec():
+                self._do_replace_by(frame, target, spec, streaming)
             case ReplaceWhereSpec():
                 self._do_replace_where(frame, target, spec, params_instance, streaming)
             case UpsertSpec():
@@ -206,8 +206,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         *,
         spec: TableSpec,
         streaming: bool,
-        create_partition_cols: tuple[str, ...] = (),
-        require_physical_partitions: tuple[str, ...] | None = None,
+        create_partitions: tuple[str, ...] = (),
+        physical_partitions: tuple[str, ...] = (),
         allow_empty: bool = True,
     ) -> _PreparedWrite[WriteFrameT, PhysicalSchemaT] | None:
         """Run the shared policy up to the point where the write mode differs.
@@ -225,11 +225,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                                          schema mode and the optional model.
             streaming:                   Hint for lazy backends to stream the
                                          materialisation.
-            create_partition_cols:       Partition columns for the created
+            create_partitions:           Partition columns for the created
                                          table; empty for unpartitioned modes.
-            require_physical_partitions: Partition columns the existing table
-                                         must physically carry, or ``None`` to
-                                         skip that check.
+            physical_partitions:         Partition columns the existing table
+                                         must physically carry; empty skips
+                                         that check.
             allow_empty:                 When ``False``, raise
                                          :class:`EmptyReplaceError` for a
                                          frame with no rows, before the table
@@ -248,12 +248,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 target,
                 spec=spec,
                 streaming=streaming,
-                partition_cols=create_partition_cols,
+                partitions=create_partitions,
                 allow_empty=allow_empty,
             )
             return None
-        if require_physical_partitions is not None:
-            self._require_physical_partitions(target, require_physical_partitions)
+        if physical_partitions:
+            self._check_physical_partitions(target, physical_partitions)
         aligned = self._align(frame, existing, spec)
         return _PreparedWrite(
             frame=self._materialize_checked(aligned, target, streaming, allow_empty=allow_empty),
@@ -267,7 +267,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         *,
         spec: TableSpec,
         streaming: bool,
-        partition_cols: tuple[str, ...] = (),
+        partitions: tuple[str, ...] = (),
         allow_empty: bool = True,
     ) -> None:
         """Create the absent destination table from *frame*.
@@ -291,7 +291,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 materialized,
                 target,
                 schema_mode=spec.schema_mode,
-                partition_cols=partition_cols,
+                partitions=partitions,
             )
         finally:
             if not allow_empty:
@@ -333,53 +333,54 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             if not spec.allow_empty:
                 self._release_pinned(prepared.frame)
 
-    def _do_replace_partitions(
+    def _do_replace_by(
         self,
         frame: InputFrameT,
         target: ResolvedTarget,
-        spec: ReplacePartitionsSpec,
+        spec: ReplaceBySpec,
         streaming: bool,
     ) -> None:
-        """Replace partitions policy: check exists → create OR align → write."""
+        """Replace-by policy: check exists → create OR check partitions, align → write."""
         prepared = self._prepare_write(
             frame,
             target,
             spec=spec,
             streaming=streaming,
-            create_partition_cols=spec.partition_cols,
-            require_physical_partitions=spec.partition_cols if spec.require_physical else None,
+            create_partitions=spec.columns,
+            physical_partitions=spec.physical_partitions,
         )
         if prepared is None:
             return
-        self._replace_partitions(
+        self._replace_by(
             prepared.frame,
             target,
-            partition_cols=spec.partition_cols,
+            columns=spec.columns,
             schema_mode=spec.schema_mode,
         )
 
     def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
-        """The table's physical partition columns, or ``None`` when the backend
-        cannot tell — which makes ``require_physical`` refuse rather than guess."""
+        """The table's physical partition columns, or ``None`` when the backend cannot tell.
+
+        ``None`` makes a physical-partition write refuse rather than guess.
+        """
         return None
 
-    def _require_physical_partitions(
-        self, target: ResolvedTarget, partition_cols: tuple[str, ...]
+    def _check_physical_partitions(
+        self, target: ResolvedTarget, partitions: tuple[str, ...]
     ) -> None:
         physical = self._physical_partition_columns(target)
         if physical is None:
             raise InvalidValue(
-                "replace_physical_partitions: backend cannot verify the physical "
-                "partitioning of the target. Use replace_partitions/replace_matching, "
-                "or a backend that exposes partition metadata."
+                "replace_partitions: backend cannot verify the physical partitioning of "
+                "the target. Use replace_by, or a backend that exposes partition metadata."
             )
-        missing = [col for col in partition_cols if col not in physical]
+        missing = [col for col in partitions if col not in physical]
         if missing:
             raise InvalidValue(
-                "replace_physical_partitions: the target table is partitioned by "
-                f"{list(physical) or 'nothing'} but the write asked for {list(partition_cols)} "
+                "replace_partitions: the target table is partitioned by "
+                f"{list(physical) or 'nothing'} but the write asked for {list(partitions)} "
                 f"(missing: {missing}). For value-based replacement on these columns "
-                f"use replace_matching instead."
+                f"use replace_by instead."
             )
 
     def _do_replace_where(
@@ -392,7 +393,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     ) -> None:
         """Replace where policy: compile predicate → check exists → create OR align → write."""
         predicate = self._predicate_to_sql(spec.replace_predicate, params_instance)
-        prepared = self._prepare_write(frame, target, spec=spec, streaming=streaming)
+        prepared = self._prepare_write(
+            frame,
+            target,
+            spec=spec,
+            streaming=streaming,
+            create_partitions=spec.partitions,
+            physical_partitions=spec.partitions,
+        )
         if prepared is None:
             return
         self._replace_where(
@@ -422,7 +430,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             target,
             spec=spec,
             streaming=False,
-            create_partition_cols=spec.partition_cols,
+            create_partitions=spec.partition_cols,
         )
         if prepared is None:
             return
@@ -552,11 +560,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 result,
                 target,
                 schema_mode=spec.schema_mode,
-                partition_cols=spec.partition_scope or (),
+                partitions=spec.partition_scope or (),
             )
         elif spec.partition_scope:
-            self._replace_partitions(
-                result, target, partition_cols=spec.partition_scope, schema_mode=spec.schema_mode
+            self._replace_by(
+                result, target, columns=spec.partition_scope, schema_mode=spec.schema_mode
             )
         else:
             self._replace(result, target, schema_mode=spec.schema_mode)
@@ -738,7 +746,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
-        partition_cols: tuple[str, ...] = (),
+        partitions: tuple[str, ...] = (),
     ) -> None:
         """Create new table."""
 
@@ -763,15 +771,15 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """Replace existing table."""
 
     @abstractmethod
-    def _replace_partitions(
+    def _replace_by(
         self,
         frame: WriteFrameT,
         target: ResolvedTarget,
         *,
-        partition_cols: tuple[str, ...],
+        columns: tuple[str, ...],
         schema_mode: SchemaMode,
     ) -> None:
-        """Replace partitions in existing table."""
+        """Replace the rows whose values of *columns* appear in *frame*."""
 
     @abstractmethod
     def _replace_where(

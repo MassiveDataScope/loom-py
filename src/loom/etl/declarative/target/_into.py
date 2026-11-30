@@ -10,6 +10,7 @@ set by chaining a write-intent method::
     IntoTable("staging.orders").replace(schema=SchemaMode.EVOLVE)
     IntoTable("staging.orders").replace(schema=SchemaMode.OVERWRITE)
     IntoTable("staging.orders").replace_partitions("year", "month")
+    IntoTable("staging.orders").replace_by("day")
     IntoTable("staging.orders").replace_where(
         (col("year") == params.run_date.year) & (col("month") == params.run_date.month)
     )
@@ -36,6 +37,7 @@ from loom.etl.declarative.target._errors import UpsertDeleteFlagError
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
+    ReplaceBySpec,
     ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
@@ -55,7 +57,13 @@ def _build_eq_predicate(values: dict[str, ParamExpr]) -> PredicateNode:
 
 
 _IntoTableSpec = (
-    AppendSpec | ReplaceSpec | ReplacePartitionsSpec | ReplaceWhereSpec | UpsertSpec | UpdateSpec
+    AppendSpec
+    | ReplaceSpec
+    | ReplacePartitionsSpec
+    | ReplaceBySpec
+    | ReplaceWhereSpec
+    | UpsertSpec
+    | UpdateSpec
 )
 
 
@@ -64,7 +72,7 @@ class IntoTable:
 
     The write mode is set by chaining one of:
     :meth:`append`, :meth:`replace`, :meth:`replace_partitions`,
-    :meth:`replace_where`, :meth:`upsert`, :meth:`update`.
+    :meth:`replace_by`, :meth:`replace_where`, :meth:`upsert`, :meth:`update`.
 
     Args:
         ref: Logical table reference — ``str`` or :class:`~loom.etl.TableRef` — or a
@@ -76,8 +84,11 @@ class IntoTable:
         # Full replace
         target = IntoTable("staging.orders").replace()
 
-        # Replace only the partitions present in the batch
+        # Replace only the physical partitions present in the batch
         target = IntoTable("staging.orders").replace_partitions("year", "month")
+
+        # Replace the rows whose day appears in the batch
+        target = IntoTable("staging.orders").replace_by("day")
 
         # Replace a date-range for backfill
         target = IntoTable("staging.orders").replace_where(
@@ -160,168 +171,109 @@ class IntoTable:
         *cols: str,
         schema: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
+        **values: ParamExpr,
     ) -> IntoTable:
-        """Write mode: replace the partitions present in the batch frame.
+        """Write mode: replace whole physical partitions of the target table.
 
-        Collects the distinct partition values from the frame at write time and
-        builds the replace predicate dynamically — no params required.
+        Two forms, never mixed in one call:
 
-        Despite the name, this never requires the table to be physically
-        partitioned: the write is a Delta replaceWhere over the collected
-        VALUES. When the table is not partitioned and the columns are plain
-        keys (a date column on an unpartitioned fact), prefer the alias
-        :meth:`replace_matching`, which says what actually happens.
+        * ``replace_partitions("year", "month")`` replaces the partitions
+          present in the batch: the writer collects the distinct values of
+          the columns from the frame and builds the replace predicate.
+        * ``replace_partitions(year=params.run_date.year)`` replaces that one
+          partition: each value is resolved against the run params and the
+          writer replaces the rows equal to them.
 
-        For replacing a specific partition whose values come from run params,
-        use :meth:`replace_partition`.
+        Either way the table must be physically partitioned by every named
+        column; the write refuses otherwise, and a missing table is created
+        partitioned by them.  To replace rows by the values of columns the
+        table is not partitioned by, use :meth:`replace_by`.
 
         Args:
-            *cols:   Partition column names to collect from the frame.
-            schema:  Schema evolution strategy.
+            *cols:     Partition column names to collect from the frame.
+            schema:    Schema evolution strategy.
+            streaming: When ``True`` the Polars backend streams the batch
+                       form through an Arrow spool.
+            **values:  Partition column name →
+                       :class:`~loom.etl.declarative.expr._params.ParamExpr`
+                       pairs (e.g. ``year=params.run_date.year``).
 
         Returns:
             New ``IntoTable`` with REPLACE_PARTITIONS mode.
 
         Raises:
-            InvalidValue: If no column names are provided.
+            InvalidValue: If both column names and column=value pairs are
+                passed, or neither.
 
         Example::
 
             target = IntoTable("staging.orders").replace_partitions("year", "month")
-        """
-        if not cols:
-            raise InvalidValue(
-                "replace_partitions: at least one partition column name is required."
-            )
-        return self._with(
-            ReplacePartitionsSpec,
-            partition_cols=cols,
-            schema_mode=schema,
-            streaming=streaming,
-        )
-
-    def replace_matching(
-        self,
-        *cols: str,
-        schema: SchemaMode = SchemaMode.STRICT,
-        streaming: bool = False,
-    ) -> IntoTable:
-        """Write mode: replace the rows matching the frame's values of *cols*.
-
-        Alias of :meth:`replace_partitions` with the semantics in the name: the
-        writer collects the distinct values of *cols* present in the batch frame
-        and issues a Delta replaceWhere over them — physical partitioning is
-        never required. This is the natural write mode for a model table built
-        slice by slice (a fact keyed by day, a queue keyed by its snapshot
-        date): the run recomputes its slices whole and substitutes exactly
-        those rows, idempotently.
-
-        Args:
-            *cols:   Column names whose frame values define the replaced rows.
-            schema:  Schema evolution strategy.
-
-        Returns:
-            New ``IntoTable`` with REPLACE_PARTITIONS mode.
-
-        Raises:
-            InvalidValue: If no column names are provided.
-
-        Example::
-
-            target = IntoTable("mg.fact_family_matriculation").replace_matching("day")
-        """
-        if not cols:
-            raise InvalidValue("replace_matching: at least one column name is required.")
-        return self.replace_partitions(*cols, schema=schema, streaming=streaming)
-
-    def replace_physical_partitions(
-        self,
-        *cols: str,
-        schema: SchemaMode = SchemaMode.STRICT,
-        streaming: bool = False,
-    ) -> IntoTable:
-        """Write mode: the TRUE partition replace — refuses on an unpartitioned table.
-
-        Same collected-values predicate as :meth:`replace_partitions`, plus a
-        write-time check that the Delta table is physically partitioned by
-        every column in *cols*: on a partitioned table the replaceWhere prunes
-        whole partitions instead of rewriting row groups, and asking for that
-        on a table that cannot deliver it is a design smell this mode turns
-        into an error. For value-based replacement on an unpartitioned table
-        use :meth:`replace_matching`.
-
-        Args:
-            *cols:   Physical partition column names to collect from the frame.
-            schema:  Schema evolution strategy.
-
-        Returns:
-            New ``IntoTable`` with REPLACE_PARTITIONS mode (physical check on).
-
-        Raises:
-            InvalidValue: If no column names are provided.
-
-        Example::
-
-            target = IntoTable("pg.snap_st_dgt_registration").replace_physical_partitions(
-                "year", "month", "day"
-            )
-        """
-        if not cols:
-            raise InvalidValue(
-                "replace_physical_partitions: at least one partition column name is required."
-            )
-        return self._with(
-            ReplacePartitionsSpec,
-            partition_cols=cols,
-            schema_mode=schema,
-            streaming=streaming,
-            require_physical=True,
-        )
-
-    def replace_partition(
-        self,
-        *,
-        schema: SchemaMode = SchemaMode.STRICT,
-        **partition: ParamExpr,
-    ) -> IntoTable:
-        """Write mode: replace a specific partition identified by exact column values from params.
-
-        Use when the partition to replace is known at pipeline design time and
-        its values come from run params.  The writer resolves each value against
-        the concrete params at runtime and issues a Delta ``replaceWhere`` on the
-        resulting equality predicate — no collect required.
-
-        For dynamic replacement (values inferred from the batch), use
-        :meth:`replace_partitions`.  For arbitrary predicates, use
-        :meth:`replace_where`.
-
-        Args:
-            schema: Schema evolution strategy.
-            **partition:
-                Partition column name →
-                :class:`~loom.etl.declarative.expr._params.ParamExpr` pairs
-                (e.g. ``year=params.run_date.year``).
-
-        Returns:
-            New ``IntoTable`` with REPLACE_WHERE mode.
-
-        Raises:
-            InvalidValue: If no column=value pairs are provided.
-
-        Example::
-
-            target = IntoTable("staging.orders").replace_partition(
+            target = IntoTable("staging.orders").replace_partitions(
                 year=params.run_date.year,
                 month=params.run_date.month,
             )
         """
-        if not partition:
-            raise InvalidValue("replace_partition: at least one column=value pair is required.")
-        predicate = _build_eq_predicate(partition)
+        if cols and values:
+            raise InvalidValue(
+                "replace_partitions: pass partition column names or column=value pairs, not both."
+            )
+        if values:
+            return self._with(
+                ReplaceWhereSpec,
+                replace_predicate=_build_eq_predicate(values),
+                partitions=tuple(values),
+                schema_mode=schema,
+                streaming=streaming,
+            )
+        if not cols:
+            raise InvalidValue(
+                "replace_partitions: at least one partition column name or column=value "
+                "pair is required."
+            )
         return self._with(
-            ReplaceWhereSpec,
-            replace_predicate=predicate,
+            ReplacePartitionsSpec,
+            columns=cols,
             schema_mode=schema,
+            streaming=streaming,
+        )
+
+    def replace_by(
+        self,
+        *cols: str,
+        schema: SchemaMode = SchemaMode.STRICT,
+        streaming: bool = False,
+    ) -> IntoTable:
+        """Write mode: replace the rows whose values of *cols* appear in the batch.
+
+        The writer collects the distinct values of *cols* from the frame and
+        issues a Delta replaceWhere over them; the table need not be
+        partitioned by *cols*.  This is the natural write mode for a table
+        built slice by slice (a fact keyed by day): the run recomputes its
+        slices whole and substitutes exactly those rows, idempotently.
+
+        Args:
+            *cols:     Column names whose frame values pick the replaced rows.
+            schema:    Schema evolution strategy.
+            streaming: When ``True`` the Polars backend streams the frame
+                       through an Arrow spool.
+
+        Returns:
+            New ``IntoTable`` with REPLACE_BY mode.
+
+        Raises:
+            InvalidValue: If no column names are provided.
+
+        Example::
+
+            target = IntoTable("mart.fact_daily_orders").replace_by("day")
+        """
+        if not cols:
+            raise InvalidValue("replace_by: at least one column name is required.")
+        return self._with(
+            ReplaceBySpec,
+            columns=cols,
+            schema_mode=schema,
+            streaming=streaming,
         )
 
     def replace_where(
