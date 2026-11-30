@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from functools import wraps
 from typing import Any, ClassVar, Generic, TypeVar, cast
 
@@ -24,6 +24,7 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
+from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.mixins import (
     SQLAlchemyBulkCreateMixin,
     SQLAlchemyCreateMixin,
@@ -80,7 +81,7 @@ def with_session_scope(
     return decorate
 
 
-class SQLAlchemyRepository(  # type: ignore[misc]
+class SQLAlchemyRepository(
     SQLAlchemyCreateMixin[OutputT, IdT],
     SQLAlchemyBulkCreateMixin[OutputT, IdT],
     SQLAlchemyReadMixin[OutputT, IdT],
@@ -168,10 +169,14 @@ class SQLAlchemyRepository(  # type: ignore[misc]
             else f"another engine ({bare_url(engine.url)})",
         )
 
-    def _session_scope(
+    @asynccontextmanager
+    async def _session_scope(
         self, session: AsyncSession | None = None, *, write: bool
-    ) -> AbstractAsyncContextManager[AsyncSession]:
-        """Return *session*, checked, or else :meth:`SessionManager.operation_session`.
+    ) -> AsyncIterator[AsyncSession]:
+        """Yield *session*, checked, or else :meth:`SessionManager.operation_session`'s.
+
+        Either way an ``IntegrityError`` raised in the block becomes loom's
+        error (:func:`~loom.stores.sqlalchemy.integrity.translate_integrity_errors`).
 
         Args:
             session: A session the caller already holds.
@@ -186,6 +191,9 @@ class SQLAlchemyRepository(  # type: ignore[misc]
             UndeclaredStoreWrite: See :meth:`SessionManager.joined_session`.
         """
         if session is None:
-            return self.session_manager.operation_session(write=write)
+            async with self.session_manager.operation_session(write=write) as own:
+                yield own
+            return
         self._require_own(session, self.session_manager.joined_session(write=write))
-        return nullcontext(session)
+        async with translate_integrity_errors():
+            yield session

@@ -4,8 +4,8 @@ import asyncio
 from typing import Any
 
 import pytest
-from sqlalchemy.exc import IntegrityError
 
+from loom.core.errors import Conflict
 from loom.core.stores.repository import Creatable, Readable
 from loom.core.stores.uow.scope import current_scope
 
@@ -80,7 +80,7 @@ class TestContractFailedCommit:
             pytest.skip(f"{case.name}: the commit-failure seam is SQLAlchemy's duplicate key")
         committed = await repository.create(SEED[1])
 
-        with pytest.raises(IntegrityError):
+        with pytest.raises(Conflict):
             await _fail_the_commit(case, repository)
 
         assert current_scope() is None

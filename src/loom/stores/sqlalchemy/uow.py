@@ -37,6 +37,7 @@ from loom.core.errors import InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.alone import EntersAlone
 from loom.core.stores.uow.coordinator import CommitUncertain, PhysicalStore
+from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
 
 _log = logging.getLogger(__name__)
@@ -103,16 +104,20 @@ class SQLAlchemyUnitOfWork(EntersAlone):
             backend="sqlalchemy", target=bare_url(self._session_manager.engine.url)
         )
 
+    @translate_integrity_errors()
     async def flush(self) -> None:
         """Send pending changes to the database without committing them.
 
         Raises:
             InvalidUse: If :meth:`begin` has not been called.
+            Conflict: If the database refused a constraint, as the repository's writes raise it.
+            SystemError: If it reported any other integrity violation.
         """
         if self._session is None:
             raise InvalidUse("SQLAlchemyUnitOfWork.flush() called before begin()")
         await self._session.flush()
 
+    @translate_integrity_errors()
     async def commit(self) -> None:
         """Flush and commit all pending changes to the database.
 
@@ -120,6 +125,9 @@ class SQLAlchemyUnitOfWork(EntersAlone):
 
         Raises:
             InvalidUse: If :meth:`begin` has not been called.
+            Conflict: If the database refused a constraint, deferred ones
+                included, as the repository's writes raise it.
+            SystemError: If it reported any other integrity violation.
             CommitUncertain: If the connection failed during ``COMMIT``
                 (``OperationalError``, ``InterfaceError``, an invalidated
                 connection, or an ``OSError`` such as a timeout): the commit

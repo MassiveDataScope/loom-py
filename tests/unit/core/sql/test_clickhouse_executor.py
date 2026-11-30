@@ -13,6 +13,7 @@ from loom.core.errors import RuleViolationError
 from loom.core.errors import SystemError as LoomSystemError
 from loom.core.stores.sql.abc import SqlColumn, SqlExecutionError, SqlExecutionOptions
 from loom.stores.clickhouse import ClickHouseConnectionRegistry, ClickHouseSqlExecutor
+from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.extras import CLICKHOUSE_ISLAND
 from tests.unit.core.sql._fakes import (
     FakeClickHouseClient,
@@ -195,7 +196,7 @@ class TestClickHouseExecutor:
         )
 
     async def test_backend_error_is_sanitized_into_sql_execution_error(self) -> None:
-        """A DatabaseError becomes SqlExecutionError naming only the CH code."""
+        """A DatabaseError becomes SqlExecutionError naming only the CH code, unchained."""
         client = FakeClickHouseClient(
             error=DatabaseError(
                 "Code: 62. DB::Exception: Syntax error: failed at position 8\n"
@@ -206,7 +207,10 @@ class TestClickHouseExecutor:
         options = _options()
         with pytest.raises(SqlExecutionError) as exc_info:
             await executor.execute("SELEC 1", options=options)
-        assert str(exc_info.value) == "sql: ClickHouse error 62"
+        assert (str(exc_info.value), is_raised_unchained(exc_info.value)) == (
+            "sql: ClickHouse error 62",
+            True,
+        )
 
     async def test_unreachable_backend_does_not_leak_the_url_in_the_error(self) -> None:
         """A network failure becomes a generic system error without host or DSN."""

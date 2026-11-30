@@ -20,7 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
 from loom.core.command import Command
-from loom.core.errors import ForeignSessionError, ScopeOwnershipError, UndeclaredStoreWrite
+from loom.core.errors import (
+    Conflict,
+    ForeignSessionError,
+    ScopeOwnershipError,
+    UndeclaredStoreWrite,
+)
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.elevation import ScopedElevationSink
@@ -35,6 +40,7 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from loom.testing import make
+from tests.helpers.driver_errors import ROW_VALUE
 from tests.helpers.elevation import declaring
 from tests.helpers.loggers import CapturedLog
 from tests.unit.core.conftest import SessionManagerFactory
@@ -249,7 +255,7 @@ class _Row(BaseModel):
     __tablename__ = "store_session_rows"
 
     id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=32)
+    name: str = ColumnField(length=32, unique=True)
 
 
 class _NewRow(Command, frozen=True):
@@ -407,6 +413,12 @@ async def _read_only_execution(stores: _Stores) -> AsyncIterator[None]:
         yield
 
 
+@asynccontextmanager
+async def _joined_execution(stores: _Stores) -> AsyncIterator[None]:
+    async with invocation(stores.coordinator()) as scope, scope.frame(JOINED_AUDIT):
+        yield
+
+
 def _count_checkouts(manager: SessionManager) -> list[object]:
     checkouts: list[object] = []
     event.listen(manager.engine.sync_engine.pool, "checkout", lambda *args: checkouts.append(args))
@@ -520,6 +532,47 @@ class TestOperationSession:
             assert (checked_out, await rows.count()) == (0, 0)
         finally:
             await manager.close()
+
+
+class TestIntegrityViolation:
+    """A refused constraint leaves the session as loom's error, named without row values."""
+
+    @pytest.mark.parametrize(
+        "context", [_no_invocation, _joined_execution], ids=["own-session", "joined"]
+    )
+    async def test_a_custom_write_of_a_taken_unique_value_raises_conflict(
+        self,
+        stores: _Stores,
+        audit_rows: _AuditRows,
+        context: Callable[[_Stores], AbstractAsyncContextManager[None]],
+    ) -> None:
+        await audit_rows.insert_raw(ROW_VALUE)
+
+        with pytest.raises(Conflict):
+            async with context(stores):
+                await audit_rows.insert_raw(ROW_VALUE)
+
+    async def test_a_custom_write_in_a_handed_in_session_raises_conflict(
+        self, stores: _Stores, audit_rows: _AuditRows
+    ) -> None:
+        await audit_rows.insert_raw(ROW_VALUE)
+
+        async with stores.audit.session() as session:
+            with pytest.raises(Conflict):
+                await audit_rows.insert_raw(ROW_VALUE, session=session)
+
+    async def test_the_rollback_log_names_the_conflict_without_driver_text(
+        self, audit_rows: _AuditRows, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        await audit_rows.create(_NewRow(name=ROW_VALUE))
+
+        with pytest.raises(Conflict):
+            await audit_rows.create(_NewRow(name=ROW_VALUE))
+
+        logged = CapturedLog(caplog).exception_types(SqlalchemyEvent.OPERATION_SESSION_ROLLED_BACK)
+        assert logged == [Conflict]
+        assert ROW_VALUE not in caplog.text
+        assert "INSERT INTO" not in caplog.text
 
 
 class TestHandedInSession:

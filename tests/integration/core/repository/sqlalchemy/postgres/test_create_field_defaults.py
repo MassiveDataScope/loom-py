@@ -78,5 +78,5 @@ class TestNotNullViolationNamesItsColumn:
     async def test_create_names_the_column_that_is_required(
         self, repo: SQLAlchemyRepository[AcmeAsset, int]
     ) -> None:
-        with pytest.raises(Conflict, match="Field 'name' is required"):
+        with pytest.raises(Conflict, match=r"^A required field is missing \(name\)\.$"):
             await repo.create(CreateNamelessAsset())

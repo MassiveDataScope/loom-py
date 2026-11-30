@@ -11,13 +11,14 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError, InterfaceError, OperationalError
 
 from loom.core.concurrency import run_to_completion
-from loom.core.errors import StoresNotCommittedError
+from loom.core.errors import Conflict, StoresNotCommittedError
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.abc import UnitOfWork, UnitOfWorkFactory, UowEvent
 from loom.core.stores.uow.alone import single_store
 from loom.core.stores.uow.coordinator import InvocationOutcome, PhysicalStore, RolledBack, Uncertain
 from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWorkFactory
+from tests.helpers.driver_errors import sqlite_integrity_error
 
 from ..conftest import RecordingSession, RecordingSessionManager, make_session
 from .conftest import SessionPair
@@ -301,12 +302,6 @@ class TestSqlAlchemyCommitFailure:
             pytest.param("commit", TimeoutError(), Uncertain, id="timeout"),
             pytest.param("commit", ConnectionResetError(), Uncertain, id="transport"),
             pytest.param(
-                "commit",
-                IntegrityError("COMMIT", None, OSError()),
-                RolledBack,
-                id="deferred-integrity",
-            ),
-            pytest.param(
                 "flush",
                 OperationalError("INSERT", None, OSError()),
                 RolledBack,
@@ -330,6 +325,20 @@ class TestSqlAlchemyCommitFailure:
         assert (raised.value.__cause__ if outcome is Uncertain else raised.value) is error
         assert scope.outcome == InvocationOutcome((outcome(DEFAULT_STORE, error),))
         assert session.count("invalidate") == (outcome is Uncertain)
+
+    @pytest.mark.parametrize("step", ["flush", "commit"])
+    async def test_a_refused_constraint_rolls_back_as_a_conflict(self, step: str) -> None:
+        session = make_session()
+        session.fail_on(
+            step, IntegrityError("", None, sqlite_integrity_error("SQLITE_CONSTRAINT_UNIQUE"))
+        )
+        uow = SQLAlchemyUnitOfWork(RecordingSessionManager(session))  # type: ignore[arg-type]
+
+        with pytest.raises(Conflict) as raised:
+            async with single_store(DEFAULT_STORE, uow) as scope:
+                pass
+
+        assert scope.outcome == InvocationOutcome((RolledBack(DEFAULT_STORE, raised.value),))
 
     async def test_a_failing_invalidate_leaves_the_commit_uncertain_with_its_own_error(
         self,

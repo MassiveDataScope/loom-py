@@ -308,13 +308,14 @@ class MongoRepository(
         """Insert one document and return its output struct.
 
         Raises:
-            Conflict: If a document with the same key already exists.
+            Conflict: If a document with the same key, or the same fields of
+                another unique index, already exists.
         """
         document = self._new_document(data)
         try:
             await self._collection.insert_one(document, session=self._write_session())
         except DuplicateKeyError as exc:
-            raise self._conflict(document[_ID]) from exc
+            raise self._conflict(exc.details) from None
         return self._to_output(document)
 
     async def create_many(
@@ -344,9 +345,10 @@ class MongoRepository(
             ``ERROR``, only the inserted documents with ``IGNORE``.
 
         Raises:
-            Conflict: If a document with the same key already exists, with
-                ``ERROR``; with ``IGNORE``, on a duplicate in another unique
-                index.
+            Conflict: With ``ERROR``, if a document with the same key, or the
+                same fields of another unique index, already exists. With
+                ``IGNORE``, on a duplicate the server does not report as the
+                key's: another unique index, or no index named.
             BulkWriteError: On a write error other than a duplicate key.
         """
         documents = [self._new_document(item) for item in data]
@@ -362,17 +364,18 @@ class MongoRepository(
         """Insert *documents* in order, persisting none of them when a key already exists.
 
         Raises:
-            Conflict: If a document with the same key already exists.
+            Conflict: If a document with the same key, or the same fields of
+                another unique index, already exists.
         """
         session = self._write_session()
         try:
             await self._collection.insert_many(documents, ordered=True, session=session)
         except BulkWriteError as exc:
             index = self._duplicate_indexes(exc)[0]
-            conflict = self._conflict(documents[index][_ID])
+            conflict = self._conflict(exc.details["writeErrors"][0])
             if session is None:
                 await self._undo_inserts(documents[:index], conflict)
-            raise conflict from exc
+            raise conflict from None
 
     async def _insert_new(self, documents: list[Document]) -> list[Document]:
         """Insert the *documents* whose ``_id`` is not stored yet and return them.
@@ -384,7 +387,7 @@ class MongoRepository(
         fails this one as a write conflict.
 
         Raises:
-            Conflict: On a duplicate in a unique index other than ``_id``.
+            Conflict: On a duplicate the server does not report as the key's.
             BulkWriteError: On a write error other than a duplicate key.
         """
         session = self._write_session()
@@ -394,7 +397,12 @@ class MongoRepository(
             await self._collection.insert_many(documents, ordered=False, session=session)
         except BulkWriteError as exc:
             skipped = set(self._duplicate_indexes(exc))
-            self._raise_secondary_conflict(exc)
+            not_skippable = next(
+                (error for error in exc.details["writeErrors"] if not self._is_id_duplicate(error)),
+                None,
+            )
+            if not_skippable is not None:
+                raise self._conflict(not_skippable) from None
             return [document for index, document in enumerate(documents) if index not in skipped]
         return documents
 
@@ -416,19 +424,9 @@ class MongoRepository(
                 missing.append(document)
         return missing
 
-    def _raise_secondary_conflict(self, exc: BulkWriteError) -> None:
-        """Raise ``Conflict`` when *exc* reports a duplicate in a unique index but ``_id``."""
-        secondary = next(
-            (
-                error["keyValue"]
-                for error in exc.details["writeErrors"]
-                if _ID not in error.get("keyPattern", {_ID: 1})
-            ),
-            None,
-        )
-        if secondary is not None:
-            values = ", ".join(f"{name}={value!r}" for name, value in secondary.items())
-            raise Conflict(f"{self._model.__qualname__} with {values} already exists.") from exc
+    def _is_id_duplicate(self, write_error: Mapping[str, Any]) -> bool:
+        """Whether the server reports *write_error* on the key, and on the key alone."""
+        return self._duplicate_fields(write_error) == (self._id_attr,)
 
     @staticmethod
     def _duplicate_indexes(exc: BulkWriteError) -> list[int]:
@@ -469,6 +467,10 @@ class MongoRepository(
         ``ServerOnUpdate.NOW`` fields are stamped with the current UTC time.
         The primary key is never rewritten. Returns the updated output, or
         ``None`` when no document has that key.
+
+        Raises:
+            Conflict: If the change repeats the fields of another document
+                under a unique index.
         """
         key = self._key(obj_id)
         session = self._write_session()
@@ -480,9 +482,12 @@ class MongoRepository(
         refuse_key_change(self._model, changes)
         changes = self._stamps.with_update_stamps(changes, to_storage_datetime(_utc_now()))
         if changes:
-            document = await self._collection.find_one_and_update(
-                key, {"$set": changes}, return_document=ReturnDocument.AFTER, session=session
-            )
+            try:
+                document = await self._collection.find_one_and_update(
+                    key, {"$set": changes}, return_document=ReturnDocument.AFTER, session=session
+                )
+            except DuplicateKeyError as exc:
+                raise self._conflict(exc.details) from None
         else:
             document = await self._collection.find_one(key, session=session)
         return None if document is None else self._to_output(document)
@@ -625,11 +630,20 @@ class MongoRepository(
             FilterGroup(filters=(FilterSpec(field, FilterOp.EQ, value),))
         )
 
-    def _conflict(self, key: object) -> Conflict:
-        return Conflict(
-            f"{self._model.__qualname__} with {self._id_attr}="
-            f"{self._ids.from_storage(key)!r} already exists."
-        )
+    def _duplicate_fields(self, write_error: Mapping[str, Any] | None) -> tuple[str, ...]:
+        """The fields a duplicate-key error names, ``_id`` as the id field; empty if it names none.
+
+        Read from the ``keyPattern`` of the server's error document, else
+        from the names, never the values, of its ``keyValue``.
+        """
+        error = write_error or {}
+        names = error.get("keyPattern") or error.get("keyValue") or {}
+        return tuple(self._id_attr if name == _ID else name for name in names)
+
+    def _conflict(self, write_error: Mapping[str, Any] | None) -> Conflict:
+        """The error for a duplicate key the server reported, naming its fields, never values."""
+        fields = ", ".join(self._duplicate_fields(write_error)) or "values"
+        return Conflict(f"{self._model.__qualname__} with the same {fields} already exists.")
 
     def _new_document(self, data: msgspec.Struct) -> Document:
         """Build the document to insert: ``_id`` resolved and server defaults applied."""

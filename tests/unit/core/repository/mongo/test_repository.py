@@ -11,7 +11,7 @@ from uuid import UUID
 import msgspec
 import pytest
 from bson import ObjectId
-from pymongo.errors import AutoReconnect, BulkWriteError
+from pymongo.errors import AutoReconnect, BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult
 
 from loom.core.errors import Conflict, UnsupportedQuery
@@ -37,6 +37,7 @@ from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import ObjectIdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.repository import MongoRepository, SessionProvider
 from loom.testing import make
+from tests.helpers.driver_errors import ROW_VALUE, is_raised_unchained
 
 from ._fake import FakeCollection, FakeMongoClient
 from .conftest import Article
@@ -468,14 +469,49 @@ class TestIdGeneration:
         assert await repo.get_by_id(7) == created
 
 
+class _DuplicateOnInsert(FakeCollection):
+    """Collection whose ``insert_one`` reports a duplicate key with the given server details."""
+
+    def __init__(self, details: dict[str, Any] | None) -> None:
+        super().__init__()
+        self._details = details
+
+    async def insert_one(self, document: dict[str, Any], session: object | None = None) -> Any:
+        raise DuplicateKeyError(f"E11000 duplicate key {ROW_VALUE}", 11000, self._details)
+
+
 class TestConflicts:
+    @pytest.mark.parametrize(
+        ("details", "message"),
+        [
+            ({"keyValue": {"title": ROW_VALUE}}, "Article with the same title already exists."),
+            ({}, "Article with the same values already exists."),
+            (None, "Article with the same values already exists."),
+        ],
+        ids=["key-value-names", "empty", "none"],
+    )
+    async def test_a_conflict_names_the_fields_the_server_reports(
+        self, details: dict[str, Any] | None, message: str
+    ) -> None:
+        repo = _articles(_DuplicateOnInsert(details))
+
+        with pytest.raises(Conflict) as raised:
+            await repo.create(make(ArticleCreate))
+
+        assert raised.value.message == message
+
     async def test_duplicate_create_raises_conflict(self, collection: FakeCollection) -> None:
         repo = _articles(collection)
         await repo.create(ArticleCreate(slug="a", title="A"))
         payload = ArticleCreate(slug="a", title="Again")
 
-        with pytest.raises(Conflict, match="Article with slug='a' already exists"):
+        with pytest.raises(Conflict) as raised:
             await repo.create(payload)
+
+        assert (raised.value.message, is_raised_unchained(raised.value)) == (
+            "Article with the same slug already exists.",
+            True,
+        )
 
     async def test_duplicate_in_bulk_raises_conflict_and_persists_nothing(
         self, collection: FakeCollection
@@ -484,7 +520,7 @@ class TestConflicts:
         await repo.create(ArticleCreate(slug="b", title="B"))
         payload = [ArticleCreate(slug="a", title="A"), ArticleCreate(slug="b", title="B")]
 
-        with pytest.raises(Conflict, match="slug='b'"):
+        with pytest.raises(Conflict, match="^Article with the same slug already exists.$"):
             await repo.create_many(payload)
 
         assert set(collection.documents) == {"b"}
@@ -532,7 +568,7 @@ class TestConflicts:
         ):
             await repo.create_many(payload)
 
-        assert "Article with slug='a' already exists" in "".join(info.value.__notes__)
+        assert "Article with the same slug already exists." in "".join(info.value.__notes__)
         undo_failed = caplog.records[-1]
         assert undo_failed.msg == MongoEvent.BULK_UNDO_FAILED
         assert undo_failed.__dict__[MongoKey.DOCUMENT_COUNT] == 1
@@ -554,6 +590,41 @@ class TestConflicts:
 
         with pytest.raises(BulkWriteError):
             await repo.create_many(payload)
+
+
+@pytest.fixture
+def articles() -> MongoRepository[Article, str]:
+    """An ``Article`` repository whose collection has a unique index on ``title``."""
+    return _articles(FakeCollection(unique=("title",)))
+
+
+class TestSecondaryUniqueIndex:
+    """A duplicate in a unique index other than the key; the integration lane reuses it."""
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda repo: repo.create(ArticleCreate(slug="b", title=ROW_VALUE)),
+            lambda repo: repo.create_many([ArticleCreate(slug="b", title=ROW_VALUE)]),
+            lambda repo: repo.create_many(
+                [ArticleCreate(slug="b", title=ROW_VALUE)], on_conflict=OnConflict.IGNORE
+            ),
+            lambda repo: repo.update("a", ArticleUpdate(title=ROW_VALUE)),
+        ],
+        ids=["create", "create-many", "create-many-ignore", "update"],
+    )
+    async def test_a_taken_unique_field_is_named_without_its_value(
+        self,
+        articles: MongoRepository[Article, str],
+        write: Callable[[MongoRepository[Article, str]], Awaitable[object]],
+    ) -> None:
+        await articles.create(ArticleCreate(slug="z", title=ROW_VALUE))
+        await articles.create(ArticleCreate(slug="a", title="A"))
+
+        with pytest.raises(Conflict) as raised:
+            await write(articles)
+
+        assert raised.value.message == "Article with the same title already exists."
 
 
 class TestCreateMany:
@@ -610,8 +681,14 @@ class TestCreateManyIgnore:
             ({"writeErrors": [_write_error(0, 11000), _write_error(1, 121)]}, BulkWriteError),
             ({"writeErrors": [], "writeConcernErrors": [{"code": 64}]}, BulkWriteError),
             ({"writeErrors": [_write_error(1, 11000, key="title")]}, Conflict),
+            ({"writeErrors": [{"index": 1, "code": 11000}]}, Conflict),
         ],
-        ids=["non-duplicate-error", "write-concern-only", "secondary-unique-index"],
+        ids=[
+            "non-duplicate-error",
+            "write-concern-only",
+            "secondary-unique-index",
+            "unnamed-index",
+        ],
     )
     async def test_an_error_other_than_an_existing_id_is_raised(
         self, details: dict[str, Any], raised: type[Exception]

@@ -75,7 +75,7 @@ class ClickHouseSqlExecutor:
         except OperationalError as exc:
             raise SystemError("SQL backend is unreachable or failed at transport level") from exc
         except DatabaseError as exc:
-            raise SqlExecutionError(sanitize_backend_error(str(exc))) from exc
+            raise SqlExecutionError(sanitize_backend_error(str(exc))) from None
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return _build_result(
             driver_result, limit=limit, offset=options.offset, elapsed_ms=elapsed_ms

@@ -12,6 +12,7 @@ from loom.core.model import BaseModel, ColumnField, CreatedAtField, UpdatedAtFie
 from loom.core.stores.repository import OnConflict
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from tests.helpers.aws import moto_client
+from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.dynamodb import MotoTable
 
 from .conftest import Product, ProductCreate, ProductUpdate
@@ -92,6 +93,17 @@ class TestDynamoDBRepositoryRoundTrip:
         await _repo(products_table.client).create(PlainProductCreate(id=1))
 
         assert products_table.items_by_id()["1"] == {"id": {"N": "1"}, "name": {"S": ""}}
+
+    async def test_create_of_an_existing_key_raises_conflict_unchained(
+        self, products_table: MotoTable
+    ) -> None:
+        repo = _repo(products_table.client)
+        await repo.create(ProductCreate(id=1))
+
+        with pytest.raises(Conflict) as raised:
+            await repo.create(ProductCreate(id=1))
+
+        assert is_raised_unchained(raised.value)
 
     async def test_update_conditional_failure_returns_none(
         self, monkeypatch: pytest.MonkeyPatch, products_table: MotoTable
@@ -224,7 +236,7 @@ class TestDynamoDBCreateMany:
             ProductCreate(id=500),
         ]
 
-        with pytest.raises(Conflict, match="Product with id=500 already exists"):
+        with pytest.raises(Conflict, match="^Product with the same id already exists.$"):
             await repo.create_many(batch)
 
         assert transactions == [100]
@@ -235,7 +247,7 @@ class TestDynamoDBCreateMany:
     ) -> None:
         batch = [ProductCreate(id=1), ProductCreate(id=2), ProductCreate(id=1)]
 
-        with pytest.raises(Conflict, match="Product with id=1 already exists"):
+        with pytest.raises(Conflict, match="^Product with the same id already exists.$"):
             await _repo(products_table.client).create_many(batch)
 
         assert products_table.items_by_id() == {}

@@ -276,14 +276,14 @@ class DynamoDBRepository(
             await self._write(self._client.put_item, **self._new_item_put(item))
         except self._client_error as exc:
             if aws_error_code(exc) == _CONDITIONAL_CHECK_FAILED:
-                raise self._conflict(item.get(self._id_attr)) from exc
+                raise self._conflict() from None
             raise
 
     async def _put_all_new(self, items: list[dict[str, Any]]) -> None:
         """Write *items* in one transaction that is cancelled when any key exists.
 
         Raises:
-            Conflict: Naming the first key that already exists.
+            Conflict: If an item with the same key already exists.
         """
         try:
             await self._write(
@@ -292,34 +292,26 @@ class DynamoDBRepository(
             )
         except self._client_error as exc:
             reasons = exc.response.get("CancellationReasons", [])
-            existing = next(
-                (
-                    item
-                    for item, reason in zip(items, reasons, strict=False)
-                    if reason.get("Code") == _CONDITION_FAILED_REASON
-                ),
-                None,
-            )
-            if existing is not None:
-                raise self._conflict(existing.get(self._id_attr)) from exc
+            if any(reason.get("Code") == _CONDITION_FAILED_REASON for reason in reasons):
+                raise self._conflict() from None
             raise
 
     def _refuse_repeated_keys(self, items: list[dict[str, Any]]) -> None:
         """Raise on the first key *items* carry twice.
 
         Raises:
-            Conflict: Naming the repeated key.
+            Conflict: If a key repeats.
         """
         seen: set[Any] = set()
         for item in items:
             key = item.get(self._id_attr)
             if key in seen:
-                raise self._conflict(key)
+                raise self._conflict()
             seen.add(key)
 
-    def _conflict(self, key: Any) -> Conflict:
-        """Build the error for a key that already exists."""
-        return Conflict(f"{self._model.__name__} with {self._id_attr}={key!r} already exists.")
+    def _conflict(self) -> Conflict:
+        """The error for an item whose key repeats another's, naming the key field only."""
+        return Conflict(f"{self._model.__name__} with the same {self._id_attr} already exists.")
 
     def _check_write(self) -> tuple[InvocationScope | None, Participant | None]:
         """Pass a write through the invocation scope's checkpoint, on the event loop."""
