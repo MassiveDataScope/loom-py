@@ -349,7 +349,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         prepared = self._prepare_write(frame, target, spec=spec, streaming=streaming)
         if prepared is None:
             return
-        self._append(prepared.frame, target, schema_mode=spec.schema_mode)
+        self._append(
+            prepared.frame,
+            target,
+            schema_mode=spec.schema_mode,
+            existing_schema=prepared.existing_schema,
+        )
 
     def _do_replace(
         self,
@@ -369,7 +374,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         if prepared is None:
             return
         try:
-            self._replace(prepared.frame, target, schema_mode=spec.schema_mode)
+            self._replace(
+                prepared.frame,
+                target,
+                schema_mode=spec.schema_mode,
+                existing_schema=prepared.existing_schema,
+            )
         finally:
             if not spec.allow_empty:
                 self._release_pinned(prepared.frame)
@@ -398,6 +408,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             spec.columns,
             mode=spec.method,
             schema_mode=spec.schema_mode,
+            existing_schema=prepared.existing_schema,
         )
 
     def _do_replace_partition_values(
@@ -422,6 +433,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         *,
         mode: str,
         schema_mode: SchemaMode,
+        existing_schema: PhysicalSchemaT,
     ) -> None:
         """Replace the rows whose values of *columns* appear in *frame*, nulls included."""
         predicate = self._rows_predicate(self._distinct_rows(frame, columns), columns, target)
@@ -432,6 +444,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 predicate=predicate,
                 mode=mode,
                 schema_mode=schema_mode,
+                existing_schema=existing_schema,
             )
 
     def _order_for_replace(self, frame: WriteFrameT, columns: tuple[str, ...]) -> WriteFrameT:
@@ -513,6 +526,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             predicate=predicate,
             mode=spec.method,
             schema_mode=spec.schema_mode,
+            existing_schema=prepared.existing_schema,
         )
 
     def _do_upsert(
@@ -621,15 +635,18 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             HistorifyTemporalConflictError: Future-open records detected.
         """
         physical = self._physical_schema(target)
-        create = physical is None
-        if create:
+        if physical is None:
             _ensure_can_create_missing_table(
                 target=target,
                 schema_mode=spec.schema_mode,
                 missing_table_policy=self._missing_table_policy,
             )
         materialized = self._materialize_checked(frame, target, streaming=False)
-        existing = None if create else self._read_existing_data(target, materialized, spec)
+        existing = (
+            None
+            if physical is None
+            else self._read_existing_data(target, materialized, spec, existing_schema=physical)
+        )
         result, report = scd2_transform(
             self._historify_ops(), materialized, existing, spec, params_instance
         )
@@ -643,7 +660,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                     EtlKey.RERUN_DATES: [str(d) for d in report.dates_requiring_rerun],
                 },
             )
-        self._write_history(result, target, spec=spec, create=create)
+        self._write_history(result, target, spec=spec, existing_schema=physical)
         return report
 
     def _write_history(
@@ -652,10 +669,10 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         target: ResolvedTarget,
         *,
         spec: HistorifySpec,
-        create: bool,
+        existing_schema: PhysicalSchemaT | None,
     ) -> None:
-        """Write rebuilt history: create the table, or replace its scoped content."""
-        if create:
+        """Write rebuilt history: create the absent table, or replace the existing content."""
+        if existing_schema is None:
             self._create(
                 result,
                 target,
@@ -669,9 +686,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 spec.partition_scope,
                 mode=spec.method,
                 schema_mode=spec.schema_mode,
+                existing_schema=existing_schema,
             )
         else:
-            self._replace(result, target, schema_mode=spec.schema_mode)
+            self._replace(
+                result, target, schema_mode=spec.schema_mode, existing_schema=existing_schema
+            )
 
     def _apply_audit_columns(
         self,
@@ -707,15 +727,17 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         target: ResolvedTarget,
         frame: WriteFrameT,
         spec: HistorifySpec,
+        *,
+        existing_schema: PhysicalSchemaT,
     ) -> WriteFrameT:
         """Read the existing history of *target*, pruned to the partitions *frame* touches.
 
-        Called only for a table whose physical schema was just read; a table
-        that vanished since then raises the engine's error, never reads as a
-        first run. When ``spec.partition_scope`` is set the implementation
-        SHOULD restrict the read to the partitions present in *frame*, pushing
-        them down as a filter so only the files the batch could affect are
-        read.  When it is ``None`` the full table must be returned.
+        Reads the table *existing_schema* was read from; a table that vanished
+        since then raises the engine's error, never reads as a first run. When
+        ``spec.partition_scope`` is set the implementation SHOULD restrict the
+        read to the partitions present in *frame*, pushing them down as a
+        filter so only the files the batch could affect are read.  When it is
+        ``None`` the full table must be returned.
 
         Args:
             frame:  The materialised incoming batch; read only for its
@@ -923,8 +945,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
+        existing_schema: PhysicalSchemaT,
     ) -> None:
-        """Append to existing table."""
+        """Append to the existing table *existing_schema* was read from."""
 
     @abstractmethod
     def _replace(
@@ -933,8 +956,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
+        existing_schema: PhysicalSchemaT,
     ) -> None:
-        """Replace existing table."""
+        """Replace the existing table *existing_schema* was read from."""
 
     @abstractmethod
     def _replace_where(
@@ -945,8 +969,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         predicate: str,
         mode: str,
         schema_mode: SchemaMode,
+        existing_schema: PhysicalSchemaT,
     ) -> None:
-        """Replace the rows *predicate* matches with *frame*, logged as *mode*."""
+        """Replace the existing rows *predicate* matches with *frame*, logged as *mode*."""
 
     @abstractmethod
     def _upsert(

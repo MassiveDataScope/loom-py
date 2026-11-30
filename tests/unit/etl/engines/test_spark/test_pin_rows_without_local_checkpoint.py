@@ -13,7 +13,6 @@ import pytest
 from pyspark.storagelevel import StorageLevel
 
 from loom.etl import EmptyReplaceError, IntoTable
-from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines.spark import SparkTargetWriter
 from loom.etl.storage.routing import ResolvedTarget
 
@@ -63,7 +62,7 @@ class TestPinRowsWithoutLocalCheckpoint:
         frame = _ConnectLikeFrame(rows=2)
         written: list[Any] = []
 
-        def replace(written_frame: Any, target: ResolvedTarget, *, schema_mode: SchemaMode) -> None:
+        def replace(written_frame: Any, target: ResolvedTarget, **_: Any) -> None:
             written.append((written_frame, list(frame.calls)))
 
         monkeypatch.setattr(writer, "_replace", replace)
@@ -91,7 +90,7 @@ class TestPinRowsWithoutLocalCheckpoint:
         writer = _writer(tmp_path, monkeypatch)
         frame = _ConnectLikeFrame(rows=1)
 
-        def fail(written_frame: Any, target: ResolvedTarget, *, schema_mode: SchemaMode) -> None:
+        def fail(written_frame: Any, target: ResolvedTarget, **_: Any) -> None:
             raise RuntimeError("write failed")
 
         monkeypatch.setattr(writer, "_replace", fail)

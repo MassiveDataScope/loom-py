@@ -47,11 +47,23 @@ class _UnsupportedWriter(
     ) -> None:
         return None
 
-    def _append(self, frame: list[int], target: ResolvedTarget, *, schema_mode: SchemaMode) -> None:
+    def _append(
+        self,
+        frame: list[int],
+        target: ResolvedTarget,
+        *,
+        schema_mode: SchemaMode,
+        existing_schema: dict[str, Any],
+    ) -> None:
         return None
 
     def _replace(
-        self, frame: list[int], target: ResolvedTarget, *, schema_mode: SchemaMode
+        self,
+        frame: list[int],
+        target: ResolvedTarget,
+        *,
+        schema_mode: SchemaMode,
+        existing_schema: dict[str, Any],
     ) -> None:
         return None
 
@@ -63,6 +75,7 @@ class _UnsupportedWriter(
         predicate: str,
         mode: str,
         schema_mode: SchemaMode,
+        existing_schema: dict[str, Any],
     ) -> None:
         return None
 
@@ -87,7 +100,12 @@ class _UnsupportedWriter(
         return None
 
     def _read_existing_data(
-        self, target: ResolvedTarget, frame: list[int], spec: HistorifySpec
+        self,
+        target: ResolvedTarget,
+        frame: list[int],
+        spec: HistorifySpec,
+        *,
+        existing_schema: dict[str, Any],
     ) -> list[int] | None:
         return None
 

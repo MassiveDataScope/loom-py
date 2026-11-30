@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, cast
 from pyspark.sql import DataFrame
 from pyspark.sql import types as T
 
+from loom.core.errors import InternalError
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
 from loom.etl.engines.spark._dtype import frame_type_to_spark
@@ -53,6 +54,16 @@ class SparkPhysicalSchema:
             return ()
         detail = self.delta_table.detail().select("partitionColumns").first()
         return tuple(detail["partitionColumns"]) if detail is not None else ()
+
+    def current_table(self) -> DeltaTable:
+        """The Delta table this schema was read from, which reads its latest commit on action.
+
+        Raises:
+            InternalError: The schema was read from no table, such as a model's.
+        """
+        if self.delta_table is None:
+            raise InternalError("a schema read from no Delta table has no table to write to")
+        return self.delta_table
 
     @classmethod
     def of_model(cls, struct: StructType) -> SparkPhysicalSchema:

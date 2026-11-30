@@ -122,11 +122,23 @@ class _StubWritePolicy(
     ) -> None:
         self.create_calls.append((frame, schema_mode, partitions))
 
-    def _append(self, frame: list[int], target: ResolvedTarget, *, schema_mode: SchemaMode) -> None:
+    def _append(
+        self,
+        frame: list[int],
+        target: ResolvedTarget,
+        *,
+        schema_mode: SchemaMode,
+        existing_schema: dict[str, Any],
+    ) -> None:
         pass  # Stub — not used in historify dispatch tests.
 
     def _replace(
-        self, frame: list[int], target: ResolvedTarget, *, schema_mode: SchemaMode
+        self,
+        frame: list[int],
+        target: ResolvedTarget,
+        *,
+        schema_mode: SchemaMode,
+        existing_schema: dict[str, Any],
     ) -> None:
         self.replace_calls.append((frame, schema_mode))
 
@@ -138,6 +150,7 @@ class _StubWritePolicy(
         predicate: str,
         mode: str,
         schema_mode: SchemaMode,
+        existing_schema: dict[str, Any],
     ) -> None:
         self.replace_where_calls.append((frame, predicate, mode))
 
@@ -166,6 +179,8 @@ class _StubWritePolicy(
         target: ResolvedTarget,
         frame: list[int],
         spec: HistorifySpec,
+        *,
+        existing_schema: dict[str, Any],
     ) -> list[int] | None:
         return [0] if self._schema_exists else None
 
@@ -397,12 +412,12 @@ class TestHistorifyResultWrite:
             existing_ref: weakref.ref[_Existing]
             alive_at_write: bool | None = None
 
-            def _read_existing_data(self, target: Any, frame: Any, spec: Any) -> Any:
+            def _read_existing_data(self, target: Any, frame: Any, spec: Any, **_: Any) -> Any:
                 existing = _Existing()
                 self.existing_ref = weakref.ref(existing)
                 return existing
 
-            def _replace(self, frame: Any, target: Any, *, schema_mode: Any) -> None:
+            def _replace(self, frame: Any, target: Any, **_: Any) -> None:
                 self.alive_at_write = self.existing_ref() is not None
 
         writer = _TrackingWriter(schema_exists=True)

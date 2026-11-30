@@ -211,8 +211,10 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
+        existing_schema: SparkPhysicalSchema,
     ) -> None:
         """Append to existing Delta table."""
+        _ = existing_schema
         writer = frame.write.format("delta").option("optimizeWrite", "true").mode("append")
         if schema_mode is SchemaMode.EVOLVE:
             writer = writer.option("mergeSchema", "true")
@@ -224,8 +226,10 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
+        existing_schema: SparkPhysicalSchema,
     ) -> None:
         """Overwrite existing Delta table."""
+        _ = existing_schema
         self._overwrite(
             frame, target, mode="replace", overwrite_schema=schema_mode is SchemaMode.OVERWRITE
         )
@@ -242,8 +246,10 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         predicate: str,
         mode: str,
         schema_mode: SchemaMode,
+        existing_schema: SparkPhysicalSchema,
     ) -> None:
         """Overwrite the rows *predicate* matches with *frame*."""
+        _ = existing_schema
         self._overwrite(frame, target, mode=mode, predicate=predicate)
 
     def _overwrite(
@@ -283,9 +289,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         spec: UpsertSpec,
         existing_schema: SparkPhysicalSchema,
     ) -> None:
-        """Merge frame into target using Delta MERGE (delta-spark)."""
-        _ = existing_schema
-        merger, plan = self._matched_update_merger(frame, target, spec)
+        """Merge frame into the table *existing_schema* holds using Delta MERGE (delta-spark)."""
+        merger, plan = self._matched_update_merger(frame, target, spec, existing_schema)
         merger.whenNotMatchedInsert(
             values=cast(dict[str, str | Column], plan.insert_values)
         ).execute()
@@ -303,8 +308,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         No ``whenNotMatchedInsert`` clause is emitted, so unmatched source
         rows are ignored and the MERGE inserts zero rows by construction.
         """
-        _ = existing_schema
-        merger, _plan = self._matched_update_merger(frame, target, spec)
+        merger, _plan = self._matched_update_merger(frame, target, spec, existing_schema)
         merger.execute()
 
     def _matched_update_merger(
@@ -312,14 +316,15 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         frame: DataFrame,
         target: ResolvedTarget,
         spec: MergeSpec,
+        existing: SparkPhysicalSchema,
     ) -> tuple[DeltaMergeBuilder, MergePlan]:
-        """Build the Delta MERGE up to the shared ``whenMatchedUpdate`` clause.
+        """Build the Delta MERGE into the table *existing* holds, up to ``whenMatchedUpdate``.
 
         Both :meth:`_upsert` and :meth:`_update` start from the same merge:
         partition-combo pre-filter, ON predicate, and the matched-update
         column map.  The caller chains its remaining clauses and executes.
         """
-        dt = self._delta_table(target)
+        dt = existing.current_table()
         merge_plan = self._merge_plan(frame, spec, target, tuple(frame.columns))
 
         merger = (
@@ -334,6 +339,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         target: ResolvedTarget,
         frame: DataFrame,
         spec: HistorifySpec,
+        *,
+        existing_schema: SparkPhysicalSchema,
     ) -> DataFrame:
         """Read existing Delta data pruned to the partitions present in ``frame``.
 
@@ -348,6 +355,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
                     collected with a small distinct action.
             spec:   Historify spec; ``partition_scope`` carries column names.
         """
+        _ = existing_schema
         existing = self._load_existing_df(target)
         if not spec.partition_scope:
             return existing
@@ -378,12 +386,6 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         resolved = self._resolve_file_spec(spec, params_instance)
         write = resolve_format_handler(resolved.format, _FILE_WRITERS)
         write(frame, resolved)
-
-    def _delta_table(self, target: ResolvedTarget) -> DeltaTable:
-        """The Delta table *target* names, by catalog name or by path."""
-        if isinstance(target, CatalogTarget):
-            return DeltaTable.forName(self._spark, target.catalog_ref.ref)
-        return DeltaTable.forPath(self._spark, target.location.uri)
 
     def _sink(self, writer: Any, target: ResolvedTarget) -> None:
         """Finalize write based on target type."""

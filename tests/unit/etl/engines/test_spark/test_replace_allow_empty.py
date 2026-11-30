@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pyspark.sql import DataFrame, SparkSession
@@ -13,7 +14,6 @@ from pyspark.sql.types import BooleanType
 
 from loom.etl import EmptyReplaceError, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines.spark import SparkTargetWriter
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.storage.routing import ResolvedTarget
@@ -84,10 +84,10 @@ class TestReplaceUsesTheCountedRows:
         replace = spark_writer._replace
 
         def empty_the_source_then_replace(
-            frame: DataFrame, target: ResolvedTarget, *, schema_mode: SchemaMode
+            frame: DataFrame, target: ResolvedTarget, **hook: Any
         ) -> None:
             flag.unlink()
-            replace(frame, target, schema_mode=schema_mode)
+            replace(frame, target, **hook)
 
         monkeypatch.setattr(spark_writer, "_replace", empty_the_source_then_replace)
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()
@@ -223,7 +223,7 @@ class TestPinnedRowsAreReleased:
         seed_spark_table(_REF, spark.createDataFrame([(1, "a")], _SCHEMA))
         pins = _spy_pins(spark, spark_writer, monkeypatch)
 
-        def fail(frame: DataFrame, target: ResolvedTarget, *, schema_mode: SchemaMode) -> None:
+        def fail(frame: DataFrame, target: ResolvedTarget, **_: Any) -> None:
             raise RuntimeError("write failed")
 
         monkeypatch.setattr(spark_writer, "_replace", fail)
@@ -308,7 +308,7 @@ class TestFailedRelease:
     ) -> None:
         seed_spark_table(_REF, spark.createDataFrame([(1, "a")], _SCHEMA))
 
-        def fail(frame: DataFrame, target: ResolvedTarget, *, schema_mode: SchemaMode) -> None:
+        def fail(frame: DataFrame, target: ResolvedTarget, **_: Any) -> None:
             raise ValueError("write failed")
 
         monkeypatch.setattr(spark_writer, "_replace", fail)

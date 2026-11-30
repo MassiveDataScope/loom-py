@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import polars as pl
@@ -78,10 +79,14 @@ def _last_commit(table: DeltaTable) -> tuple[int, dict[str, Any]]:
     return table.version(), (history[0] if history else {})
 
 
-def _log_write_commit(mode: str, location: TableLocation) -> None:
+def _log_write_commit(mode: str, location: TableLocation, table: DeltaTable | None = None) -> None:
+    """Log the commit a write made, read from *table* or else from the table at *location*.
+
+    A failure to read the commit only drops its version and metrics from the log.
+    """
     fields: dict[str, object] = {EtlKey.MODE: mode, EtlKey.URI: location.uri}
     with contextlib.suppress(Exception):
-        dt = _open_delta_table(location)
+        dt = table if table is not None else _open_delta_table(location)
         if dt is not None:
             version, entry = _last_commit(dt)
             metrics = entry.get("operationMetrics") or {}
@@ -91,6 +96,30 @@ def _log_write_commit(mode: str, location: TableLocation) -> None:
                 EtlKey.FILES: int(metrics.get("numAddedFiles", 0)) or None,
             }
     _log.info(EtlEvent.DELTA_WRITE_COMMITTED, extra=fields)
+
+
+@dataclass(frozen=True, slots=True)
+class _DeltaMerge:
+    """A Delta MERGE built up to its shared matched clauses, on the table it commits to.
+
+    Attributes:
+        matched:  The MERGE with its matched clauses; the caller adds the rest.
+        plan:     The merge plan the MERGE was built from.
+        location: Where the merged table lives.
+        table:    The merged table, read back for the commit log.
+        mode:     Write-mode label for logging.
+    """
+
+    matched: TableMerger
+    plan: MergePlan
+    location: TableLocation
+    table: DeltaTable
+    mode: str
+
+    def execute(self, merger: TableMerger) -> None:
+        """Run *merger*, this MERGE with its closing clauses, and log the commit it made."""
+        merger.execute()
+        _log_write_commit(self.mode, self.location, self.table)
 
 
 def _require_delete_flag(frame: pl.LazyFrame, spec: UpsertSpec, flag: str) -> None:
@@ -195,6 +224,7 @@ def _delta_write_kwargs(location: TableLocation) -> dict[str, Any]:
 
 def _overwrite(
     location: TableLocation,
+    existing: PolarsPhysicalSchema,
     data: pl.DataFrame | pa.RecordBatchReader,
     *,
     mode: str,
@@ -202,10 +232,11 @@ def _overwrite(
     predicate: str | None = None,
     rows: int | None = None,
 ) -> None:
-    """Overwrite the Delta table at *location* with *data*, only the rows *predicate* matches.
+    """Overwrite the existing Delta table with *data*, only the rows *predicate* matches.
 
     Args:
-        location:    The Delta table written.
+        location:    Where the table lives and how it is written.
+        existing:    The physical schema holding the table written.
         data:        The rows written.
         mode:        The write-mode name the write is logged under.
         schema_mode: Schema evolution strategy.
@@ -213,15 +244,16 @@ def _overwrite(
         rows:        Rows in *data*, logged when known.
     """
     _log_write_start(mode, location, rows)
+    table = existing.current_table()
     write_deltalake(
-        location.uri,
+        table,
         data,
         mode="overwrite",
         predicate=predicate,
         schema_mode=_DELTA_SCHEMA_MODES.get(schema_mode),
         **_delta_write_kwargs(location),
     )
-    _log_write_commit(mode, location)
+    _log_write_commit(mode, location, table)
 
 
 class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysicalSchema]):
@@ -273,13 +305,9 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         return pl.col(column).eq_missing(value)
 
     def _physical_schema(self, target: ResolvedTarget) -> PolarsPhysicalSchema | None:
-        """Read physical schema from Delta log."""
-        path_target = _require_path_target(target)
-        physical = read_delta_physical_schema(
-            path_target.location.uri,
-            path_target.location.storage_options,
-        )
-        return physical
+        """Open the target's Delta table and read its physical schema; ``None`` when absent."""
+        location = _require_path_target(target).location
+        return read_delta_physical_schema(location.uri, location.storage_options)
 
     def _physical_of(self, schema: StructType) -> PolarsPhysicalSchema:
         """The Polars schema of the lake *schema*."""
@@ -322,13 +350,14 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         self._check_physical_partitions(existing, spec.physical_partitions)
         aligned = self._align(frame, existing, spec)
         _check_null_dtype_columns(aligned)
-        self._streaming_replace_by(aligned, target, spec)
+        self._streaming_replace_by(aligned, target, spec, existing)
 
     def _streaming_replace_by(
         self,
         frame: pl.LazyFrame,
         target: ResolvedTarget,
         spec: ReplaceBySpec,
+        existing: PolarsPhysicalSchema,
     ) -> None:
         location = _require_path_target(target).location
         with spool_lazy_to_arrow_reader(frame) as spool:
@@ -337,6 +366,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             if predicate is not None:
                 _overwrite(
                     location,
+                    existing,
                     spool.reader,
                     mode=spec.method,
                     schema_mode=spec.schema_mode,
@@ -401,19 +431,20 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
+        existing_schema: PolarsPhysicalSchema,
     ) -> None:
-        """Append to existing Delta table."""
-        path_target = _require_path_target(target)
-        location = path_target.location
+        """Append to the existing Delta table *existing_schema* holds."""
+        location = _require_path_target(target).location
         _log_write_start("append", location, frame.height)
+        table = existing_schema.current_table()
         write_deltalake(
-            location.uri,
+            table,
             frame,
             mode="append",
             schema_mode=_DELTA_SCHEMA_MODES.get(schema_mode),
             **_delta_write_kwargs(location),
         )
-        _log_write_commit("append", location)
+        _log_write_commit("append", location, table)
 
     def _replace(
         self,
@@ -421,10 +452,17 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
+        existing_schema: PolarsPhysicalSchema,
     ) -> None:
-        """Overwrite existing Delta table."""
-        location = _require_path_target(target).location
-        _overwrite(location, frame, mode="replace", schema_mode=schema_mode, rows=frame.height)
+        """Overwrite the existing Delta table *existing_schema* holds."""
+        _overwrite(
+            _require_path_target(target).location,
+            existing_schema,
+            frame,
+            mode="replace",
+            schema_mode=schema_mode,
+            rows=frame.height,
+        )
 
     def _replace_where(
         self,
@@ -434,10 +472,12 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         predicate: str,
         mode: str,
         schema_mode: SchemaMode,
+        existing_schema: PolarsPhysicalSchema,
     ) -> None:
         """Overwrite the rows *predicate* matches with *frame*."""
         _overwrite(
             _require_path_target(target).location,
+            existing_schema,
             frame,
             mode=mode,
             schema_mode=schema_mode,
@@ -453,17 +493,18 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec: UpsertSpec,
         existing_schema: PolarsPhysicalSchema,
     ) -> None:
-        """Merge frame into target using Delta MERGE (update + insert)."""
-        _ = existing_schema
-        merger, plan, location = self._matched_update_merger(frame, target, spec, mode="upsert")
+        """Merge frame into the table *existing_schema* holds: update matches, insert the rest."""
+        merge = self._matched_update_merge(frame, target, spec, existing_schema, mode="upsert")
+        plan = merge.plan
         if plan.not_matched_insert_predicate is None:
-            merger.when_not_matched_insert(updates=plan.insert_values).execute()
+            merge.execute(merge.matched.when_not_matched_insert(updates=plan.insert_values))
         else:
-            merger.when_not_matched_insert(
-                updates=plan.insert_values,
-                predicate=plan.not_matched_insert_predicate,
-            ).execute()
-        _log_write_commit("upsert", location)
+            merge.execute(
+                merge.matched.when_not_matched_insert(
+                    updates=plan.insert_values,
+                    predicate=plan.not_matched_insert_predicate,
+                )
+            )
 
     def _upsert_deleting(
         self,
@@ -507,48 +548,41 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec: UpdateSpec,
         existing_schema: PolarsPhysicalSchema,
     ) -> None:
-        """Merge frame into target using a matched-only Delta MERGE.
+        """Merge frame into the table *existing_schema* holds with a matched-only Delta MERGE.
 
         No ``when_not_matched_insert`` clause is emitted, so unmatched source
         rows are ignored and the MERGE inserts zero rows by construction.
         """
-        _ = existing_schema
-        merger, _plan, location = self._matched_update_merger(frame, target, spec, mode="update")
-        merger.execute()
-        _log_write_commit("update", location)
+        merge = self._matched_update_merge(frame, target, spec, existing_schema, mode="update")
+        merge.execute(merge.matched)
 
-    def _matched_update_merger(
+    def _matched_update_merge(
         self,
         frame: pl.DataFrame,
         target: ResolvedTarget,
         spec: MergeSpec,
+        existing: PolarsPhysicalSchema,
         *,
         mode: str,
-    ) -> tuple[TableMerger, MergePlan, TableLocation]:
-        """Build the Delta MERGE up to the shared ``when_matched_update`` clause.
+    ) -> _DeltaMerge:
+        """Build the Delta MERGE into the table *existing* holds, up to ``when_matched_update``.
 
         Both :meth:`_upsert` and :meth:`_update` start from the same merge:
         partition-combo pre-filter, ON predicate, and the matched-update
         column map.  The caller chains its remaining clauses and executes.
 
         Args:
-            frame:  Materialised source frame.
-            target: Resolved path target.
-            spec:   Upsert or update spec.
-            mode:   Write-mode label for logging.
-
-        Returns:
-            Tuple of the prepared merger, the merge plan, and the target
-            location (for commit logging).
+            frame:    Materialised source frame.
+            target:   Resolved path target.
+            spec:     Upsert or update spec.
+            existing: The physical schema holding the merged table.
+            mode:     Write-mode label for logging.
         """
-        path_target = _require_path_target(target)
-        location = path_target.location
-
+        location = _require_path_target(target).location
         merge_plan = self._merge_plan(frame, spec, target, tuple(frame.columns))
-
-        dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
         _log_write_start(mode, location, frame.height)
-        merger = dt.merge(
+        table = existing.current_table()
+        merger = table.merge(
             source=frame,
             predicate=merge_plan.predicate,
             source_alias=SOURCE_ALIAS,
@@ -564,19 +598,21 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 updates=merge_plan.update_set,
                 predicate=merge_plan.matched_update_predicate,
             )
-        return merger, merge_plan, location
+        return _DeltaMerge(
+            matched=merger, plan=merge_plan, location=location, table=table, mode=mode
+        )
 
     def _read_existing_data(
         self,
         target: ResolvedTarget,
         frame: pl.DataFrame,
         spec: HistorifySpec,
+        *,
+        existing_schema: PolarsPhysicalSchema,
     ) -> pl.DataFrame:
-        location = _require_path_target(target).location
-        storage_options = location.storage_options or None
+        scan = pl.scan_delta(existing_schema.current_table())
         if not spec.partition_scope:
-            return pl.read_delta(location.uri, storage_options=storage_options)
-        scan = pl.scan_delta(location.uri, storage_options=storage_options)
+            return scan.collect()
         combos = self._distinct_rows(frame, spec.partition_scope)
         matches = self._partition_filter(combos, spec.partition_scope)
         if matches is None:

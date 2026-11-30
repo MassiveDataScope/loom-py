@@ -15,6 +15,7 @@ from polars.io.plugins import register_io_source
 
 from loom.etl import Format, col
 from loom.etl.declarative.expr._params import params as p
+from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target import (
     AppendSpec,
     ReplaceBySpec,
@@ -97,6 +98,10 @@ _WRITE_FORMS: dict[str, _WriteForm] = {
     "file_parquet": _WriteForm(FileSpec(path="out.parquet", format=Format.PARQUET), _seed_nothing),
 }
 
+_EXISTING_TABLE_FORMS = {
+    name: form for name, form in _WRITE_FORMS.items() if form.seed is not _seed_nothing
+}
+
 
 @dataclass(frozen=True, slots=True)
 class _WriteWork:
@@ -146,25 +151,47 @@ class TestStepPlanRuns:
         assert step.runs == 0
 
 
-class TestPartitionCheckOpens:
+class TestDeltaTableOpens:
     @pytest.mark.parametrize(
-        ("partitioned", "unchecked"),
-        [
-            (_WRITE_FORMS["replace_partitions_columns"], _WRITE_FORMS["replace_by"]),
-            (_WRITE_FORMS["replace_partitions_values"], _WRITE_FORMS["replace_where"]),
-        ],
-        ids=["columns", "values"],
+        "form", _EXISTING_TABLE_FORMS.values(), ids=_EXISTING_TABLE_FORMS.keys()
     )
-    def test_checking_the_physical_partitions_opens_no_extra_delta_table(
-        self,
-        partitioned: _WriteForm,
-        unchecked: _WriteForm,
-        measure_write: Callable[[_WriteForm], _WriteWork],
+    def test_a_write_to_an_existing_table_opens_it_once(
+        self, form: _WriteForm, measure_write: Callable[[_WriteForm], _WriteWork]
     ) -> None:
-        checked_work = measure_write(partitioned)
-        unchecked_work = measure_write(unchecked)
+        work = measure_write(form)
 
-        assert checked_work.delta_opens == unchecked_work.delta_opens
+        assert work.delta_opens == 1
+
+
+class TestEarlierWritesSeen:
+    @pytest.mark.parametrize(
+        ("spec", "batch", "teams"),
+        [
+            (
+                AppendSpec(table_ref=_REF),
+                {"id": [4], "year": [2026], "team_id": [40]},
+                [10, 20, 30, 40],
+            ),
+            (
+                replace(UPSERT, table_ref=_REF),
+                {"id": [3, 4], "year": [2026, 2026], "team_id": [31, 40]},
+                [10, 20, 31, 40],
+            ),
+        ],
+        ids=["append", "upsert"],
+    )
+    def test_a_write_after_another_builds_on_its_commit(
+        self, spec: TargetSpec, batch: dict[str, list[int]], teams: list[int], tmp_path: Path
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        _seed_partitioned(engine, spec)
+        earlier = pl.LazyFrame({"id": [3], "year": [2026], "team_id": [30]})
+        engine.writer.write(earlier, AppendSpec(table_ref=_REF), _FIRST_RUN)
+
+        engine.writer.write(pl.LazyFrame(batch), spec, _SECOND_RUN)
+
+        read = engine.reader.read(TableSourceSpec(alias="teams", table_ref=_REF), None)
+        assert read.sort("id").collect()["team_id"].to_list() == teams
 
 
 class TestHistoryRemovedMidWrite:

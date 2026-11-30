@@ -14,7 +14,7 @@ from deltalake import DeltaTable
 from deltalake.exceptions import TableNotFoundError
 from polars.datatypes import DataTypeClass
 
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
 from loom.etl.engines.polars._dtype import frame_type_to_polars
@@ -42,17 +42,34 @@ class PolarsPhysicalSchema:
         schema: Native Polars schema for write-time alignment.
         partition_columns: Ordered partition columns.
         aligner: How a frame column is cast to the schema's type.
+        delta_table: The Delta table the schema was read from; ``None`` for a
+            schema with no table, such as a model's.
     """
 
     schema: pl.Schema
     partition_columns: tuple[str, ...] = ()
     aligner: PolarsSchemaAligner[Any] = field(default_factory=PolarsSchemaAligner)
+    delta_table: DeltaTable | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def of_model(cls, struct: StructType) -> PolarsPhysicalSchema:
         """The physical schema of a model's *struct*: its fields in order, JSON text decoded."""
         polars_struct = cast(pl.Struct, frame_type_to_polars(struct))
         return cls(schema=pl.Schema(polars_struct.to_schema()), aligner=PolarsModelSchemaAligner())
+
+    def current_table(self) -> DeltaTable:
+        """Bring the Delta table this schema was read from to its latest commit, and return it.
+
+        Reads only the log entries committed since the table was opened, so a
+        write or read that follows a long step uses the table as it is now.
+
+        Raises:
+            InternalError: The schema was read from no table, such as a model's.
+        """
+        if self.delta_table is None:
+            raise InternalError("a schema read from no Delta table has no table to write to")
+        self.delta_table.update_incremental()
+        return self.delta_table
 
     def align(self, frame: PolarsFrameT, mode: SchemaMode) -> PolarsFrameT:
         """Align *frame* with this schema under *mode*, refusing casts that lose values.
@@ -138,14 +155,14 @@ def read_delta_physical_schema(
     uri: str,
     storage_options: dict[str, str] | None = None,
 ) -> PolarsPhysicalSchema | None:
-    """Read physical schema directly from a Delta table URI.
+    """Open the Delta table at *uri* and read its physical schema.
 
     Args:
         uri: Delta table URI/path (including ``uc://catalog.schema.table``).
         storage_options: Optional delta-rs storage options.
 
     Returns:
-        Physical schema when the table exists, else ``None``.
+        Physical schema holding the opened table when it exists, else ``None``.
     """
     try:
         dt = DeltaTable(uri, storage_options=storage_options or None)
@@ -155,6 +172,7 @@ def read_delta_physical_schema(
     return PolarsPhysicalSchema(
         schema=_delta_json_to_polars_schema(schema_json),
         partition_columns=tuple(dt.metadata().partition_columns),
+        delta_table=dt,
     )
 
 
