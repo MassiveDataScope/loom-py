@@ -21,7 +21,9 @@ from loom.core.cache import (
 from loom.core.command import Command
 from loom.core.errors import UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField, DateTime
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import (
     CursorCodec,
     CursorResult,
@@ -64,7 +66,7 @@ async def repository(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[Re
     reset_registry()
     compile_all(Reading)
     manager = SessionManager(
-        pg_admin_uri,
+        DatabaseConfig(url=Dsn(pg_admin_uri)),
         pool_size=1,
         max_overflow=0,
         pool_pre_ping=False,

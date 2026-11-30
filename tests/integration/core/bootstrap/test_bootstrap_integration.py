@@ -25,7 +25,9 @@ import pytest
 
 from loom.core.bootstrap.kernel import create_kernel
 from loom.core.errors import NotFound
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.use_case import Input
@@ -79,12 +81,11 @@ async def sa_env(tmp_path: Path):  # type: ignore[no-untyped-def]
     database_url = f"sqlite+aiosqlite:///{db_path}"
 
     manager = SessionManager(
-        database_url,
+        DatabaseConfig(url=Dsn(database_url)),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
     async with manager.engine.begin() as conn:

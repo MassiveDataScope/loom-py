@@ -11,6 +11,8 @@ from typer.testing import CliRunner
 
 from loom.cli import schema as schema_cli
 from loom.cli.app import app
+from loom.core.model.redaction import Dsn
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import alembic, rls
 from loom.stores.sqlalchemy.rls import DatabaseUser, Finding, Report
 
@@ -21,7 +23,8 @@ def _application(users: dict[str, DatabaseUser]) -> Any:
     bootstrap = SimpleNamespace(
         roles=SimpleNamespace(migrator="app_migrator"), database_users=users
     )
-    return SimpleNamespace(bootstrap=bootstrap)
+    database = DatabaseConfig(url=Dsn("postgresql+asyncpg://app@db/app"))
+    return SimpleNamespace(bootstrap=bootstrap, database=database)
 
 
 @pytest.fixture
@@ -37,8 +40,10 @@ class TestSchemaCommands:
     ) -> None:
         calls: list[tuple[str, dict[str, str]]] = []
 
-        async def apply(url: str, bootstrap: Any, passwords: dict[str, str]) -> None:
-            calls.append((url, dict(passwords)))
+        async def apply(
+            superuser: DatabaseConfig, bootstrap: Any, passwords: dict[str, str]
+        ) -> None:
+            calls.append((superuser.url.reveal(), dict(passwords)))
 
         users = {
             "app_rw": DatabaseUser(login=True, access="write"),
@@ -152,7 +157,7 @@ class TestSchemaCommands:
     ) -> None:
         actions: list[str] = []
 
-        async def as_migrator(action: Any) -> str | None:
+        async def as_migrator(config: Path | None, action: Any) -> str | None:
             actions.append(action.__name__)
             return dropped
 
@@ -169,7 +174,7 @@ class TestSchemaCommands:
     ) -> None:
         actions: list[str] = []
 
-        async def as_migrator(action: Any) -> int:
+        async def as_migrator(config: Path | None, action: Any) -> int:
             actions.append(action.__name__)
             return 1
 

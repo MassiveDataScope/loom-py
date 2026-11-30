@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls import create_schema, rls_session_settings
@@ -33,7 +35,9 @@ class TestColumnTypes:
         reset_registry()
         compile_all(*devices.MODELS)
         manager = SessionManager(
-            database.write, session_settings=rls_session_settings(application), store=DEFAULT_STORE
+            DatabaseConfig(url=Dsn(database.write)),
+            session_settings=rls_session_settings(application),
+            store=DEFAULT_STORE,
         )
         repository: SQLAlchemyRepository[devices.Device, tuple[int, str]] = SQLAlchemyRepository(
             session_manager=manager,

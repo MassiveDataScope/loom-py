@@ -29,7 +29,9 @@ isolates tenants:
 from collections.abc import Mapping
 from contextvars import ContextVar
 
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import SessionManager
 
 current_tenant: ContextVar[str | None] = ContextVar("current_tenant", default=None)
@@ -48,7 +50,7 @@ def request_settings() -> Mapping[str, str] | None:
 
 
 sessions = SessionManager(
-    "postgresql+asyncpg://app:secret@db/app",
+    DatabaseConfig(url=Dsn("postgresql+asyncpg://app:secret@db/app")),
     session_settings=request_settings,
     store=DEFAULT_STORE,
 )
@@ -139,8 +141,10 @@ across every boundary. A policy-less table with an automatic `SELECT` is the one
 combination that leaks.
 
 ```python
-app_sessions = SessionManager(APP_URL, session_settings=request_settings, store=DEFAULT_STORE)
-platform_sessions = SessionManager(PLATFORM_URL, store=DEFAULT_STORE)
+app_sessions = SessionManager(
+    DatabaseConfig(url=Dsn(APP_URL)), session_settings=request_settings, store=DEFAULT_STORE
+)
+platform_sessions = SessionManager(DatabaseConfig(url=Dsn(PLATFORM_URL)), store=DEFAULT_STORE)
 ```
 
 - **Owner.** `app_owner` owns every table, view and function and has neither
@@ -443,7 +447,7 @@ from loom.stores.sqlalchemy.rls import install_pool_reset, rls_session_settings
 
 schema = load_store_schema()
 sessions = SessionManager(
-    APP_URL, session_settings=rls_session_settings(schema), store=DEFAULT_STORE
+    schema.database, session_settings=rls_session_settings(schema), store=DEFAULT_STORE
 )
 install_pool_reset(sessions.engine)
 ```
@@ -638,7 +642,8 @@ from loom.stores.sqlalchemy.rls import apply_bootstrap
 
 
 async def main() -> None:
-    bootstrap = load_store_schema().bootstrap
+    schema = load_store_schema()
+    bootstrap = schema.bootstrap
     if bootstrap is None:
         raise SystemExit("no RowScoped model in this application")
     passwords = {
@@ -647,7 +652,8 @@ async def main() -> None:
         "ledger_ro": os.environ["LEDGER_RO_PASSWORD"],
         "ledger_ops": os.environ["LEDGER_OPS_PASSWORD"],
     }
-    await apply_bootstrap(os.environ["SUPERUSER_URL"], bootstrap, passwords)
+    superuser = schema.database.with_url(os.environ["SUPERUSER_URL"])
+    await apply_bootstrap(superuser, bootstrap, passwords)
 
 
 asyncio.run(main())
@@ -807,7 +813,8 @@ that store's models and its `stores.<store>.schema` section, and the bootstrap,
 audit = load_store_schema(store="audit")
 if audit.bootstrap is None:
     raise SystemExit("no RowScoped model in the audit store")
-await apply_bootstrap(os.environ["AUDIT_SUPERUSER_URL"], audit.bootstrap, audit_passwords)
+superuser = audit.database.with_url(os.environ["AUDIT_SUPERUSER_URL"])
+await apply_bootstrap(superuser, audit.bootstrap, audit_passwords)
 await create_schema(os.environ["AUDIT_MIGRATOR_URL"], audit)
 report = await verify(os.environ["AUDIT_MIGRATOR_URL"], audit)
 ```
@@ -857,6 +864,26 @@ target_metadata = load_store_schema(store="default").metadata
 file or directory, else the default config directory, and holds the models of the store
 named: those `app.packages` scans and the store serves. A store that is not declared
 with the SQLAlchemy backend is a `ConfigError` naming its section.
+
+The environment connects through
+{func}`~loom.stores.sqlalchemy.async_engine_from_config`, the function every engine of
+the store comes from, with the store section at the URL `alembic_config` recorded
+({meth}`~loom.core.stores.database.DatabaseConfig.with_url`). A revision therefore runs
+with the store's `connect_args` (SSL, `server_settings`), `connect_timeout` and
+`read_timeout`: a statement that runs longer than `read_timeout` fails, whatever the
+runner's `statement_timeout`. An `env.py` of your own connects the same way:
+
+```python
+from alembic import context
+from sqlalchemy.pool import NullPool
+
+from loom.stores.sqlalchemy import async_engine_from_config
+from loom.stores.sqlalchemy.alembic import load_store_schema
+
+schema = load_store_schema(store="default")
+url = context.config.get_main_option("sqlalchemy.url").replace("%%", "%")
+engine = async_engine_from_config(schema.database.with_url(url), poolclass=NullPool)
+```
 
 Generate and apply structural revisions with the migrator URL:
 
@@ -1371,7 +1398,7 @@ A job that must read or write every boundary uses a second
 the declared bypass user, without a provider:
 
 ```python
-operations = SessionManager(LEDGER_OPS_URL, store=DEFAULT_STORE)
+operations = SessionManager(schema.database.with_url(LEDGER_OPS_URL), store=DEFAULT_STORE)
 ```
 
 On the application URL without an identity, the same job sees zero rows, by design. This
@@ -1520,7 +1547,10 @@ tables record nothing.
 | Bootstrap | `loom schema bootstrap --config <yaml>` | `LOOM_SUPERUSER_URL`, `LOOM_DB_PASSWORD_<USER>` for the migrator and each login |
 | Migrations | the Alembic runner | the migrator |
 | After deploy | `loom schema verify --config <yaml>` | `LOOM_VERIFY_URL` or the superuser; exit 1 on drift |
-| When listed | `loom schema audit drop-expired` | `LOOM_MIGRATOR_URL` |
+| When listed | `loom schema audit drop-expired --config <yaml>` | `LOOM_MIGRATOR_URL` |
+
+Every command connects with the store's `connect_args` and timeouts, so the audit
+commands read the configuration too.
 
 The audit is guard revision 3. Run `loom schema bootstrap` from this release
 before marking any table: an application with audited tables refuses to

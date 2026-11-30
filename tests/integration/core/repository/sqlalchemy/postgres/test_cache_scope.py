@@ -21,7 +21,9 @@ from loom.core.cache import (
 )
 from loom.core.cache.decorators import cache_query
 from loom.core.model import BaseModel, ColumnField
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import (
     CursorCodec,
     PageParams,
@@ -130,7 +132,7 @@ async def repository(pg_admin_uri: str) -> AsyncIterator[NoteRepository]:
         .render_as_string(hide_password=False)
     )
     manager = SessionManager(
-        reader_uri,
+        DatabaseConfig(url=Dsn(reader_uri)),
         # Two: a custom read opens its own session beside an open transaction.
         pool_size=2,
         max_overflow=0,

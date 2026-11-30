@@ -17,8 +17,10 @@ from loom.core.command import Command
 from loom.core.errors import BoundaryValidationError, UnknownKey
 from loom.core.model import JSON, BaseModel, ColumnField, ColumnType, LoomStruct, String
 from loom.core.model.enums import Cardinality
+from loom.core.model.redaction import Dsn
 from loom.core.model.relation import RelationField
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.query import (
     FilterGroup,
@@ -203,12 +205,11 @@ _META_STORED = {"when": "2026-01-03T12:00:00", "price": "9.5", "tags": ["a"]}
 async def session_manager() -> AsyncIterator[SessionManager]:
     compile_all(_Doc, _Customer, _Ticket, _Tag, _Case, _Swatch, _Mark, _Slot, _Badge, _Pass)
     manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
+        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
     compiled = get_compiled(_Doc)

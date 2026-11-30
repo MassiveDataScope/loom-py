@@ -217,6 +217,18 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         options.update(self._asyncpg_timeouts())
         return options
 
+    def with_url(self, url: str) -> DatabaseConfig:
+        """This section at *url*, as another database login of the store connects.
+
+        ``username`` and ``password`` are cleared, so the credentials are
+        *url*'s; every other key, the driver arguments and timeouts included,
+        is kept.
+
+        Raises:
+            InvalidValue: As the constructor, for the new URL.
+        """
+        return msgspec.structs.replace(self, url=Dsn(url), username=None, password=None)
+
     def _asyncpg_timeouts(self) -> dict[str, int]:
         """Return the declared standard timeouts under their asyncpg argument names."""
         return {

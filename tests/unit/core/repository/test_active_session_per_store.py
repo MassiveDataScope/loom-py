@@ -16,7 +16,9 @@ import pytest
 from pymongo import AsyncMongoClient
 
 from loom.core.errors import ForeignSessionError, ScopeOwnershipError
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
@@ -41,7 +43,7 @@ class AcmeActiveSessionStores:
 
 def _sqlite(store: StoreKey) -> SessionManager:
     return SessionManager(
-        "sqlite+aiosqlite:///:memory:",
+        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,

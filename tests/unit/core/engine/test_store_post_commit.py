@@ -35,7 +35,9 @@ from loom.core.job.context import (
     clear_pending_dispatches,
 )
 from loom.core.model import BaseModel, ColumnField
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import CommitUncertain, OrderedCommits
@@ -158,7 +160,7 @@ class _JoinsAudit(_Steps, UseCase[_Order, None]):
 
 def _manager(store: StoreKey) -> SessionManager:
     return SessionManager(
-        "sqlite+aiosqlite:///:memory:",
+        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,

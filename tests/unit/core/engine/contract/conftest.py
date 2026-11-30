@@ -21,7 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.uow.abc import UnitOfWork, UnitOfWorkFactory
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import current_handle
@@ -111,12 +113,11 @@ async def sqlite_session_manager() -> AsyncIterator[CountingSessionManager]:
     """Yield a counting session manager over an in-memory sqlite engine."""
     # ``None`` pool options: SQLAlchemy picks StaticPool for ``:memory:``.
     manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
+        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
     try:

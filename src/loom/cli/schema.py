@@ -25,6 +25,7 @@ from loom.core.stores.catalog import BACKEND_KEY, DEFAULT_STORE, SQLALCHEMY_BACK
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
 
+    from loom.stores.sqlalchemy.alembic import StoreSchema
     from loom.stores.sqlalchemy.rls import BootstrapConfig
     from loom.stores.sqlalchemy.rls.verify import Report
 
@@ -145,12 +146,14 @@ def bootstrap(config: _ConfigOption = None) -> None:
     from loom.stores.sqlalchemy.rls import apply_bootstrap
 
     try:
-        settings = _bootstrap_config(config)
+        schema = _store_schema(config)
+        settings = _bootstrap_config(schema)
         logins = [settings.roles.migrator] + [
             name for name, user in settings.database_users.items() if user.login
         ]
         passwords = {name: _env(DB_PASSWORD_PREFIX + name.upper()) for name in logins}
-        asyncio.run(apply_bootstrap(_env(SUPERUSER_URL_VARIABLE), settings, passwords))
+        superuser = schema.database.with_url(_env(SUPERUSER_URL_VARIABLE))
+        asyncio.run(apply_bootstrap(superuser, settings, passwords))
     except ConfigError as exc:
         _fail(exc)
     typer.echo("guard is installed and configured")
@@ -164,11 +167,10 @@ def verify_schema(config: _ConfigOption = None) -> None:
     guard's configuration row needs a privileged reader. Audit partitions past
     the retention are listed, not counted as drift.
     """
-    from loom.stores.sqlalchemy.alembic import load_store_schema
     from loom.stores.sqlalchemy.rls import verify
 
     try:
-        schema = load_store_schema(None if config is None else str(config))
+        schema = _store_schema(config)
         url = loom_variable(VERIFY_URL_VARIABLE) or _env(SUPERUSER_URL_VARIABLE)
         report = asyncio.run(verify(url, schema))
     except ConfigError as exc:
@@ -188,19 +190,19 @@ def _print_report(report: Report) -> None:
 
 
 @audit_app.command("drop-expired")
-def drop_expired() -> None:
+def drop_expired(config: _ConfigOption = None) -> None:
     """Drop the oldest audit partition past the retention, as the migrator; one per run."""
     from loom.stores.sqlalchemy.rls.audit import drop_expired_audit_partition
 
     try:
-        dropped = asyncio.run(_as_migrator(drop_expired_audit_partition))
+        dropped = asyncio.run(_as_migrator(config, drop_expired_audit_partition))
     except ConfigError as exc:
         _fail(exc)
     typer.echo(f"dropped {dropped}" if dropped else "no audit partition is past the retention")
 
 
 @audit_app.command("ensure-partitions")
-def ensure_partitions() -> None:
+def ensure_partitions(config: _ConfigOption = None) -> None:
     """Create the audit partitions missing in the next twelve months, as the migrator.
 
     Idempotent; meant for a scheduler between deploys (monthly is enough).
@@ -208,18 +210,25 @@ def ensure_partitions() -> None:
     from loom.stores.sqlalchemy.rls.audit import ensure_audit_partitions
 
     try:
-        created = asyncio.run(_as_migrator(ensure_audit_partitions))
+        created = asyncio.run(_as_migrator(config, ensure_audit_partitions))
     except ConfigError as exc:
         _fail(exc)
     typer.echo(f"created {created} audit partition(s)")
 
 
-async def _as_migrator(action: Callable[[AsyncConnection], Awaitable[_T]]) -> _T:
-    """Run *action* in one transaction as the migrator (``LOOM_MIGRATOR_URL``)."""
-    from sqlalchemy.ext.asyncio import create_async_engine
+async def _as_migrator(
+    config: Path | None, action: Callable[[AsyncConnection], Awaitable[_T]]
+) -> _T:
+    """Run *action* in one transaction as the migrator (``LOOM_MIGRATOR_URL``).
+
+    The migrator connects with the store's driver arguments.
+    """
     from sqlalchemy.pool import NullPool
 
-    engine = create_async_engine(_env(MIGRATOR_URL_VARIABLE), poolclass=NullPool)
+    from loom.stores.sqlalchemy.session_manager import async_engine_from_config
+
+    migrator = _store_schema(config).database.with_url(_env(MIGRATOR_URL_VARIABLE))
+    engine = async_engine_from_config(migrator, poolclass=NullPool)
     try:
         async with engine.begin() as connection:
             return await action(connection)
@@ -227,10 +236,14 @@ async def _as_migrator(action: Callable[[AsyncConnection], Awaitable[_T]]) -> _T
         await engine.dispose()
 
 
-def _bootstrap_config(config: Path | None) -> BootstrapConfig:
+def _store_schema(config: Path | None) -> StoreSchema:
     from loom.stores.sqlalchemy.alembic import load_store_schema
 
-    settings = load_store_schema(None if config is None else str(config)).bootstrap
+    return load_store_schema(None if config is None else str(config))
+
+
+def _bootstrap_config(schema: StoreSchema) -> BootstrapConfig:
+    settings = schema.bootstrap
     if settings is None:
         raise ConfigError("the configuration declares no row-scoped schema to bootstrap")
     return settings

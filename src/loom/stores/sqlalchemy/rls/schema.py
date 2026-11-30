@@ -47,6 +47,8 @@ async def create_schema(
 ) -> None:
     """Run ``create_all`` on the application's metadata through the migrator.
 
+    *migrator_url* is connected with the store's driver arguments.
+
     The schema's advisory lock is taken first, the guard's revision is checked
     before any guard call, and the listeners registered at compile time open
     the hatch and call the guard, guard first, for every scoped table, so each
@@ -64,7 +66,7 @@ async def create_schema(
         validate_timeout(lock_timeout)
     except ValueError as exc:
         raise ConfigError(f"create_schema: {exc}") from exc
-    manager = SessionManager(migrator_url, store=schema.store)
+    manager = SessionManager(schema.database.with_url(migrator_url), store=schema.store)
     try:
         check_dialect(
             manager.engine.dialect.name,

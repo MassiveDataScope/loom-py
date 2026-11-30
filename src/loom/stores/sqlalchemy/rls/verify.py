@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
 from loom.core.model.introspection import declared_privileges, get_table_name, is_row_scoped
@@ -47,6 +47,7 @@ from loom.stores.sqlalchemy.rls.integrity import (
     table_problems,
 )
 from loom.stores.sqlalchemy.scoped_ddl import ASSERT_SCHEMA, GUARD_FIRST
+from loom.stores.sqlalchemy.session_manager import async_engine_from_config
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -119,12 +120,15 @@ class Report:
 
 
 async def verify(url: str, schema: StoreSchema) -> Report:
-    """Compare the database with the application's declaration."""
+    """Compare the database with the application's declaration.
+
+    *url* is a privileged reader's, connected with the store's driver arguments.
+    """
     bootstrap = schema.bootstrap
     if bootstrap is None:
         return Report(ok=True, findings=())
     guard = {"guard": bootstrap.names.guard}
-    engine = create_async_engine(url, poolclass=NullPool)
+    engine = async_engine_from_config(schema.database.with_url(url), poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             await connection.execute(_GUARD_FIRST, guard)

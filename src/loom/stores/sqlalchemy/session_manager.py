@@ -43,16 +43,13 @@ class SessionManager:
 
     def __init__(
         self,
-        url: str,
+        config: DatabaseConfig,
         *,
-        echo: bool = False,
-        hide_parameters: bool = False,
         pool_pre_ping: bool = True,
         pool_size: int | None = 10,
         max_overflow: int | None = 20,
         pool_timeout: int | None = 30,
         pool_recycle: int | None = 1800,
-        connect_args: dict[str, object] | None = None,
         inject_trace_id: bool = True,
         session_settings: SessionSettings | None = None,
         metadata: MetaData | None = None,
@@ -62,16 +59,13 @@ class SessionManager:
         """Create a session manager backed by an async SQLAlchemy engine.
 
         Args:
-            url: Database connection URL (e.g. ``"postgresql+asyncpg://..."``).
-            echo: If ``True``, log all generated SQL statements.
-            hide_parameters: If ``True``, leave bound parameters out of
-                SQLAlchemy's error messages and logs.
+            config: The store section the engine is created from
+                (:func:`async_engine_from_config`).
             pool_pre_ping: Test connections before checkout to detect stale ones.
             pool_size: Number of permanent connections in the pool.
             max_overflow: Maximum additional connections beyond ``pool_size``.
             pool_timeout: Seconds to wait before raising on pool exhaustion.
             pool_recycle: Seconds after which a connection is recycled.
-            connect_args: Extra keyword arguments passed to the DBAPI ``connect()`` call.
             inject_trace_id: When ``True``, prefixes every SQL statement with a
                 ``/* trace_id=<id> */`` comment when a trace identifier is active
                 in the current async context.  Visible in database slow-query logs
@@ -91,15 +85,16 @@ class SessionManager:
                 :func:`~loom.stores.sqlalchemy.schema.compile_all` fills
                 by default.
             store: Key of the store this manager serves, which errors name.
-            **engine_kwargs: Additional keyword arguments forwarded to ``create_async_engine``.
+            **engine_kwargs: Further ``create_async_engine`` keywords; the
+                ones *config* decides are refused with a ``TypeError``.
 
         Raises:
-            InvalidValue: If ``session_settings`` is given and ``url`` is not a
-                Postgres URL, or the engine is configured with
+            InvalidValue: If ``session_settings`` is given and *config* does not
+                name a Postgres URL, or the engine is configured with
                 ``isolation_level="AUTOCOMMIT"``.
         """
         if session_settings is not None:
-            backend = make_url(url).get_backend_name()
+            backend = make_url(str(config.url)).get_backend_name()
             if backend != "postgresql":
                 raise InvalidValue("session_settings requires a postgresql URL")
             if _autocommit(engine_kwargs):
@@ -107,8 +102,6 @@ class SessionManager:
                     "session_settings is incompatible with isolation_level='AUTOCOMMIT'"
                 )
         engine_config: dict[str, object] = {
-            "echo": echo,
-            "hide_parameters": hide_parameters,
             "pool_pre_ping": pool_pre_ping,
             **engine_kwargs,
         }
@@ -120,10 +113,7 @@ class SessionManager:
             engine_config["pool_timeout"] = pool_timeout
         if pool_recycle is not None:
             engine_config["pool_recycle"] = pool_recycle
-        if connect_args is not None:
-            engine_config["connect_args"] = connect_args
-
-        self._engine = create_async_engine(url, **engine_config)
+        self._engine = async_engine_from_config(config, **engine_config)
         self._session_settings = session_settings
         self._metadata = metadata if metadata is not None else get_metadata()
         self.store = store
@@ -349,15 +339,12 @@ def build_session_manager(
             pool_class, cast(PoolMetricsSink, pool_metrics), database
         )
     manager = SessionManager(
-        _engine_url(config),
-        echo=config.echo,
-        hide_parameters=config.hide_parameters,
+        config,
         pool_pre_ping=pool.pre_ping,
         pool_size=pool.size if queued else None,
         max_overflow=pool.max_overflow if queued else None,
         pool_timeout=pool.timeout_s if queued else None,
         pool_recycle=pool.recycle_s,
-        connect_args=reveal_for_driver(config.client_options()),
         store=database,
         **manager_kwargs,
     )
@@ -366,16 +353,43 @@ def build_session_manager(
     return manager
 
 
-def _engine_url(config: DatabaseConfig) -> str:
-    """Return the URL the driver dials. Explicit credentials win over the address."""
-    parsed = make_url(config.url.reveal())
-    if config.username is None and config.password is None:
-        return parsed.render_as_string(hide_password=False)
-    parsed = parsed.set(
-        username=config.username if config.username is not None else parsed.username,
-        password=config.password.reveal() if config.password is not None else parsed.password,
+def async_engine_from_config(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEngine:
+    """Create the async engine of a relational store section.
+
+    The one place loom creates an async engine: the session manager, the
+    migrations and the schema tools all connect through it, so a store's
+    driver arguments reach each of them. ``username`` and ``password``, when
+    set, win over the URL's credentials; the driver's ``connect()`` takes
+    :meth:`~loom.core.stores.database.DatabaseConfig.client_options`, and the
+    engine takes ``echo`` and ``hide_parameters``. Secrets are revealed only
+    here, to the driver.
+
+    Args:
+        config: The store section, or :meth:`~loom.core.stores.database.DatabaseConfig.with_url`
+            of it for another database login.
+        **engine_kwargs: Further ``create_async_engine`` keywords, such as
+            ``poolclass``.
+
+    Raises:
+        TypeError: When *engine_kwargs* names ``connect_args``, ``echo`` or
+            ``hide_parameters``, which *config* decides.
+
+    Example::
+
+        engine = async_engine_from_config(schema.database.with_url(url), poolclass=NullPool)
+    """
+    url = make_url(config.url.reveal())
+    if config.username is not None:
+        url = url.set(username=config.username)
+    if config.password is not None:
+        url = url.set(password=config.password.reveal())
+    return create_async_engine(
+        url,
+        echo=config.echo,
+        hide_parameters=config.hide_parameters,
+        connect_args=reveal_for_driver(config.client_options()),
+        **engine_kwargs,
     )
-    return parsed.render_as_string(hide_password=False)
 
 
 def _default_pool_class(url: str) -> type[Pool]:

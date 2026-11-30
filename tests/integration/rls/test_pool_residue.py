@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.rls import (
     create_schema,
     install_pool_reset,
@@ -62,7 +64,7 @@ class TestPoolResidue:
         await _seed(database.bypass)
 
         manager = SessionManager(
-            database.write,
+            DatabaseConfig(url=Dsn(database.write)),
             session_settings=rls_session_settings(application),
             pool_size=1,
             max_overflow=0,

@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -151,12 +153,11 @@ async def sqlite_manager_for() -> AsyncIterator[SessionManagerFactory]:
     async def open_for(model: type) -> SessionManager:
         compile_all(model)
         manager = SessionManager(
-            "sqlite+aiosqlite:///:memory:",
+            DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
             pool_size=None,
             max_overflow=None,
             pool_timeout=None,
             pool_recycle=None,
-            connect_args={},
             store=DEFAULT_STORE,
         )
         managers.append(manager)

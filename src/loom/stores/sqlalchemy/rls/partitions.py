@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
@@ -41,6 +41,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     detach_partition_calls,
     validate_timeout,
 )
+from loom.stores.sqlalchemy.session_manager import async_engine_from_config
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -67,10 +68,10 @@ async def ensure_range_partitions(
 ) -> tuple[str, ...]:
     """Create the partitions of ``model`` covering ``[start, end)`` that do not exist yet.
 
-    ``target`` is the migrator's URL, run in its own transaction, or an open
-    connection of the migrator, run inside the caller's transaction. Each
-    partition is created, registered and protected by the guard in that
-    transaction.
+    ``target`` is the migrator's URL, connected with the store's driver
+    arguments and run in its own transaction, or an open connection of the
+    migrator, run inside the caller's transaction. Each partition is created,
+    registered and protected by the guard in that transaction.
 
     Returns:
         The names of the partitions created, in order.
@@ -157,7 +158,7 @@ async def _guarded(
             if not aborted:
                 await target.execute(_APP_FIRST, _path(bootstrap))
         return
-    engine = create_async_engine(target, poolclass=NullPool)
+    engine = async_engine_from_config(schema.database.with_url(target), poolclass=NullPool)
     try:
         async with engine.begin() as connection:
             yield await _prepared(connection, bootstrap, lock_timeout), bootstrap.schema

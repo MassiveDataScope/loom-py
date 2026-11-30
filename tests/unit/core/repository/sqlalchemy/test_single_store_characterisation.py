@@ -31,7 +31,9 @@ from loom.core.command import Command
 from loom.core.discovery.base import DiscoveryResult
 from loom.core.engine.post_commit import active_channel
 from loom.core.model import BaseModel, ColumnField
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import CursorCodec, PageParams, RepoFor
 from loom.core.stores.uow.scope import current_scope
@@ -228,12 +230,11 @@ def _spy_units(monkeypatch: pytest.MonkeyPatch, application: Application) -> lis
 
 def _session_manager(path: Path) -> SessionManager:
     return SessionManager(
-        _sqlite_url(path),
+        DatabaseConfig(url=Dsn(_sqlite_url(path))),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
 

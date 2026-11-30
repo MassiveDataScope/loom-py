@@ -86,10 +86,13 @@ _DB_CHILD = textwrap.dedent(
     """
     import asyncio, json, sys, time
     from sqlalchemy import text
+    from loom.core.model.redaction import Dsn
+    from loom.core.stores.catalog import DEFAULT_STORE
+    from loom.core.stores.database import DatabaseConfig
     from loom.stores.sqlalchemy.session_manager import SessionManager
 
     async def main() -> list[float]:
-        manager = SessionManager(sys.argv[1])
+        manager = SessionManager(DatabaseConfig(url=Dsn(sys.argv[1])), store=DEFAULT_STORE)
         samples = []
         for _ in range(int(sys.argv[2])):
             started = time.perf_counter()

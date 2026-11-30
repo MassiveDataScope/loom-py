@@ -9,7 +9,9 @@ import pytest
 from loom.core.command import Command
 from loom.core.errors import UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -38,12 +40,11 @@ class _CreateRow(Command, frozen=True):
 async def repository() -> AsyncIterator[SQLAlchemyRepository[_Row, int]]:
     compile_all(_Row)
     manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
+        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
     compiled = get_compiled(_Row)

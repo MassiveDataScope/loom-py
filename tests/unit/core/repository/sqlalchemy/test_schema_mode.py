@@ -13,6 +13,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, ColumnType, RowScoped, ScopedField
+from loom.core.model.redaction import Dsn
 from loom.core.model.types import Integer, Text
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
@@ -98,8 +99,10 @@ class TestSchemaMode:
 
     def test_has_session_settings_is_false_without_a_provider_and_true_with_one(self) -> None:
         url = "postgresql+asyncpg://u:p@localhost/db"
-        plain = SessionManager(url, store=DEFAULT_STORE)
-        scoped = SessionManager(url, session_settings=lambda: None, store=DEFAULT_STORE)
+        plain = SessionManager(DatabaseConfig(url=Dsn(url)), store=DEFAULT_STORE)
+        scoped = SessionManager(
+            DatabaseConfig(url=Dsn(url)), session_settings=lambda: None, store=DEFAULT_STORE
+        )
 
         assert plain.has_session_settings is False
         assert scoped.has_session_settings is True
@@ -229,7 +232,7 @@ class TestSchemaMode:
     def test_create_kernel_keeps_the_elevation_sink_a_module_registered(self) -> None:
         config = convert_config({"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True)
         manager = SessionManager(
-            "sqlite+aiosqlite://",
+            DatabaseConfig(url=Dsn("sqlite+aiosqlite://")),
             pool_size=None,
             max_overflow=None,
             pool_timeout=None,

@@ -27,7 +27,9 @@ from loom.core.errors import (
     UndeclaredStoreWrite,
 )
 from loom.core.model import BaseModel, ColumnField
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository import CursorCodec, PageParams
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
@@ -51,12 +53,11 @@ JOINED_AUDIT = Frame(DEFAULT_STORE, frozenset({AUDIT}))
 
 def _manager(store: StoreKey, url: str = "sqlite+aiosqlite:///:memory:") -> SessionManager:
     return SessionManager(
-        url,
+        DatabaseConfig(url=Dsn(url)),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=store,
     )
 

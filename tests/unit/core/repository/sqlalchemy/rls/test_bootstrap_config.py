@@ -6,6 +6,8 @@ import dataclasses
 import pytest
 
 from loom.core.config import ConfigError
+from loom.core.model.redaction import Dsn
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.rls import (
     MIN_SERVER_VERSION_NUM,
     BootstrapConfig,
@@ -178,7 +180,9 @@ class TestBootstrapConfig:
         config = _config(schema="my-schema")
 
         with pytest.raises(ConfigError, match=r"stores\.default\.schema:.*identifier"):
-            await apply_bootstrap("postgresql+asyncpg://nobody@127.0.0.1:1/none", config, {})
+            await apply_bootstrap(
+                DatabaseConfig(url=Dsn("postgresql+asyncpg://nobody@127.0.0.1:1/none")), config, {}
+            )
 
     def test_the_scram_verifier_has_the_postgres_shape_and_hides_the_password(self) -> None:
         verifier = scram_sha256_verifier("s3cret", salt=SALT, iterations=4096)

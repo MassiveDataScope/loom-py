@@ -11,7 +11,9 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import SessionSettings
 
@@ -44,7 +46,7 @@ def _manager(
     uri: str, session_settings: SessionSettings | None, pool_size: int = 4
 ) -> SessionManager:
     return SessionManager(
-        uri,
+        DatabaseConfig(url=Dsn(uri)),
         session_settings=session_settings,
         pool_size=pool_size,
         max_overflow=0,

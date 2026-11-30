@@ -26,7 +26,9 @@ from sqlalchemy.pool import NullPool
 
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.product import clear_authz_product, register_authz_product
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema, load_store_schema
 from loom.stores.sqlalchemy.rls import create_schema, register_scope_source
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
@@ -229,7 +231,7 @@ def _bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> Boo
                 *passwords,
             }
         )
-        await apply_bootstrap(module_database_uri, config, passwords)
+        await apply_bootstrap(DatabaseConfig(url=Dsn(module_database_uri)), config, passwords)
         base = ScopedDatabase(
             schema=schema,
             superuser=module_database_uri,

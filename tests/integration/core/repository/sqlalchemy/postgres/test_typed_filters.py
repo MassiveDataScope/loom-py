@@ -17,7 +17,9 @@ from sqlalchemy.pool import NullPool
 from loom.core.command import Command
 from loom.core.errors import BoundaryValidationError
 from loom.core.model import BaseModel, ColumnField, ColumnType, Postgres, String
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec, QuerySpec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -81,7 +83,11 @@ async def repo(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[Sample, 
     reset_registry()
     compile_all(Sample)
     manager = SessionManager(
-        pg_admin_uri, pool_size=1, max_overflow=0, pool_pre_ping=False, store=DEFAULT_STORE
+        DatabaseConfig(url=Dsn(pg_admin_uri)),
+        pool_size=1,
+        max_overflow=0,
+        pool_pre_ping=False,
+        store=DEFAULT_STORE,
     )
     async with manager.engine.begin() as conn:
         await conn.run_sync(get_metadata().drop_all)

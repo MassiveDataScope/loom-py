@@ -22,7 +22,9 @@ from loom.core.bootstrap import create_kernel
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.model import BaseModel, ColumnField
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.rest.autocrud import build_auto_routes
 from loom.rest.compiler import RouteSources
@@ -102,14 +104,12 @@ def _make_register_repos(
 def _build_app(db_path: Path, codec: CursorCodec | None = None) -> FastAPI:
     database_url = f"sqlite+aiosqlite:///{db_path}"
     session_manager = SessionManager(
-        database_url,
-        echo=False,
+        DatabaseConfig(url=Dsn(database_url)),
         pool_pre_ping=False,
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
 
@@ -144,14 +144,12 @@ def _build_app(db_path: Path, codec: CursorCodec | None = None) -> FastAPI:
 def _build_logical_app(db_path: Path) -> FastAPI:
     database_url = f"sqlite+aiosqlite:///{db_path}"
     session_manager = SessionManager(
-        database_url,
-        echo=False,
+        DatabaseConfig(url=Dsn(database_url)),
         pool_pre_ping=False,
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
 

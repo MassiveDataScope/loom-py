@@ -24,7 +24,9 @@ from loom.core.engine.compiler import CompilationError, UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.model import BaseModel, ColumnField
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.uow.coordinator import Committed, InvocationOutcome, OrderedCommits
@@ -70,7 +72,7 @@ Entries = SQLAlchemyRepository[_AuditEntry, int]
 
 def _manager(store: StoreKey) -> SessionManager:
     return SessionManager(
-        "sqlite+aiosqlite:///:memory:",
+        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,

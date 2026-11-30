@@ -9,7 +9,9 @@ import pytest
 
 from loom.core.command import Command
 from loom.core.model import BaseModel, ColumnField
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
@@ -41,12 +43,11 @@ class _UpdateAsset(Command, frozen=True):
 async def repo() -> AsyncIterator[SQLAlchemyRepository[_Asset, int]]:
     compile_all(_Asset)
     manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
+        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
     compiled = get_compiled(_Asset)

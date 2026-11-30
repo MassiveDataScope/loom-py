@@ -20,7 +20,9 @@ from sqlalchemy.pool import NullPool
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import Conflict, ScopeOwnershipError
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.uow.coordinator import OrderedCommits, Uncertain
 from loom.core.stores.uow.scope import Frame, current_scope, invocation
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -50,7 +52,7 @@ async def table(pg_admin_uri: str) -> AsyncIterator[str]:
 @pytest.fixture
 async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     session_manager = SessionManager(
-        pg_admin_uri,
+        DatabaseConfig(url=Dsn(pg_admin_uri)),
         pool_size=2,
         max_overflow=0,
         pool_timeout=5,

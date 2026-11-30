@@ -34,7 +34,9 @@ from loom.core.model import (
     get_column_fields,
     get_table_name,
 )
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec, FilterGroup, FilterOp, FilterSpec, SortSpec
 from loom.core.stores.repository.registration import capabilities_of
 from loom.core.stores.uow.abc import UnitOfWork
@@ -314,12 +316,11 @@ async def _sqlalchemy_repository(
     compile_all(model)
     # ``None`` pool options: SQLAlchemy picks StaticPool for ``:memory:``.
     manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
+        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
     compiled = get_compiled(model)

@@ -13,7 +13,9 @@ from sqlalchemy import event
 from loom.core.command import Command
 from loom.core.errors import Conflict
 from loom.core.model import BaseModel, ColumnField
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec, OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -52,7 +54,11 @@ async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     reset_registry()
     compile_all(AcmeBulkSku, AcmeBulkTag)
     session_manager = SessionManager(
-        pg_admin_uri, pool_size=1, max_overflow=0, pool_pre_ping=False, store=DEFAULT_STORE
+        DatabaseConfig(url=Dsn(pg_admin_uri)),
+        pool_size=1,
+        max_overflow=0,
+        pool_pre_ping=False,
+        store=DEFAULT_STORE,
     )
     async with session_manager.engine.begin() as conn:
         await conn.run_sync(get_metadata().drop_all)

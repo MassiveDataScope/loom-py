@@ -24,7 +24,6 @@ from alembic.script import Script, ScriptDirectory
 from alembic.util.exc import CommandError
 from sqlalchemy import Connection, event, text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
@@ -43,6 +42,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     LOCK_TIMEOUT,
     validate_timeout,
 )
+from loom.stores.sqlalchemy.session_manager import async_engine_from_config
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -240,7 +240,7 @@ def _sqlstate(exc: DBAPIError) -> str | None:
 async def _registry_drift(config: Config, schema: StoreSchema) -> None:
     bootstrap = _require_bootstrap(schema)
     url = str(config.get_main_option("sqlalchemy.url")).replace("%%", "%")
-    engine = create_async_engine(url, poolclass=NullPool)
+    engine = async_engine_from_config(schema.database.with_url(url), poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             await connection.execute(_GUARD_FIRST, _guard(bootstrap.names.guard))

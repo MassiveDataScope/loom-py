@@ -10,7 +10,9 @@ from sqlalchemy import text
 
 from loom.core.errors import Unauthenticated
 from loom.core.identity import Identity
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.delegation import acting_as
 
@@ -21,7 +23,7 @@ _ALICE = Identity(subject="acme-alice", mechanism="test")
 async def manager() -> AsyncIterator[SessionManager]:
     """A store with no row-level security and no session settings."""
     manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
+        DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,

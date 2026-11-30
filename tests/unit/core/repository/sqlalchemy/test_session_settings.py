@@ -78,7 +78,7 @@ class TestSessionSettings:
     def test_session_settings_on_a_non_postgres_url_is_rejected_at_construction(self) -> None:
         with pytest.raises(ValueError, match="postgresql"):
             SessionManager(
-                "sqlite+aiosqlite:///:memory:",
+                DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
                 session_settings=lambda: {"app.tenant_id": "acme"},
                 store=DEFAULT_STORE,
             )
@@ -108,7 +108,7 @@ class TestSessionSettings:
     ) -> None:
         with pytest.raises(ValueError, match="AUTOCOMMIT"):
             SessionManager(
-                "postgresql+asyncpg://user:secret@localhost/db",
+                DatabaseConfig(url=Dsn("postgresql+asyncpg://user:secret@localhost/db")),
                 session_settings=lambda: None,
                 store=DEFAULT_STORE,
                 **engine_kwargs,
@@ -117,7 +117,7 @@ class TestSessionSettings:
     async def test_without_session_settings_sessions_carry_only_the_delegation_check(self) -> None:
         """Every store's session class refuses an expired caller (T09a); none applies settings."""
         manager = SessionManager(
-            "sqlite+aiosqlite:///:memory:",
+            DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
             pool_size=None,
             max_overflow=None,
             pool_timeout=None,
@@ -176,7 +176,7 @@ class TestSessionSettings:
 
     async def test_a_provider_on_a_postgres_url_installs_on_the_store_s_session_class(self) -> None:
         manager = SessionManager(
-            "postgresql+asyncpg://user:secret@localhost/db",
+            DatabaseConfig(url=Dsn("postgresql+asyncpg://user:secret@localhost/db")),
             session_settings=lambda: None,
             store=DEFAULT_STORE,
         )

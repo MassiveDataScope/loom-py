@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -25,12 +27,11 @@ async def integration_context(tmp_path: Path) -> AsyncGenerator[RepositoryIntegr
     database_url = f"sqlite+aiosqlite:///{db_path}"
 
     manager = SessionManager(
-        database_url,
+        DatabaseConfig(url=Dsn(database_url)),
         pool_size=None,
         max_overflow=None,
         pool_timeout=None,
         pool_recycle=None,
-        connect_args={},
         store=DEFAULT_STORE,
     )
 
