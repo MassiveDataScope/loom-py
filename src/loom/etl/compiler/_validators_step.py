@@ -298,7 +298,7 @@ def validate_param_exprs(
         _collect_exprs(target_spec.replace_predicate, exprs)
 
     if isinstance(target_binding.spec, ReplacePartitionValuesSpec):
-        exprs.extend(target_binding.spec.values.values())
+        exprs.extend(expr for _, expr in target_binding.spec.values)
 
     if _is_historify_like(target_binding.spec):
         historify_spec = cast(_HistorifySpecLike, target_binding.spec)

@@ -45,16 +45,29 @@ class TestIntoTableModes:
         ("build", "expected"),
         [
             pytest.param(lambda t: t, ReplaceSpec(table_ref=_ORDERS), id="default"),
-            pytest.param(lambda t: t.append(), AppendSpec(table_ref=_ORDERS), id="append"),
+            pytest.param(
+                lambda t: t.append(streaming=True),
+                AppendSpec(table_ref=_ORDERS, streaming=True),
+                id="append",
+            ),
             pytest.param(lambda t: t.replace(), ReplaceSpec(table_ref=_ORDERS), id="replace"),
             pytest.param(
-                lambda t: t.replace(schema_mode=SchemaMode.EVOLVE, allow_empty=False),
-                ReplaceSpec(table_ref=_ORDERS, schema_mode=SchemaMode.EVOLVE, allow_empty=False),
+                lambda t: t.replace(
+                    schema_mode=SchemaMode.EVOLVE, allow_empty=False, streaming=True
+                ),
+                ReplaceSpec(
+                    table_ref=_ORDERS,
+                    schema_mode=SchemaMode.EVOLVE,
+                    allow_empty=False,
+                    streaming=True,
+                ),
                 id="replace-with-options",
             ),
             pytest.param(
-                lambda t: t.replace_partitions("year", "month"),
-                ReplaceBySpec(table_ref=_ORDERS, columns=("year", "month"), partitioned=True),
+                lambda t: t.replace_partitions("year", "month", streaming=True),
+                ReplaceBySpec(
+                    table_ref=_ORDERS, columns=("year", "month"), partitioned=True, streaming=True
+                ),
                 id="replace-partitions",
             ),
             pytest.param(
@@ -74,7 +87,7 @@ class TestIntoTableModes:
                 ),
                 ReplacePartitionValuesSpec(
                     table_ref=_ORDERS,
-                    values={"year": params.run_date.year, "month": params.run_date.month},
+                    values=(("year", params.run_date.year), ("month", params.run_date.month)),
                     schema_mode=SchemaMode.EVOLVE,
                 ),
                 id="replace-partitions-values",
@@ -82,18 +95,19 @@ class TestIntoTableModes:
             pytest.param(
                 lambda t: t.replace_partitions(values={"streaming": params.run_date.year}),
                 ReplacePartitionValuesSpec(
-                    table_ref=_ORDERS, values={"streaming": params.run_date.year}
+                    table_ref=_ORDERS, values=(("streaming", params.run_date.year),)
                 ),
                 id="replace-partitions-values-a-column-named-streaming",
             ),
             pytest.param(
                 lambda t: t.replace_where(
-                    col("date") >= params.run_date, schema_mode=SchemaMode.EVOLVE
+                    col("date") >= params.run_date, schema_mode=SchemaMode.EVOLVE, streaming=True
                 ),
                 ReplaceWhereSpec(
                     table_ref=_ORDERS,
                     replace_predicate=col("date") >= params.run_date,
                     schema_mode=SchemaMode.EVOLVE,
+                    streaming=True,
                 ),
                 id="replace-where",
             ),

@@ -213,7 +213,7 @@ class IntoTable:
         if values and not columns:
             return self._with(
                 ReplacePartitionValuesSpec,
-                values=dict(values),
+                values=tuple(values.items()),
                 schema_mode=schema_mode,
                 streaming=streaming,
             )

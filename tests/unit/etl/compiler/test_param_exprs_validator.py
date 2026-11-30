@@ -95,7 +95,7 @@ class TestParamExprFields:
             pytest.param(
                 TargetBinding(
                     spec=ReplacePartitionValuesSpec(
-                        table_ref=TableRef("t.out"), values={"region": p.unknown_region}
+                        table_ref=TableRef("t.out"), values=(("region", p.unknown_region),)
                     )
                 ),
                 id="replace-partition-values",

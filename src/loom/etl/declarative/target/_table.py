@@ -112,7 +112,8 @@ class ReplacePartitionValuesSpec(ModelBoundSpec):
 
     Args:
         table_ref:   Logical table reference.
-        values:      Partition column name → param expression of its value.
+        values:      Each partition column paired with the param expression
+                     of its value.
         schema_mode: Schema evolution strategy.
         streaming:   Set by the declaring method; a partition-value replace
                      does not read it.
@@ -122,14 +123,14 @@ class ReplacePartitionValuesSpec(ModelBoundSpec):
     """
 
     method: ClassVar[str] = "replace_partitions"
-    values: Mapping[str, ParamExpr]
+    values: tuple[tuple[str, ParamExpr], ...]
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
 
     @property
     def physical_partitions(self) -> tuple[str, ...]:
         """The columns the table must be physically partitioned by: those ``values`` names."""
-        return tuple(self.values)
+        return tuple(column for column, _ in self.values)
 
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
@@ -138,10 +139,7 @@ class ReplacePartitionValuesSpec(ModelBoundSpec):
 
     def partition_row(self, params_instance: Any) -> dict[str, Any]:
         """The replaced partition: each column with its value resolved against *params_instance*."""
-        return {
-            column: resolve_param_expr(value, params_instance)
-            for column, value in self.values.items()
-        }
+        return {column: resolve_param_expr(value, params_instance) for column, value in self.values}
 
 
 @dataclass(frozen=True)
