@@ -93,6 +93,17 @@ class TestDynamoDBRepositoryRoundTrip:
 
         assert products_table.items_by_id()["1"] == {"id": {"N": "1"}, "name": {"S": ""}}
 
+    async def test_create_of_an_existing_key_raises_conflict_unchained(
+        self, products_table: MotoTable
+    ) -> None:
+        repo = _repo(products_table.client)
+        await repo.create(ProductCreate(id=1))
+
+        with pytest.raises(Conflict) as raised:
+            await repo.create(ProductCreate(id=1))
+
+        assert (raised.value.__cause__, raised.value.__suppress_context__) == (None, True)
+
     async def test_update_conditional_failure_returns_none(
         self, monkeypatch: pytest.MonkeyPatch, products_table: MotoTable
     ) -> None:

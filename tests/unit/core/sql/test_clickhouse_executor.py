@@ -208,6 +208,15 @@ class TestClickHouseExecutor:
             await executor.execute("SELEC 1", options=options)
         assert str(exc_info.value) == "sql: ClickHouse error 62"
 
+    async def test_backend_error_is_raised_without_the_driver_error_chained(self) -> None:
+        """The driver's text, query included, never reaches a traceback through the cause."""
+        client = FakeClickHouseClient(error=DatabaseError("Code: 62. DB::Exception: SELEC 1"))
+
+        with pytest.raises(SqlExecutionError) as exc_info:
+            await _executor(client).execute("SELEC 1", options=_options())
+
+        assert (exc_info.value.__cause__, exc_info.value.__suppress_context__) == (None, True)
+
     async def test_unreachable_backend_does_not_leak_the_url_in_the_error(self) -> None:
         """A network failure becomes a generic system error without host or DSN."""
         client = FakeClickHouseClient(
