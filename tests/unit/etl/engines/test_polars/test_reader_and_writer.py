@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
 import polars as pl
+import pyarrow.parquet as pq
 import pytest
 from deltalake import DeltaTable, write_deltalake
+from deltalake.exceptions import TableNotFoundError
 
 from loom.core.config import ConfigError
 from loom.etl import col
@@ -21,7 +24,7 @@ from loom.etl.declarative.target import IntoTable, SchemaMode
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
-from loom.etl.engines.polars._schema import PolarsPhysicalSchema
+from loom.etl.engines.polars import _schema as polars_schema_module
 from loom.etl.event import EtlEvent
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema import SchemaNotFoundError
@@ -35,11 +38,6 @@ from tests.unit.etl.engines.doubles import table_path
 from .doubles import read_delta_table, seed_delta_table
 
 
-class _MissingSchemaReader:
-    def read_schema(self, _target: object) -> PolarsPhysicalSchema | None:
-        return None
-
-
 def _file_source_spec() -> FileSourceSpec:
     from loom.etl.declarative._format import Format
 
@@ -48,6 +46,15 @@ def _file_source_spec() -> FileSourceSpec:
 
 def _spec(ref: str, schema_mode: SchemaMode = SchemaMode.STRICT) -> ReplaceSpec:
     return ReplaceSpec(table_ref=TableRef(ref), schema_mode=schema_mode)
+
+
+def _store_no_delta_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every Delta table the writer opens absent, so no write reaches storage."""
+
+    def _absent(*_args: object, **_kwargs: object) -> None:
+        raise TableNotFoundError("no Delta table")
+
+    monkeypatch.setattr(polars_schema_module, "DeltaTable", _absent)
 
 
 def _source_spec(ref: str) -> TableSourceSpec:
@@ -311,88 +318,48 @@ class TestPolarsAppend:
         assert result.shape == (1, 2)
 
     def test_writer_warns_on_polars_uc_first_create(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         from loom.etl.engines.polars import _writer as polars_writer_module
 
-        writes: list[tuple[str, str]] = []
-
-        def _fake_write_deltalake(table_or_uri: str, _data: object, **kwargs: object) -> None:
-            mode = kwargs.get("mode")
-            writes.append((table_or_uri, str(mode)))
-
-        monkeypatch.setattr(polars_writer_module, "write_deltalake", _fake_write_deltalake)
-        monkeypatch.setattr(polars_writer_module, "read_delta_physical_schema", lambda *_args: None)
-
-        def _unreachable(*_args: object, **_kwargs: object) -> None:
-            raise OSError("the fake workspace is unreachable")
-
-        # The commit log opens the table after the write: unpatched, it calls the workspace.
-        monkeypatch.setattr(polars_writer_module, "DeltaTable", _unreachable)
-
-        locator = MappingLocator(
-            mapping={
-                "raw.uc_orders": TableLocation(
-                    uri="uc://main.raw.orders",
-                    storage_options={
-                        "databricks_workspace_url": "https://dbc.example",
-                        "databricks_access_token": "token-123",
-                    },
-                )
-            }
-        )
+        monkeypatch.setattr(polars_writer_module, "write_deltalake", lambda *_a, **_k: None)
+        _store_no_delta_table(monkeypatch)
+        location = TableLocation(uri="uc://main.raw.orders", storage_options={"token": "t"})
         writer = PolarsTargetWriter(
-            locator,
+            MappingLocator(mapping={"raw.uc_orders": location}),
             missing_table_policy=MissingTablePolicy.CREATE,
         )
-        warnings: list[tuple[str, dict[str, object]]] = []
 
-        def _capture(event: str, **fields: object) -> None:
-            warnings.append((event, fields))
+        with caplog.at_level(logging.WARNING):
+            writer.append(pl.DataFrame({"id": [1]}).lazy(), TableRef("raw.uc_orders"), None)
 
-        monkeypatch.setattr(polars_writer_module._log, "warning", _capture)
-        writer.append(pl.DataFrame({"id": [1]}).lazy(), TableRef("raw.uc_orders"), None)
-
-        assert writes == [("uc://main.raw.orders", "overwrite")]
-        assert [event for event, _ in warnings] == [EtlEvent.UNITY_CATALOG_CREATE_UNREGISTERED]
+        warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert warned == [EtlEvent.UNITY_CATALOG_CREATE_UNREGISTERED]
 
 
 class TestPolarsWriteKwargs:
-    def test_a_write_forwards_what_the_location_declares(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        from loom.etl.engines.polars import _writer as polars_writer_module
-
-        seen: list[dict[str, object]] = []
-
-        def _fake_write_deltalake(_uri: str, _data: object, **kwargs: object) -> None:
-            seen.append(kwargs)
-
-        monkeypatch.setattr(polars_writer_module, "write_deltalake", _fake_write_deltalake)
-        monkeypatch.setattr(polars_writer_module, "read_delta_physical_schema", lambda *_a: None)
-        monkeypatch.setattr(polars_writer_module, "_log_write_commit", lambda *_a: None)
-        loc = TableLocation(
+    def test_a_created_table_carries_what_the_location_declares(self, tmp_path: Path) -> None:
+        location = TableLocation(
             uri=str(tmp_path / "orders"),
-            storage_options={"AWS_REGION": "eu-west-1"},
             writer={"compression": "ZSTD"},
-            target_file_size=268435456,
             delta_config={"delta.appendOnly": "true"},
-            commit={"custom_metadata": {"pipeline": "motos"}},
+            commit={"custom_metadata": {"loom.pipeline": "orders"}},
         )
         writer = PolarsTargetWriter(
-            MappingLocator(mapping={"raw.orders": loc}),
+            MappingLocator(mapping={"raw.orders": location}),
             missing_table_policy=MissingTablePolicy.CREATE,
         )
 
         writer.append(pl.DataFrame({"id": [1]}).lazy(), TableRef("raw.orders"), None)
 
-        (kwargs,) = seen
-        assert kwargs["target_file_size"] == 268435456
-        assert kwargs["storage_options"] == {"AWS_REGION": "eu-west-1"}
-        assert kwargs["configuration"] == {"delta.appendOnly": "true"}
-        assert kwargs["writer_properties"] is not None
-        assert kwargs["commit_properties"] is not None
+        table = DeltaTable(location.uri)
+        files = [Path(uri.removeprefix("file://")) for uri in table.file_uris()]
+        written = (
+            {pq.ParquetFile(f).metadata.row_group(0).column(0).compression for f in files},
+            table.metadata().configuration,
+            table.history(1)[0]["loom.pipeline"],
+        )
+        assert written == ({"ZSTD"}, {"delta.appendOnly": "true"}, "orders")
 
 
 class TestPolarsReplacePartitions:

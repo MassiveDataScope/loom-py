@@ -1,7 +1,8 @@
-"""How much work each Polars write form does: step plan runs and Delta table opens."""
+"""How much work each Polars write form does, and the commit it reports."""
 
 from __future__ import annotations
 
+import logging
 import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -11,10 +12,13 @@ from typing import Any
 
 import polars as pl
 import pytest
+from deltalake import DeltaTable, write_deltalake
+from deltalake.exceptions import DeltaError
 from polars.io.plugins import register_io_source
 
 from loom.etl import Format, col
 from loom.etl.declarative.expr._params import params as p
+from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target import (
     AppendSpec,
     ReplaceBySpec,
@@ -24,7 +28,9 @@ from loom.etl.declarative.target import (
     TargetSpec,
 )
 from loom.etl.declarative.target._file import FileSpec
+from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema import LoomDtype, SchemaNotFoundError
+from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import UPDATE, UPSERT
 from tests.unit.etl.engines._historify_contract import _snapshot_spec
 from tests.unit.etl.engines.doubles import PolarsEngine, RunDateParams, table_path
@@ -56,11 +62,17 @@ def _seed_nothing(engine: PolarsEngine, spec: TargetSpec) -> None:
 
 @dataclass(frozen=True, slots=True)
 class _WriteForm:
-    """A write to measure: its spec, how its table is seeded, and the batch its step returns."""
+    """A write to measure: its spec, how its table is seeded, the batch its step returns.
+
+    ``opens`` is how many Delta tables the write opens: one for an existing
+    table, two for a create (its absence check, then delta-rs's own before it
+    creates) and none for a file.
+    """
 
     spec: TargetSpec
     seed: Callable[[PolarsEngine, TargetSpec], None] = _seed_partitioned
     batch: pl.DataFrame = field(default_factory=_BATCH.clone)
+    opens: int = 1
 
 
 _WRITE_FORMS: dict[str, _WriteForm] = {
@@ -87,14 +99,16 @@ _WRITE_FORMS: dict[str, _WriteForm] = {
     ),
     "historify": _WriteForm(_HISTORY, _seed_history),
     "historify_scoped": _WriteForm(_SCOPED_HISTORY, _seed_history),
-    "create_by_replace": _WriteForm(ReplaceSpec(table_ref=_REF), _seed_nothing),
+    "create_by_replace": _WriteForm(ReplaceSpec(table_ref=_REF), _seed_nothing, opens=2),
     "create_by_replace_by_streaming": _WriteForm(
-        ReplaceBySpec(table_ref=_REF, columns=("year",), streaming=True), _seed_nothing
+        ReplaceBySpec(table_ref=_REF, columns=("year",), streaming=True), _seed_nothing, opens=2
     ),
-    "create_by_historify": _WriteForm(_HISTORY, _seed_nothing),
-    "file_csv": _WriteForm(FileSpec(path="out.csv", format=Format.CSV), _seed_nothing),
-    "file_json": _WriteForm(FileSpec(path="out.json", format=Format.JSON), _seed_nothing),
-    "file_parquet": _WriteForm(FileSpec(path="out.parquet", format=Format.PARQUET), _seed_nothing),
+    "create_by_historify": _WriteForm(_HISTORY, _seed_nothing, opens=2),
+    "file_csv": _WriteForm(FileSpec(path="out.csv", format=Format.CSV), _seed_nothing, opens=0),
+    "file_json": _WriteForm(FileSpec(path="out.json", format=Format.JSON), _seed_nothing, opens=0),
+    "file_parquet": _WriteForm(
+        FileSpec(path="out.parquet", format=Format.PARQUET), _seed_nothing, opens=0
+    ),
 }
 
 
@@ -126,14 +140,14 @@ def measure_write(
     return _measure
 
 
-class TestStepPlanRuns:
+class TestWriteWork:
     @pytest.mark.parametrize("form", _WRITE_FORMS.values(), ids=_WRITE_FORMS.keys())
-    def test_the_step_plan_runs_once_per_write(
+    def test_a_write_runs_its_plan_once_and_opens_only_the_tables_its_form_needs(
         self, form: _WriteForm, measure_write: Callable[[_WriteForm], _WriteWork]
     ) -> None:
         work = measure_write(form)
 
-        assert work.plan_runs == 1
+        assert work == _WriteWork(plan_runs=1, delta_opens=form.opens)
 
     def test_a_historify_refused_for_a_missing_table_never_runs_the_step_plan(
         self, delta_root: Path
@@ -146,25 +160,107 @@ class TestStepPlanRuns:
         assert step.runs == 0
 
 
-class TestPartitionCheckOpens:
+class TestCommitLog:
     @pytest.mark.parametrize(
-        ("partitioned", "unchecked"),
-        [
-            (_WRITE_FORMS["replace_partitions_columns"], _WRITE_FORMS["replace_by"]),
-            (_WRITE_FORMS["replace_partitions_values"], _WRITE_FORMS["replace_where"]),
-        ],
-        ids=["columns", "values"],
+        ("spec", "rows"),
+        [(AppendSpec(table_ref=_REF), 1), (replace(UPSERT, table_ref=_REF), 2)],
+        ids=["append", "upsert_rewriting_the_unmatched_row"],
     )
-    def test_checking_the_physical_partitions_opens_no_extra_delta_table(
-        self,
-        partitioned: _WriteForm,
-        unchecked: _WriteForm,
-        measure_write: Callable[[_WriteForm], _WriteWork],
+    def test_a_write_logs_the_version_rows_and_files_it_committed(
+        self, spec: TargetSpec, rows: int, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        checked_work = measure_write(partitioned)
-        unchecked_work = measure_write(unchecked)
+        engine = PolarsEngine(tmp_path)
+        _seed_partitioned(engine, spec)
 
-        assert checked_work.delta_opens == unchecked_work.delta_opens
+        with caplog.at_level(logging.INFO):
+            engine.writer.write(_BATCH.head(1).lazy(), spec, _SECOND_RUN)
+
+        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_WRITE_COMMITTED)
+        committed = (fields[EtlKey.VERSION], fields[EtlKey.ROWS], fields[EtlKey.FILES])
+        assert committed == (1, rows, 1)
+
+    def test_a_merge_that_changes_nothing_logs_it_unchanged_and_no_commit(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        spec = replace(UPDATE, table_ref=_REF)
+        _seed_partitioned(engine, spec)
+        unmatched = pl.LazyFrame({"id": [99], "year": [2026], "team_id": [990]})
+
+        with caplog.at_level(logging.INFO):
+            engine.writer.write(unmatched, spec, _SECOND_RUN)
+
+        log = CapturedLog(caplog)
+        unchanged = [fields[EtlKey.VERSION] for fields in log.named(EtlEvent.DELTA_MERGE_UNCHANGED)]
+        assert (unchanged, log.named(EtlEvent.DELTA_WRITE_COMMITTED)) == ([0], [])
+
+    def test_an_unreadable_history_warns_naming_the_write_and_keeps_its_rows(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        spec = AppendSpec(table_ref=_REF)
+        _seed_partitioned(engine, spec)
+
+        def _unreadable(*_: Any, **__: Any) -> Any:
+            raise OSError("history unreadable")
+
+        with monkeypatch.context() as patch, caplog.at_level(logging.WARNING):
+            patch.setattr(DeltaTable, "history", _unreadable)
+            engine.writer.write(_BATCH.lazy(), spec, _SECOND_RUN)
+
+        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_COMMIT_UNREADABLE)
+        warned = (fields[EtlKey.MODE], fields[EtlKey.URI], len(engine.stored(_REF.ref)))
+        assert warned == ("append", str(table_path(tmp_path, _REF)), 2 * _BATCH.height)
+
+
+class TestEarlierWritesSeen:
+    @pytest.mark.parametrize(
+        ("spec", "batch", "teams"),
+        [
+            (
+                AppendSpec(table_ref=_REF),
+                {"id": [4], "year": [2026], "team_id": [40]},
+                [10, 20, 30, 40],
+            ),
+            (
+                replace(UPSERT, table_ref=_REF),
+                {"id": [3, 4], "year": [2026, 2026], "team_id": [31, 40]},
+                [10, 20, 31, 40],
+            ),
+        ],
+        ids=["append", "upsert"],
+    )
+    def test_a_write_after_another_builds_on_its_commit(
+        self, spec: TargetSpec, batch: dict[str, list[int]], teams: list[int], tmp_path: Path
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        _seed_partitioned(engine, spec)
+        earlier = pl.LazyFrame({"id": [3], "year": [2026], "team_id": [30]})
+        engine.writer.write(earlier, AppendSpec(table_ref=_REF), _FIRST_RUN)
+
+        engine.writer.write(pl.LazyFrame(batch), spec, _SECOND_RUN)
+
+        read = engine.reader.read(TableSourceSpec(alias="teams", table_ref=_REF), None)
+        assert read.sort("id").collect()["team_id"].to_list() == teams
+
+
+class TestTableCreatedDuringTheStep:
+    def test_a_create_fails_on_a_table_another_writer_created_and_keeps_its_rows(
+        self, tmp_path: Path
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        other = pl.DataFrame({"id": [9], "year": [2026], "team_id": [90]})
+
+        def _creating_scan(*_: Any) -> Iterator[pl.DataFrame]:
+            write_deltalake(str(table_path(tmp_path, _REF)), other)
+            yield _BATCH
+
+        step = register_io_source(_creating_scan, schema=_BATCH.schema)
+
+        with pytest.raises(DeltaError, match="already exists"):
+            engine.writer.write(step, ReplaceSpec(table_ref=_REF), _SECOND_RUN)
+
+        assert engine.stored(_REF.ref) == other.to_dicts()
 
 
 class TestHistoryRemovedMidWrite:
@@ -183,3 +279,54 @@ class TestHistoryRemovedMidWrite:
 
         with pytest.raises(FileNotFoundError):
             engine.writer.write(step, spec, _SECOND_RUN)
+
+
+def _committing_step(path: Path, batch: pl.DataFrame, new_id: int) -> pl.LazyFrame:
+    """A step returning *batch* that, while it is collected, appends a copy of a stored row.
+
+    The copy is the stored row of ``id`` 1 under *new_id*, committed by another writer.
+    """
+
+    def _scan(*_: Any) -> Iterator[pl.DataFrame]:
+        stored = pl.read_delta(str(path)).filter(pl.col("id") == 1).head(1)
+        write_deltalake(str(path), stored.with_columns(pl.lit(new_id).alias("id")), mode="append")
+        yield batch
+
+    return register_io_source(_scan, schema=batch.schema)
+
+
+class TestCommitDuringTheStep:
+    @pytest.mark.parametrize(
+        ("spec", "seed", "batch", "ids"),
+        [
+            (
+                replace(UPSERT, table_ref=_REF),
+                _seed_partitioned,
+                pl.DataFrame({"id": [3], "year": [2026], "team_id": [31]}),
+                [1, 2, 3],
+            ),
+            (
+                ReplaceWhereSpec(table_ref=_REF, replace_predicate=col("year") == p.run_date.year),
+                _seed_partitioned,
+                pl.DataFrame({"id": [4], "year": [2026], "team_id": [40]}),
+                [4],
+            ),
+            (_SCOPED_HISTORY, _seed_history, _BATCH, [1, 2, 3]),
+        ],
+        ids=["merge", "replace_where", "scoped_historify"],
+    )
+    def test_a_write_builds_on_a_commit_made_while_its_step_ran(
+        self,
+        spec: TargetSpec,
+        seed: Callable[[PolarsEngine, TargetSpec], None],
+        batch: pl.DataFrame,
+        ids: list[int],
+        tmp_path: Path,
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        seed(engine, spec)
+        step = _committing_step(table_path(tmp_path, _REF), batch, new_id=3)
+
+        engine.writer.write(step, spec, _SECOND_RUN)
+
+        assert sorted(row["id"] for row in engine.stored(_REF.ref)) == ids

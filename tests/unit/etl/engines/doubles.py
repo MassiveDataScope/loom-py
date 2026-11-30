@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import polars as pl
 from deltalake import DeltaTable, write_deltalake
 
 from loom.etl import ETLParams, FromTable, TableRef
-from loom.etl.declarative.target import SchemaMode
+from loom.etl.declarative.target import MergeSpec, SchemaMode
+from loom.etl.declarative.target._history import HistorifySpec
+from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter, polars_to_frame_type
 from loom.etl.engines.polars._dtype import loom_to_polars
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
+from loom.etl.storage import PathRouteResolver, PathTarget, PrefixLocator
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
+from loom.etl.storage.routing import ResolvedTarget
 
 
 @dataclass
@@ -33,31 +37,146 @@ class NoParams(ETLParams):
 class PassthroughSchema:
     """A physical schema that leaves every frame as it is."""
 
-    partition_columns: tuple[str, ...] = ()
-
     def align(self, frame: Any, mode: SchemaMode) -> Any:
         """Return *frame* untouched."""
         return frame
 
 
-class PassthroughSchemaWriter:
-    """Mixin of a stub write policy whose physical schemas align nothing."""
+@dataclass(frozen=True, slots=True)
+class PassthroughTable:
+    """A physical table that is present or absent, whose schema aligns nothing.
+
+    A refresh raises *refresh_error* when one is given.
+    """
+
+    target: PathTarget
+    present: bool = True
+    stored_schema: PassthroughSchema = field(default_factory=PassthroughSchema)
+    stored_partitions: tuple[str, ...] = ()
+    refresh_error: Exception | None = None
+
+    def exists(self) -> bool:
+        """Whether the table is present."""
+        return self.present
+
+    def schema(self) -> PassthroughSchema:
+        """The schema the table was built with."""
+        return self.stored_schema
+
+    def partition_columns(self) -> tuple[str, ...]:
+        """The partition columns the table was built with."""
+        return self.stored_partitions
+
+    def refresh(self) -> None:
+        """Raise the refresh error, if any; the table holds no handle to refresh."""
+        if self.refresh_error is not None:
+            raise self.refresh_error
+
+
+class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable]):
+    """A write policy over lists of ints that records each write it would make.
+
+    Every write lands in :attr:`writes` as a tuple led by the hook's name, and
+    every frame whose pinned rows were released in :attr:`released`.
+
+    Args:
+        exists:               Whether the written table is present.
+        schema:               The schema of the present table.
+        partition_columns:    The partition columns of the present table.
+        missing_table_policy: How a missing table is handled.
+        historify_ops:        What :meth:`_historify_ops` returns.
+        refresh_error:        What a refresh of the present table raises.
+    """
+
+    def __init__(
+        self,
+        *,
+        exists: bool = True,
+        schema: PassthroughSchema | None = None,
+        partition_columns: tuple[str, ...] = ("season",),
+        missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
+        historify_ops: Any = None,
+        refresh_error: Exception | None = None,
+    ) -> None:
+        super().__init__(
+            resolver=PathRouteResolver(PrefixLocator("memory://lake")),
+            missing_table_policy=missing_table_policy,
+        )
+        self._exists = exists
+        self._schema = schema or PassthroughSchema()
+        self._partition_columns = partition_columns
+        self.historify_ops = historify_ops
+        self._refresh_error = refresh_error
+        self.writes: list[tuple[Any, ...]] = []
+        self.released: list[list[int]] = []
+
+    def table_of(self, ref: TableRef) -> PassthroughTable:
+        """The physical table a write to *ref* reaches."""
+        return self._physical_table(self._resolver.resolve(ref))
+
+    def _physical_table(self, target: ResolvedTarget) -> PassthroughTable:
+        return PassthroughTable(
+            cast(PathTarget, target),
+            self._exists,
+            self._schema,
+            self._partition_columns,
+            self._refresh_error,
+        )
 
     def _physical_of(self, schema: StructType) -> PassthroughSchema:
-        """Ignore *schema*: nothing is aligned to it."""
         return PassthroughSchema()
 
     def _distinct_rows(self, frame: list[int], columns: tuple[str, ...]) -> list[dict[str, Any]]:
-        """Read each distinct value of *frame* as the value of every one of *columns*."""
         return [dict.fromkeys(columns, value) for value in dict.fromkeys(frame)]
 
     def _equals_null_safe(self, column: str, value: Any) -> tuple[str, Any]:
-        """Return the *column* and *value* the engine would compare."""
         return column, value
 
     def _lineage_frame(self, rows: list[dict[str, Any]], columns: tuple[Any, ...]) -> Any:
-        """Return the lineage *rows* themselves as the frame."""
         return rows
+
+    def _materialize_for_write(self, frame: list[int], streaming: bool) -> list[int]:
+        return list(frame)
+
+    def _pin_rows(self, frame: list[int]) -> tuple[list[int], bool]:
+        return frame, not frame
+
+    def _release_pinned(self, frame: list[int]) -> None:
+        self.released.append(frame)
+
+    def _create(
+        self, frame: list[int], table: PassthroughTable, *, partitions: tuple[str, ...] = ()
+    ) -> None:
+        self.writes.append(("create", frame, partitions))
+
+    def _append(self, prepared: _PreparedWrite[list[int], PassthroughTable]) -> None:
+        self.writes.append(("append", prepared.frame))
+
+    def _replace(self, prepared: _PreparedWrite[list[int], PassthroughTable]) -> None:
+        self.writes.append(("replace", prepared.frame, prepared.schema_mode))
+
+    def _replace_where(
+        self, prepared: _PreparedWrite[list[int], PassthroughTable], *, predicate: str, mode: str
+    ) -> None:
+        self.writes.append(("replace_where", prepared.frame, predicate, mode))
+
+    def _merge(
+        self, prepared: _PreparedWrite[list[int], PassthroughTable], spec: MergeSpec
+    ) -> None:
+        self.writes.append(("merge", prepared.frame, spec.method))
+
+    def _read_existing_data(
+        self, table: PassthroughTable, frame: list[int], spec: HistorifySpec
+    ) -> list[int]:
+        return [0]
+
+    def _historify_ops(self) -> Any:
+        return self.historify_ops
+
+    def _write_file(
+        self, frame: list[int], spec: Any, params_instance: Any, /, *, streaming: bool
+    ) -> None:
+        self.writes.append(("file", frame))
 
 
 class ModelEngine(Protocol):

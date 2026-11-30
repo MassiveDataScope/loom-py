@@ -18,6 +18,7 @@ import pytest
 pytest.importorskip("pyspark")
 pytest.importorskip("delta")
 
+from delta.tables import DeltaTable  # noqa: E402
 from pyspark.sql import DataFrame, SparkSession  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
 
@@ -426,3 +427,17 @@ class TestClosureEvents:
         )
         result = SparkHistorifyOps().closure_events(frame, _CLOSURE_SPEC)
         assert sorted(tuple(r) for r in result.collect()) == _CLOSURE_EVENTS
+
+
+class TestStoredHistoryRead:
+    def test_a_delta_table_reads_a_commit_made_after_it_was_opened(
+        self, spark: SparkSession, tmp_path: Path
+    ) -> None:
+        path = str(tmp_path / "history")
+        spark.createDataFrame([(1,)], "id BIGINT").write.format("delta").save(path)
+        opened = DeltaTable.forPath(spark, path)
+        spark.createDataFrame([(2,)], "id BIGINT").write.format("delta").mode("append").save(path)
+
+        read = opened.toDF()
+
+        assert sorted(row.id for row in read.collect()) == [1, 2]

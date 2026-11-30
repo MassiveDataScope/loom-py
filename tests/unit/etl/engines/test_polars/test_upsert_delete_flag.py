@@ -73,11 +73,23 @@ def _sorted(frame: pl.DataFrame) -> pl.DataFrame:
     return frame.sort("id")
 
 
+def _upsert_without_flag(root: Path) -> None:
+    """Upsert ids 2 and 3 into a table holding ids 1 and 2, with no delete flag."""
+    _seed_table(root, pl.DataFrame({"id": [1, 2], "status": ["pending", "pending"]}))
+    batch = pl.LazyFrame({"id": [2, 3], "status": ["done", "new"]})
+    make_polars_writer(root).write(batch, replace(_FLAGGED, delete_flag=None), None)
+
+
 class TestUpsertWithoutDeleteFlag:
-    def test_upsert_without_delete_flag_keeps_merge_clauses_and_rows(
+    def test_upsert_without_delete_flag_writes_the_upserted_rows(self, tmp_path: Path) -> None:
+        _upsert_without_flag(tmp_path)
+
+        result = _sorted(_read_table(tmp_path))
+        assert result.rows() == [(1, "pending"), (2, "done"), (3, "new")]
+
+    def test_upsert_without_delete_flag_keeps_merge_clauses(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The MERGE calls and the table match the upsert that has no delete flag."""
         calls: list[tuple[str, dict[str, Any]]] = []
 
         def _wrap(name: str, original: Any) -> Any:
@@ -110,14 +122,8 @@ class TestUpsertWithoutDeleteFlag:
 
         monkeypatch.setattr(DeltaTable, "merge", _recorded_merge)
 
-        _seed_table(tmp_path, pl.DataFrame({"id": [1, 2], "status": ["pending", "pending"]}))
-        writer = make_polars_writer(tmp_path)
-        batch = pl.LazyFrame({"id": [2, 3], "status": ["done", "new"]})
-        writer.write(batch, replace(_FLAGGED, delete_flag=None), None)
+        _upsert_without_flag(tmp_path)
 
-        result = _sorted(_read_table(tmp_path))
-        assert result["id"].to_list() == [1, 2, 3]
-        assert result["status"].to_list() == ["pending", "done", "new"]
         assert [name for name, _ in calls] == [
             "merge",
             "when_matched_update",
@@ -126,8 +132,8 @@ class TestUpsertWithoutDeleteFlag:
         assert calls[0][1]["predicate"] == "t.id = s.id"
         assert calls[0][1]["source_alias"] == "s"
         assert calls[0][1]["target_alias"] == "t"
-        assert calls[1][1] == {"updates": {"status": "s.status"}}
-        assert calls[2][1] == {"updates": {"id": "s.id", "status": "s.status"}}
+        assert calls[1][1] == {"updates": {"status": "s.status"}, "predicate": None}
+        assert calls[2][1] == {"updates": {"id": "s.id", "status": "s.status"}, "predicate": None}
 
 
 class TestUpsertDeleteFlagOnExistingRows:

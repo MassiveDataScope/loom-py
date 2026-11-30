@@ -1,20 +1,17 @@
-"""Polars physical schema types and Delta schema reader."""
+"""Polars physical schema, the physical Delta table one write reads it from, and its commits."""
 
 from __future__ import annotations
 
-import json
-import logging
-import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, TypeGuard, cast
+from functools import cached_property
+from typing import Any, Final, cast
 
 import polars as pl
 from deltalake import DeltaTable
 from deltalake.exceptions import TableNotFoundError
 from polars.datatypes import DataTypeClass
 
-from loom.core.errors import InvalidType, InvalidValue
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
 from loom.etl.engines.polars._dtype import frame_type_to_polars
@@ -23,14 +20,14 @@ from loom.etl.engines.polars._schema_aligner import (
     PolarsModelSchemaAligner,
     PolarsSchemaAligner,
 )
-from loom.etl.schema._schema import SchemaError, StructType
-
-_log = logging.getLogger(__name__)
+from loom.etl.schema._schema import SchemaError, SchemaNotFoundError, StructType
+from loom.etl.storage import PathTarget, TableLocation
 
 __all__ = [
+    "DeltaCommit",
     "PolarsPhysicalSchema",
+    "PolarsPhysicalTable",
     "apply_schema_polars",
-    "read_delta_physical_schema",
 ]
 
 
@@ -40,12 +37,10 @@ class PolarsPhysicalSchema:
 
     Args:
         schema: Native Polars schema for write-time alignment.
-        partition_columns: Ordered partition columns.
         aligner: How a frame column is cast to the schema's type.
     """
 
     schema: pl.Schema
-    partition_columns: tuple[str, ...] = ()
     aligner: PolarsSchemaAligner[Any] = field(default_factory=PolarsSchemaAligner)
 
     @classmethod
@@ -53,6 +48,10 @@ class PolarsPhysicalSchema:
         """The physical schema of a model's *struct*: its fields in order, JSON text decoded."""
         polars_struct = cast(pl.Struct, frame_type_to_polars(struct))
         return cls(schema=pl.Schema(polars_struct.to_schema()), aligner=PolarsModelSchemaAligner())
+
+    def has_column(self, name: str) -> bool:
+        """Whether this schema has a column named *name*."""
+        return name in self.schema
 
     def align(self, frame: PolarsFrameT, mode: SchemaMode) -> PolarsFrameT:
         """Align *frame* with this schema under *mode*, refusing casts that lose values.
@@ -115,128 +114,120 @@ def _is_lossy(source: pl.DataType | DataTypeClass, target: pl.DataType | DataTyp
     )
 
 
-_DECIMAL_TYPE_RE = re.compile(r"^decimal\((?P<precision>\d+),(?P<scale>\d+)\)$")
-_PRIMITIVE_TYPES: dict[str, Callable[[], pl.DataType]] = {
-    "byte": pl.Int8,
-    "short": pl.Int16,
-    "integer": pl.Int32,
-    "long": pl.Int64,
-    "float": pl.Float32,
-    "double": pl.Float64,
-    "boolean": pl.Boolean,
-    "string": pl.String,
-    "binary": pl.Binary,
-    "date": pl.Date,
-    "timestamp": lambda: pl.Datetime("us", "UTC"),
-    "timestamp_ntz": lambda: pl.Datetime("us"),
-    "null": pl.Null,
-    "void": pl.Null,
+_ROWS_METRIC: Final[dict[str, str]] = {"WRITE": "num_added_rows", "MERGE": "num_output_rows"}
+"""The delta-rs metric holding the rows a commit wrote, per operation."""
+_FILES_METRIC: Final[dict[str, str]] = {
+    "WRITE": "num_added_files",
+    "MERGE": "num_target_files_added",
 }
+"""The delta-rs metric holding the files a commit added, per operation."""
 
 
-def read_delta_physical_schema(
-    uri: str,
-    storage_options: dict[str, str] | None = None,
-) -> PolarsPhysicalSchema | None:
-    """Read physical schema directly from a Delta table URI.
+@dataclass(frozen=True, slots=True)
+class DeltaCommit:
+    """One commit of a Delta table, as delta-rs records it.
 
     Args:
-        uri: Delta table URI/path (including ``uc://catalog.schema.table``).
-        storage_options: Optional delta-rs storage options.
-
-    Returns:
-        Physical schema when the table exists, else ``None``.
+        version:   The table version the commit made.
+        operation: The delta-rs operation, such as ``WRITE`` or ``MERGE``.
+        metrics:   The operation metrics delta-rs recorded, with snake_case keys.
     """
-    try:
-        dt = DeltaTable(uri, storage_options=storage_options or None)
-    except TableNotFoundError:
-        return None
-    schema_json = _delta_schema_to_json(dt.schema())
-    return PolarsPhysicalSchema(
-        schema=_delta_json_to_polars_schema(schema_json),
-        partition_columns=tuple(dt.metadata().partition_columns),
-    )
+
+    version: int
+    operation: str
+    metrics: Mapping[str, Any]
+
+    @classmethod
+    def first_write(cls, rows: int) -> DeltaCommit:
+        """The commit that created a table by writing *rows* rows: version 0."""
+        return cls(version=0, operation="WRITE", metrics={_ROWS_METRIC["WRITE"]: rows})
+
+    @property
+    def rows(self) -> int | None:
+        """The rows the commit wrote, when its operation records them.
+
+        For a MERGE it is delta-rs ``num_output_rows``, which also counts the
+        target rows rewritten unchanged.
+        """
+        key = _ROWS_METRIC.get(self.operation)
+        return None if key is None else self.metrics.get(key)
+
+    @property
+    def files(self) -> int | None:
+        """The files the commit added, when its operation records them."""
+        key = _FILES_METRIC.get(self.operation)
+        return None if key is None else self.metrics.get(key)
 
 
-def _delta_schema_to_json(raw_schema: object) -> object:
-    """Extract JSON-serializable schema from DeltaTable schema object."""
-    to_json_method = getattr(raw_schema, "to_json", None)
-    if callable(to_json_method):
-        payload = to_json_method()
-        if isinstance(payload, str):
-            return json.loads(payload)
+@dataclass(frozen=True, eq=False)
+class PolarsPhysicalTable:
+    """The physical Delta table of one target, for one Polars write.
 
-    json_method = getattr(raw_schema, "json", None)
-    if not callable(json_method):
-        raise InvalidType(f"Unsupported Delta schema object: {type(raw_schema)!r}")
-    return json_method()
+    The table is opened once, the first time any of its facts is asked for;
+    its schema, partition columns, rows and last commit are read from that
+    handle when asked for, so after :meth:`refresh` they describe the latest
+    commit. An absent table stays absent for this write.
 
+    Args:
+        target: Where the table lives.
+    """
 
-def _delta_json_to_polars_schema(raw_schema: object) -> pl.Schema:
-    """Convert Delta JSON schema to Polars Schema."""
-    if not isinstance(raw_schema, Mapping):
-        raise InvalidType(f"Unsupported Delta schema payload: {type(raw_schema)!r}")
+    target: PathTarget
 
-    root_type = raw_schema.get("type")
-    if root_type != "struct":
-        raise InvalidType("Delta root schema must be struct")
+    @property
+    def location(self) -> TableLocation:
+        """The table's URI and how it is read and written."""
+        return self.target.location
 
-    fields = raw_schema.get("fields")
-    return pl.Schema(_struct_fields_to_dict(fields))
+    def delta_table(self) -> DeltaTable:
+        """The Delta table, opened the first time any fact of the table is asked for.
 
+        Raises:
+            SchemaNotFoundError: Storage held no table at :attr:`location` when it was opened.
+        """
+        opened = self._opened
+        if opened is None:
+            raise SchemaNotFoundError(f"Delta table does not exist: {self.location.uri}")
+        return opened
 
-def _struct_fields_to_dict(raw_fields: object) -> dict[str, pl.DataType]:
-    """Convert Delta struct fields to Polars field dict."""
-    if not _is_sequence(raw_fields):
-        raise InvalidType(f"Delta struct fields must be a sequence, got {type(raw_fields)!r}")
-    field_nodes: Sequence[object] = tuple(raw_fields)
+    def exists(self) -> bool:
+        """Whether storage held the table when it was opened."""
+        return self._opened is not None
 
-    fields: dict[str, pl.DataType] = {}
-    for raw_field in field_nodes:
-        name, dtype = _parse_field(raw_field)
-        fields[name] = dtype
-    return fields
+    def schema(self) -> PolarsPhysicalSchema:
+        """The schema of the stored table at the commit the handle holds."""
+        empty = self.delta_table().schema().to_arrow().empty_table()
+        return PolarsPhysicalSchema(schema=cast(pl.DataFrame, pl.from_arrow(empty)).schema)
 
+    def partition_columns(self) -> tuple[str, ...]:
+        """The columns the stored table is partitioned by, in order."""
+        return tuple(self.delta_table().metadata().partition_columns)
 
-def _parse_field(raw_field: object) -> tuple[str, pl.DataType]:
-    """Parse a single Delta field into (name, dtype)."""
-    if not isinstance(raw_field, Mapping):
-        raise InvalidType(f"Delta field must be a mapping, got {type(raw_field)!r}")
-    name = raw_field.get("name")
-    if not isinstance(name, str):
-        raise InvalidType("Delta field name must be a str")
-    if not name:
-        raise InvalidValue("Delta field name must not be empty")
-    return name, _delta_type_to_polars(raw_field.get("type"))
+    def refresh(self) -> None:
+        """Bring the table to its latest commit; an absent table stays absent."""
+        opened = self._opened
+        if opened is not None:
+            opened.update_incremental()
 
+    def scan(self) -> pl.LazyFrame:
+        """The rows of the table at the commit the handle holds."""
+        return pl.scan_delta(self.delta_table())
 
-def _delta_type_to_polars(raw_type: object) -> pl.DataType:
-    """Convert Delta type to Polars DataType."""
-    if isinstance(raw_type, str):
-        primitive = _PRIMITIVE_TYPES.get(raw_type)
-        if primitive is not None:
-            return primitive()
-        decimal_match = _DECIMAL_TYPE_RE.match(raw_type)
-        if decimal_match is not None:
-            precision = int(decimal_match.group("precision"))
-            scale = int(decimal_match.group("scale"))
-            return pl.Decimal(precision=precision, scale=scale)
-        raise InvalidType("Unsupported Delta primitive type")
+    def load_last_commit(self) -> DeltaCommit:
+        """The latest commit of the table at the version the handle holds."""
+        table = self.delta_table()
+        entry = next(iter(table.history(1)), {})
+        return DeltaCommit(
+            version=table.version(),
+            operation=entry.get("operation", ""),
+            metrics=entry.get("operationMetrics") or {},
+        )
 
-    if not isinstance(raw_type, Mapping):
-        raise InvalidType(f"Delta type node must be str or mapping, got {type(raw_type)!r}")
-
-    node_type = raw_type.get("type")
-    if node_type == "array":
-        return pl.List(_delta_type_to_polars(raw_type.get("elementType")))
-    if node_type == "struct":
-        return pl.Struct(_struct_fields_to_dict(raw_type.get("fields")))
-    if node_type == "map":
-        key_type = _delta_type_to_polars(raw_type.get("keyType"))
-        value_type = _delta_type_to_polars(raw_type.get("valueType"))
-        return pl.List(pl.Struct({"key": key_type, "value": value_type}))
-    raise InvalidType("Unsupported Delta nested type node")
-
-
-def _is_sequence(value: object) -> TypeGuard[Sequence[object]]:
-    return isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray)
+    @cached_property
+    def _opened(self) -> DeltaTable | None:
+        try:
+            return DeltaTable(
+                self.location.uri, storage_options=self.location.storage_options or None
+            )
+        except TableNotFoundError:
+            return None

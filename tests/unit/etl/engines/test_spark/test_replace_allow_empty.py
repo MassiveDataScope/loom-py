@@ -13,14 +13,13 @@ from pyspark.sql.types import BooleanType
 
 from loom.etl import EmptyReplaceError, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
-from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines.spark import SparkTargetWriter
 from loom.etl.storage._config import MissingTablePolicy
-from loom.etl.storage.routing import ResolvedTarget
 from tests.unit.etl.engines.doubles import table_path
 
 _REF = TableRef("silver.dim_dealer")
 _SCHEMA = "id BIGINT, name STRING"
+_ID_CHECK = "id_positive"
 
 
 def _persisted_rdds(spark: SparkSession) -> set[int]:
@@ -63,10 +62,24 @@ class TestReplaceAllowEmpty:
         assert _rows(spark, path) == [(3, "c")]
 
 
-def _rows_while(spark: SparkSession, flag: Path) -> DataFrame:
-    """A frame holding ``(3, "c")`` when computed while *flag* exists, and no row after."""
-    flag_exists = F.udf(flag.exists, BooleanType()).asNondeterministic()
-    return spark.createDataFrame([(3, "c")], _SCHEMA).where(flag_exists())
+def _rows_once(spark: SparkSession, flag: Path) -> DataFrame:
+    """A frame holding ``(3, "c")`` the first time it is computed, and no row after.
+
+    Computing it removes *flag*, so a second computation finds the row gone.
+    """
+
+    def first_computation() -> bool:
+        found = flag.exists()
+        flag.unlink(missing_ok=True)
+        return found
+
+    computed_first = F.udf(first_computation, BooleanType()).asNondeterministic()
+    return spark.createDataFrame([(3, "c")], _SCHEMA).where(computed_first())
+
+
+def _refusing_negative_ids(spark: SparkSession, path: Path) -> None:
+    """Add a Delta CHECK constraint to the table at *path* that refuses a negative id."""
+    spark.sql(f"ALTER TABLE delta.`{path}` ADD CONSTRAINT {_ID_CHECK} CHECK (id > 0)")
 
 
 class TestReplaceUsesTheCountedRows:
@@ -76,23 +89,13 @@ class TestReplaceUsesTheCountedRows:
         spark_writer: SparkTargetWriter,
         seed_spark_table: Callable[[str | TableRef, DataFrame], Path],
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         path = seed_spark_table(_REF, spark.createDataFrame([(1, "a")], _SCHEMA))
         flag = tmp_path / "source-has-rows"
         flag.touch()
-        replace = spark_writer._replace
-
-        def empty_the_source_then_replace(
-            frame: DataFrame, target: ResolvedTarget, *, schema_mode: SchemaMode
-        ) -> None:
-            flag.unlink()
-            replace(frame, target, schema_mode=schema_mode)
-
-        monkeypatch.setattr(spark_writer, "_replace", empty_the_source_then_replace)
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()
 
-        spark_writer.write(_rows_while(spark, flag), spec, None)
+        spark_writer.write(_rows_once(spark, flag), spec, None)
 
         assert _rows(spark, path) == [(3, "c")]
 
@@ -220,17 +223,13 @@ class TestPinnedRowsAreReleased:
         seed_spark_table: Callable[[str | TableRef, DataFrame], Path],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        seed_spark_table(_REF, spark.createDataFrame([(1, "a")], _SCHEMA))
+        path = seed_spark_table(_REF, spark.createDataFrame([(1, "a")], _SCHEMA))
+        _refusing_negative_ids(spark, path)
         pins = _spy_pins(spark, spark_writer, monkeypatch)
-
-        def fail(frame: DataFrame, target: ResolvedTarget, *, schema_mode: SchemaMode) -> None:
-            raise RuntimeError("write failed")
-
-        monkeypatch.setattr(spark_writer, "_replace", fail)
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()
-        frame = spark.createDataFrame([(3, "c")], _SCHEMA)
+        frame = spark.createDataFrame([(-3, "c")], _SCHEMA)
 
-        with pytest.raises(RuntimeError, match="write failed"):
+        with pytest.raises(Exception, match=_ID_CHECK):
             spark_writer.write(frame, spec, None)
 
         assert len(pins.ids) == 1
@@ -303,19 +302,14 @@ class TestFailedRelease:
         spark: SparkSession,
         spark_writer: SparkTargetWriter,
         seed_spark_table: Callable[[str | TableRef, DataFrame], Path],
-        monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        seed_spark_table(_REF, spark.createDataFrame([(1, "a")], _SCHEMA))
-
-        def fail(frame: DataFrame, target: ResolvedTarget, *, schema_mode: SchemaMode) -> None:
-            raise ValueError("write failed")
-
-        monkeypatch.setattr(spark_writer, "_replace", fail)
+        path = seed_spark_table(_REF, spark.createDataFrame([(1, "a")], _SCHEMA))
+        _refusing_negative_ids(spark, path)
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()
-        frame = spark.createDataFrame([(3, "c")], _SCHEMA)
+        frame = spark.createDataFrame([(-3, "c")], _SCHEMA)
 
-        with caplog.at_level(logging.WARNING), pytest.raises(ValueError, match="write failed"):
+        with caplog.at_level(logging.WARNING), pytest.raises(Exception, match=_ID_CHECK):
             spark_writer.write(frame, spec, None)
 
         assert _release_warned(caplog)
