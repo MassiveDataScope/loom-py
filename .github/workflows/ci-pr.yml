@@ -197,7 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write # the quality and changelog comments
+      pull-requests: write # the quality comment
       id-token: write # trusted publishing of the prerelease to TestPyPI
     env:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
@@ -225,15 +225,6 @@ jobs:
         run: |
           set -euo pipefail
           echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/uv-ci-pr" >> "$GITHUB_ENV"
-
-      - name: Fetch PR base branch for changelog diff
-        shell: bash
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --prune origin \
-            "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
 
       - name: Released guard revisions are immutable
         shell: bash
@@ -344,26 +335,6 @@ jobs:
           version=$(uv run --frozen python -c \
             "import importlib.metadata as m; print(m.version('loom-kernel'))")
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Generate changelog preview
-        id: changelog
-        continue-on-error: true
-        uses: MassiveDataScope/loom-actions/actions/release/changelog-conventional-commit@33251672d6e8a7f25305ce7a50c39933c7284921 # v1.13.5
-        with:
-          mode: "pr"
-          branch: ${{ github.event.pull_request.head.sha }}
-          version: ${{ steps.version.outputs.deploy == 'true' && steps.prerelease.outputs.version || 'UNRELEASED' }}
-          pr-number: ${{ github.event.pull_request.number }}
-          base-ref: origin/${{ github.base_ref }}
-          output: changelog_preview.md
-
-      - name: Publish PR changelog comment
-        if: ${{ steps.changelog.outcome == 'success' && steps.changelog.outputs.output_path != '' }}
-        uses: MassiveDataScope/loom-actions/actions/core/pr-comment-update@33251672d6e8a7f25305ce7a50c39933c7284921 # v1.13.5
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          tags: "<!-- changelog-preview -->,<!-- branch-source:${{ github.head_ref }} -->"
-          body-file: ${{ steps.changelog.outputs.output_path }}
 
       # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
       # ships no wheel. The glob is '*/agent.yaml' because each corpus entry is a
@@ -512,16 +483,6 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
-
-      - name: Enforce changelog generation
-        if: ${{ always() && !startsWith(github.head_ref, 'docs/release-') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.changelog.outcome }}" != "success" ]; then
-            echo "Changelog preview generation failed"
-            exit 1
-          fi
 
       - name: Enforce quality gate
         if: ${{ always() }}
