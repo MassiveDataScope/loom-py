@@ -28,7 +28,7 @@ class _DeltaRoot:
     """
 
     def __init__(self, root: str | Path) -> None:
-        self._locator = StorageLocator.under(PathLocation(str(root)))
+        self._locator = StorageLocator(PathLocation(str(root)))
         self.reader = PolarsSourceReader(self._locator)
         self.writer = PolarsTargetWriter(
             self._locator, missing_table_policy=MissingTablePolicy.CREATE

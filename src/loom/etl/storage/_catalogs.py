@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Final
 
 from loom.core.config import ConfigError
@@ -26,11 +27,6 @@ from loom.etl.storage._location import (
 
 _DEFAULT_CATALOG: Final = "default"
 
-_ROUTE_ADVICE: Final = (
-    "write the ref as 'catalog.schema.table' with a declared catalog, "
-    "set the route's catalog, or declare storage.catalogs.default"
-)
-
 _UNROUTED_ADVICE: Final = (
     "add a storage.tables entry, set storage.defaults.table_path, "
     "or declare its catalog in storage.catalogs (default for a 'schema.table' ref)"
@@ -42,7 +38,7 @@ class UnplacedTableError(ConfigError):
 
 
 @dataclass(frozen=True, slots=True)
-class CatalogRef:
+class _CatalogRef:
     """A catalog table reference: ``schema.table`` or ``catalog.schema.table``.
 
     Args:
@@ -54,7 +50,7 @@ class CatalogRef:
     schema_table: str
 
     @classmethod
-    def parse(cls, ref: str) -> CatalogRef | None:
+    def parse(cls, ref: str) -> _CatalogRef | None:
         """The ref written as *ref*: 2 or 3 dot-separated names, none empty or padded.
 
         Returns:
@@ -65,7 +61,7 @@ class CatalogRef:
             return None
         return cls(parts[0] if len(parts) == 3 else "", f"{parts[-2]}.{parts[-1]}")
 
-    def under(self, catalog: str) -> CatalogRef:
+    def under(self, catalog: str) -> _CatalogRef:
         """This ref in *catalog*; a ref that names its catalog keeps it.
 
         Raises:
@@ -89,12 +85,15 @@ class Catalogs:
     """The declared catalogs, which name and open a catalog table for one engine.
 
     Args:
-        connections: ``storage.catalogs``, by key.
+        connections: ``storage.catalogs``, by key; kept as a read-only copy.
         engine: The engine that reads the table.
     """
 
     connections: Mapping[str, CatalogConnection]
     engine: StorageEngine
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "connections", MappingProxyType(dict(self.connections)))
 
     def route_location(self, ref: str, catalog: str = "") -> TableLocation:
         """The location of a ``storage.tables`` route to catalog table *ref* in *catalog*.
@@ -104,7 +103,7 @@ class Catalogs:
                 *catalog*, or its catalog declares no workspace and token for Polars.
             UnplacedTableError: Polars has no declared catalog to open *ref* in.
         """
-        parsed = CatalogRef.parse(ref)
+        parsed = _CatalogRef.parse(ref)
         if parsed is None:
             raise ConfigError(
                 f"Catalog table {ref!r} of storage.tables must be "
@@ -113,7 +112,7 @@ class Catalogs:
         named = parsed.under(catalog)
         if self.engine is StorageEngine.SPARK:
             return CatalogLocation(str(named))
-        return self._unity_location(named, ref, _ROUTE_ADVICE)
+        return self._unity_location(named)
 
     def unrouted_location(self, ref: str) -> TableLocation:
         """The catalog table of *ref*, which no route or root places.
@@ -124,18 +123,29 @@ class Catalogs:
         """
         if self.engine is StorageEngine.SPARK:
             return CatalogLocation(ref)
-        return self._unity_location(CatalogRef.parse(ref), ref, _UNROUTED_ADVICE)
+        parsed = _CatalogRef.parse(ref)
+        if parsed is None:
+            raise UnplacedTableError(f"Polars cannot place table {ref!r}: {_UNROUTED_ADVICE}.")
+        return self._unity_location(parsed)
 
-    def _unity_location(self, named: CatalogRef | None, ref: str, advice: str) -> PathLocation:
-        """Where Polars opens *named* through Unity Catalog, refusing *ref* with *advice*."""
-        if named is not None and not named.catalog and _DEFAULT_CATALOG in self.connections:
+    def _unity_location(self, named: _CatalogRef) -> PathLocation:
+        """Where Polars opens *named* through Unity Catalog, under ``default`` when it names none.
+
+        Raises:
+            UnplacedTableError: The catalog of *named* is not declared.
+            ConfigError: That catalog declares no workspace and token.
+        """
+        if not named.catalog and _DEFAULT_CATALOG in self.connections:
             named = named.under(_DEFAULT_CATALOG)
-        connection = None if named is None else self.connections.get(named.catalog)
-        if named is None or connection is None:
-            raise UnplacedTableError(f"Polars cannot place table {ref!r}: {advice}.")
+        connection = self.connections.get(named.catalog)
+        if connection is None:
+            raise UnplacedTableError(
+                f"Polars cannot place table '{named}': "
+                f"declare storage.catalogs.{named.catalog or _DEFAULT_CATALOG}."
+            )
         if connection.workspace is None or connection.token is None:
             raise ConfigError(
-                f"Polars reads catalog table {ref!r} through Unity Catalog: "
+                f"Polars reads catalog table '{named}' through Unity Catalog: "
                 f"storage.catalogs.{named.catalog} must declare a non-empty workspace and token."
             )
         options = {
@@ -145,4 +155,4 @@ class Catalogs:
         return PathLocation(f"{UNITY_CATALOG_SCHEME}{named}", RedactedMap(options))
 
 
-__all__ = ["CatalogRef", "Catalogs", "UnplacedTableError"]
+__all__ = ["Catalogs", "UnplacedTableError"]

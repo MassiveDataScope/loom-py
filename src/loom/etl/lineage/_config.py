@@ -50,10 +50,10 @@ class LineageConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         Raises:
             ConfigError: :attr:`database` is set and *engine* is Polars.
         """
-        if not self.database.strip():
-            return StorageLocator.under(
+        if self.root is not None:
+            return StorageLocator(
                 PathLocation(
-                    uri="" if self.root is None else self.root.reveal(),
+                    uri=self.root.reveal(),
                     storage_options=self.storage_options,
                     write_options=DeltaWriteOptions(
                         writer=self.writer, commit=self.commit, table_properties=self.delta_config

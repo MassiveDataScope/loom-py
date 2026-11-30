@@ -57,11 +57,6 @@ class StorageLocator:
             routes={route.name: route.to_location(catalogs) for route in config.tables},
         )
 
-    @classmethod
-    def under(cls, root: PathLocation) -> StorageLocator:
-        """A locator that places every table under *root*."""
-        return cls(root)
-
     def locate_table(self, ref: TableRef) -> TableLocation:
         """Where table *ref* lives: its route, else under the root, else in the catalog.
 

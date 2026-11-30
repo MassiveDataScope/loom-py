@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import msgspec
 import pytest
 
@@ -180,6 +182,16 @@ class TestMissingTablePolicy:
         runner = MaintenanceRunner(stub_maintainer, config, missing_table_policy="error")
 
         with pytest.raises(error, match=match):
+            runner.run(_VacuumOrders)
+
+    @pytest.mark.parametrize("policy", ["skip", "error"])
+    def test_a_declared_catalog_without_credentials_is_a_config_error_under_any_policy(
+        self, stub_maintainer: StubMaintainer, policy: Literal["skip", "error"]
+    ) -> None:
+        config = StorageConfig(engine="polars", catalogs={"default": CatalogConnection()})
+        runner = MaintenanceRunner(stub_maintainer, config, missing_table_policy=policy)
+
+        with pytest.raises(ConfigError, match="workspace and token"):
             runner.run(_VacuumOrders)
 
     def test_a_polars_catalog_table_is_maintained_at_its_catalog_uri_not_under_the_root(

@@ -346,53 +346,57 @@ class TestPolarsAppend:
         assert warned == [EtlEvent.UNITY_CATALOG_CREATE_UNREGISTERED]
 
 
+def _written(table: DeltaTable) -> dict[str, Any]:
+    """What a write left in *table*: one entry per write option it can carry."""
+    return {
+        "writer": {
+            pq.ParquetFile(uri.removeprefix("file://")).metadata.row_group(0).column(0).compression
+            for uri in table.file_uris()
+        },
+        "table_properties": table.metadata().configuration,
+        "commit": table.history(1)[0].get("loom.pipeline"),
+        "target_file_size": len(table.file_uris()),
+    }
+
+
 class TestPolarsWriteKwargs:
     @pytest.mark.parametrize(
-        ("options", "fact", "expected"),
+        ("option", "options", "expected"),
         [
             pytest.param(
-                DeltaWriteOptions(writer={"compression": "ZSTD"}),
-                lambda table: {
-                    pq.ParquetFile(uri.removeprefix("file://"))
-                    .metadata.row_group(0)
-                    .column(0)
-                    .compression
-                    for uri in table.file_uris()
-                },
-                {"ZSTD"},
-                id="writer",
+                "writer", DeltaWriteOptions(writer={"compression": "ZSTD"}), {"ZSTD"}, id="writer"
             ),
             pytest.param(
+                "table_properties",
                 DeltaWriteOptions(table_properties={"delta.appendOnly": "true"}),
-                lambda table: table.metadata().configuration,
                 {"delta.appendOnly": "true"},
                 id="table_properties",
             ),
             pytest.param(
+                "commit",
                 DeltaWriteOptions(commit={"custom_metadata": {"loom.pipeline": "orders"}}),
-                lambda table: table.history(1)[0]["loom.pipeline"],
                 "orders",
                 id="commit",
             ),
             pytest.param(
+                "target_file_size",
                 DeltaWriteOptions(writer={"max_row_group_size": 1000}, target_file_size=1),
-                lambda table: len(table.file_uris()),
                 20,
                 id="target_file_size",
             ),
         ],
     )
     def test_a_created_table_carries_the_write_option_of_its_location(
-        self, tmp_path: Path, options: DeltaWriteOptions, fact: Any, expected: Any
+        self, tmp_path: Path, option: str, options: DeltaWriteOptions, expected: Any
     ) -> None:
         root = PathLocation(str(tmp_path), write_options=options)
         writer = PolarsTargetWriter(
-            StorageLocator.under(root), missing_table_policy=MissingTablePolicy.CREATE
+            StorageLocator(root), missing_table_policy=MissingTablePolicy.CREATE
         )
 
         writer.append(pl.DataFrame({"id": range(20_000)}).lazy(), TableRef("orders"), None)
 
-        assert fact(DeltaTable(str(tmp_path / "orders"))) == expected
+        assert _written(DeltaTable(str(tmp_path / "orders")))[option] == expected
 
 
 class TestPolarsReplacePartitions:

@@ -17,7 +17,7 @@ from loom.etl.runner._wiring import make_backends, resolve_engine
 from loom.etl.storage import CatalogConnection, CatalogLocation, StorageConfig
 
 _ORDERS = "default.loom_catalog_orders"
-_UNROUTED_TWO_PART = {"tables": {"sales": {"ref": "raw.orders"}}}
+_SALES_ROUTE = {"tables": {"sales": {"ref": _ORDERS}}}
 
 
 @pytest.fixture
@@ -28,6 +28,12 @@ def catalog_orders(spark: SparkSession, tmp_path: Path) -> Iterator[str]:
     spark.sql(f"CREATE TABLE {_ORDERS} USING DELTA LOCATION '{location}'")
     yield _ORDERS
     spark.sql(f"DROP TABLE IF EXISTS {_ORDERS}")
+
+
+def _sales_rows(runner: ETLRunner) -> int:
+    """How many rows the runner's reader reads from the logical table ``sales``."""
+    spec = TableSourceSpec(alias="s", table_ref=TableRef("sales"))
+    return runner._executor._reader.read(spec, None).count()
 
 
 def _table(spark: SparkSession, name: str) -> SparkPhysicalTable:
@@ -65,17 +71,19 @@ class TestSparkSessionEngine:
 
         assert frame.count() == 2
 
-    def test_from_dict_validates_a_session_config_as_spark(self, spark: SparkSession) -> None:
-        runner = ETLRunner.from_dict(_UNROUTED_TWO_PART, spark=spark, environment="development")
+    def test_from_dict_reads_a_route_as_a_spark_catalog_table(
+        self, spark: SparkSession, catalog_orders: str
+    ) -> None:
+        runner = ETLRunner.from_dict(_SALES_ROUTE, spark=spark, environment="development")
 
-        assert runner is not None
+        assert _sales_rows(runner) == 2
 
-    def test_from_yaml_validates_a_session_config_as_spark(
-        self, spark: SparkSession, tmp_path: Path
+    def test_from_yaml_reads_a_route_as_a_spark_catalog_table(
+        self, spark: SparkSession, catalog_orders: str, tmp_path: Path
     ) -> None:
         path = tmp_path / "loom.yaml"
-        path.write_text("storage:\n  tables:\n    sales:\n      ref: raw.orders\n")
+        path.write_text(f"storage:\n  tables:\n    sales:\n      ref: {_ORDERS}\n")
 
         runner = ETLRunner.from_yaml(str(path), spark=spark, environment="development")
 
-        assert runner is not None
+        assert _sales_rows(runner) == 2

@@ -24,11 +24,14 @@ from loom.etl.storage import (
     UnplacedTableError,
 )
 
-_UNITY = CatalogConnection(workspace=Dsn("https://dbc.example"), token=Secret("token-123"))
-_UNITY_OPTIONS = RedactedMap(
-    {"databricks_workspace_url": "https://dbc.example", "databricks_access_token": "token-123"}
-)
 _LAKE = TablePathConfig(uri=Dsn("s3://lake"))
+
+
+def _connection(catalog: str) -> CatalogConnection:
+    """Credentials only *catalog* has: ``https://<catalog>.example`` and ``token-<catalog>``."""
+    return CatalogConnection(
+        workspace=Dsn(f"https://{catalog}.example"), token=Secret(f"token-{catalog}")
+    )
 
 
 def _config(
@@ -36,16 +39,22 @@ def _config(
     catalogs: tuple[str, ...] = ("unity", "default"),
     root: TablePathConfig | None = None,
 ) -> StorageConfig:
-    """A config whose every declared catalog has the ``_UNITY`` credentials."""
+    """A config whose every declared catalog has its own :func:`_connection`."""
     return StorageConfig(
-        catalogs=dict.fromkeys(catalogs, _UNITY),
+        catalogs={catalog: _connection(catalog) for catalog in catalogs},
         defaults=StorageDefaults(table_path=root),
         tables=routes,
     )
 
 
 def _uc(name: str) -> PathLocation:
-    return PathLocation(f"uc://{name}", _UNITY_OPTIONS)
+    """The Polars location of catalog table *name*, with the credentials of its catalog."""
+    catalog = name.split(".")[0]
+    options = {
+        "databricks_workspace_url": f"https://{catalog}.example",
+        "databricks_access_token": f"token-{catalog}",
+    }
+    return PathLocation(f"uc://{name}", RedactedMap(options))
 
 
 class TestQualification:
@@ -146,7 +155,7 @@ class TestQualification:
         config = _config(TableRoute(name="sales", ref="raw.orders", catalog="unity"))
         locator = StorageLocator.from_config(config, StorageEngine.POLARS)
 
-        assert "token-123" not in repr(locator.locate_table(TableRef("sales")))
+        assert "token-unity" not in repr(locator.locate_table(TableRef("sales")))
 
 
 class TestPathTables:
@@ -174,6 +183,22 @@ class TestPathTables:
 
         with pytest.raises(InvalidUse, match="catalog table 'raw.orders'"):
             locator.locate_path(TableRef("raw.orders"))
+
+
+class TestFixedAfterBuild:
+    def test_a_built_locator_and_its_write_options_ignore_later_input_changes(self) -> None:
+        config = _config(catalogs=("default",))
+        commit = {"custom_metadata": {"loom.pipeline": "orders"}}
+        locator = StorageLocator.from_config(config, StorageEngine.POLARS)
+        options = DeltaWriteOptions(commit=commit)
+
+        config.catalogs["default"] = _connection("other")
+        commit["custom_metadata"]["loom.pipeline"] = "changed"
+
+        assert (locator.locate_table(TableRef("raw.orders")), options.commit) == (
+            _uc("default.raw.orders"),
+            {"custom_metadata": {"loom.pipeline": "orders"}},
+        )
 
 
 class TestLineageLocator:

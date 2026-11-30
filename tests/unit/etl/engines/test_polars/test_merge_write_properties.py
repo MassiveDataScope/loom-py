@@ -37,7 +37,7 @@ def _writer(root: Path) -> PolarsTargetWriter:
         writer={"compression": "ZSTD", "max_row_group_size": _MAX_ROW_GROUP},
         commit={"custom_metadata": _COMMIT_METADATA},
     )
-    return PolarsTargetWriter(StorageLocator.under(PathLocation(str(root), write_options=options)))
+    return PolarsTargetWriter(StorageLocator(PathLocation(str(root), write_options=options)))
 
 
 def _files_added_by_last_commit(path: Path, before: set[str]) -> list[Path]:

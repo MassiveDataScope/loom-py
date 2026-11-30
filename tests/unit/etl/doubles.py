@@ -14,7 +14,7 @@ from loom.etl.storage import PathLocation, StorageLocator
 
 def lake(root: str | Path) -> StorageLocator:
     """The storage locator of a lake at *root*: ``raw.orders`` lives at ``root/raw/orders``."""
-    return StorageLocator.under(PathLocation(str(root)))
+    return StorageLocator(PathLocation(str(root)))
 
 
 UPSERT = UpsertSpec(table_ref=TableRef("staging.out"), declared_keys=("id",))

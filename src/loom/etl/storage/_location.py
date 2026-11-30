@@ -25,12 +25,32 @@ UNITY_CATALOG_SCHEME: Final = "uc://"
 """Scheme of a delta-rs URI that names a Unity Catalog table."""
 
 
+def _frozen(value: Any) -> Any:
+    """A read-only copy of *value*: mappings become read-only, lists and tuples become tuples."""
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _frozen(item) for key, item in value.items()})
+    if isinstance(value, list | tuple):
+        return tuple(_frozen(item) for item in value)
+    return value
+
+
+def _thawed(value: Any) -> Any:
+    """A plain copy of a :func:`_frozen` value: dicts and lists, as delta-rs takes them."""
+    if isinstance(value, Mapping):
+        return {key: _thawed(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_thawed(item) for item in value]
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class DeltaWriteOptions:
     """How delta-rs writes and commits to one table; every write takes all of it.
 
     Loom passes each mapping verbatim to delta-rs and does not check its keys
-    here. Each mapping is stored as a read-only copy.
+    here. Each mapping is stored as a read-only copy all the way down: nested
+    mappings become read-only and nested lists become tuples; delta-rs gets
+    plain dicts and lists back.
 
     Args:
         writer: Parquet writer settings, ``WriterProperties(**writer)``.
@@ -46,26 +66,26 @@ class DeltaWriteOptions:
 
     def __post_init__(self) -> None:
         for name in ("writer", "commit", "table_properties"):
-            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+            object.__setattr__(self, name, _frozen(getattr(self, name)))
 
     def writer_properties(self) -> WriterProperties | None:
         """The delta-rs writer properties, ``None`` when no writer setting is declared."""
         from deltalake import WriterProperties
 
-        return WriterProperties(**self.writer) if self.writer else None
+        return WriterProperties(**_thawed(self.writer)) if self.writer else None
 
     def commit_properties(self) -> CommitProperties | None:
         """The delta-rs commit properties, ``None`` when no commit setting is declared."""
         from deltalake import CommitProperties
 
-        return CommitProperties(**self.commit) if self.commit else None
+        return CommitProperties(**_thawed(self.commit)) if self.commit else None
 
     def delta_rs_kwargs(self) -> dict[str, Any]:
         """The keyword arguments a delta-rs ``write_deltalake`` call takes from these options."""
         return {
             "writer_properties": self.writer_properties(),
             "commit_properties": self.commit_properties(),
-            "configuration": dict(self.table_properties) or None,
+            "configuration": _thawed(self.table_properties) or None,
             "target_file_size": self.target_file_size,
         }
 
