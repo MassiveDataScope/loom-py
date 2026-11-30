@@ -29,11 +29,9 @@ from loom.etl.engines._merge import (
     TARGET_ALIAS,
     MergePlan,
     merge_partition_combos,
-    partition_filter,
-    partition_predicate,
 )
 from loom.etl.engines._path_template import resolve_file_uri
-from loom.etl.engines._predicate import predicate_to_sql
+from loom.etl.engines._predicate import partition_filter, partition_predicate, predicate_to_sql
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.engines.polars._historify import PolarsHistorifyOps
 from loom.etl.engines.polars._schema import (
@@ -232,20 +230,6 @@ def _delta_write_kwargs(location: TableLocation) -> dict[str, Any]:
     }
 
 
-def _replace_by_predicate(rows: list[dict[str, Any]], columns: tuple[str, ...]) -> str:
-    """The replaceWhere predicate matching the distinct *rows* of *columns*.
-
-    Raises:
-        InvalidValue: A row holds a null, which a replace predicate cannot match.
-    """
-    if any(value is None for row in rows for value in row.values()):
-        raise InvalidValue(
-            f"replace: null values in columns {columns}. Null values cannot be used "
-            "as a replace predicate. Ensure these columns are non-null before writing."
-        )
-    return partition_predicate(rows, columns)
-
-
 def _distinct_rows(frame: pl.DataFrame, columns: tuple[str, ...]) -> list[dict[str, Any]]:
     """The distinct rows of *columns* in *frame*."""
     return frame.select(list(columns)).unique().to_dicts()
@@ -356,7 +340,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             if not partition_rows:
                 _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.URI: location.uri})
                 return
-            predicate = _replace_by_predicate(partition_rows, spec.columns)
+            predicate = partition_predicate(partition_rows, spec.columns)
             _log_write_start(spec.method, location)
             write_deltalake(
                 location.uri,
@@ -477,7 +461,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         if frame.is_empty():
             _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.URI: location.uri})
             return
-        predicate = _replace_by_predicate(_distinct_rows(frame, spec.columns), spec.columns)
+        predicate = partition_predicate(_distinct_rows(frame, spec.columns), spec.columns)
         _log_write_start(spec.method, location, frame)
         write_deltalake(
             location.uri,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import msgspec
@@ -102,11 +102,25 @@ class TestSparkPartialReplace:
                 IntoTable(_KEYED).replace_by("k"), (), "k int, v int", (2023, 2024), id="by-int"
             ),
             pytest.param(
+                IntoTable(_KEYED).replace_by("k"),
+                (),
+                "k date, v int",
+                (date(2024, 1, 1), date(2024, 1, 2)),
+                id="by-date",
+            ),
+            pytest.param(
+                IntoTable(_KEYED).replace_by("k"),
+                (),
+                "k timestamp, v int",
+                (datetime(2024, 1, 1, 10, 0), datetime(2024, 1, 1, 11, 30, 15, 123456)),
+                id="by-timestamp",
+            ),
+            pytest.param(
                 IntoTable(_KEYED).replace_partitions("k"),
                 ("k",),
-                "k int, v int",
-                (2023, 2024),
-                id="partitions",
+                "k date, v int",
+                (date(2024, 1, 1), date(2024, 1, 2)),
+                id="partitions-date",
             ),
             pytest.param(
                 IntoTable(_KEYED).replace_partitions(values={"k": p.run_date.year}),
@@ -137,6 +151,18 @@ class TestSparkPartialReplace:
         spark_writer.write(frame, declared._to_spec(), _RUN_2024)
 
         assert set(_read(spark, spark_root, _KEYED.ref).collect()) == {(kept, 10), (replaced, 99)}
+
+    def test_a_replace_by_refuses_a_null_key(
+        self,
+        spark: SparkSession,
+        spark_writer: SparkTargetWriter,
+        seed_spark_table: Callable[[str, DataFrame], Path],
+    ) -> None:
+        seed_spark_table(_KEYED.ref, spark.createDataFrame([(2023, 10)], "k int, v int"))
+        frame = spark.createDataFrame([(None, 99)], "k int, v int")
+
+        with pytest.raises(ValueError, match="hold a null value"):
+            spark_writer.write(frame, IntoTable(_KEYED).replace_by("k")._to_spec(), None)
 
 
 class TestSparkWriterFirstWrite:

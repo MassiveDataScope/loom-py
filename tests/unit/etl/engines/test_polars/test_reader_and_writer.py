@@ -499,6 +499,15 @@ class TestPolarsPartialReplace:
         dt = DeltaTable(str(table_path(tmp_path, TableRef("staging.fresh"))))
         assert dt.metadata().partition_columns == partition_columns
 
+    @pytest.mark.parametrize("streaming", [False, True], ids=["batch", "streaming"])
+    def test_a_replace_by_refuses_a_null_key(self, tmp_path: Path, streaming: bool) -> None:
+        seed_delta_table(tmp_path, "staging.t", pl.DataFrame({"k": [2023], "v": [10]}))
+        frame = pl.DataFrame({"k": [None], "v": [99]}, schema={"k": pl.Int64, "v": pl.Int64})
+        spec = IntoTable("staging.t").replace_by("k", streaming=streaming)._to_spec()
+
+        with pytest.raises(ValueError, match="hold a null value"):
+            PolarsTargetWriter(tmp_path).write(frame.lazy(), spec, None)
+
     def test_writer_replace_partitions_first_run_empty_frame_missing_partitions_skips(
         self,
         tmp_path: Path,

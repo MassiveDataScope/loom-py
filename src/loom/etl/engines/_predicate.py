@@ -1,17 +1,23 @@
-"""Predicate renderers for backend execution.
+"""Predicate renderers for backend execution, and the partition predicates both writers share.
 
-This module keeps one predicate AST (`io/source/_predicate.py`) and offers
-backend render targets:
+One predicate AST (`declarative/expr/_predicate.py`) renders to:
 
 - SQL string (`predicate_to_sql`)
 - Polars expression (`predicate_to_polars`)
+
+Distinct partition rows render to a SQL predicate (`partition_predicate`) or to an
+engine filter expression (`partition_filter`).
 """
 
 from __future__ import annotations
 
+import operator
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime
+from functools import reduce
 from typing import TYPE_CHECKING, Any
 
+from loom.core.errors import InvalidValue
 from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 
@@ -135,3 +141,60 @@ def predicate_to_sql(node: PredicateNode, params_instance: Any) -> str:
 def predicate_to_polars(node: PredicateNode, params_instance: Any) -> pl.Expr:
     """Convert *node* to ``polars.Expr`` for ``LazyFrame.filter``."""
     return fold_predicate(node, params_instance, _POLARS_PREDICATE_DIALECT)
+
+
+def partition_predicate(
+    rows: Sequence[Mapping[str, Any]],
+    partitions: tuple[str, ...],
+    *,
+    alias: str = "",
+) -> str:
+    """The SQL predicate matching exactly the distinct partition *rows*.
+
+    Args:
+        rows:       Distinct partition rows, each a mapping of column name to value.
+        partitions: Ordered partition column names.
+        alias:      Table alias prefixed to every column (``"t"`` gives
+                    ``t.year = 2024``); empty for none.
+
+    Returns:
+        An ``OR`` of ``AND`` equalities, one per row, e.g.
+        ``(year = 2024 AND month = 1) OR (year = 2024 AND month = 2)``.
+
+    Raises:
+        InvalidValue: A row holds a null, which an equality cannot match.
+    """
+    if any(row[column] is None for row in rows for column in partitions):
+        raise InvalidValue(
+            f"Columns {list(partitions)} hold a null value, which a partition predicate "
+            "cannot match. Make these columns non-null before writing."
+        )
+    prefix = f"{alias}." if alias else ""
+    clauses = [
+        " AND ".join(f"{prefix}{column} = {sql_literal(row[column])}" for column in partitions)
+        for row in rows
+    ]
+    return " OR ".join(f"({clause})" for clause in clauses)
+
+
+def partition_filter(
+    combos: Iterable[Mapping[str, Any]],
+    partitions: tuple[str, ...],
+    column: Callable[[str], Any],
+) -> Any:
+    """The engine filter matching exactly the partition *combos*, ``None`` without combos.
+
+    Args:
+        combos:     Distinct partition rows, each a mapping of column name to value.
+        partitions: Ordered partition column names.
+        column:     Builds the engine column expression of a name.
+
+    Returns:
+        An ``OR`` of ``AND`` equalities, one per combination, or ``None`` when
+        *combos* is empty.
+    """
+    matches = [
+        reduce(operator.and_, (column(name) == combo[name] for name in partitions))
+        for combo in combos
+    ]
+    return reduce(operator.or_, matches) if matches else None

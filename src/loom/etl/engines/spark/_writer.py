@@ -40,10 +40,9 @@ from loom.etl.engines._merge import (
     TARGET_ALIAS,
     MergePlan,
     merge_partition_combos,
-    partition_filter,
 )
 from loom.etl.engines._path_template import resolve_file_uri
-from loom.etl.engines._predicate import predicate_to_sql
+from loom.etl.engines._predicate import partition_filter, partition_predicate, predicate_to_sql
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._from_json import is_json_decode_failure
@@ -253,18 +252,12 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
 
     def _replace_by(self, frame: DataFrame, target: ResolvedTarget, *, spec: ReplaceBySpec) -> None:
         """Overwrite the rows whose values of ``spec.columns`` appear in *frame*."""
-        columns = spec.columns
-        rows = _distinct_rows(frame, columns)
+        rows = _distinct_rows(frame, spec.columns)
         if not rows:
             return
-
-        predicates = [
-            f"({' AND '.join(f'{c} = {_sql_literal(row[c])}' for c in columns)})" for row in rows
-        ]
-        predicate = " OR ".join(predicates)
-
+        predicate = partition_predicate(rows, spec.columns)
         writer = (
-            frame.sortWithinPartitions(*columns)
+            frame.sortWithinPartitions(*spec.columns)
             .write.format("delta")
             .option("optimizeWrite", "true")
             .mode("overwrite")
@@ -485,28 +478,6 @@ _FILE_WRITERS: dict[Format, Callable[[DataFrame, FileSpec], None]] = {
 def _distinct_rows(frame: DataFrame, columns: tuple[str, ...]) -> list[dict[str, Any]]:
     """The distinct rows of *columns* in *frame*."""
     return [row.asDict() for row in frame.select(*columns).distinct().collect()]
-
-
-def _sql_literal(value: Any) -> str:
-    """Format *value* as a SQL literal safe for use in a predicate string.
-
-    Handles the types typically found in Delta partition columns: integers,
-    floats, strings, booleans, ``None``, and date/datetime objects (via their
-    ``str()`` representation which produces ISO-8601 strings).
-
-    Args:
-        value: Python scalar value from a Spark Row.
-
-    Returns:
-        SQL literal string.
-    """
-    if value is None:
-        return "NULL"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    return "'" + str(value).replace("'", "''") + "'"
 
 
 def _spark_record_schema(record: LineageRecord) -> T.StructType:

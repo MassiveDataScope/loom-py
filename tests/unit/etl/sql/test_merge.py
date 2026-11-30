@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import polars as pl
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.etl.declarative.target import MergeSpec
-from loom.etl.engines._merge import MergePlan, partition_predicate
-from loom.etl.engines._predicate import sql_literal
+from loom.etl.engines._merge import MergePlan
+from loom.etl.engines._predicate import partition_filter, partition_predicate, sql_literal
 from tests.unit.etl.doubles import UPSERT
 
 
@@ -68,6 +70,15 @@ class TestPartitionFiltering:
         predicate = partition_predicate(rows, ("year", "month"), alias="t")
 
         assert predicate == "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)"
+
+    def test_a_partition_predicate_refuses_a_null_value(self) -> None:
+        rows: list[dict[str, object]] = [{"year": 2024, "month": None}]
+
+        with pytest.raises(InvalidValue, match="hold a null value"):
+            partition_predicate(rows, ("year", "month"))
+
+    def test_a_partition_filter_without_combos_is_none(self) -> None:
+        assert partition_filter([], ("year",), pl.col) is None
 
 
 class TestMergePlan:

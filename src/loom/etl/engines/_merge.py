@@ -1,4 +1,4 @@
-"""The MERGE clauses and the partition predicates and filters both writers share.
+"""The MERGE clauses both writers share, and the partition combinations they prune by.
 
 With partition values, the MERGE ON predicate starts with a literal partition filter::
 
@@ -9,23 +9,18 @@ With partition values, the MERGE ON predicate starts with a literal partition fi
 from __future__ import annotations
 
 import logging
-import operator
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import reduce
 from typing import Any
 
 from loom.etl.declarative.target import MergeSpec
-from loom.etl.engines._predicate import sql_literal
+from loom.etl.engines._predicate import partition_predicate
 from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
 
 TARGET_ALIAS = "t"
-
-
 SOURCE_ALIAS = "s"
-_SQL_AND = " AND "
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +65,7 @@ class MergePlan:
 
     @staticmethod
     def _predicate(spec: MergeSpec, combos: list[dict[str, Any]]) -> str:
-        join = _SQL_AND.join(
+        join = " AND ".join(
             f"{TARGET_ALIAS}.{column} = {SOURCE_ALIAS}.{column}"
             for column in (*spec.keys, *spec.partitions)
         )
@@ -103,59 +98,3 @@ def merge_partition_combos(
         extra={EtlKey.TABLE: table_ref, EtlKey.PARTITIONS: len(combos)},
     )
     return combos
-
-
-def partition_filter(
-    combos: Iterable[Mapping[str, Any]],
-    partitions: tuple[str, ...],
-    column: Callable[[str], Any],
-) -> Any:
-    """The engine filter matching exactly the partition *combos*, ``None`` without combos.
-
-    An ``OR`` of ``AND`` equalities, one per combination, so a scan opens only
-    the files of those combinations instead of a bounding hyper-rectangle.
-
-    Args:
-        combos: Distinct partition rows, each a mapping of column name to value.
-        partitions: Ordered partition column names.
-        column: Builds the engine column expression of a name, e.g. ``pl.col``.
-    """
-    matches = [
-        reduce(operator.and_, (column(name) == combo[name] for name in partitions))
-        for combo in combos
-    ]
-    return reduce(operator.or_, matches) if matches else None
-
-
-def partition_predicate(
-    rows: Iterable[Mapping[str, Any]],
-    partitions: tuple[str, ...],
-    *,
-    alias: str = "",
-) -> str:
-    """Build a partition SQL predicate from distinct partition rows.
-
-    Used for both ``replaceWhere`` (no alias) and MERGE ON pre-filters
-    (aliased, e.g. ``t.year = 2024``).
-
-    Backend-agnostic: callers extract the distinct rows from their DataFrame
-    and pass them as an ``Iterable[Mapping[str, Any]]``.
-
-    Args:
-        rows:           Distinct partition-column rows (each a mapping of
-                        column name → value).
-        partitions: Ordered partition column names.
-        alias:          Optional table alias prepended to column references
-                        (e.g. ``"t"`` → ``t.year = 2024``).  Defaults to no
-                        prefix (plain ``year = 2024``).
-
-    Returns:
-        SQL predicate string, e.g.
-        ``(year = 2024 AND month = 1) OR (year = 2024 AND month = 2)``.
-    """
-    prefix = f"{alias}." if alias else ""
-    clauses = [
-        _SQL_AND.join(f"{prefix}{col} = {sql_literal(row[col])}" for col in partitions)
-        for row in rows
-    ]
-    return " OR ".join(f"({c})" for c in clauses)
