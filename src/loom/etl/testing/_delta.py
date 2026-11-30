@@ -60,25 +60,39 @@ class _DeltaRoot:
         :attr:`last_merge` is ``None`` when the target is not an upsert or
         update, or when the table did not exist and this write created it.
         """
+        table = self._merged_table(spec)
+        version_before = None if table is None else table.load_last_commit()[0]
+        self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
         self.last_merge = None
+        if table is not None and version_before is not None:
+            self.last_merge = _merge_since(table, version_before)
+
+    def _merged_table(self, spec: TargetSpec) -> PolarsPhysicalTable | None:
+        """The existing table an upsert or update *spec* merges into, opened once; else ``None``.
+
+        A MERGE that changes nothing commits nothing, so the version read
+        before the write tells it apart from a MERGE that committed.
+        """
         if not isinstance(spec, MergeSpec):
-            self.writer.write(
-                frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx
-            )
-            return
+            return None
         table = PolarsPhysicalTable(
             PathTarget(spec.table_ref, self._locator.locate(spec.table_ref))
         )
-        version_before = table.last_commit()[0] if table.exists() else None
-        self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
-        if version_before is None:
-            return
-        table.refresh()
-        version, commit = table.last_commit()
-        if version == version_before:
-            self.last_merge = MergeMetrics(inserted=0, updated=0, deleted=0)
-        elif commit.get("operation") == _MERGE:
-            self.last_merge = _merge_metrics(commit.get("operationMetrics") or {})
+        return table if table.exists() else None
+
+
+def _merge_since(table: PolarsPhysicalTable, version_before: int) -> MergeMetrics | None:
+    """What the MERGE committed to *table* after *version_before*; zeros when it committed nothing.
+
+    ``None`` when the latest commit is not a MERGE.
+    """
+    table.refresh()
+    version, commit = table.load_last_commit()
+    if version == version_before:
+        return MergeMetrics(inserted=0, updated=0, deleted=0)
+    if commit.get("operation") != _MERGE:
+        return None
+    return _merge_metrics(commit.get("operationMetrics") or {})
 
 
 def _merge_metrics(metrics: dict[str, Any]) -> MergeMetrics:

@@ -11,6 +11,8 @@ from typing import Any
 
 import polars as pl
 import pytest
+from deltalake import write_deltalake
+from deltalake.exceptions import DeltaError
 from polars.io.plugins import register_io_source
 
 from loom.etl import Format, col
@@ -194,6 +196,25 @@ class TestEarlierWritesSeen:
         assert read.sort("id").collect()["team_id"].to_list() == teams
 
 
+class TestTableCreatedDuringTheStep:
+    def test_a_create_fails_on_a_table_another_writer_created_and_keeps_its_rows(
+        self, tmp_path: Path
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        other = pl.DataFrame({"id": [9], "year": [2026], "team_id": [90]})
+
+        def _creating_scan(*_: Any) -> Iterator[pl.DataFrame]:
+            write_deltalake(str(table_path(tmp_path, _REF)), other)
+            yield _BATCH
+
+        step = register_io_source(_creating_scan, schema=_BATCH.schema)
+
+        with pytest.raises(DeltaError, match="already exists"):
+            engine.writer.write(step, ReplaceSpec(table_ref=_REF), _SECOND_RUN)
+
+        assert engine.stored(_REF.ref) == other.to_dicts()
+
+
 class TestHistoryRemovedMidWrite:
     @pytest.mark.parametrize("spec", [_HISTORY, _SCOPED_HISTORY], ids=["full", "scoped"])
     def test_a_history_removed_while_the_step_runs_fails_the_write(
@@ -210,3 +231,54 @@ class TestHistoryRemovedMidWrite:
 
         with pytest.raises(FileNotFoundError):
             engine.writer.write(step, spec, _SECOND_RUN)
+
+
+def _committing_step(path: Path, batch: pl.DataFrame, new_id: int) -> pl.LazyFrame:
+    """A step returning *batch* that, while it is collected, appends a copy of a stored row.
+
+    The copy is the stored row of ``id`` 1 under *new_id*, committed by another writer.
+    """
+
+    def _scan(*_: Any) -> Iterator[pl.DataFrame]:
+        stored = pl.read_delta(str(path)).filter(pl.col("id") == 1).head(1)
+        write_deltalake(str(path), stored.with_columns(pl.lit(new_id).alias("id")), mode="append")
+        yield batch
+
+    return register_io_source(_scan, schema=batch.schema)
+
+
+class TestCommitDuringTheStep:
+    @pytest.mark.parametrize(
+        ("spec", "seed", "batch", "ids"),
+        [
+            (
+                replace(UPSERT, table_ref=_REF),
+                _seed_partitioned,
+                pl.DataFrame({"id": [3], "year": [2026], "team_id": [31]}),
+                [1, 2, 3],
+            ),
+            (
+                ReplaceWhereSpec(table_ref=_REF, replace_predicate=col("year") == p.run_date.year),
+                _seed_partitioned,
+                pl.DataFrame({"id": [4], "year": [2026], "team_id": [40]}),
+                [4],
+            ),
+            (_SCOPED_HISTORY, _seed_history, _BATCH, [1, 2, 3]),
+        ],
+        ids=["merge", "replace_where", "scoped_historify"],
+    )
+    def test_a_write_builds_on_a_commit_made_while_its_step_ran(
+        self,
+        spec: TargetSpec,
+        seed: Callable[[PolarsEngine, TargetSpec], None],
+        batch: pl.DataFrame,
+        ids: list[int],
+        tmp_path: Path,
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        seed(engine, spec)
+        step = _committing_step(table_path(tmp_path, _REF), batch, new_id=3)
+
+        engine.writer.write(step, spec, _SECOND_RUN)
+
+        assert sorted(row["id"] for row in engine.stored(_REF.ref)) == ids

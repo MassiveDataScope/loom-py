@@ -40,7 +40,6 @@ from loom.etl.storage._file_locator import FileLocator
 from loom.etl.storage._locator import TableLocator, _as_locator
 from loom.etl.storage.routing import (
     CatalogRouteResolver,
-    CatalogTarget,
     PathRouteResolver,
     ResolvedTarget,
     TableRouteResolver,
@@ -179,32 +178,26 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         *,
         partitions: tuple[str, ...] = (),
     ) -> None:
-        """Create the absent Delta *table* from *frame*."""
-        writer = (
-            frame.write.format("delta")
-            .option("optimizeWrite", "true")
-            .mode("overwrite")
-            .option("overwriteSchema", "true")
-        )
+        """Create the absent Delta *table* from *frame*.
+
+        A table another writer created since *table* was opened fails the
+        create instead of being overwritten.
+        """
+        writer = frame.write.format("delta").option("optimizeWrite", "true").mode("errorifexists")
         if partitions:
             writer = writer.partitionBy(*partitions)
-        self._sink(writer, table.target)
+        table.save(writer)
 
     def _append(self, prepared: _PreparedWrite[DataFrame, SparkPhysicalTable]) -> None:
         """Append the prepared frame to its stored Delta table."""
         writer = prepared.frame.write.format("delta").option("optimizeWrite", "true").mode("append")
         if prepared.schema_mode is SchemaMode.EVOLVE:
             writer = writer.option("mergeSchema", "true")
-        self._sink(writer, prepared.table.target)
+        prepared.table.save(writer)
 
     def _replace(self, prepared: _PreparedWrite[DataFrame, SparkPhysicalTable]) -> None:
         """Overwrite the stored Delta table with the prepared frame."""
-        self._overwrite(
-            prepared.frame,
-            prepared.table.target,
-            mode="replace",
-            overwrite_schema=prepared.schema_mode is SchemaMode.OVERWRITE,
-        )
+        self._overwrite(prepared, mode="replace")
 
     def _order_for_replace(self, frame: DataFrame, columns: tuple[str, ...]) -> DataFrame:
         """*frame* sorted by *columns* within each task, so each writes few files per partition."""
@@ -218,36 +211,38 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         mode: str,
     ) -> None:
         """Overwrite the stored rows *predicate* matches with the prepared frame."""
-        self._overwrite(prepared.frame, prepared.table.target, mode=mode, predicate=predicate)
+        self._overwrite(prepared, mode=mode, predicate=predicate)
 
     def _overwrite(
         self,
-        frame: DataFrame,
-        target: ResolvedTarget,
+        prepared: _PreparedWrite[DataFrame, SparkPhysicalTable],
         *,
         mode: str,
         predicate: str | None = None,
-        overwrite_schema: bool = False,
     ) -> None:
-        """Overwrite *target* with *frame*, only the rows *predicate* matches when given.
+        """Overwrite the prepared write's table with its rows, only those *predicate* matches.
+
+        A whole-table replace under ``SchemaMode.OVERWRITE`` also replaces the
+        table's schema; a replace by *predicate* never does.
 
         Args:
-            frame:            The rows written.
-            target:           The Delta table written.
-            mode:             The write-mode name the write is logged under.
-            predicate:        SQL predicate of the replaced rows; ``None`` replaces the table.
-            overwrite_schema: Whether the table schema is replaced alongside the data.
+            prepared:  The rows written and the stored table.
+            mode:      The write-mode name the write is logged under.
+            predicate: SQL predicate of the replaced rows; ``None`` replaces the table.
         """
+        table = prepared.table
         _log.info(
             EtlEvent.DELTA_WRITE_STARTED,
-            extra={EtlKey.MODE: mode, EtlKey.TABLE: target.logical_ref.ref},
+            extra={EtlKey.MODE: mode, EtlKey.TABLE: table.target.logical_ref.ref},
         )
-        writer = frame.write.format("delta").option("optimizeWrite", "true").mode("overwrite")
+        writer = (
+            prepared.frame.write.format("delta").option("optimizeWrite", "true").mode("overwrite")
+        )
         if predicate is not None:
             writer = writer.option("replaceWhere", predicate)
-        if overwrite_schema:
+        elif prepared.schema_mode is SchemaMode.OVERWRITE:
             writer = writer.option("overwriteSchema", "true")
-        self._sink(writer, target)
+        table.save(writer)
 
     def _merge(
         self, prepared: _PreparedWrite[DataFrame, SparkPhysicalTable], spec: MergeSpec
@@ -284,12 +279,12 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         only the matching Parquet partition directories are opened.
 
         Args:
-            table:  The stored Delta table; its rows are read at the latest commit.
+            table:  The stored Delta table, read by catalog name or path.
             frame:  Incoming Spark DataFrame; partition-column values are
                     collected with a small distinct action.
             spec:   Historify spec; ``partition_scope`` carries column names.
         """
-        existing = table.read()
+        existing = table.scan()
         if not spec.partition_scope:
             return existing
         combos = self._distinct_rows(frame, spec.partition_scope)
@@ -313,13 +308,6 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         resolved = self._resolve_file_spec(spec, params_instance)
         write = resolve_format_handler(resolved.format, _FILE_WRITERS)
         write(frame, resolved)
-
-    def _sink(self, writer: Any, target: ResolvedTarget) -> None:
-        """Finalize write based on target type."""
-        if isinstance(target, CatalogTarget):
-            writer.saveAsTable(target.catalog_ref.ref)
-        else:
-            writer.save(target.location.uri)
 
 
 __all__ = ["SparkTargetWriter"]

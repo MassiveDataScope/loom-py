@@ -54,6 +54,10 @@ class PolarsPhysicalSchema:
         polars_struct = cast(pl.Struct, frame_type_to_polars(struct))
         return cls(schema=pl.Schema(polars_struct.to_schema()), aligner=PolarsModelSchemaAligner())
 
+    def has_column(self, name: str) -> bool:
+        """Whether this schema has a column named *name*."""
+        return name in self.schema
+
     def align(self, frame: PolarsFrameT, mode: SchemaMode) -> PolarsFrameT:
         """Align *frame* with this schema under *mode*, refusing casts that lose values.
 
@@ -185,11 +189,11 @@ class PolarsPhysicalTable:
         if opened is not None:
             opened.update_incremental()
 
-    def read(self) -> pl.LazyFrame:
+    def scan(self) -> pl.LazyFrame:
         """The rows of the table at the commit the handle holds."""
         return pl.scan_delta(self.delta_table)
 
-    def last_commit(self) -> tuple[int, dict[str, Any]]:
+    def load_last_commit(self) -> tuple[int, dict[str, Any]]:
         """The version the handle holds and its latest commit entry, empty without history."""
         history = self.delta_table.history(1)
         return self.delta_table.version(), (history[0] if history else {})

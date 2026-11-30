@@ -65,7 +65,7 @@ def _log_write_commit(mode: str, table: PolarsPhysicalTable) -> None:
     """
     fields: dict[str, object] = {EtlKey.MODE: mode, EtlKey.URI: table.location.uri}
     with contextlib.suppress(Exception):
-        version, entry = table.last_commit()
+        version, entry = table.load_last_commit()
         metrics = entry.get("operationMetrics") or {}
         fields |= {
             EtlKey.VERSION: version,
@@ -112,7 +112,7 @@ def _require_flag_not_in_target(flag: str, table: PolarsPhysicalTable) -> None:
     Raises:
         UpsertDeleteFlagError: The target table already has a column named *flag*.
     """
-    if flag in table.schema().schema:
+    if table.schema().has_column(flag):
         raise UpsertDeleteFlagError(
             flag,
             "is also a column of the target table; the flag column is never written, "
@@ -176,31 +176,27 @@ def _delta_write_kwargs(location: TableLocation) -> dict[str, Any]:
 
 
 def _overwrite(
-    table: PolarsPhysicalTable,
-    data: pl.DataFrame | pa.RecordBatchReader,
+    prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable]
+    | _PreparedWrite[pa.RecordBatchReader, PolarsPhysicalTable],
     *,
-    schema_mode: SchemaMode,
     mode: str,
     predicate: str | None = None,
-    rows: int | None = None,
 ) -> None:
-    """Overwrite the stored *table* with *data*, only the rows *predicate* matches.
+    """Overwrite the prepared write's table with its rows, only those *predicate* matches.
 
     Args:
-        table:       The stored table written, at the commit its handle holds.
-        data:        The rows written.
-        schema_mode: Schema evolution strategy.
-        mode:        The write-mode name the write is logged under.
-        predicate:   SQL predicate of the replaced rows; ``None`` replaces the whole table.
-        rows:        Rows in *data*, logged when known.
+        prepared:  The rows written and the stored table, at the commit its handle holds.
+        mode:      The write-mode name the write is logged under.
+        predicate: SQL predicate of the replaced rows; ``None`` replaces the whole table.
     """
-    _log_write_start(mode, table.location, rows)
+    table, rows = prepared.table, prepared.frame
+    _log_write_start(mode, table.location, rows.height if isinstance(rows, pl.DataFrame) else None)
     write_deltalake(
         table.delta_table,
-        data,
+        rows,
         mode="overwrite",
         predicate=predicate,
-        schema_mode=_DELTA_SCHEMA_MODES.get(schema_mode),
+        schema_mode=_DELTA_SCHEMA_MODES.get(prepared.schema_mode),
         **_delta_write_kwargs(table.location),
     )
     _log_write_commit(mode, table)
@@ -310,14 +306,11 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             rows = distinct_rows_from_spool(spool.spool_path, spec.columns)
             predicate = self._rows_predicate(rows, spec.columns, table.target)
             if predicate is not None:
-                prepared = self._prepared_at_latest_commit(table, spool.reader, spec.schema_mode)
-                _overwrite(
-                    prepared.table,
-                    prepared.frame,
-                    schema_mode=prepared.schema_mode,
-                    mode=spec.method,
-                    predicate=predicate,
+                table.refresh()
+                prepared = _PreparedWrite(
+                    frame=spool.reader, table=table, schema_mode=spec.schema_mode
                 )
+                _overwrite(prepared, mode=spec.method, predicate=predicate)
 
     def _create(
         self,
@@ -328,8 +321,9 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
     ) -> None:
         """Create the absent Delta *table* from *frame*.
 
-        The commit log reads a table opened after the create, as the one
-        given was absent when it was opened.
+        A table another writer created since *table* was opened fails the
+        create instead of being overwritten. The commit log opens the created
+        table itself, as *table* stays absent for this write.
         """
         location = table.location
         if partitions:
@@ -350,26 +344,14 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 EtlEvent.UNITY_CATALOG_CREATE_UNREGISTERED,
                 extra={EtlKey.TABLE: table.target.logical_ref.ref, EtlKey.URI: location.uri},
             )
-        kwargs = _delta_write_kwargs(location)
-
         _log_write_start("create", location, frame.height)
-        if partitions:
-            write_deltalake(
-                location.uri,
-                frame,
-                mode="overwrite",
-                partition_by=list(partitions),
-                schema_mode="overwrite",
-                **kwargs,
-            )
-        else:
-            write_deltalake(
-                location.uri,
-                frame,
-                mode="overwrite",
-                schema_mode="overwrite",
-                **kwargs,
-            )
+        write_deltalake(
+            location.uri,
+            frame,
+            mode="error",
+            partition_by=list(partitions) or None,
+            **_delta_write_kwargs(location),
+        )
         _log_write_commit("create", PolarsPhysicalTable(table.target))
 
     def _append(self, prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable]) -> None:
@@ -387,13 +369,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
 
     def _replace(self, prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable]) -> None:
         """Overwrite the stored Delta table with the prepared frame."""
-        _overwrite(
-            prepared.table,
-            prepared.frame,
-            schema_mode=prepared.schema_mode,
-            mode="replace",
-            rows=prepared.frame.height,
-        )
+        _overwrite(prepared, mode="replace")
 
     def _replace_where(
         self,
@@ -403,14 +379,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         mode: str,
     ) -> None:
         """Overwrite the stored rows *predicate* matches with the prepared frame."""
-        _overwrite(
-            prepared.table,
-            prepared.frame,
-            schema_mode=prepared.schema_mode,
-            mode=mode,
-            predicate=predicate,
-            rows=prepared.frame.height,
-        )
+        _overwrite(prepared, mode=mode, predicate=predicate)
 
     def _upsert_deleting(
         self,
@@ -482,7 +451,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         frame: pl.DataFrame,
         spec: HistorifySpec,
     ) -> pl.DataFrame:
-        scan = table.read()
+        scan = table.scan()
         if not spec.partition_scope:
             return scan.collect()
         combos = self._distinct_rows(frame, spec.partition_scope)

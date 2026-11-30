@@ -9,7 +9,7 @@ from typing import cast
 
 from delta.tables import DeltaTable
 from pyspark.errors.exceptions.base import AnalysisException
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame, DataFrameWriter, SparkSession
 from pyspark.sql import types as T
 
 from loom.etl.declarative.target import SchemaMode
@@ -93,9 +93,22 @@ class SparkPhysicalTable:
     def refresh(self) -> None:
         """Nothing to refresh: each action on the handle reads the latest commit."""
 
-    def read(self) -> DataFrame:
-        """The rows of the table, read at the latest commit when the frame is computed."""
-        return self.delta_table.toDF()
+    def scan(self) -> DataFrame:
+        """The rows of the table, read at the latest commit when the frame is computed.
+
+        Read by catalog name or Delta path, never through the handle, so a
+        view or a non-Delta catalog table reads as before.
+        """
+        if isinstance(self.target, CatalogTarget):
+            return self.spark.table(self.target.catalog_ref.ref)
+        return self.spark.read.format("delta").load(self.target.location.uri)
+
+    def save(self, writer: DataFrameWriter) -> None:
+        """Finish *writer* on this table: by catalog name, or at its Delta path."""
+        if isinstance(self.target, CatalogTarget):
+            writer.saveAsTable(self.target.catalog_ref.ref)
+        else:
+            writer.save(self.target.location.uri)
 
     @cached_property
     def _opened(self) -> DeltaTable | None:
