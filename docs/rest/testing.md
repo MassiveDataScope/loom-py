@@ -5,6 +5,34 @@ stack. You can test use cases in isolation, run full HTTP-level assertions
 against a FastAPI `TestClient`, or seed real SQLAlchemy repositories for
 integration tests.
 
+## Host isolation
+
+Installing loom turns on the `loom_isolation` pytest plugin in every project
+that runs pytest, so a suite never reads the developer's machine. Before any
+conftest loads, it:
+
+- points `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` at `os.devnull`;
+- removes `AWS_PROFILE`, `AWS_DEFAULT_PROFILE` and `AWS_SESSION_TOKEN`;
+- sets fake `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (`testing`) and
+  `AWS_DEFAULT_REGION=us-east-1`;
+- drops every inherited `LOOM__*` configuration override.
+
+Drop your own prefixes with the `loom_isolation_prefixes` ini option, and set
+any other variable with [pytest-env](https://github.com/pytest-dev/pytest-env).
+The plugin runs before pytest-env, so a value set there wins over its
+defaults:
+
+```toml
+[tool.pytest.ini_options]
+loom_isolation_prefixes = ["APP__"]
+
+[tool.pytest_env]
+AWS_DEFAULT_REGION = "eu-west-1"
+```
+
+Turn it off with `-p no:loom_isolation`, for instance in a lane that calls a
+real AWS account.
+
 ## Unit-test a use case directly
 
 `UseCaseTest` compiles and executes the real execution plan without HTTP or
