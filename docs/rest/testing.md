@@ -9,21 +9,27 @@ integration tests.
 
 Installing loom turns on the `loom_isolation` pytest plugin in every project
 that runs pytest, so a suite does not use the developer's AWS profile, AWS
-endpoints or loom overrides. Before any conftest loads, it:
+endpoints, loom overrides or environment selection. Before any conftest loads,
+it drops these inherited variables:
 
-- drops every inherited `AWS_*` and `LOOM__*` variable, which takes the
-  profile, session token, endpoints and CA bundle with it;
-- points `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` at `os.devnull`;
-- sets fake `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (`testing`) and
-  `AWS_DEFAULT_REGION=us-east-1`.
+- every `AWS_*` variable, which takes the profile, session token, endpoints
+  and CA bundle with it;
+- every `LOOM__*` configuration override;
+- the environment and config selectors: `LOOM_ENV`, `LOOM_CONFIG_DIR`,
+  `LOOM_STORAGE_CONFIG_PATH` and `LOOM_ETL_CONFIG`;
+- every prefix the `loom_isolation_prefixes` ini option lists.
 
-When the session ends, it restores the environment it found, so an embedded
-`pytest.main()` leaves its caller as it was.
+Then it sets a fake AWS setup (`loom.pytest_isolation.FAKE_AWS_SETUP`): keys
+`testing`, `AWS_DEFAULT_REGION=us-east-1`, both AWS config files at
+`os.devnull` and no EC2 metadata service. Other `LOOM_*` variables, such as
+the URL of a test database, are kept. The run's header says how many
+variables it dropped. Every exit, a failed conftest import included, restores
+the environment it found, so an embedded `pytest.main()` leaves its caller as
+it was.
 
-Drop your own prefixes with the `loom_isolation_prefixes` ini option, and set
-any other variable with [pytest-env](https://github.com/pytest-dev/pytest-env).
-The plugin runs before pytest-env, so a value set there wins over its
-defaults:
+Set any variable the suite needs with
+[pytest-env](https://github.com/pytest-dev/pytest-env). The plugin runs
+before pytest-env, so a value set there wins, even over a dropped variable:
 
 ```toml
 [tool.pytest.ini_options]
@@ -34,10 +40,14 @@ AWS_DEFAULT_REGION = "eu-west-1"
 ```
 
 Turn it off with `-p no:loom_isolation`, for instance in a lane that calls a
-real AWS account. With `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set, turn it on with
-`-p loom_isolation`. Always name it `loom_isolation`, never by its module
-path (`-p loom.pytest_isolation` or `pytest_plugins`): pytest would register
-it twice and stop.
+real AWS account. Load it only by that entry point name:
+
+- with plugin autoload on (the default) it is already loaded; naming its
+  module (`-p loom.pytest_isolation` or `pytest_plugins` in a conftest)
+  registers it twice and pytest stops;
+- with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set, turn it on with
+  `-p loom_isolation` (or `-p loom.pytest_isolation`). From `pytest_plugins`
+  in a conftest it loads after the conftests and isolates nothing.
 
 ## Unit-test a use case directly
 
@@ -430,7 +440,7 @@ dualstack endpoint fails with a `ConfigError` naming the endpoint; a FIPS
 endpoint gets moto's own 404. Clients of other services follow plain moto
 semantics: only the `sqs` client is guarded. A named profile (`aws.profile`)
 skips moto's fake environment credentials, so the profile must carry its own.
-With no region at all, botocore's own `NoRegionError` stands. With no fixture at all, `loom.testing.TEST_QUEUE` (the
+The `loom_isolation` plugin gives every test run `AWS_DEFAULT_REGION=us-east-1`; with the plugin off and no region at all, botocore's own `NoRegionError` stands. With no fixture at all, `loom.testing.TEST_QUEUE` (the
 entry the default ARN of a `LambdaEvent` record names: `loom-jobs`; a record
 built with `group_id` names `loom-jobs.fifo`, so pass `queue_arn=` for it) plus
 `aws.region: us-east-1` in the configuration works as it is. A user's own

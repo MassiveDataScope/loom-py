@@ -1,14 +1,18 @@
-"""Keep the host's AWS setup and loom variables out of a test run.
+"""Keep the host's AWS setup and loom's selectors out of a test run.
 
 A pytest plugin, on wherever loom is installed through the ``loom_isolation``
-entry point; ``-p no:loom_isolation`` turns it off. With plugin autoload
-disabled, load it by that name (``-p loom_isolation``), never by this module's
-path: pytest would register it twice and stop. Before any conftest loads, it
-drops every inherited ``AWS_*`` variable, loom override and variable whose
-name starts with a prefix the ``loom_isolation_prefixes`` ini option lists,
-then sets fake AWS credentials, a fixed region and no AWS config files. It
-runs before pytest-env, so every value a project sets there wins. When the
-session ends it restores the environment it found.
+entry point; ``-p no:loom_isolation`` turns it off. Before any conftest loads
+it drops every inherited ``AWS_*`` variable, the ``LOOM__*`` overrides, the
+environment and config selectors and every prefix the
+``loom_isolation_prefixes`` ini option lists, then sets
+:data:`FAKE_AWS_SETUP`. It runs before pytest-env, so a value a project sets
+there wins. Every exit restores the environment it found.
+
+Load it by its entry point name only. With autoload on, ``-p
+loom.pytest_isolation`` or ``pytest_plugins`` naming this module registers it
+a second time and pytest stops; ``pytest_plugins`` would load it too late
+anyway, after the conftests. With ``PYTEST_DISABLE_PLUGIN_AUTOLOAD`` set,
+turn it on with ``-p loom_isolation``.
 """
 
 from __future__ import annotations
@@ -19,45 +23,71 @@ from typing import Final
 
 import pytest
 
-from loom.core.environment_variables import OVERRIDE_PREFIX
+from loom.core.environment_variables import (
+    CONFIG_DIR_VARIABLE,
+    ENVIRONMENT_VARIABLE,
+    ETL_CONFIG_VARIABLE,
+    OVERRIDE_PREFIX,
+    STORAGE_CONFIG_VARIABLE,
+)
 
-_PREFIXES_OPTION: Final = "loom_isolation_prefixes"
-_AWS_PREFIX: Final = "AWS_"
-_TEST_VALUES: Final = {
+FAKE_AWS_SETUP: Final = {
     "AWS_CONFIG_FILE": os.devnull,
     "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
     "AWS_ACCESS_KEY_ID": "testing",
     "AWS_SECRET_ACCESS_KEY": "testing",
     "AWS_DEFAULT_REGION": "us-east-1",
+    "AWS_EC2_METADATA_DISABLED": "true",
 }
-_INHERITED: Final = pytest.StashKey[dict[str, str]]()
+"""The AWS variables a test run starts with: fake keys, a region, no files, no metadata service."""
+
+_PREFIXES_OPTION: Final = "loom_isolation_prefixes"
+_AWS_PREFIX: Final = "AWS_"
+_SELECTORS: Final = frozenset(
+    {ENVIRONMENT_VARIABLE, CONFIG_DIR_VARIABLE, STORAGE_CONFIG_VARIABLE, ETL_CONFIG_VARIABLE}
+)
+_DROPPED: Final = pytest.StashKey[int]()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Declare ``loom_isolation_prefixes``, the further variable prefixes to drop."""
     parser.addini(
         _PREFIXES_OPTION,
-        help="prefixes of inherited environment variables to drop, besides AWS_ and loom's own",
+        help="prefixes of inherited variables to drop, besides AWS_*, LOOM__* and loom's selectors",
         type="linelist",  # type: ignore[maybe-unrecognized-str-typeform]
         default=[],
     )
 
 
-@pytest.hookimpl(wrapper=True)
+@pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_load_initial_conftests(early_config: pytest.Config) -> Generator[None, None, None]:
-    """Replace the inherited AWS setup and loom variables with the test values."""
-    early_config.stash[_INHERITED] = dict(os.environ)
-    prefixes = (_AWS_PREFIX, OVERRIDE_PREFIX, *early_config.getini(_PREFIXES_OPTION))
-    for name in [name for name in os.environ if name.startswith(prefixes)]:
+    """Swap the host's AWS setup, overrides and selectors for the fake setup until exit."""
+    prefixes = (_AWS_PREFIX, OVERRIDE_PREFIX, *_listed_prefixes(early_config))
+    inherited = dict(os.environ)
+    early_config.add_cleanup(lambda: _replace_environment(inherited))
+    dropped = [name for name in inherited if name.startswith(prefixes) or name in _SELECTORS]
+    for name in dropped:
         del os.environ[name]
-    os.environ.update(_TEST_VALUES)
+    os.environ.update(FAKE_AWS_SETUP)
+    early_config.stash[_DROPPED] = len(dropped)
     return (yield)
 
 
-def pytest_unconfigure(config: pytest.Config) -> None:
-    """Restore the environment the session started with."""
-    inherited = config.stash.get(_INHERITED, None)
-    if inherited is None:
-        return
+def pytest_report_header(config: pytest.Config) -> str | None:
+    """Say how many inherited variables the run dropped, and how to keep them."""
+    dropped = config.stash.get(_DROPPED, None)
+    if dropped is None:
+        return None
+    return f"loom_isolation: dropped {dropped} inherited variables; -p no:loom_isolation keeps them"
+
+
+def _listed_prefixes(config: pytest.Config) -> list[str]:
+    prefixes: list[str] = config.getini(_PREFIXES_OPTION)
+    if any(not prefix.strip() for prefix in prefixes):
+        raise pytest.UsageError(f"{_PREFIXES_OPTION} lists a blank prefix, which drops everything")
+    return prefixes
+
+
+def _replace_environment(environment: dict[str, str]) -> None:
     os.environ.clear()
-    os.environ.update(inherited)
+    os.environ.update(environment)
