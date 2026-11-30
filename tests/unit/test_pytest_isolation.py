@@ -12,18 +12,21 @@ from typing import NamedTuple
 
 import pytest
 
+from loom.core.environment_variables import HOST_SELECTORS
 from loom.pytest_isolation import FAKE_AWS_SETUP
 
 _AWS_SESSION = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN", "AWS_ENDPOINT_URL")
-_LOOM_HOST = ("LOOM__APP__NAME", "LOOM_ENV", "LOOM_CONFIG_DIR", "LOOM_DB_PASSWORD_APP")
+_LOOM_HOST = ("LOOM__APP__NAME", *HOST_SELECTORS, "LOOM_DB_PASSWORD_APP")
 _KEPT = ("LOOM_AWS_IT_URL", "APP__X")
 _HOSTILE_HOST = dict.fromkeys((*_AWS_SESSION, *_LOOM_HOST, *_KEPT, *FAKE_AWS_SETUP), "host")
+_DROPPED_HEADER = f"loom_isolation: {len(_HOSTILE_HOST) - len(_KEPT)} inherited variables dropped"
+_PREFIXES = "[tool.pytest.ini_options]\nloom_isolation_prefixes = [{}]\n"
 _PROJECT_VALUES = {"AWS_DEFAULT_REGION": "eu-west-1", "LOOM__APP__NAME": "project"}
-_PROJECT = '[tool.pytest.ini_options]\nloom_isolation_prefixes = ["APP__"]\n[tool.pytest_env]\n' + (
-    "".join(f'{name} = "{value}"\n' for name, value in _PROJECT_VALUES.items())
-)
+_PROJECT_ENV = "".join(f'{name} = "{value}"\n' for name, value in _PROJECT_VALUES.items())
+_PROJECT = _PREFIXES.format('"APP__"') + "[tool.pytest_env]\n" + _PROJECT_ENV
 _RUNNER_SWITCHES = ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "PYTEST_ADDOPTS")
 _PASSING_TEST = "def test_nothing():\n    pass\n"
+_RECORD_AT_IMPORT = "import json, os\nopen('seen.json', 'w').write(json.dumps(dict(os.environ)))\n"
 
 
 class _Claim(NamedTuple):
@@ -52,63 +55,56 @@ _CLAIMS = {
 class _InnerRun(NamedTuple):
     returncode: int
     output: str
-    env: dict[str, str]
     seen: dict[str, str]
 
 
+_Runner = Callable[[_Claim], _InnerRun]
+
+
 @pytest.fixture(scope="module")
-def inner_run(tmp_path_factory: pytest.TempPathFactory) -> Callable[[_Claim], _InnerRun]:
+def inner_run(tmp_path_factory: pytest.TempPathFactory) -> _Runner:
     """Run an inner pytest once per project, arguments and host of a claim; cached."""
 
     @cache
     def run(project: str, args: tuple[str, ...], host: tuple[tuple[str, str], ...]) -> _InnerRun:
         root = tmp_path_factory.mktemp("inner")
         (root / "pyproject.toml").write_text(project, encoding="utf-8")
-        (root / "conftest.py").write_text(
-            "import json, os\nopen('seen.json', 'w').write(json.dumps(dict(os.environ)))\n"
-        )
+        (root / "conftest.py").write_text(_RECORD_AT_IMPORT, encoding="utf-8")
         (root / "test_inner.py").write_text(_PASSING_TEST, encoding="utf-8")
         inherited = {k: v for k, v in os.environ.items() if k not in _RUNNER_SWITCHES}
         env = inherited | _HOSTILE_HOST | dict(host)
-        command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args]
-        done = subprocess.run(
-            command, cwd=root, env=env, capture_output=True, text=True, check=False
-        )
+        argv = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args]
+        done = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, check=False)
         seen = root / "seen.json"
         recorded = json.loads(seen.read_text(encoding="utf-8")) if seen.exists() else {}
-        return _InnerRun(done.returncode, done.stdout + done.stderr, env, recorded)
+        return _InnerRun(done.returncode, done.stdout + done.stderr, recorded)
 
     return lambda claim: run(claim.project, claim.args, claim.host)
 
 
 class TestInnerRun:
     @pytest.mark.parametrize("claim", _CLAIMS.values(), ids=list(_CLAIMS))
-    def test_a_conftest_reads_at_import(
-        self, inner_run: Callable[..., _InnerRun], claim: _Claim
-    ) -> None:
+    def test_a_conftest_reads_at_import(self, inner_run: _Runner, claim: _Claim) -> None:
         run = inner_run(claim)
 
         seen = {name: run.seen.get(name) for name in claim.expected}
         assert (run.returncode, seen) == (0, dict(claim.expected))
 
-    def test_the_header_counts_the_dropped_variables(
-        self, inner_run: Callable[..., _InnerRun]
-    ) -> None:
+    def test_the_header_counts_the_dropped_variables(self, inner_run: _Runner) -> None:
         run = inner_run(_CLAIMS["aws session dropped"])
 
-        dropped = {name for name in run.env if name not in run.seen} | {*FAKE_AWS_SETUP}
-        assert f"loom_isolation: {len(dropped)} inherited variables dropped" in run.output
+        assert _DROPPED_HEADER in run.output
 
-    def test_a_run_turned_off_has_no_header(self, inner_run: Callable[..., _InnerRun]) -> None:
+    def test_a_run_turned_off_has_no_header(self, inner_run: _Runner) -> None:
         run = inner_run(_CLAIMS["turned off"])
 
         assert "loom_isolation:" not in run.output
 
-    def test_a_blank_prefix_is_refused(self, inner_run: Callable[..., _InnerRun]) -> None:
-        run = inner_run(_Claim({}, '[tool.pytest.ini_options]\nloom_isolation_prefixes = [" "]\n'))
+    def test_a_blank_prefix_is_refused(self, inner_run: _Runner) -> None:
+        run = inner_run(_Claim({}, _PREFIXES.format('" "')))
 
-        assert (run.returncode != 0, run.seen) == (True, {})
-        assert "ERROR: loom_isolation_prefixes lists a blank prefix" in run.output
+        refusal = "ERROR: loom_isolation_prefixes lists a blank prefix" in run.output
+        assert (run.returncode != 0, run.seen, refusal) == (True, {}, True)
 
 
 class TestEmbeddedRun:
