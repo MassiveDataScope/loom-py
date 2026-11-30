@@ -9,6 +9,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 from deltalake import DeltaTable, write_deltalake
+from deltalake.exceptions import TableNotFoundError
 
 from loom.core.config import ConfigError
 from loom.etl import col
@@ -21,6 +22,7 @@ from loom.etl.declarative.target import IntoTable, SchemaMode
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
+from loom.etl.engines.polars import _schema as polars_schema_module
 from loom.etl.engines.polars._schema import PolarsPhysicalSchema
 from loom.etl.event import EtlEvent
 from loom.etl.lineage._records import WriteContext
@@ -48,6 +50,15 @@ def _file_source_spec() -> FileSourceSpec:
 
 def _spec(ref: str, schema_mode: SchemaMode = SchemaMode.STRICT) -> ReplaceSpec:
     return ReplaceSpec(table_ref=TableRef(ref), schema_mode=schema_mode)
+
+
+def _store_no_delta_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every Delta table the writer opens absent, so no write reaches storage."""
+
+    def _absent(*_args: object, **_kwargs: object) -> None:
+        raise TableNotFoundError("no Delta table")
+
+    monkeypatch.setattr(polars_schema_module, "DeltaTable", _absent)
 
 
 def _source_spec(ref: str) -> TableSourceSpec:
@@ -323,13 +334,7 @@ class TestPolarsAppend:
             writes.append((table_or_uri, str(mode)))
 
         monkeypatch.setattr(polars_writer_module, "write_deltalake", _fake_write_deltalake)
-        monkeypatch.setattr(polars_writer_module, "read_delta_physical_schema", lambda *_args: None)
-
-        def _unreachable(*_args: object, **_kwargs: object) -> None:
-            raise OSError("the fake workspace is unreachable")
-
-        # The commit log opens the table after the write: unpatched, it calls the workspace.
-        monkeypatch.setattr(polars_writer_module, "DeltaTable", _unreachable)
+        _store_no_delta_table(monkeypatch)
 
         locator = MappingLocator(
             mapping={
@@ -370,8 +375,7 @@ class TestPolarsWriteKwargs:
             seen.append(kwargs)
 
         monkeypatch.setattr(polars_writer_module, "write_deltalake", _fake_write_deltalake)
-        monkeypatch.setattr(polars_writer_module, "read_delta_physical_schema", lambda *_a: None)
-        monkeypatch.setattr(polars_writer_module, "_log_write_commit", lambda *_a: None)
+        _store_no_delta_table(monkeypatch)
         loc = TableLocation(
             uri=str(tmp_path / "orders"),
             storage_options={"AWS_REGION": "eu-west-1"},

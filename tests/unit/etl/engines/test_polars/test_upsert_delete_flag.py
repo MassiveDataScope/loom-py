@@ -126,8 +126,8 @@ class TestUpsertWithoutDeleteFlag:
         assert calls[0][1]["predicate"] == "t.id = s.id"
         assert calls[0][1]["source_alias"] == "s"
         assert calls[0][1]["target_alias"] == "t"
-        assert calls[1][1] == {"updates": {"status": "s.status"}}
-        assert calls[2][1] == {"updates": {"id": "s.id", "status": "s.status"}}
+        assert calls[1][1] == {"updates": {"status": "s.status"}, "predicate": None}
+        assert calls[2][1] == {"updates": {"id": "s.id", "status": "s.status"}, "predicate": None}
 
 
 class TestUpsertDeleteFlagOnExistingRows:

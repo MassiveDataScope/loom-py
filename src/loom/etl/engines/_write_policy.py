@@ -11,7 +11,7 @@ import logging
 import operator
 from abc import abstractmethod
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import reduce
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
 
@@ -65,30 +65,64 @@ FrameT = TypeVar("FrameT")
 class PhysicalSchema(Protocol):
     """The schema of a table as an engine reads and writes it, which a frame aligns to."""
 
-    @property
-    def partition_columns(self) -> tuple[str, ...]:
-        """The columns the table is physically partitioned by, in order."""
-        ...
-
     def align(self, frame: Any, mode: SchemaMode) -> Any:
         """Align *frame* with this schema under *mode*."""
         ...
 
 
-PhysicalSchemaT = TypeVar("PhysicalSchemaT", bound=PhysicalSchema)
+class PhysicalTable(Protocol):
+    """The physical unit of one table for one write: where it lives and what storage holds.
+
+    Each property loads the first time a write asks for it, from one handle
+    opened once, and describes the snapshot read when the handle was opened;
+    :meth:`refresh` does not change them. The object lives for one write call.
+    """
+
+    @property
+    def target(self) -> ResolvedTarget:
+        """Where the table lives: its catalog name or its path."""
+        ...
+
+    @property
+    def exists(self) -> bool:
+        """Whether storage holds the table."""
+        ...
+
+    @property
+    def schema(self) -> PhysicalSchema:
+        """The schema the stored table has, which a frame aligns to."""
+        ...
+
+    @property
+    def partition_columns(self) -> tuple[str, ...]:
+        """The columns the stored table is physically partitioned by, in order."""
+        ...
+
+    def refresh(self) -> None:
+        """Bring the opened table to its latest commit, so a write commits against it."""
+        ...
+
+
+PhysicalTableT = TypeVar("PhysicalTableT", bound=PhysicalTable)
 
 
 @dataclass(frozen=True, slots=True)
-class _PreparedWrite(Generic[WriteFrameT, PhysicalSchemaT]):
-    """A write-ready frame aligned to the schema of an already existing table.
+class _PreparedWrite(Generic[FrameT, PhysicalTableT]):
+    """A write-ready frame and the stored table it is written to, at its latest commit.
 
     Attributes:
-        frame:           Materialised frame, aligned to ``existing_schema``.
-        existing_schema: Physical schema read from the destination table.
+        frame:       Materialised frame, aligned to the table's schema.
+        table:       The table written, refreshed once after the step plan ran.
+        schema_mode: Schema evolution strategy of the write.
     """
 
-    frame: WriteFrameT
-    existing_schema: PhysicalSchemaT
+    frame: FrameT
+    table: PhysicalTableT
+    schema_mode: SchemaMode
+
+    def with_frame(self, frame: FrameT) -> _PreparedWrite[FrameT, PhysicalTableT]:
+        """This write with *frame* in place of its frame, on the same table snapshot."""
+        return replace(self, frame=frame)
 
 
 def _ensure_can_create_missing_table(
@@ -128,7 +162,7 @@ def _can_create_missing_table(
     return missing_table_policy is MissingTablePolicy.CREATE or schema_mode is SchemaMode.OVERWRITE
 
 
-class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchemaT]):
+class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTableT]):
     """Base class for backend-specific target writers using Template Method pattern.
 
     Implements the shared write policy:
@@ -136,7 +170,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     2. If not exists → validate can create → create
     3. If exists → align schema → materialize → write
 
-    Backend subclasses implement the hooks (_physical_schema, _append, etc.).
+    Backend subclasses implement the hooks (_physical_table, _append, etc.).
     """
 
     def __init__(
@@ -208,14 +242,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             )
 
         frame = self._apply_audit_columns(frame, write_ctx, params_instance, self._audit_config)
-        target = self._resolver.resolve(spec.table_ref)
+        table = self._physical_table(self._resolver.resolve(spec.table_ref))
         self._log_model_schema(spec)
-        self._dispatch_table_write(frame, target, spec, params_instance, streaming)
+        self._dispatch_table_write(frame, table, spec, params_instance, streaming)
 
     def _dispatch_table_write(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: TargetSpec,
         params_instance: Any,
         streaming: bool,
@@ -223,46 +257,46 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """Route a table write to the policy method of the spec's write mode."""
         match spec:
             case AppendSpec():
-                self._do_append(frame, target, spec, streaming)
+                self._do_append(frame, table, spec, streaming)
             case ReplaceSpec():
-                self._do_replace(frame, target, spec, streaming)
+                self._do_replace(frame, table, spec, streaming)
             case ReplaceBySpec():
-                self._do_replace_by(frame, target, spec, streaming)
+                self._do_replace_by(frame, table, spec, streaming)
             case ReplacePartitionValuesSpec():
-                self._do_replace_partition_values(frame, target, spec, params_instance, streaming)
+                self._do_replace_partition_values(frame, table, spec, params_instance, streaming)
             case ReplaceWhereSpec():
-                self._do_replace_where(frame, target, spec, params_instance, streaming)
+                self._do_replace_where(frame, table, spec, params_instance, streaming)
             case UpsertSpec():
-                self._do_upsert(frame, target, spec, streaming)
+                self._do_upsert(frame, table, spec, streaming)
             case UpdateSpec():
-                self._do_update(frame, target, spec, streaming)
+                self._do_update(frame, table, spec, streaming)
             case HistorifySpec():
-                self._do_historify(frame, target, spec, params_instance)
+                self._do_historify(frame, table, spec, params_instance)
             case _:
                 raise InternalError(f"Unsupported target spec: {type(spec)!r}")
 
     def _prepare_write(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         *,
         spec: TableSpec,
         streaming: bool,
         create_partitions: tuple[str, ...] = (),
         physical_partitions: tuple[str, ...] = (),
         allow_empty: bool = True,
-    ) -> _PreparedWrite[WriteFrameT, PhysicalSchemaT] | None:
+    ) -> _PreparedWrite[WriteFrameT, PhysicalTableT] | None:
         """Run the shared policy up to the point where the write mode differs.
 
         The policy is the same for every mode that may create its destination:
-        read the physical schema; when the table is absent, check that creating
-        it is allowed and create it from *frame*; when it is present, align
-        *frame* to it and materialise the result. A spec with a model aligns
-        and creates to the model's schema instead of the physical one.
+        when the table is absent, check that creating it is allowed and create
+        it from *frame*; when it is present, align *frame* to it and
+        materialise the result. A spec with a model aligns and creates to the
+        model's schema instead of the physical one.
 
         Args:
             frame:                       Input frame for the write.
-            target:                      Resolved destination.
+            table:                       The destination table.
             spec:                        Table spec of the write; carries the
                                          schema mode and the optional model.
             streaming:                   Hint for lazy backends to stream the
@@ -283,35 +317,46 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             table was absent and has just been created from *frame*. A caller
             passing ``allow_empty=False`` must ``_release_pinned(prepared.frame)``.
         """
-        existing = self._physical_schema(target)
-        if existing is None:
+        if not table.exists:
             self._create_missing(
                 frame,
-                target,
+                table,
                 spec=spec,
                 streaming=streaming,
                 partitions=create_partitions,
                 allow_empty=allow_empty,
             )
             return None
-        self._check_physical_partitions(existing, physical_partitions)
-        aligned = self._align(frame, existing, spec)
-        return _PreparedWrite(
-            frame=self._materialize_checked(aligned, target, streaming, allow_empty=allow_empty),
-            existing_schema=existing,
+        self._check_physical_partitions(table, physical_partitions)
+        aligned = self._align(frame, table, spec)
+        materialized = self._materialize_checked(
+            aligned, table.target, streaming, allow_empty=allow_empty
         )
+        return self._write_to(table, materialized, spec.schema_mode)
+
+    def _write_to(
+        self, table: PhysicalTableT, frame: FrameT, schema_mode: SchemaMode
+    ) -> _PreparedWrite[FrameT, PhysicalTableT]:
+        """The write of *frame* to *table*, with the table brought to its latest commit.
+
+        The one place a write refreshes its table, called once per write after
+        the step plan ran, so a write that follows a long step commits against
+        the table as it is now.
+        """
+        table.refresh()
+        return _PreparedWrite(frame=frame, table=table, schema_mode=schema_mode)
 
     def _create_missing(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         *,
         spec: TableSpec,
         streaming: bool,
         partitions: tuple[str, ...] = (),
         allow_empty: bool = True,
     ) -> None:
-        """Create the absent destination table from *frame*.
+        """Create the absent destination *table* from *frame*.
 
         A spec with a model creates the table with the model's types.
 
@@ -321,19 +366,16 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             EmptyReplaceError: *allow_empty* is ``False`` and *frame* has no rows.
         """
         _ensure_can_create_missing_table(
-            target=target,
+            target=table.target,
             schema_mode=spec.schema_mode,
             missing_table_policy=self._missing_table_policy,
         )
-        frame = self._align(frame, None, spec)
-        materialized = self._materialize_checked(frame, target, streaming, allow_empty=allow_empty)
+        frame = self._align(frame, table, spec)
+        materialized = self._materialize_checked(
+            frame, table.target, streaming, allow_empty=allow_empty
+        )
         try:
-            self._create(
-                materialized,
-                target,
-                schema_mode=spec.schema_mode,
-                partitions=partitions,
-            )
+            self._create(materialized, table, partitions=partitions)
         finally:
             if not allow_empty:
                 self._release_pinned(materialized)
@@ -341,32 +383,27 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     def _do_append(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: AppendSpec,
         streaming: bool,
     ) -> None:
         """Append policy: check exists → create OR align → write."""
-        prepared = self._prepare_write(frame, target, spec=spec, streaming=streaming)
+        prepared = self._prepare_write(frame, table, spec=spec, streaming=streaming)
         if prepared is None:
             return
-        self._append(
-            prepared.frame,
-            target,
-            schema_mode=spec.schema_mode,
-            existing_schema=prepared.existing_schema,
-        )
+        self._append(prepared)
 
     def _do_replace(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: ReplaceSpec,
         streaming: bool,
     ) -> None:
         """Replace policy: check exists → create OR align → write."""
         prepared = self._prepare_write(
             frame,
-            target,
+            table,
             spec=spec,
             streaming=streaming,
             allow_empty=spec.allow_empty,
@@ -374,12 +411,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         if prepared is None:
             return
         try:
-            self._replace(
-                prepared.frame,
-                target,
-                schema_mode=spec.schema_mode,
-                existing_schema=prepared.existing_schema,
-            )
+            self._replace(prepared)
         finally:
             if not spec.allow_empty:
                 self._release_pinned(prepared.frame)
@@ -387,14 +419,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     def _do_replace_by(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: ReplaceBySpec,
         streaming: bool,
     ) -> None:
         """Replace-by policy: check exists → create OR check partitions, align → write."""
         prepared = self._prepare_write(
             frame,
-            target,
+            table,
             spec=spec,
             streaming=streaming,
             create_partitions=spec.physical_partitions,
@@ -402,19 +434,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         )
         if prepared is None:
             return
-        self._replace_rows_of(
-            prepared.frame,
-            target,
-            spec.columns,
-            mode=spec.method,
-            schema_mode=spec.schema_mode,
-            existing_schema=prepared.existing_schema,
-        )
+        self._replace_rows_of(prepared, spec.columns, mode=spec.method)
 
     def _do_replace_partition_values(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: ReplacePartitionValuesSpec,
         params_instance: Any,
         streaming: bool,
@@ -422,29 +447,25 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """Partition-value policy: resolve the row → check exists → create OR align → write."""
         predicate = partition_values_predicate(spec.values, params_instance)
         self._replace_matching(
-            frame, target, spec, predicate, streaming, partitions=spec.physical_partitions
+            frame, table, spec, predicate, streaming, partitions=spec.physical_partitions
         )
 
     def _replace_rows_of(
         self,
-        frame: WriteFrameT,
-        target: ResolvedTarget,
+        prepared: _PreparedWrite[WriteFrameT, PhysicalTableT],
         columns: tuple[str, ...],
         *,
         mode: str,
-        schema_mode: SchemaMode,
-        existing_schema: PhysicalSchemaT,
     ) -> None:
-        """Replace the rows whose values of *columns* appear in *frame*, nulls included."""
-        predicate = self._rows_predicate(self._distinct_rows(frame, columns), columns, target)
+        """Replace the rows whose values of *columns* appear in the frame, nulls included."""
+        frame = prepared.frame
+        rows = self._distinct_rows(frame, columns)
+        predicate = self._rows_predicate(rows, columns, prepared.table.target)
         if predicate is not None:
             self._replace_where(
-                self._order_for_replace(frame, columns),
-                target,
+                prepared.with_frame(self._order_for_replace(frame, columns)),
                 predicate=predicate,
                 mode=mode,
-                schema_mode=schema_mode,
-                existing_schema=existing_schema,
             )
 
     def _order_for_replace(self, frame: WriteFrameT, columns: tuple[str, ...]) -> WriteFrameT:
@@ -466,16 +487,16 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         return partition_predicate(rows, columns)
 
     def _check_physical_partitions(
-        self, existing: PhysicalSchemaT, partitions: tuple[str, ...]
+        self, table: PhysicalTableT, partitions: tuple[str, ...]
     ) -> None:
-        """Refuse a write whose *partitions* the *existing* table is not physically partitioned by.
+        """Refuse a write whose *partitions* the stored *table* is not physically partitioned by.
 
         Raises:
             InvalidValue: The table lacks one of *partitions*.
         """
         if not partitions:
             return
-        physical = existing.partition_columns
+        physical = table.partition_columns
         missing = [col for col in partitions if col not in physical]
         if missing:
             raise InvalidValue(
@@ -488,19 +509,19 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     def _do_replace_where(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: ReplaceWhereSpec,
         params_instance: Any,
         streaming: bool,
     ) -> None:
         """Replace where policy: compile predicate → check exists → create OR align → write."""
         predicate = predicate_to_sql(spec.replace_predicate, params_instance)
-        self._replace_matching(frame, target, spec, predicate, streaming)
+        self._replace_matching(frame, table, spec, predicate, streaming)
 
     def _replace_matching(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: ReplacePartitionValuesSpec | ReplaceWhereSpec,
         predicate: str,
         streaming: bool,
@@ -512,7 +533,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """
         prepared = self._prepare_write(
             frame,
-            target,
+            table,
             spec=spec,
             streaming=streaming,
             create_partitions=partitions,
@@ -520,19 +541,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         )
         if prepared is None:
             return
-        self._replace_where(
-            prepared.frame,
-            target,
-            predicate=predicate,
-            mode=spec.method,
-            schema_mode=spec.schema_mode,
-            existing_schema=prepared.existing_schema,
-        )
+        self._replace_where(prepared, predicate=predicate, mode=spec.method)
 
     def _do_upsert(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: UpsertSpec,
         streaming: bool,
     ) -> None:
@@ -542,28 +556,23 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         The default implementation refuses that spec.
         """
         if spec.delete_flag is not None:
-            self._upsert_deleting(frame, target, spec, spec.delete_flag)
+            self._upsert_deleting(frame, table, spec, spec.delete_flag)
             return
         prepared = self._prepare_write(
             frame,
-            target,
+            table,
             spec=spec,
             streaming=False,
             create_partitions=spec.partitions,
         )
         if prepared is None:
             return
-        self._upsert(
-            prepared.frame,
-            target,
-            spec=spec,
-            existing_schema=prepared.existing_schema,
-        )
+        self._merge(prepared, spec)
 
     def _upsert_deleting(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: UpsertSpec,
         flag: str,
     ) -> None:
@@ -573,13 +582,13 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             UnsupportedUpsertDeleteFlagError: This writer does not implement
                 ``delete_flag``.
         """
-        _ = (frame, target, spec)
+        _ = (frame, table, spec)
         raise UnsupportedUpsertDeleteFlagError(type(self).__name__, flag)
 
     def _do_update(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: UpdateSpec,
         streaming: bool,
     ) -> None:
@@ -590,34 +599,30 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         table from the frame would insert every row — exactly what this mode
         exists to prevent.
         """
-        existing = self._physical_schema(target)
-        if existing is None:
+        if not table.exists:
             raise SchemaNotFoundError(
-                f"Destination table does not exist: {target}. "
+                f"Destination table does not exist: {table.target}. "
                 "update() never inserts, so it cannot create the table — "
                 "create it first with append/replace/upsert."
             )
-        aligned = self._align(frame, existing, spec)
-        materialized = self._materialize_checked(aligned, target, streaming=False)
-        self._update(
-            materialized,
-            target,
-            spec=spec,
-            existing_schema=existing,
-        )
+        aligned = self._align(frame, table, spec)
+        materialized = self._materialize_checked(aligned, table.target, streaming=False)
+        self._merge(self._write_to(table, materialized, spec.schema_mode), spec)
 
     def _do_historify(
         self,
         frame: InputFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         spec: HistorifySpec,
         params_instance: Any,
     ) -> HistorifyRepairReport | None:
-        """Rebuild the SCD Type 2 history of *target* with *frame* and write it.
+        """Rebuild the SCD Type 2 history of *table* with *frame* and write it.
 
         *frame* is materialised once through :meth:`_materialize_for_write`,
-        and never when a missing table may not be created. The existing
-        history is released before the write.
+        and never when a missing table may not be created. An existing table
+        is refreshed once, before its history is read, and the rebuilt history
+        is written on that same snapshot. The existing history is released
+        before the write.
 
         Args:
             params_instance: Runtime params; forwarded to the engine for
@@ -634,64 +639,40 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             HistorifyDateCollisionError:    Same-date ties in LOG mode.
             HistorifyTemporalConflictError: Future-open records detected.
         """
-        physical = self._physical_schema(target)
-        if physical is None:
+        if not table.exists:
             _ensure_can_create_missing_table(
-                target=target,
+                target=table.target,
                 schema_mode=spec.schema_mode,
                 missing_table_policy=self._missing_table_policy,
             )
-        materialized = self._materialize_checked(frame, target, streaming=False)
-        existing = (
-            None
-            if physical is None
-            else self._read_existing_data(target, materialized, spec, existing_schema=physical)
-        )
+        materialized = self._materialize_checked(frame, table.target, streaming=False)
+        prepared = self._write_to(table, materialized, spec.schema_mode)
+        existing = self._read_existing_data(table, materialized, spec) if table.exists else None
         result, report = scd2_transform(
             self._historify_ops(), materialized, existing, spec, params_instance
         )
         del existing
-        result = self._align(result, physical, spec)
         if report is not None:
             _log.warning(
                 EtlEvent.HISTORIFY_RERUN_REQUIRED,
                 extra={
-                    EtlKey.TABLE: target.logical_ref.ref,
+                    EtlKey.TABLE: table.target.logical_ref.ref,
                     EtlKey.RERUN_DATES: [str(d) for d in report.dates_requiring_rerun],
                 },
             )
-        self._write_history(result, target, spec=spec, existing_schema=physical)
+        self._write_history(prepared.with_frame(self._align(result, table, spec)), spec)
         return report
 
     def _write_history(
-        self,
-        result: WriteFrameT,
-        target: ResolvedTarget,
-        *,
-        spec: HistorifySpec,
-        existing_schema: PhysicalSchemaT | None,
+        self, prepared: _PreparedWrite[WriteFrameT, PhysicalTableT], spec: HistorifySpec
     ) -> None:
         """Write rebuilt history: create the absent table, or replace the existing content."""
-        if existing_schema is None:
-            self._create(
-                result,
-                target,
-                schema_mode=spec.schema_mode,
-                partitions=spec.partition_scope or (),
-            )
+        if not prepared.table.exists:
+            self._create(prepared.frame, prepared.table, partitions=spec.partition_scope or ())
         elif spec.partition_scope:
-            self._replace_rows_of(
-                result,
-                target,
-                spec.partition_scope,
-                mode=spec.method,
-                schema_mode=spec.schema_mode,
-                existing_schema=existing_schema,
-            )
+            self._replace_rows_of(prepared, spec.partition_scope, mode=spec.method)
         else:
-            self._replace(
-                result, target, schema_mode=spec.schema_mode, existing_schema=existing_schema
-            )
+            self._replace(prepared)
 
     def _apply_audit_columns(
         self,
@@ -718,22 +699,20 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         return frame
 
     @abstractmethod
-    def _physical_schema(self, target: ResolvedTarget) -> PhysicalSchemaT | None:
-        """Read physical schema for target, or None if not exists."""
+    def _physical_table(self, target: ResolvedTarget) -> PhysicalTableT:
+        """The physical table of *target* for one write; nothing is read until a write asks."""
 
     @abstractmethod
     def _read_existing_data(
         self,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         frame: WriteFrameT,
         spec: HistorifySpec,
-        *,
-        existing_schema: PhysicalSchemaT,
     ) -> WriteFrameT:
-        """Read the existing history of *target*, pruned to the partitions *frame* touches.
+        """Read the stored *table*'s history, pruned to the partitions *frame* touches.
 
-        Reads the table *existing_schema* was read from; a table that vanished
-        since then raises the engine's error, never reads as a first run. When
+        Called only for a table that exists; a table that vanished since it was
+        opened raises the engine's error, never reads as a first run. When
         ``spec.partition_scope`` is set the implementation SHOULD restrict the
         read to the partitions present in *frame*, pushing them down as a
         filter so only the files the batch could affect are read.  When it is
@@ -744,28 +723,28 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                     distinct partition-column values.
         """
 
-    def _align(self, frame: FrameT, existing: PhysicalSchemaT | None, spec: TableSpec) -> FrameT:
+    def _align(self, frame: FrameT, table: PhysicalTableT, spec: TableSpec) -> FrameT:
         """Align *frame* with the schema the write targets, leaving it as is when there is none.
 
         A spec with a model aligns to the model's lake schema plus the audit columns the
-        frame carries; any other spec aligns to the *existing* table's schema.
+        frame carries, without reading the stored table; any other spec aligns to the
+        stored *table*'s schema, and an absent table leaves *frame* as it is.
         """
         model_table = spec.model_table
-        if model_table is None:
-            schema = existing
-        else:
+        if model_table is not None:
             stamped = tuple(
                 column
                 for column in self._stamped_columns(frame)
                 if column.name not in model_table.column_types
             )
             schema = self._physical_of(StructType.of_columns((*model_table.schema, *stamped)))
-        if schema is None:
+            return cast(FrameT, schema.align(frame, spec.schema_mode))
+        if not table.exists:
             return frame
-        return cast(FrameT, schema.align(frame, spec.schema_mode))
+        return cast(FrameT, table.schema.align(frame, spec.schema_mode))
 
     @abstractmethod
-    def _physical_of(self, schema: StructType) -> PhysicalSchemaT:
+    def _physical_of(self, schema: StructType) -> PhysicalSchema:
         """Translate the lake *schema* to the engine's physical schema."""
 
     def _stamped_columns(self, frame: Any) -> tuple[ColumnSchema, ...]:
@@ -931,69 +910,39 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     def _create(
         self,
         frame: WriteFrameT,
-        target: ResolvedTarget,
+        table: PhysicalTableT,
         *,
-        schema_mode: SchemaMode,
         partitions: tuple[str, ...] = (),
     ) -> None:
-        """Create new table."""
+        """Create the absent *table* from *frame*, partitioned by *partitions*."""
 
     @abstractmethod
-    def _append(
-        self,
-        frame: WriteFrameT,
-        target: ResolvedTarget,
-        *,
-        schema_mode: SchemaMode,
-        existing_schema: PhysicalSchemaT,
-    ) -> None:
-        """Append to the existing table *existing_schema* was read from."""
+    def _append(self, prepared: _PreparedWrite[WriteFrameT, PhysicalTableT]) -> None:
+        """Append the prepared frame to its stored table."""
 
     @abstractmethod
-    def _replace(
-        self,
-        frame: WriteFrameT,
-        target: ResolvedTarget,
-        *,
-        schema_mode: SchemaMode,
-        existing_schema: PhysicalSchemaT,
-    ) -> None:
-        """Replace the existing table *existing_schema* was read from."""
+    def _replace(self, prepared: _PreparedWrite[WriteFrameT, PhysicalTableT]) -> None:
+        """Replace the content of the stored table with the prepared frame."""
 
     @abstractmethod
     def _replace_where(
         self,
-        frame: WriteFrameT,
-        target: ResolvedTarget,
+        prepared: _PreparedWrite[WriteFrameT, PhysicalTableT],
         *,
         predicate: str,
         mode: str,
-        schema_mode: SchemaMode,
-        existing_schema: PhysicalSchemaT,
     ) -> None:
-        """Replace the existing rows *predicate* matches with *frame*, logged as *mode*."""
+        """Replace the stored rows *predicate* matches with the prepared frame, logged as *mode*."""
 
     @abstractmethod
-    def _upsert(
-        self,
-        frame: WriteFrameT,
-        target: ResolvedTarget,
-        *,
-        spec: UpsertSpec,
-        existing_schema: PhysicalSchemaT,
+    def _merge(
+        self, prepared: _PreparedWrite[WriteFrameT, PhysicalTableT], spec: MergeSpec
     ) -> None:
-        """Upsert/merge into existing table."""
+        """Merge the prepared frame into its stored table as *spec* declares.
 
-    @abstractmethod
-    def _update(
-        self,
-        frame: WriteFrameT,
-        target: ResolvedTarget,
-        *,
-        spec: UpdateSpec,
-        existing_schema: PhysicalSchemaT,
-    ) -> None:
-        """Matched-only merge into existing table — never inserts."""
+        Matched rows are updated; unmatched source rows are inserted only when
+        ``spec.inserts_unmatched``.
+        """
 
     @abstractmethod
     def _historify_ops(self) -> HistorifyOps[WriteFrameT]:

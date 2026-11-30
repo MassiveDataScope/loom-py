@@ -11,8 +11,8 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target import MergeSpec, ReplaceSpec, SchemaMode, TargetSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
-from loom.etl.engines.polars._writer import _last_commit, _open_delta_table
-from loom.etl.storage import MissingTablePolicy, PrefixLocator
+from loom.etl.engines.polars._schema import PolarsPhysicalTable
+from loom.etl.storage import MissingTablePolicy, PathTarget, PrefixLocator
 from loom.etl.testing._result import MergeMetrics
 
 _MERGE = "MERGE"
@@ -61,15 +61,20 @@ class _DeltaRoot:
         update, or when the table did not exist and this write created it.
         """
         self.last_merge = None
-        table = None
-        if isinstance(spec, MergeSpec):
-            table = _open_delta_table(self._locator.locate(spec.table_ref))
-        version_before = None if table is None else table.version()
-        self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
-        if table is None:
+        if not isinstance(spec, MergeSpec):
+            self.writer.write(
+                frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx
+            )
             return
-        table.update_incremental()
-        version, commit = _last_commit(table)
+        table = PolarsPhysicalTable(
+            PathTarget(spec.table_ref, self._locator.locate(spec.table_ref))
+        )
+        version_before = table.last_commit()[0] if table.exists else None
+        self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
+        if version_before is None:
+            return
+        table.refresh()
+        version, commit = table.last_commit()
         if version == version_before:
             self.last_merge = MergeMetrics(inserted=0, updated=0, deleted=0)
         elif commit.get("operation") == _MERGE:

@@ -1,4 +1,4 @@
-"""Polars physical schema types and Delta schema reader."""
+"""Polars physical schema and the physical Delta table one write reads it from."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, TypeGuard, cast
 
 import polars as pl
@@ -14,7 +15,7 @@ from deltalake import DeltaTable
 from deltalake.exceptions import TableNotFoundError
 from polars.datatypes import DataTypeClass
 
-from loom.core.errors import InternalError, InvalidType, InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
 from loom.etl.engines.polars._dtype import frame_type_to_polars
@@ -23,14 +24,15 @@ from loom.etl.engines.polars._schema_aligner import (
     PolarsModelSchemaAligner,
     PolarsSchemaAligner,
 )
-from loom.etl.schema._schema import SchemaError, StructType
+from loom.etl.schema._schema import SchemaError, SchemaNotFoundError, StructType
+from loom.etl.storage import PathTarget, TableLocation
 
 _log = logging.getLogger(__name__)
 
 __all__ = [
     "PolarsPhysicalSchema",
+    "PolarsPhysicalTable",
     "apply_schema_polars",
-    "read_delta_physical_schema",
 ]
 
 
@@ -40,36 +42,17 @@ class PolarsPhysicalSchema:
 
     Args:
         schema: Native Polars schema for write-time alignment.
-        partition_columns: Ordered partition columns.
         aligner: How a frame column is cast to the schema's type.
-        delta_table: The Delta table the schema was read from; ``None`` for a
-            schema with no table, such as a model's.
     """
 
     schema: pl.Schema
-    partition_columns: tuple[str, ...] = ()
     aligner: PolarsSchemaAligner[Any] = field(default_factory=PolarsSchemaAligner)
-    delta_table: DeltaTable | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def of_model(cls, struct: StructType) -> PolarsPhysicalSchema:
         """The physical schema of a model's *struct*: its fields in order, JSON text decoded."""
         polars_struct = cast(pl.Struct, frame_type_to_polars(struct))
         return cls(schema=pl.Schema(polars_struct.to_schema()), aligner=PolarsModelSchemaAligner())
-
-    def current_table(self) -> DeltaTable:
-        """Bring the Delta table this schema was read from to its latest commit, and return it.
-
-        Reads only the log entries committed since the table was opened, so a
-        write or read that follows a long step uses the table as it is now.
-
-        Raises:
-            InternalError: The schema was read from no table, such as a model's.
-        """
-        if self.delta_table is None:
-            raise InternalError("a schema read from no Delta table has no table to write to")
-        self.delta_table.update_incremental()
-        return self.delta_table
 
     def align(self, frame: PolarsFrameT, mode: SchemaMode) -> PolarsFrameT:
         """Align *frame* with this schema under *mode*, refusing casts that lose values.
@@ -151,29 +134,84 @@ _PRIMITIVE_TYPES: dict[str, Callable[[], pl.DataType]] = {
 }
 
 
-def read_delta_physical_schema(
-    uri: str,
-    storage_options: dict[str, str] | None = None,
-) -> PolarsPhysicalSchema | None:
-    """Open the Delta table at *uri* and read its physical schema.
+@dataclass(frozen=True, eq=False)
+class PolarsPhysicalTable:
+    """The physical Delta table of one target, for one Polars write.
+
+    The table is opened once, the first time a write asks whether it exists;
+    its schema and partition columns load the first time a write asks for
+    them, from that handle, and describe the snapshot read at open.
+    :meth:`refresh` brings the handle to the latest commit without changing them.
 
     Args:
-        uri: Delta table URI/path (including ``uc://catalog.schema.table``).
-        storage_options: Optional delta-rs storage options.
-
-    Returns:
-        Physical schema holding the opened table when it exists, else ``None``.
+        target: Where the table lives.
     """
-    try:
-        dt = DeltaTable(uri, storage_options=storage_options or None)
-    except TableNotFoundError:
-        return None
-    schema_json = _delta_schema_to_json(dt.schema())
-    return PolarsPhysicalSchema(
-        schema=_delta_json_to_polars_schema(schema_json),
-        partition_columns=tuple(dt.metadata().partition_columns),
-        delta_table=dt,
-    )
+
+    target: PathTarget
+
+    @property
+    def location(self) -> TableLocation:
+        """The table's URI and how it is read and written."""
+        return self.target.location
+
+    @property
+    def exists(self) -> bool:
+        """Whether storage holds the table."""
+        return self._opened is not None
+
+    @property
+    def delta_table(self) -> DeltaTable:
+        """The opened Delta table.
+
+        Raises:
+            SchemaNotFoundError: Storage holds no table at :attr:`location`.
+        """
+        opened = self._opened
+        if opened is None:
+            raise SchemaNotFoundError(f"Delta table does not exist: {self.location.uri}")
+        return opened
+
+    @property
+    def schema(self) -> PolarsPhysicalSchema:
+        """The schema the stored table had when it was opened."""
+        return self._schema
+
+    @property
+    def partition_columns(self) -> tuple[str, ...]:
+        """The columns the stored table was partitioned by when it was opened, in order."""
+        return self._partition_columns
+
+    def refresh(self) -> None:
+        """Bring the opened table to its latest commit; an absent table has none."""
+        if self._opened is not None:
+            self._opened.update_incremental()
+
+    def read(self) -> pl.LazyFrame:
+        """The rows of the table at the commit the handle holds."""
+        return pl.scan_delta(self.delta_table)
+
+    def last_commit(self) -> tuple[int, dict[str, Any]]:
+        """The version the handle holds and its latest commit entry, empty without history."""
+        history = self.delta_table.history(1)
+        return self.delta_table.version(), (history[0] if history else {})
+
+    @cached_property
+    def _opened(self) -> DeltaTable | None:
+        try:
+            return DeltaTable(
+                self.location.uri, storage_options=self.location.storage_options or None
+            )
+        except TableNotFoundError:
+            return None
+
+    @cached_property
+    def _schema(self) -> PolarsPhysicalSchema:
+        schema_json = _delta_schema_to_json(self.delta_table.schema())
+        return PolarsPhysicalSchema(schema=_delta_json_to_polars_schema(schema_json))
+
+    @cached_property
+    def _partition_columns(self) -> tuple[str, ...]:
+        return tuple(self.delta_table.metadata().partition_columns)
 
 
 def _delta_schema_to_json(raw_schema: object) -> object:

@@ -6,8 +6,6 @@ import logging
 from collections.abc import Callable
 from typing import Any, cast
 
-from delta.tables import DeltaMergeBuilder, DeltaTable
-from pyspark.errors.exceptions.base import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
@@ -25,18 +23,16 @@ from loom.etl.declarative.target import (
     AppendSpec,
     MergeSpec,
     SchemaMode,
-    UpdateSpec,
-    UpsertSpec,
 )
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._format_registry import resolve_format_handler, write_options_or_default
-from loom.etl.engines._merge import SOURCE_ALIAS, TARGET_ALIAS, MergePlan
-from loom.etl.engines._write_policy import _WritePolicy
+from loom.etl.engines._merge import SOURCE_ALIAS, TARGET_ALIAS
+from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
 from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._historify import SparkHistorifyOps
-from loom.etl.engines.spark._schema import SparkPhysicalSchema
+from loom.etl.engines.spark._schema import SparkPhysicalSchema, SparkPhysicalTable
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema._schema import ColumnSchema, StructType
 from loom.etl.storage._config import MissingTablePolicy
@@ -53,7 +49,7 @@ from loom.etl.storage.routing import (
 _log = logging.getLogger(__name__)
 
 
-class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema]):
+class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
     """Spark target writer using Delta Lake."""
 
     def __init__(
@@ -114,19 +110,9 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         """*column* equal to *value*, null equal to null."""
         return F.col(column).eqNullSafe(value)
 
-    def _physical_schema(self, target: ResolvedTarget) -> SparkPhysicalSchema | None:
-        """Read physical schema from Spark/Delta."""
-        if isinstance(target, CatalogTarget):
-            if not self._spark.catalog.tableExists(target.catalog_ref.ref):
-                return None
-            dt = DeltaTable.forName(self._spark, target.catalog_ref.ref)
-            return SparkPhysicalSchema(schema=dt.toDF().schema, delta_table=dt)
-
-        try:
-            dt = DeltaTable.forPath(self._spark, target.location.uri)
-            return SparkPhysicalSchema(schema=dt.toDF().schema, delta_table=dt)
-        except AnalysisException:
-            return None
+    def _physical_table(self, target: ResolvedTarget) -> SparkPhysicalTable:
+        """The physical Delta table of *target*, by catalog name or by path."""
+        return SparkPhysicalTable(self._spark, target)
 
     def _physical_of(self, schema: StructType) -> SparkPhysicalSchema:
         """The Spark schema of the lake *schema*."""
@@ -189,12 +175,11 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
     def _create(
         self,
         frame: DataFrame,
-        target: ResolvedTarget,
+        table: SparkPhysicalTable,
         *,
-        schema_mode: SchemaMode,
         partitions: tuple[str, ...] = (),
     ) -> None:
-        """Create new Delta table."""
+        """Create the absent Delta *table* from *frame*."""
         writer = (
             frame.write.format("delta")
             .option("optimizeWrite", "true")
@@ -203,35 +188,22 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         )
         if partitions:
             writer = writer.partitionBy(*partitions)
-        self._sink(writer, target)
+        self._sink(writer, table.target)
 
-    def _append(
-        self,
-        frame: DataFrame,
-        target: ResolvedTarget,
-        *,
-        schema_mode: SchemaMode,
-        existing_schema: SparkPhysicalSchema,
-    ) -> None:
-        """Append to existing Delta table."""
-        _ = existing_schema
-        writer = frame.write.format("delta").option("optimizeWrite", "true").mode("append")
-        if schema_mode is SchemaMode.EVOLVE:
+    def _append(self, prepared: _PreparedWrite[DataFrame, SparkPhysicalTable]) -> None:
+        """Append the prepared frame to its stored Delta table."""
+        writer = prepared.frame.write.format("delta").option("optimizeWrite", "true").mode("append")
+        if prepared.schema_mode is SchemaMode.EVOLVE:
             writer = writer.option("mergeSchema", "true")
-        self._sink(writer, target)
+        self._sink(writer, prepared.table.target)
 
-    def _replace(
-        self,
-        frame: DataFrame,
-        target: ResolvedTarget,
-        *,
-        schema_mode: SchemaMode,
-        existing_schema: SparkPhysicalSchema,
-    ) -> None:
-        """Overwrite existing Delta table."""
-        _ = existing_schema
+    def _replace(self, prepared: _PreparedWrite[DataFrame, SparkPhysicalTable]) -> None:
+        """Overwrite the stored Delta table with the prepared frame."""
         self._overwrite(
-            frame, target, mode="replace", overwrite_schema=schema_mode is SchemaMode.OVERWRITE
+            prepared.frame,
+            prepared.table.target,
+            mode="replace",
+            overwrite_schema=prepared.schema_mode is SchemaMode.OVERWRITE,
         )
 
     def _order_for_replace(self, frame: DataFrame, columns: tuple[str, ...]) -> DataFrame:
@@ -240,17 +212,13 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
 
     def _replace_where(
         self,
-        frame: DataFrame,
-        target: ResolvedTarget,
+        prepared: _PreparedWrite[DataFrame, SparkPhysicalTable],
         *,
         predicate: str,
         mode: str,
-        schema_mode: SchemaMode,
-        existing_schema: SparkPhysicalSchema,
     ) -> None:
-        """Overwrite the rows *predicate* matches with *frame*."""
-        _ = existing_schema
-        self._overwrite(frame, target, mode=mode, predicate=predicate)
+        """Overwrite the stored rows *predicate* matches with the prepared frame."""
+        self._overwrite(prepared.frame, prepared.table.target, mode=mode, predicate=predicate)
 
     def _overwrite(
         self,
@@ -281,68 +249,34 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             writer = writer.option("overwriteSchema", "true")
         self._sink(writer, target)
 
-    def _upsert(
-        self,
-        frame: DataFrame,
-        target: ResolvedTarget,
-        *,
-        spec: UpsertSpec,
-        existing_schema: SparkPhysicalSchema,
+    def _merge(
+        self, prepared: _PreparedWrite[DataFrame, SparkPhysicalTable], spec: MergeSpec
     ) -> None:
-        """Merge frame into the table *existing_schema* holds using Delta MERGE (delta-spark)."""
-        merger, plan = self._matched_update_merger(frame, target, spec, existing_schema)
-        merger.whenNotMatchedInsert(
-            values=cast(dict[str, str | Column], plan.insert_values)
-        ).execute()
+        """Merge the prepared frame into its stored Delta table with one MERGE (delta-spark).
 
-    def _update(
-        self,
-        frame: DataFrame,
-        target: ResolvedTarget,
-        *,
-        spec: UpdateSpec,
-        existing_schema: SparkPhysicalSchema,
-    ) -> None:
-        """Merge frame into target using a matched-only Delta MERGE.
-
-        No ``whenNotMatchedInsert`` clause is emitted, so unmatched source
-        rows are ignored and the MERGE inserts zero rows by construction.
+        Matched rows are updated; unmatched source rows are inserted only when
+        ``spec.inserts_unmatched``.
         """
-        merger, _plan = self._matched_update_merger(frame, target, spec, existing_schema)
-        merger.execute()
-
-    def _matched_update_merger(
-        self,
-        frame: DataFrame,
-        target: ResolvedTarget,
-        spec: MergeSpec,
-        existing: SparkPhysicalSchema,
-    ) -> tuple[DeltaMergeBuilder, MergePlan]:
-        """Build the Delta MERGE into the table *existing* holds, up to ``whenMatchedUpdate``.
-
-        Both :meth:`_upsert` and :meth:`_update` start from the same merge:
-        partition-combo pre-filter, ON predicate, and the matched-update
-        column map.  The caller chains its remaining clauses and executes.
-        """
-        dt = existing.current_table()
-        merge_plan = self._merge_plan(frame, spec, target, tuple(frame.columns))
-
+        frame, table = prepared.frame, prepared.table
+        plan = self._merge_plan(frame, spec, table.target, tuple(frame.columns))
         merger = (
-            dt.alias(TARGET_ALIAS)
-            .merge(frame.alias(SOURCE_ALIAS), merge_plan.predicate)
-            .whenMatchedUpdate(set=cast(dict[str, str | Column], merge_plan.update_set))
+            table.delta_table.alias(TARGET_ALIAS)
+            .merge(frame.alias(SOURCE_ALIAS), plan.predicate)
+            .whenMatchedUpdate(set=cast(dict[str, str | Column], plan.update_set))
         )
-        return merger, merge_plan
+        if spec.inserts_unmatched:
+            merger = merger.whenNotMatchedInsert(
+                values=cast(dict[str, str | Column], plan.insert_values)
+            )
+        merger.execute()
 
     def _read_existing_data(
         self,
-        target: ResolvedTarget,
+        table: SparkPhysicalTable,
         frame: DataFrame,
         spec: HistorifySpec,
-        *,
-        existing_schema: SparkPhysicalSchema,
     ) -> DataFrame:
-        """Read existing Delta data pruned to the partitions present in ``frame``.
+        """Read the stored Delta rows pruned to the partitions present in ``frame``.
 
         When ``spec.partition_scope`` is set the returned DataFrame carries a
         filter on the partition columns.  Spark's Delta scan optimizer pushes
@@ -350,24 +284,17 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         only the matching Parquet partition directories are opened.
 
         Args:
-            target: Resolved Delta target (catalog or path).
+            table:  The stored Delta table; its rows are read at the latest commit.
             frame:  Incoming Spark DataFrame; partition-column values are
                     collected with a small distinct action.
             spec:   Historify spec; ``partition_scope`` carries column names.
         """
-        _ = existing_schema
-        existing = self._load_existing_df(target)
+        existing = table.read()
         if not spec.partition_scope:
             return existing
         combos = self._distinct_rows(frame, spec.partition_scope)
         matches = self._partition_filter(combos, spec.partition_scope)
         return existing.limit(0) if matches is None else existing.filter(matches)
-
-    def _load_existing_df(self, target: ResolvedTarget) -> DataFrame:
-        """Load the full existing DataFrame from a catalog or path target."""
-        if isinstance(target, CatalogTarget):
-            return self._spark.table(target.catalog_ref.ref)
-        return self._spark.read.format("delta").load(target.location.uri)
 
     def _historify_ops(self) -> SparkHistorifyOps:
         return SparkHistorifyOps()

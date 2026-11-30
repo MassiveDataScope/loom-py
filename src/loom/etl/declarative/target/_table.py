@@ -182,10 +182,12 @@ class MergeSpec(ModelBoundSpec):
 
     Attributes:
         method: The ``Into`` method that declares this spec, as error messages name it.
+        inserts_unmatched: Whether the MERGE inserts the source rows no target row matches.
         delete_flag: ``None`` unless the spec deletes matched rows.
     """
 
     method: ClassVar[str]
+    inserts_unmatched: ClassVar[bool]
     declared_keys: tuple[str, ...] | None = None
     partitions: tuple[str, ...] = field(default_factory=tuple)
     never_update: tuple[str, ...] = field(default_factory=tuple)
@@ -272,6 +274,7 @@ class UpsertSpec(MergeSpec):
     """
 
     method: ClassVar[str] = "upsert"
+    inserts_unmatched: ClassVar[bool] = True
     delete_flag: str | None = None
 
 
@@ -280,6 +283,7 @@ class UpdateSpec(MergeSpec):
     """Merge rows into a Delta table updating matches only; unmatched source rows are ignored."""
 
     method: ClassVar[str] = "update"
+    inserts_unmatched: ClassVar[bool] = False
 
     @property
     def is_no_op(self) -> bool:
