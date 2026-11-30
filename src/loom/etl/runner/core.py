@@ -40,10 +40,12 @@ from loom.etl.runner._wiring import (
     make_checkpoint_store,
     make_client_executor,
     make_lineage_store,
+    resolve_engine,
 )
 from loom.etl.runner.config_loader import _load_context, _parse_sections, config_dir
 from loom.etl.storage._config import (
     StorageConfig,
+    StorageEngine,
     convert_storage_config,
     normalise_storage_section,
 )
@@ -128,6 +130,8 @@ class ETLRunner:
             DeployCheckError: When a deploy check of level error fails in
                 production or staging.
         """
+        engine = resolve_engine(config, spark)
+        config.validate(engine)
         resolved_environment = resolve_environment(environment)
         resolved_obs_config = obs_config or ETLObservabilityConfig()
         observability = Observability.from_config(
@@ -141,6 +145,7 @@ class ETLRunner:
             config,
             resolved_obs_config,
             observability,
+            engine=engine,
             spark=spark,
             dispatcher=dispatcher,
             cleaner=cleaner,
@@ -156,6 +161,7 @@ class ETLRunner:
         obs_config: ETLObservabilityConfig,
         observability: Observability,
         *,
+        engine: StorageEngine,
         spark: SparkSession | None = None,
         dispatcher: ParallelDispatcher | None = None,
         cleaner: TempCleaner | None = None,
@@ -164,9 +170,9 @@ class ETLRunner:
         agents: AgentBatchRunner | None = None,
     ) -> ETLRunner:
         """Wire the backends once the environment, logger and checks are settled."""
-        reader, writer = make_backends(config, spark)
+        reader, writer = make_backends(config, engine, spark)
         if obs_config.lineage.enabled:
-            lineage_store = make_lineage_store(config, obs_config.lineage, spark)
+            lineage_store = make_lineage_store(config, obs_config.lineage, engine, spark)
             if lineage_store is not None:
                 observability = Observability(
                     [*observability.observers, LineageObserver(lineage_store)]
@@ -174,7 +180,7 @@ class ETLRunner:
         if extra_observers:
             observability = Observability([*observability.observers, *extra_observers])
         checkpoint_store = make_checkpoint_store(config, spark, cleaner)
-        client_executor = make_client_executor(config, spark)
+        client_executor = make_client_executor(config, engine, spark)
         return cls(
             reader,
             writer,
@@ -183,7 +189,7 @@ class ETLRunner:
             checkpoint_store,
             client_executor,
             config_context,
-            agents_for_engine(agents, config, spark),
+            agents_for_engine(agents, engine),
         )
 
     @classmethod
@@ -232,18 +238,20 @@ class ETLRunner:
         context = _load_context(path, resolvers=resolvers, environment=resolved_environment)
         _log.debug(EtlEvent.YAML_LOADED, extra={EtlKey.URI: path})
         storage_config, obs_config = _parse_sections(context)
-        storage_config.validate()
+        engine = resolve_engine(storage_config, spark)
+        storage_config.validate(engine)
         observability = Observability.from_config(obs_config, environment=resolved_environment)
         enforce_deploy_checks(context, resolved_environment, scope=CheckScope.without_rest())
         return cls._assemble(
             storage_config,
             obs_config,
             observability,
+            engine=engine,
             spark=spark,
             dispatcher=dispatcher,
             extra_observers=extra_observers,
             config_context=context,
-            agents=make_agent_runner(context, config_dir(path), config=storage_config, spark=spark),
+            agents=make_agent_runner(context, config_dir(path), engine=engine),
         )
 
     @classmethod
@@ -300,7 +308,6 @@ class ETLRunner:
                 including a profile with an unknown field.
         """
         storage_config = convert_storage_config(normalise_storage_section(storage))
-        storage_config.validate()
         obs_config = (
             convert_config(observability, ETLObservabilityConfig, strict=True)
             if observability is not None

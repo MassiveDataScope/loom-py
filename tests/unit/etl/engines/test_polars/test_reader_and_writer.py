@@ -6,6 +6,7 @@ import logging
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import pyarrow.parquet as pq
@@ -29,7 +30,13 @@ from loom.etl.event import EtlEvent
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema import SchemaNotFoundError
 from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaError
-from loom.etl.storage import DeltaWriteOptions, PathLocation, StorageLocator
+from loom.etl.storage import (
+    Catalogs,
+    DeltaWriteOptions,
+    PathLocation,
+    StorageEngine,
+    StorageLocator,
+)
 from loom.etl.storage._config import AuditConfig, CustomColumnDef, MissingTablePolicy
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import RUN_2024, lake
@@ -328,7 +335,7 @@ class TestPolarsAppend:
         _store_no_delta_table(monkeypatch)
         location = PathLocation(uri="uc://main.raw.orders")
         writer = PolarsTargetWriter(
-            StorageLocator(routes={"raw.uc_orders": location}),
+            StorageLocator(Catalogs({}, StorageEngine.POLARS), routes={"raw.uc_orders": location}),
             missing_table_policy=MissingTablePolicy.CREATE,
         )
 
@@ -340,30 +347,52 @@ class TestPolarsAppend:
 
 
 class TestPolarsWriteKwargs:
-    def test_a_created_table_carries_what_the_location_declares(self, tmp_path: Path) -> None:
-        location = PathLocation(
-            uri=str(tmp_path / "orders"),
-            write_options=DeltaWriteOptions(
-                writer={"compression": "ZSTD"},
-                table_properties={"delta.appendOnly": "true"},
-                commit={"custom_metadata": {"loom.pipeline": "orders"}},
+    @pytest.mark.parametrize(
+        ("options", "fact", "expected"),
+        [
+            pytest.param(
+                DeltaWriteOptions(writer={"compression": "ZSTD"}),
+                lambda table: {
+                    pq.ParquetFile(uri.removeprefix("file://"))
+                    .metadata.row_group(0)
+                    .column(0)
+                    .compression
+                    for uri in table.file_uris()
+                },
+                {"ZSTD"},
+                id="writer",
             ),
-        )
+            pytest.param(
+                DeltaWriteOptions(table_properties={"delta.appendOnly": "true"}),
+                lambda table: table.metadata().configuration,
+                {"delta.appendOnly": "true"},
+                id="table_properties",
+            ),
+            pytest.param(
+                DeltaWriteOptions(commit={"custom_metadata": {"loom.pipeline": "orders"}}),
+                lambda table: table.history(1)[0]["loom.pipeline"],
+                "orders",
+                id="commit",
+            ),
+            pytest.param(
+                DeltaWriteOptions(writer={"max_row_group_size": 1000}, target_file_size=1),
+                lambda table: len(table.file_uris()),
+                20,
+                id="target_file_size",
+            ),
+        ],
+    )
+    def test_a_created_table_carries_the_write_option_of_its_location(
+        self, tmp_path: Path, options: DeltaWriteOptions, fact: Any, expected: Any
+    ) -> None:
+        root = PathLocation(str(tmp_path), write_options=options)
         writer = PolarsTargetWriter(
-            StorageLocator(routes={"raw.orders": location}),
-            missing_table_policy=MissingTablePolicy.CREATE,
+            StorageLocator.under(root), missing_table_policy=MissingTablePolicy.CREATE
         )
 
-        writer.append(pl.DataFrame({"id": [1]}).lazy(), TableRef("raw.orders"), None)
+        writer.append(pl.DataFrame({"id": range(20_000)}).lazy(), TableRef("orders"), None)
 
-        table = DeltaTable(location.uri)
-        files = [Path(uri.removeprefix("file://")) for uri in table.file_uris()]
-        written = (
-            {pq.ParquetFile(f).metadata.row_group(0).column(0).compression for f in files},
-            table.metadata().configuration,
-            table.history(1)[0]["loom.pipeline"],
-        )
-        assert written == ({"ZSTD"}, {"delta.appendOnly": "true"}, "orders")
+        assert fact(DeltaTable(str(tmp_path / "orders"))) == expected
 
 
 class TestPolarsReplacePartitions:

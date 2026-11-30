@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from loom.etl.storage._catalogs import CatalogRef, Catalogs, UnplacedTableError
 from loom.etl.storage._config import (
     STORAGE_KEYED_COLLECTIONS,
     CatalogConnection,
@@ -50,4 +51,7 @@ __all__ = [
     "PathLocation",
     "DeltaWriteOptions",
     "StorageLocator",
+    "Catalogs",
+    "CatalogRef",
+    "UnplacedTableError",
 ]

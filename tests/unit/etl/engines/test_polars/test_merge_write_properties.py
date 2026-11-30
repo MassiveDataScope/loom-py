@@ -13,11 +13,10 @@ import pyarrow.parquet as pq
 import pytest
 from deltalake import DeltaTable, write_deltalake
 
-from loom.core.model.redaction import Dsn
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._table import UpdateSpec, UpsertSpec
 from loom.etl.engines.polars import PolarsTargetWriter
-from loom.etl.storage import StorageLocator, TablePathConfig
+from loom.etl.storage import DeltaWriteOptions, PathLocation, StorageLocator
 from tests.unit.etl.engines.doubles import table_path
 
 _REF = "test.orders"
@@ -34,12 +33,11 @@ def _seed(root: Path) -> Path:
 
 
 def _writer(root: Path) -> PolarsTargetWriter:
-    root_path = TablePathConfig(
-        uri=Dsn(str(root)),
+    options = DeltaWriteOptions(
         writer={"compression": "ZSTD", "max_row_group_size": _MAX_ROW_GROUP},
         commit={"custom_metadata": _COMMIT_METADATA},
     )
-    return PolarsTargetWriter(StorageLocator.under(root_path))
+    return PolarsTargetWriter(StorageLocator.under(PathLocation(str(root), write_options=options)))
 
 
 def _files_added_by_last_commit(path: Path, before: set[str]) -> list[Path]:

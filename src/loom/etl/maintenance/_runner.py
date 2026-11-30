@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.core.config import ConfigError
+from loom.core.errors import InvalidUse
 
 if TYPE_CHECKING:
     from loom.etl.maintenance._protocol import DeltaTableMaintainer, OptimizeResult, VacuumResult
@@ -20,8 +21,7 @@ from loom.etl.maintenance._builder import _expand_for_schemas
 from loom.etl.maintenance._errors import MaintenanceError
 from loom.etl.maintenance._ops import CompactSpec, MaintenanceSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance._protocol import TableMaintenanceResult
-from loom.etl.storage._location import PathLocation
-from loom.etl.storage._locator import StorageLocator
+from loom.etl.storage import PathLocation, StorageEngine, StorageLocator, UnplacedTableError
 
 _log = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ class MaintenanceRunner:
         missing_table_policy: Literal["skip", "error"] = "skip",
     ) -> None:
         self._maintainer = maintainer
-        self._locator = StorageLocator.from_config(config)
+        self._locator = StorageLocator.from_config(config, StorageEngine(config.engine))
         self._config = config
         self._missing_table_policy: Literal["skip", "error"] = missing_table_policy
 
@@ -173,15 +173,21 @@ class MaintenanceRunner:
             spec for op in step_cls().operations_for(params) for spec in op.resolve(self._config)
         ]
 
-    def _resolve_location(self, table_ref: str) -> PathLocation | None:
+    def _locate_path(self, table_ref: str) -> PathLocation | None:
         """The path *table_ref* lives at, applying the missing-table policy.
 
-        Returns ``None`` when the table cannot be located or lives in a
-        catalog by name and the policy is ``"skip"``; raises otherwise.
+        Returns:
+            ``None`` when nothing places the table or it is a catalog table
+            opened by name, and the policy is ``"skip"``.
+
+        Raises:
+            InvalidUse: The table is a catalog table and the policy is ``"error"``.
+            UnplacedTableError: Nothing places the table and the policy is ``"error"``.
+            ConfigError: The table's catalog declares no credentials, whatever the policy.
         """
         try:
             return self._locator.locate_path(TableRef(table_ref))
-        except Exception as exc:
+        except (InvalidUse, UnplacedTableError) as exc:
             if self._missing_table_policy == "skip":
                 _log.warning(
                     EtlEvent.MAINTENANCE_TABLE_SKIPPED,
@@ -193,7 +199,7 @@ class MaintenanceRunner:
 
     def _run_one(self, spec: MaintenanceSpec) -> TableMaintenanceResult:
         """Execute all ops for one table, catching errors per table."""
-        location = self._resolve_location(spec.table_ref)
+        location = self._locate_path(spec.table_ref)
         if location is None:
             return TableMaintenanceResult(table_ref=spec.table_ref)
 

@@ -130,14 +130,23 @@ class ReportPipeline(ETLPipeline[DailyParams]):
    `<uri>/raw/orders`);
 3. else the catalog table named by the ref.
 
-A catalog ref is named per engine. A 3-part ref (`catalog.schema.table`) is
-used as is, and a 2-part ref (`schema.table`) takes the route's `catalog`.
-Otherwise Spark opens the table by the ref itself, resolved in its session's
-current catalog, and so does the lineage `database:` of a Spark run. Polars
-puts a 2-part ref under `default` when `storage.catalogs` declares it and
-raises `ConfigError` for any other ref; it opens the table through delta-rs at
-`uc://<name>` with the workspace and token of its catalog, which must be
-declared. Each catalog route is checked when the config is validated.
+A catalog ref is `schema.table` or `catalog.schema.table`: two or three
+non-empty names, with no spaces around them. The engine that reads the table
+names it:
+
+| Ref | Spark | Polars |
+|---|---|---|
+| `catalog.schema.table` | as is | `uc://catalog.schema.table`, with that catalog's credentials |
+| `schema.table`, route with `catalog:` | `catalog.schema.table` | `uc://catalog.schema.table` |
+| `schema.table`, `default` declared | as is, in the session's current catalog | `uc://default.schema.table` |
+| any other name | as is, in the session's current catalog | `UnplacedTableError` |
+
+A route whose `catalog:` differs from the first part of its 3-part ref is a
+`ConfigError`. Polars needs the catalog it opens a table in declared in
+`storage.catalogs` with a `workspace` and a `token`. The lineage `database:`
+is a Spark destination: its tables are read by name, and Polars refuses it.
+Every route is checked when the config is validated, for the engine of the
+run: Spark when the runner is given a Spark session, else `storage.engine`.
 
 Maintenance opens path tables with delta-rs. A table Spark reads from a catalog
 by name is skipped under `missing_table_policy="skip"` and refused under

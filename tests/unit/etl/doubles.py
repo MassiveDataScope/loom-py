@@ -6,16 +6,15 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from loom.core.model.redaction import Dsn
 from loom.etl import ETLParams, ETLStep, FromTable, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import UpdateSpec, UpsertSpec
-from loom.etl.storage import StorageLocator, TablePathConfig
+from loom.etl.storage import PathLocation, StorageLocator
 
 
 def lake(root: str | Path) -> StorageLocator:
     """The storage locator of a lake at *root*: ``raw.orders`` lives at ``root/raw/orders``."""
-    return StorageLocator.under(TablePathConfig(uri=Dsn(str(root))))
+    return StorageLocator.under(PathLocation(str(root)))
 
 
 UPSERT = UpsertSpec(table_ref=TableRef("staging.out"), declared_keys=("id",))

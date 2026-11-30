@@ -45,8 +45,10 @@ class TotalCustomers(ETLStep[Since]):
 
 `__tablename__` is the logical reference. The lake routes it exactly as the same
 string: a `storage.tables` entry wins, else `defaults.table_path` plus the name,
-else, under Spark, the catalog table the ref names (see "Where a table lives" in
-the ETL guide). The model says what the table is; YAML says where it lives.
+else the catalog table the ref names: Spark reads a 2-part ref as is and a
+3-part ref by its full name; Polars opens a 3-part ref in its declared catalog
+and a 2-part ref under `default`, and refuses any other (see "Where a table
+lives" in the ETL guide). The model says what the table is; YAML says where it lives.
 
 A dotted ref is allowed for a model that lives only in the lake. The SQL store
 refuses a dotted `__tablename__` when the model is registered: a model that

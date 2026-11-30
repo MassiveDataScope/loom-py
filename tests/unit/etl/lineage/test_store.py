@@ -13,12 +13,15 @@ from loom.core.model.redaction import Dsn
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage._records import EventName, PipelineRunRecord, RunStatus
+from loom.etl.lineage.sinks import LineageStore
 from loom.etl.lineage.sinks._table import TableLineageStore
 from loom.etl.runner._wiring import make_lineage_store
+from loom.etl.schema import SchemaNotFoundError
 from loom.etl.storage import (
     MissingTablePolicy,
     StorageConfig,
     StorageDefaults,
+    StorageEngine,
     TablePathConfig,
 )
 
@@ -73,17 +76,29 @@ class TestTableLineageStore:
             store.write_record(record)
 
 
-class TestPolarsLineageRoot:
+def _polars_store(tmp_path: Path, policy: MissingTablePolicy) -> LineageStore:
+    storage = StorageConfig(
+        missing_table_policy=policy,
+        defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path / "lake")))),
+    )
+    lineage = LineageConfig(enabled=True, root=Dsn(str(tmp_path / "runs")))
+    store = make_lineage_store(storage, lineage, StorageEngine.POLARS)
+    assert store is not None
+    return store
+
+
+class TestPolarsLineageStore:
     def test_lineage_is_written_under_its_own_root_not_the_table_default(
         self, tmp_path: Path
     ) -> None:
-        storage = StorageConfig(
-            missing_table_policy=MissingTablePolicy.CREATE,
-            defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn(str(tmp_path / "lake")))),
-        )
-        lineage = LineageConfig(enabled=True, root=Dsn(str(tmp_path / "runs")))
-        store = make_lineage_store(storage, lineage)
-
-        store.write_record(_RECORD)  # type: ignore[union-attr]
+        _polars_store(tmp_path, MissingTablePolicy.CREATE).write_record(_RECORD)
 
         assert [path.name for path in tmp_path.iterdir()] == ["runs"]
+
+    def test_the_error_policy_refuses_to_create_a_missing_lineage_table(
+        self, tmp_path: Path
+    ) -> None:
+        store = _polars_store(tmp_path, MissingTablePolicy.ERROR)
+
+        with pytest.raises(SchemaNotFoundError):
+            store.write_record(_RECORD)

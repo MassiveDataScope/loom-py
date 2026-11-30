@@ -6,14 +6,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+from pyspark.sql import SparkSession
 from pyspark.sql import types as T
 
+from loom.core.model.redaction import Dsn
 from loom.etl.engines.spark import SparkTargetWriter
+from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage._records import (
     EventName,
     RunStatus,
     StepRunRecord,
 )
+from loom.etl.runner._wiring import make_lineage_store
+from loom.etl.schema import SchemaNotFoundError
+from loom.etl.storage import MissingTablePolicy, StorageConfig, StorageEngine
 from tests.unit.etl.doubles import lake
 
 
@@ -27,23 +34,25 @@ class _FakeSpark:
         return {"rows": rows, "schema": schema}
 
 
+def _record() -> StepRunRecord:
+    return StepRunRecord(
+        event=EventName.STEP_END,
+        run_id="run-1",
+        correlation_id=None,
+        attempt=1,
+        step_run_id="step-1",
+        step="MyStep",
+        started_at=datetime.now(tz=UTC),
+        status=RunStatus.SUCCESS,
+        duration_ms=17,
+    )
+
+
 class TestSparkLineageFrame:
     def test_build_lineage_frame_uses_spark_create_dataframe(self, tmp_path: Path) -> None:
         spark = _FakeSpark()
         writer = SparkTargetWriter(cast(Any, spark), lake(tmp_path))
-        record = StepRunRecord(
-            event=EventName.STEP_END,
-            run_id="run-1",
-            correlation_id=None,
-            attempt=1,
-            step_run_id="step-1",
-            step="MyStep",
-            started_at=datetime.now(tz=UTC),
-            status=RunStatus.SUCCESS,
-            duration_ms=17,
-        )
-
-        frame = writer.build_lineage_frame([record])
+        frame = writer.build_lineage_frame([_record()])
         assert isinstance(frame, dict)
         assert "rows" in frame
         assert "schema" in frame
@@ -64,3 +73,16 @@ class TestSparkLineageFrame:
             "error_type",
             "error_code",
         ]
+
+
+class TestSparkLineageStore:
+    def test_the_error_policy_refuses_to_create_a_missing_lineage_table(
+        self, spark: SparkSession, tmp_path: Path
+    ) -> None:
+        storage = StorageConfig(missing_table_policy=MissingTablePolicy.ERROR)
+        lineage = LineageConfig(enabled=True, root=Dsn(str(tmp_path / "runs")))
+        store = make_lineage_store(storage, lineage, StorageEngine.SPARK, spark)
+        assert store is not None
+
+        with pytest.raises(SchemaNotFoundError):
+            store.write_record(_record())

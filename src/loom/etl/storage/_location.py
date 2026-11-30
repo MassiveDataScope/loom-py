@@ -9,14 +9,17 @@ https://delta-io.github.io/delta-rs/api/delta_writer/ for the
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any, Final
-
-from deltalake import CommitProperties, WriterProperties
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from loom.core.model.redaction import RedactedMap, reveal_for_driver
 from loom.etl._uri import join_uri
 from loom.etl.declarative.expr._refs import TableRef
+
+if TYPE_CHECKING:
+    from deltalake import CommitProperties, WriterProperties
 
 UNITY_CATALOG_SCHEME: Final = "uc://"
 """Scheme of a delta-rs URI that names a Unity Catalog table."""
@@ -26,7 +29,8 @@ UNITY_CATALOG_SCHEME: Final = "uc://"
 class DeltaWriteOptions:
     """How delta-rs writes and commits to one table; every write takes all of it.
 
-    Loom passes each mapping verbatim to delta-rs and does not check its keys here.
+    Loom passes each mapping verbatim to delta-rs and does not check its keys
+    here. Each mapping is stored as a read-only copy.
 
     Args:
         writer: Parquet writer settings, ``WriterProperties(**writer)``.
@@ -35,17 +39,25 @@ class DeltaWriteOptions:
         target_file_size: Target output file size in bytes; ``None`` lets delta-rs choose.
     """
 
-    writer: dict[str, Any] = field(default_factory=dict)
-    commit: dict[str, Any] = field(default_factory=dict)
-    table_properties: dict[str, str | None] = field(default_factory=dict)
+    writer: Mapping[str, Any] = field(default_factory=dict)
+    commit: Mapping[str, Any] = field(default_factory=dict)
+    table_properties: Mapping[str, str | None] = field(default_factory=dict)
     target_file_size: int | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("writer", "commit", "table_properties"):
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
 
     def writer_properties(self) -> WriterProperties | None:
         """The delta-rs writer properties, ``None`` when no writer setting is declared."""
+        from deltalake import WriterProperties
+
         return WriterProperties(**self.writer) if self.writer else None
 
     def commit_properties(self) -> CommitProperties | None:
         """The delta-rs commit properties, ``None`` when no commit setting is declared."""
+        from deltalake import CommitProperties
+
         return CommitProperties(**self.commit) if self.commit else None
 
     def delta_rs_kwargs(self) -> dict[str, Any]:
@@ -53,7 +65,7 @@ class DeltaWriteOptions:
         return {
             "writer_properties": self.writer_properties(),
             "commit_properties": self.commit_properties(),
-            "configuration": self.table_properties or None,
+            "configuration": dict(self.table_properties) or None,
             "target_file_size": self.target_file_size,
         }
 
@@ -90,7 +102,8 @@ class PathLocation:
 
     def driver_storage_options(self) -> dict[str, str] | None:
         """The storage options revealed for delta-rs; ``None`` when there are none."""
-        return reveal_for_driver(self.storage_options) or None
+        revealed = cast("dict[str, str]", reveal_for_driver(self.storage_options))
+        return revealed or None
 
     def child(self, ref: TableRef) -> PathLocation:
         """The location of table *ref* under this one: ``raw.orders`` is ``<uri>/raw/orders``."""

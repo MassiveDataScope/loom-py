@@ -49,7 +49,7 @@ class SparkPhysicalSchema:
 
 @dataclass(frozen=True, eq=False)
 class SparkPhysicalTable:
-    """The physical Delta table of one target, for one Spark write.
+    """The physical Delta table of one logical table, for one Spark read or write.
 
     The table is opened once, the first time any of its facts is asked for.
     A Spark ``DeltaTable`` reads the latest commit on each action, so its
