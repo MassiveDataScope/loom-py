@@ -178,7 +178,7 @@ class TestInvocationScope:
 
         assert await _committed_ids(observer, table) == []
 
-    async def test_a_key_refused_at_commit_raises_conflict_and_persists_nothing(
+    async def test_a_key_refused_at_commit_raises_conflict_naming_it_and_persists_nothing(
         self, manager: SessionManager, table: str, observer: AsyncEngine
     ) -> None:
         executor = _executor(manager)
@@ -193,10 +193,13 @@ class TestInvocationScope:
         await executor.execute(Run(first))
         use_case = Run(duplicate)
 
-        with pytest.raises(Conflict):
+        with pytest.raises(Conflict) as raised:
             await executor.execute(use_case)
 
-        assert await _committed_ids(observer, table) == [1]
+        assert (raised.value.message, await _committed_ids(observer, table)) == (
+            f"A record with these values already exists ({table}_pkey).",
+            [1],
+        )
 
     async def test_a_connection_lost_before_commit_leaves_the_store_uncertain(
         self, manager: SessionManager, table: str, observer: AsyncEngine

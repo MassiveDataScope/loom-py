@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from functools import wraps
 from typing import Any, ClassVar, Generic, TypeVar, cast
 
@@ -24,6 +24,7 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
+from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.mixins import (
     SQLAlchemyBulkCreateMixin,
     SQLAlchemyCreateMixin,
@@ -78,6 +79,13 @@ def with_session_scope(
         return cast(Callable[..., Awaitable[R]], wrapper)
 
     return decorate
+
+
+@asynccontextmanager
+async def _handed_in(session: AsyncSession) -> AsyncIterator[AsyncSession]:
+    """Yield the caller's *session*, translating the integrity errors raised in the block."""
+    async with translate_integrity_errors():
+        yield session
 
 
 class SQLAlchemyRepository(
@@ -173,6 +181,9 @@ class SQLAlchemyRepository(
     ) -> AbstractAsyncContextManager[AsyncSession]:
         """Return *session*, checked, or else :meth:`SessionManager.operation_session`.
 
+        Either way an ``IntegrityError`` raised in the block becomes loom's
+        error (:func:`~loom.stores.sqlalchemy.integrity.translate_integrity_errors`).
+
         Args:
             session: A session the caller already holds.
             write: Whether the operation writes; a write is checked and
@@ -188,4 +199,4 @@ class SQLAlchemyRepository(
         if session is None:
             return self.session_manager.operation_session(write=write)
         self._require_own(session, self.session_manager.joined_session(write=write))
-        return nullcontext(session)
+        return _handed_in(session)

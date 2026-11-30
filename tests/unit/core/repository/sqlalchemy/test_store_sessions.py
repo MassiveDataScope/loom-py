@@ -40,6 +40,7 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from loom.testing import make
+from tests.helpers.driver_errors import ROW_VALUE
 from tests.helpers.elevation import declaring
 from tests.helpers.loggers import CapturedLog
 from tests.unit.core.conftest import SessionManagerFactory
@@ -533,9 +534,6 @@ class TestOperationSession:
             await manager.close()
 
 
-_TAKEN = "row-value-4242"
-
-
 class TestIntegrityViolation:
     """A refused constraint leaves the session as loom's error, named without row values."""
 
@@ -548,25 +546,33 @@ class TestIntegrityViolation:
         audit_rows: _AuditRows,
         context: Callable[[_Stores], AbstractAsyncContextManager[None]],
     ) -> None:
-        await audit_rows.insert_raw(_TAKEN)
+        await audit_rows.insert_raw(ROW_VALUE)
 
         with pytest.raises(Conflict):
             async with context(stores):
-                await audit_rows.insert_raw(_TAKEN)
+                await audit_rows.insert_raw(ROW_VALUE)
+
+    async def test_a_custom_write_in_a_handed_in_session_raises_conflict(
+        self, stores: _Stores, audit_rows: _AuditRows
+    ) -> None:
+        await audit_rows.insert_raw(ROW_VALUE)
+
+        async with stores.audit.session() as session:
+            with pytest.raises(Conflict):
+                await audit_rows.insert_raw(ROW_VALUE, session=session)
 
     async def test_the_rollback_log_names_the_conflict_without_driver_text(
         self, audit_rows: _AuditRows, caplog: pytest.LogCaptureFixture
     ) -> None:
-        await audit_rows.create(_NewRow(name=_TAKEN))
+        await audit_rows.create(_NewRow(name=ROW_VALUE))
 
         with pytest.raises(Conflict):
-            await audit_rows.create(_NewRow(name=_TAKEN))
+            await audit_rows.create(_NewRow(name=ROW_VALUE))
 
-        assert (
-            CapturedLog(caplog).exception_types(SqlalchemyEvent.OPERATION_SESSION_ROLLED_BACK),
-            _TAKEN in caplog.text,
-            "INSERT INTO" in caplog.text,
-        ) == ([Conflict], False, False)
+        logged = CapturedLog(caplog).exception_types(SqlalchemyEvent.OPERATION_SESSION_ROLLED_BACK)
+        assert logged == [Conflict]
+        assert ROW_VALUE not in caplog.text
+        assert "INSERT INTO" not in caplog.text
 
 
 class TestHandedInSession:

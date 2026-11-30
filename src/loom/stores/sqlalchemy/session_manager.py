@@ -237,10 +237,12 @@ class SessionManager:
             ForeignSessionError: See :meth:`joined_session`.
             UndeclaredStoreWrite: See :meth:`joined_session`; raised before
                 the block runs.
-            Conflict: In place of an ``IntegrityError`` raised in the block or
-                at its commit, before the rollback is logged; a ``SystemError``
-                for a violation that is not a foreign-key, unique, not-null or
-                check one (:func:`~loom.stores.sqlalchemy.integrity.translate_integrity_errors`).
+            Conflict: In place of an ``IntegrityError`` for a foreign-key,
+                unique, not-null or check violation raised in the block or at
+                its commit, before the rollback is logged
+                (:func:`~loom.stores.sqlalchemy.integrity.translate_integrity_errors`).
+            SystemError: In place of an ``IntegrityError`` for any other
+                violation, likewise.
 
         Example::
 

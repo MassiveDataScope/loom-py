@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import sqlite3
 import traceback
 
 import pytest
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 
 from loom.core.errors import Conflict, SystemError
-from loom.stores.sqlalchemy.integrity import classify_integrity_error, translate_integrity_errors
-
-ROW_VALUE = "row-value-4242"
+from loom.stores.sqlalchemy.integrity import translate_integrity_errors
+from tests.helpers.driver_errors import ROW_VALUE, sqlite_integrity_error
 
 
 class _Diagnostic:
@@ -40,73 +38,91 @@ class _PsycopgError(Exception):
         self.pgcode = pgcode
 
 
-class _BareError(Exception):
-    sqlstate = "23502"
-
-
 def _integrity(orig: Exception) -> IntegrityError:
     return IntegrityError("INSERT INTO assets", {"name": ROW_VALUE}, orig)
 
 
-class TestClassifyIntegrityError:
+async def _translated(error: Exception) -> BaseException:
+    """What leaves ``translate_integrity_errors()`` when *error* is raised inside it."""
+    with pytest.raises(Exception) as raised:
+        async with translate_integrity_errors():
+            raise error
+    return raised.value
+
+
+def _unchained(error: BaseException) -> tuple[type[BaseException], str, bool]:
+    """The error's type and message, and whether it is raised without its driver cause."""
+    unchained = error.__cause__ is None and error.__suppress_context__
+    return type(error), getattr(error, "message", ""), unchained
+
+
+class TestTranslateIntegrityErrors:
     @pytest.mark.parametrize("driver", [_AsyncpgError, _PsycopgError], ids=["asyncpg", "psycopg"])
     @pytest.mark.parametrize(
         ("sqlstate", "message"),
         [
             ("23503", "A referenced entity does not exist (assets_name_key)."),
             ("23505", "A record with these values already exists (assets_name_key)."),
-            ("23502", "Field 'name' is required."),
+            ("23502", "A required field is missing (assets_name_key)."),
             ("23514", "Value violates check constraint (assets_name_key)."),
         ],
         ids=["foreign-key", "unique", "not-null", "check"],
     )
-    def test_a_conflict_names_the_schema_object_and_no_value(
+    async def test_a_postgres_conflict_names_the_schema_object_unchained(
         self, driver: type[Exception], sqlstate: str, message: str
     ) -> None:
-        error = classify_integrity_error(_integrity(driver(sqlstate)))
+        error = await _translated(_integrity(driver(sqlstate)))
 
-        assert (type(error), error.message) == (Conflict, message)
+        assert _unchained(error) == (Conflict, message, True)
 
     @pytest.mark.parametrize(
-        ("driver_message", "message"),
+        ("errorname", "message"),
         [
-            ("FOREIGN KEY constraint failed", "A referenced entity does not exist."),
+            ("SQLITE_CONSTRAINT_FOREIGNKEY", "A referenced entity does not exist."),
+            ("SQLITE_CONSTRAINT_UNIQUE", "A record with these values already exists."),
+            ("SQLITE_CONSTRAINT_PRIMARYKEY", "A record with these values already exists."),
+            ("SQLITE_CONSTRAINT_NOTNULL", "A required field is missing."),
+            ("SQLITE_CONSTRAINT_CHECK", "Value violates check constraint."),
+        ],
+        ids=["foreign-key", "unique", "primary-key", "not-null", "check"],
+    )
+    async def test_a_sqlite_conflict_is_read_from_its_result_code_unchained(
+        self, errorname: str, message: str
+    ) -> None:
+        error = await _translated(_integrity(sqlite_integrity_error(errorname)))
+
+        assert _unchained(error) == (Conflict, message, True)
+
+    @pytest.mark.parametrize(
+        ("orig", "message"),
+        [
             (
-                "UNIQUE constraint failed: assets.name",
-                "A record with these values already exists (assets.name).",
+                _AsyncpgError("23P01"),
+                "Database integrity violation (SQLSTATE 23P01, table assets, column name, "
+                "constraint assets_name_key, driver IntegrityConstraintViolationError)",
             ),
-            ("NOT NULL constraint failed: assets.name", "Field 'assets.name' is required."),
             (
-                "CHECK constraint failed: positive_size",
-                "Value violates check constraint (positive_size).",
+                sqlite_integrity_error("SQLITE_CONSTRAINT_TRIGGER"),
+                "Database integrity violation (driver IntegrityError)",
             ),
         ],
-        ids=["foreign-key", "unique", "not-null", "check"],
+        ids=["postgres", "sqlite"],
     )
-    def test_a_sqlite_conflict_names_what_its_message_names(
-        self, driver_message: str, message: str
+    async def test_an_unclassified_violation_names_what_the_driver_names_unchained(
+        self, orig: Exception, message: str
     ) -> None:
-        error = classify_integrity_error(_integrity(sqlite3.IntegrityError(driver_message)))
+        error = await _translated(_integrity(orig))
 
-        assert (type(error), error.message) == (Conflict, message)
+        assert _unchained(error) == (SystemError, message, True)
 
-    def test_a_driver_exposing_no_column_reports_unknown(self) -> None:
-        error = classify_integrity_error(_integrity(_BareError()))
+    async def test_an_error_other_than_an_integrity_violation_passes_unchanged(self) -> None:
+        data_error = DataError("INSERT INTO assets", {"name": ROW_VALUE}, ValueError(ROW_VALUE))
 
-        assert error.message == "Field 'unknown' is required."
+        error = await _translated(data_error)
 
-    def test_an_unclassified_violation_names_every_schema_name_and_the_driver(self) -> None:
-        error = classify_integrity_error(_integrity(_AsyncpgError("23P01")))
+        assert error is data_error
 
-        assert (type(error), error.message) == (
-            SystemError,
-            "Database integrity violation (SQLSTATE 23P01, table assets, "
-            "column name, constraint assets_name_key, driver IntegrityConstraintViolationError)",
-        )
-
-
-class TestTranslateIntegrityErrors:
-    async def test_the_raised_conflict_traceback_repeats_no_driver_text(self) -> None:
+    async def test_a_decorated_function_s_traceback_repeats_no_driver_text(self) -> None:
         @translate_integrity_errors()
         async def write() -> None:
             raise _integrity(_AsyncpgError("23505"))

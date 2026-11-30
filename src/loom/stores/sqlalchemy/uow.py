@@ -111,6 +111,7 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         Raises:
             InvalidUse: If :meth:`begin` has not been called.
             Conflict: If the database refused a constraint, as the repository's writes raise it.
+            SystemError: If it reported any other integrity violation.
         """
         if self._session is None:
             raise InvalidUse("SQLAlchemyUnitOfWork.flush() called before begin()")
@@ -126,6 +127,7 @@ class SQLAlchemyUnitOfWork(EntersAlone):
             InvalidUse: If :meth:`begin` has not been called.
             Conflict: If the database refused a constraint, deferred ones
                 included, as the repository's writes raise it.
+            SystemError: If it reported any other integrity violation.
             CommitUncertain: If the connection failed during ``COMMIT``
                 (``OperationalError``, ``InterfaceError``, an invalidated
                 connection, or an ``OSError`` such as a timeout): the commit

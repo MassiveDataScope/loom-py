@@ -18,6 +18,7 @@ from loom.core.stores.uow.alone import single_store
 from loom.core.stores.uow.coordinator import InvocationOutcome, PhysicalStore, RolledBack, Uncertain
 from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWorkFactory
+from tests.helpers.driver_errors import sqlite_integrity_error
 
 from ..conftest import RecordingSession, RecordingSessionManager, make_session
 from .conftest import SessionPair
@@ -328,7 +329,9 @@ class TestSqlAlchemyCommitFailure:
     @pytest.mark.parametrize("step", ["flush", "commit"])
     async def test_a_refused_constraint_rolls_back_as_a_conflict(self, step: str) -> None:
         session = make_session()
-        session.fail_on(step, IntegrityError("", None, Exception("UNIQUE constraint failed: t")))
+        session.fail_on(
+            step, IntegrityError("", None, sqlite_integrity_error("SQLITE_CONSTRAINT_UNIQUE"))
+        )
         uow = SQLAlchemyUnitOfWork(RecordingSessionManager(session))  # type: ignore[arg-type]
 
         with pytest.raises(Conflict) as raised:
