@@ -39,12 +39,16 @@ class SparkPhysicalSchema:
     aligner: SparkSchemaAligner = field(default_factory=SparkSchemaAligner)
     delta_table: DeltaTable | None = field(default=None, compare=False, repr=False)
 
-    @cached_property
+    @property
     def partition_columns(self) -> tuple[str, ...]:
         """The partition columns the Delta log records; none without a table.
 
         The first read runs one Delta ``detail()`` query.
         """
+        return self._recorded_partition_columns
+
+    @cached_property
+    def _recorded_partition_columns(self) -> tuple[str, ...]:
         if self.delta_table is None:
             return ()
         detail = self.delta_table.detail().select("partitionColumns").first()

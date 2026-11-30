@@ -53,7 +53,7 @@ from loom.etl.storage.routing import (
 _log = logging.getLogger(__name__)
 
 
-class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema]):  # pyright: ignore[reportInvalidTypeArguments]
+class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema]):
     """Spark target writer using Delta Lake."""
 
     def __init__(
