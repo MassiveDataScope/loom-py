@@ -45,6 +45,22 @@ class TestUpsertUpdatesMatchedRows:
         assert result["status"].to_list() == ["pending", "done", "new"]
 
 
+class TestUpsertNullPartition:
+    def test_a_second_upsert_updates_the_row_of_a_null_partition(self, tmp_path: Path) -> None:
+        writer = make_polars_writer(tmp_path, missing_table_policy=MissingTablePolicy.CREATE)
+        spec = replace(UPSERT, table_ref=TableRef("test.orders"), partitions=("region",))
+        schema = {"id": pl.Int64, "region": pl.String, "status": pl.String}
+        writer.write(
+            pl.LazyFrame({"id": [1], "region": [None], "status": ["new"]}, schema), spec, None
+        )
+
+        writer.write(
+            pl.LazyFrame({"id": [1], "region": [None], "status": ["done"]}, schema), spec, None
+        )
+
+        assert read_delta_table(tmp_path, "test.orders").rows() == [(1, None, "done")]
+
+
 class TestUpsertNeverUpdate:
     def test_upsert_never_update_preserves_column(self, tmp_path: Path) -> None:
         initial = pl.DataFrame(

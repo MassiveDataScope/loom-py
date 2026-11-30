@@ -102,6 +102,16 @@ class TestSparkPartialReplace:
                 IntoTable(_KEYED).replace_by("k"), (), "k int, v int", (2023, 2024), id="by-int"
             ),
             pytest.param(
+                IntoTable(_KEYED).replace_by("k"), (), "k int, v int", (2023, None), id="by-null"
+            ),
+            pytest.param(
+                IntoTable(_KEYED).replace_partitions("k"),
+                ("k",),
+                "k int, v int",
+                (2023, None),
+                id="partitions-null",
+            ),
+            pytest.param(
                 IntoTable(_KEYED).replace_by("k"),
                 (),
                 "k date, v int",
@@ -152,17 +162,18 @@ class TestSparkPartialReplace:
 
         assert set(_read(spark, spark_root, _KEYED.ref).collect()) == {(kept, 10), (replaced, 99)}
 
-    def test_a_replace_by_refuses_a_null_key(
-        self,
-        spark: SparkSession,
-        spark_writer: SparkTargetWriter,
-        seed_spark_table: Callable[[str, DataFrame], Path],
+    def test_a_second_upsert_updates_the_row_of_a_null_partition(
+        self, spark: SparkSession, spark_root: Path
     ) -> None:
-        seed_spark_table(_KEYED.ref, spark.createDataFrame([(2023, 10)], "k int, v int"))
-        frame = spark.createDataFrame([(None, 99)], "k int, v int")
+        writer = SparkTargetWriter(
+            spark, spark_root, missing_table_policy=MissingTablePolicy.CREATE
+        )
+        spec = IntoTable(_KEYED).upsert(keys=("id",), partitions=("k",))._to_spec()
+        writer.write(spark.createDataFrame([(1, None, 10)], "id int, k int, v int"), spec, None)
 
-        with pytest.raises(ValueError, match="hold a null value"):
-            spark_writer.write(frame, IntoTable(_KEYED).replace_by("k")._to_spec(), None)
+        writer.write(spark.createDataFrame([(1, None, 99)], "id int, k int, v int"), spec, None)
+
+        assert _read(spark, spark_root, _KEYED.ref).collect() == [(1, None, 99)]
 
 
 class TestSparkWriterFirstWrite:

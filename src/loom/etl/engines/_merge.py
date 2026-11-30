@@ -1,9 +1,11 @@
 """The MERGE clauses both writers share.
 
-With partition values, the MERGE ON predicate starts with a literal partition filter::
+With partition values, the MERGE ON predicate starts with a literal partition filter, and
+partition columns join null-safely so a null partition matches itself::
 
-    ((t.year=2023 AND t.month=1) OR (t.year=2024 AND t.month=3))
-    AND (t.id = s.id AND t.year = s.year AND t.month = s.month)
+    ((t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month IS NULL))
+    AND (t.id = s.id AND t.year IS NOT DISTINCT FROM s.year
+         AND t.month IS NOT DISTINCT FROM s.month)
 """
 
 from __future__ import annotations
@@ -60,10 +62,12 @@ class MergePlan:
 
     @staticmethod
     def _predicate(spec: MergeSpec, combos: list[dict[str, Any]]) -> str:
-        join = " AND ".join(
-            f"{TARGET_ALIAS}.{column} = {SOURCE_ALIAS}.{column}"
-            for column in (*spec.keys, *spec.partitions)
+        keys = (f"{TARGET_ALIAS}.{column} = {SOURCE_ALIAS}.{column}" for column in spec.keys)
+        partitions = (
+            f"{TARGET_ALIAS}.{column} IS NOT DISTINCT FROM {SOURCE_ALIAS}.{column}"
+            for column in spec.partitions
         )
+        join = " AND ".join((*keys, *partitions))
         if not combos or not spec.partitions:
             return join
         return f"({partition_predicate(combos, spec.partitions, alias=TARGET_ALIAS)}) AND ({join})"

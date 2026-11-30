@@ -632,7 +632,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 return pl.read_delta(location.uri, storage_options=storage_options or None)
             combos = frame.select(list(spec.partition_scope)).unique().collect().to_dicts()
             scan = pl.scan_delta(location.uri, storage_options=storage_options or None)
-            matches = partition_filter(combos, spec.partition_scope, pl.col)
+            matches = partition_filter(combos, spec.partition_scope, pl.col, pl.Expr.is_null)
             return scan.filter(pl.lit(False) if matches is None else matches).collect()
         except (TableNotFoundError, FileNotFoundError):
             return None

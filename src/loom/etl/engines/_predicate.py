@@ -12,12 +12,11 @@ engine filter expression (`partition_filter`).
 from __future__ import annotations
 
 import operator
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
 from functools import reduce
 from typing import TYPE_CHECKING, Any
 
-from loom.core.errors import InvalidValue
 from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 
@@ -144,12 +143,12 @@ def predicate_to_polars(node: PredicateNode, params_instance: Any) -> pl.Expr:
 
 
 def partition_predicate(
-    rows: Sequence[Mapping[str, Any]],
+    rows: Iterable[Mapping[str, Any]],
     partitions: tuple[str, ...],
     *,
     alias: str = "",
 ) -> str:
-    """The SQL predicate matching exactly the distinct partition *rows*.
+    """The SQL predicate matching exactly the distinct partition *rows*, nulls included.
 
     Args:
         rows:       Distinct partition rows, each a mapping of column name to value.
@@ -158,20 +157,17 @@ def partition_predicate(
                     ``t.year = 2024``); empty for none.
 
     Returns:
-        An ``OR`` of ``AND`` equalities, one per row, e.g.
-        ``(year = 2024 AND month = 1) OR (year = 2024 AND month = 2)``.
-
-    Raises:
-        InvalidValue: A row holds a null, which an equality cannot match.
+        An ``OR`` of ``AND`` matches, one per row, where a null value matches
+        with ``IS NULL``, e.g. ``(year = 2024 AND month IS NULL) OR (year = 2024 AND month = 2)``.
     """
-    if any(row[column] is None for row in rows for column in partitions):
-        raise InvalidValue(
-            f"Columns {list(partitions)} hold a null value, which a partition predicate "
-            "cannot match. Make these columns non-null before writing."
-        )
     prefix = f"{alias}." if alias else ""
     clauses = [
-        " AND ".join(f"{prefix}{column} = {sql_literal(row[column])}" for column in partitions)
+        " AND ".join(
+            f"{prefix}{column} IS NULL"
+            if row[column] is None
+            else f"{prefix}{column} = {sql_literal(row[column])}"
+            for column in partitions
+        )
         for row in rows
     ]
     return " OR ".join(f"({clause})" for clause in clauses)
@@ -181,6 +177,7 @@ def partition_filter(
     combos: Iterable[Mapping[str, Any]],
     partitions: tuple[str, ...],
     column: Callable[[str], Any],
+    is_null: Callable[[Any], Any],
 ) -> Any:
     """The engine filter matching exactly the partition *combos*, ``None`` without combos.
 
@@ -188,13 +185,20 @@ def partition_filter(
         combos:     Distinct partition rows, each a mapping of column name to value.
         partitions: Ordered partition column names.
         column:     Builds the engine column expression of a name.
+        is_null:    Builds the engine test that a column expression is null.
 
     Returns:
-        An ``OR`` of ``AND`` equalities, one per combination, or ``None`` when
-        *combos* is empty.
+        An ``OR`` of ``AND`` matches, one per combination, where a null value
+        matches with *is_null*, or ``None`` when *combos* is empty.
     """
     matches = [
-        reduce(operator.and_, (column(name) == combo[name] for name in partitions))
+        reduce(
+            operator.and_,
+            (
+                is_null(column(name)) if combo[name] is None else column(name) == combo[name]
+                for name in partitions
+            ),
+        )
         for combo in combos
     ]
     return reduce(operator.or_, matches) if matches else None

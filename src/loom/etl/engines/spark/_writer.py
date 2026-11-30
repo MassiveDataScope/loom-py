@@ -356,7 +356,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         if existing is None or not spec.partition_scope:
             return existing
         combos = self._distinct_rows(frame, spec.partition_scope)
-        matches = partition_filter(combos, spec.partition_scope, F.col)
+        matches = partition_filter(combos, spec.partition_scope, F.col, Column.isNull)
         return existing.limit(0) if matches is None else existing.filter(matches)
 
     def _load_existing_df(self, target: ResolvedTarget) -> DataFrame | None:

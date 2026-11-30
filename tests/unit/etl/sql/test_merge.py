@@ -7,7 +7,6 @@ from dataclasses import replace
 import polars as pl
 import pytest
 
-from loom.core.errors import InvalidValue
 from loom.etl.declarative.target import MergeSpec
 from loom.etl.engines._merge import MergePlan
 from loom.etl.engines._predicate import partition_filter, partition_predicate, sql_literal
@@ -53,6 +52,13 @@ class TestPartitionFiltering:
                 "(year = 2024 AND month = 1)",
                 id="without-alias",
             ),
+            pytest.param(
+                [{"year": 2024, "month": None}],
+                ("year", "month"),
+                "t",
+                "(t.year = 2024 AND t.month IS NULL)",
+                id="null",
+            ),
         ],
     )
     def test_a_partition_predicate_matches_every_partition_column(
@@ -71,14 +77,16 @@ class TestPartitionFiltering:
 
         assert predicate == "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)"
 
-    def test_a_partition_predicate_refuses_a_null_value(self) -> None:
-        rows: list[dict[str, object]] = [{"year": 2024, "month": None}]
-
-        with pytest.raises(InvalidValue, match="hold a null value"):
-            partition_predicate(rows, ("year", "month"))
-
     def test_a_partition_filter_without_combos_is_none(self) -> None:
-        assert partition_filter([], ("year",), pl.col) is None
+        assert partition_filter([], ("year",), pl.col, pl.Expr.is_null) is None
+
+    def test_a_partition_filter_matches_a_null_partition_by_nullness(self) -> None:
+        frame = pl.DataFrame({"year": [2024, 2024, None], "month": [None, 1, None]})
+        combos: list[dict[str, object]] = [{"year": 2024, "month": None}]
+
+        matches = partition_filter(combos, ("year", "month"), pl.col, pl.Expr.is_null)
+
+        assert frame.filter(matches).rows() == [(2024, None)]
 
 
 class TestMergePlan:
@@ -95,14 +103,14 @@ class TestMergePlan:
             pytest.param(
                 replace(UPSERT, partitions=("year",)),
                 [],
-                "t.id = s.id AND t.year = s.year",
+                "t.id = s.id AND t.year IS NOT DISTINCT FROM s.year",
                 id="partition-keys",
             ),
             pytest.param(
                 replace(UPSERT, partitions=("year", "month")),
                 [{"year": 2023, "month": 1}],
-                "((t.year = 2023 AND t.month = 1)) AND "
-                "(t.id = s.id AND t.year = s.year AND t.month = s.month)",
+                "((t.year = 2023 AND t.month = 1)) AND (t.id = s.id AND "
+                "t.year IS NOT DISTINCT FROM s.year AND t.month IS NOT DISTINCT FROM s.month)",
                 id="partition-values-prune",
             ),
         ],
@@ -118,7 +126,7 @@ class TestMergePlan:
         plan = MergePlan.from_spec(spec, [{"year": 2024}], ("id", "year", "name", "created_at"))
 
         assert plan == MergePlan(
-            predicate="((t.year = 2024)) AND (t.id = s.id AND t.year = s.year)",
+            predicate="((t.year = 2024)) AND (t.id = s.id AND t.year IS NOT DISTINCT FROM s.year)",
             update_set={"name": "s.name"},
             insert_values={
                 "id": "s.id",
