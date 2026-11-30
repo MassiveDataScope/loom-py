@@ -15,10 +15,11 @@ class BoundaryValidationError(DomainError, ValueError):
     reasons drop the detail pydantic derives from the input; the msgspec
     message is forwarded as one line, without the value msgspec echoes for an
     invalid enum value or tag. A message raised by the type's own validator
-    keeps its text. A repository raises it for a value its storage cannot
-    hold, such as the SQLAlchemy repository for a ``time`` whose UTC offset,
-    present or missing, its column cannot take. It is also a
-    :class:`ValueError`.
+    keeps its text. A repository raises it when its own check, before the
+    write, finds a value its storage cannot hold, such as the SQLAlchemy
+    repository for a ``time`` whose UTC offset, present or missing, its column
+    cannot take; a value the database itself refuses reaches the caller as the
+    driver raised it. It is also a :class:`ValueError`.
 
     Args:
         message: One-line description of the failure.
