@@ -47,7 +47,7 @@ def decode_json_columns(frame: FrameT, json_columns: Iterable[JsonColumnSpec]) -
     value decoded into its declared :class:`~loom.etl.schema.FrameType`. A null or
     JSON ``null`` value decodes to null.
 
-    With :attr:`~loom.etl.declarative.source.JsonMismatch.FAIL` a value that does
+    With :attr:`~loom.etl.schema.JsonMismatch.FAIL` a value that does
     not fit its declared type raises :class:`~loom.etl.schema.JsonRefusal` when the
     frame is consumed. With ``NULL`` it becomes null and its siblings are kept.
     Other columns pass through unchanged.
