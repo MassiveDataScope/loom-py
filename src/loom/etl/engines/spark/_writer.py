@@ -232,8 +232,11 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             frame, target, mode="replace", overwrite_schema=schema_mode is SchemaMode.OVERWRITE
         )
 
-    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
+    def _physical_partition_columns(
+        self, target: ResolvedTarget, existing: SparkPhysicalSchema
+    ) -> tuple[str, ...]:
         """The partition columns the Delta log of *target* records."""
+        _ = existing
         detail = self._delta_table(target).detail().select("partitionColumns").first()
         return tuple(detail["partitionColumns"]) if detail is not None else ()
 

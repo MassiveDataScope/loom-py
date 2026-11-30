@@ -334,7 +334,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         if not spec.streaming or (existing := self._physical_schema(target)) is None:
             super()._do_replace_by(frame, target, spec, streaming)
             return
-        self._check_physical_partitions(target, spec.physical_partitions)
+        self._check_physical_partitions(target, existing, spec.physical_partitions)
         aligned = self._align(frame, existing, spec)
         _check_null_dtype_columns_lazy(aligned)
         self._streaming_replace_by(aligned, target, spec)
@@ -441,10 +441,12 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         location = _require_path_target(target).location
         _overwrite(location, frame, mode="replace", schema_mode=schema_mode, rows=frame.height)
 
-    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
-        location = _require_path_target(target).location
-        dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
-        return tuple(dt.metadata().partition_columns)
+    def _physical_partition_columns(
+        self, target: ResolvedTarget, existing: PolarsPhysicalSchema
+    ) -> tuple[str, ...]:
+        """The partition columns the Delta log recorded when *existing* was read."""
+        _ = target
+        return existing.partition_columns
 
     def _replace_where(
         self,

@@ -130,7 +130,9 @@ class _StubWritePolicy(
     ) -> None:
         self.replace_calls.append((frame, schema_mode))
 
-    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...]:
+    def _physical_partition_columns(
+        self, target: ResolvedTarget, existing: PassthroughSchema
+    ) -> tuple[str, ...]:
         return ("season",)
 
     def _replace_where(

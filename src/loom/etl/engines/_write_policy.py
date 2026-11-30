@@ -289,7 +289,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 allow_empty=allow_empty,
             )
             return None
-        self._check_physical_partitions(target, physical_partitions)
+        self._check_physical_partitions(target, existing, physical_partitions)
         aligned = self._align(frame, existing, spec)
         return _PreparedWrite(
             frame=self._materialize_checked(aligned, target, streaming, allow_empty=allow_empty),
@@ -447,15 +447,18 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             return None
         return partition_predicate(rows, columns)
 
-    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
-        """The table's physical partition columns, or ``None`` when the backend cannot tell.
+    def _physical_partition_columns(
+        self, target: ResolvedTarget, existing: PhysicalSchemaT
+    ) -> tuple[str, ...] | None:
+        """The physical partition columns of the *existing* table, ``None`` when unknown.
 
         ``None`` makes a physical-partition write refuse rather than guess.
         """
+        _ = (target, existing)
         return None
 
     def _check_physical_partitions(
-        self, target: ResolvedTarget, partitions: tuple[str, ...]
+        self, target: ResolvedTarget, existing: PhysicalSchemaT, partitions: tuple[str, ...]
     ) -> None:
         """Refuse a write whose *partitions* the table is not physically partitioned by.
 
@@ -465,7 +468,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """
         if not partitions:
             return
-        physical = self._physical_partition_columns(target)
+        physical = self._physical_partition_columns(target, existing)
         if physical is None:
             raise InvalidValue(
                 "replace_partitions: backend cannot verify the physical partitioning of "
