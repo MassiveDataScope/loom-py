@@ -306,8 +306,18 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec: ReplaceBySpec,
         streaming: bool,
     ) -> None:
-        if not spec.streaming or (existing := self._physical_schema(target)) is None:
+        if not spec.streaming:
             super()._do_replace_by(frame, target, spec, streaming)
+            return
+        existing = self._physical_schema(target)
+        if existing is None:
+            self._create_missing(
+                frame,
+                target,
+                spec=spec,
+                streaming=streaming,
+                partitions=spec.physical_partitions,
+            )
             return
         self._check_physical_partitions(existing, spec.physical_partitions)
         aligned = self._align(frame, existing, spec)
