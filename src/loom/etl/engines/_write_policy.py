@@ -65,6 +65,11 @@ FrameT = TypeVar("FrameT")
 class PhysicalSchema(Protocol):
     """The schema of a table as an engine reads and writes it, which a frame aligns to."""
 
+    @property
+    def partition_columns(self) -> tuple[str, ...]:
+        """The columns the table is physically partitioned by, in order."""
+        ...
+
     def align(self, frame: Any, mode: SchemaMode) -> Any:
         """Align *frame* with this schema under *mode*."""
         ...
@@ -289,7 +294,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 allow_empty=allow_empty,
             )
             return None
-        self._check_physical_partitions(target, existing, physical_partitions)
+        self._check_physical_partitions(existing, physical_partitions)
         aligned = self._align(frame, existing, spec)
         return _PreparedWrite(
             frame=self._materialize_checked(aligned, target, streaming, allow_empty=allow_empty),
@@ -447,33 +452,17 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             return None
         return partition_predicate(rows, columns)
 
-    def _physical_partition_columns(
-        self, target: ResolvedTarget, existing: PhysicalSchemaT
-    ) -> tuple[str, ...] | None:
-        """The physical partition columns of the *existing* table, ``None`` when unknown.
-
-        ``None`` makes a physical-partition write refuse rather than guess.
-        """
-        _ = (target, existing)
-        return None
-
     def _check_physical_partitions(
-        self, target: ResolvedTarget, existing: PhysicalSchemaT, partitions: tuple[str, ...]
+        self, existing: PhysicalSchemaT, partitions: tuple[str, ...]
     ) -> None:
-        """Refuse a write whose *partitions* the table is not physically partitioned by.
+        """Refuse a write whose *partitions* the *existing* table is not physically partitioned by.
 
         Raises:
-            InvalidValue: The backend cannot tell the table's partitioning, or
-                the table lacks one of *partitions*.
+            InvalidValue: The table lacks one of *partitions*.
         """
         if not partitions:
             return
-        physical = self._physical_partition_columns(target, existing)
-        if physical is None:
-            raise InvalidValue(
-                "replace_partitions: backend cannot verify the physical partitioning of "
-                "the target. Use replace_by, or a backend that exposes partition metadata."
-            )
+        physical = existing.partition_columns
         missing = [col for col in partitions if col not in physical]
         if missing:
             raise InvalidValue(

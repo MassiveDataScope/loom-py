@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import Callable
+from functools import partial
 from typing import Any, cast
 
 from delta.tables import DeltaMergeBuilder, DeltaTable
@@ -122,11 +123,15 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             if not self._spark.catalog.tableExists(target.catalog_ref.ref):
                 return None
             fields = self._spark.table(target.catalog_ref.ref).schema.fields
-            return SparkPhysicalSchema(schema=T.StructType(list(fields)))
+            return SparkPhysicalSchema(
+                schema=T.StructType(list(fields)), delta_table=partial(self._delta_table, target)
+            )
 
         try:
             dt = DeltaTable.forPath(self._spark, target.location.uri)
-            return SparkPhysicalSchema(schema=dt.toDF().schema)
+            return SparkPhysicalSchema(
+                schema=dt.toDF().schema, delta_table=partial(self._delta_table, target)
+            )
         except AnalysisException:
             return None
 
@@ -231,14 +236,6 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         self._overwrite(
             frame, target, mode="replace", overwrite_schema=schema_mode is SchemaMode.OVERWRITE
         )
-
-    def _physical_partition_columns(
-        self, target: ResolvedTarget, existing: SparkPhysicalSchema
-    ) -> tuple[str, ...]:
-        """The partition columns the Delta log of *target* records."""
-        _ = existing
-        detail = self._delta_table(target).detail().select("partitionColumns").first()
-        return tuple(detail["partitionColumns"]) if detail is not None else ()
 
     def _order_for_replace(self, frame: DataFrame, columns: tuple[str, ...]) -> DataFrame:
         """*frame* sorted by *columns* within each task, so each writes few files per partition."""
