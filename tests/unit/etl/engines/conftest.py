@@ -23,6 +23,6 @@ def spark_engine(spark: SparkSession, tmp_path: Path) -> SparkEngine:
     return SparkEngine(spark, tmp_path)
 
 
-@pytest.fixture(params=["polars_engine", "spark_engine"])
+@pytest.fixture(params=["polars_engine", pytest.param("spark_engine", marks=pytest.mark.spark)])
 def engine(request: pytest.FixtureRequest) -> ModelEngine:
     return request.getfixturevalue(request.param)

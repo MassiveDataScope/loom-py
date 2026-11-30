@@ -577,6 +577,7 @@ markers = [
     "mongo: tests that need a real MongoDB replica set (tests/integration/persistence/mongo)",
     "integration: end-to-end streaming flow tests",
     "slow: long-running tests, deselected by default; run them with -m slow",
+    "spark: tests that need the Spark session; set by tests/unit/etl/conftest.py, run in the Spark lane",
     "live: tests that call a real model provider; skipped without credentials",
 ]
 

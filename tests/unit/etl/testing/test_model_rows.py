@@ -42,7 +42,7 @@ def runner(request: pytest.FixtureRequest, tmp_path: Path) -> PolarsStepRunner:
     return PolarsStepRunner(delta_root=tmp_path if request.param == "delta" else None)
 
 
-@pytest.fixture(params=["captured", "delta", "spark"])
+@pytest.fixture(params=["captured", "delta", pytest.param("spark", marks=pytest.mark.spark)])
 def rows_runner(
     request: pytest.FixtureRequest, tmp_path: Path
 ) -> PolarsStepRunner | SparkStepRunner:
