@@ -397,6 +397,7 @@ class TestWhereTheQueueLives:
         profile = tmp_path / "aws-config"
         profile.write_text("[default]\nregion = ap-south-1\n")
         monkeypatch.setenv("AWS_CONFIG_FILE", str(profile))
+        monkeypatch.delenv("AWS_DEFAULT_REGION")
 
         expected = (
             f"moto made the queue https://sqs.ap-south-1.amazonaws.com/{ACCOUNT}/loom-jobs "
