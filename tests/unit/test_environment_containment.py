@@ -158,6 +158,16 @@ class TestEnvironmentContainment:
     def test_the_names_module_is_the_one_naming_the_variables(self) -> None:
         assert _selector_literals(_NAMES_MODULE) != []
 
+    def test_the_names_module_imports_nothing_outside_typing(self) -> None:
+        imported = {
+            alias.name if isinstance(node, ast.Import) else node.module
+            for node in ast.walk(parsed(_NAMES_MODULE))
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in node.names
+        }
+
+        assert imported == {"typing"}
+
     def test_no_other_module_names_a_loom_process_variable(self) -> None:
         offenders = [
             hit

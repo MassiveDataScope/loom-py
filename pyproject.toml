@@ -614,7 +614,7 @@ test = "pytest -n 4 --dist worksteal -q -p no:cacheprovider"
 test-fast = "pytest -n 4 --dist worksteal -q -p no:cacheprovider -o 'testpaths=tests/unit tests/contract tests/docs'"
 test-int = "pytest -n 4 --dist worksteal -q -p no:cacheprovider -o testpaths=tests/integration --ignore=tests/integration/rls"
 test-props = { cmd = "pytest -n 4 --dist worksteal -q -p no:cacheprovider -o testpaths=tests/unit -m hypothesis", env = { HYPOTHESIS_PROFILE = "ci" } }
-test-cov = "pytest -n 4 --dist worksteal -q -p no:cacheprovider --cov=src/loom --cov-report=term-missing --cov-report=xml"
+test-cov = "pytest -n 4 --dist worksteal -q -p no:cacheprovider --cov --cov-report=term-missing --cov-report=xml"
 test-logs = "pytest -n 0 -p no:cacheprovider -o log_cli=true -o log_cli_level=DEBUG"
 golden-update = "pytest -q -p no:cacheprovider --update-golden"
 log-contract = "python -m scripts.log_contract"
@@ -633,9 +633,8 @@ tag_format = "v$version"
 version_provider = "scm"
 update_changelog_on_bump = true
 
-# A few tests write a module into a pytest temp directory and import it, so
-# coverage traces a file that no longer exists when the report is built in
-# another job. Those files are fixtures, never product code.
+# Coverage measures only loom, also inside the Python subprocesses tests start
+# (pytester runs, isolated imports), which load modules before pytest-cov does.
 [tool.coverage.run]
 source_pkgs = ["loom"]
 patch = ["subprocess"]

@@ -1,12 +1,11 @@
-"""The environment variables loom reads from the host, by name.
+"""Names every host variable loom reads.
 
-Every process variable loom reads is named here and nowhere else: the
-environment selector, the configuration override prefix, the configuration
-paths and the two variables the AWS Lambda runtime sets about the function.
-:mod:`loom.core.environment` reads them. This module imports nothing but
-:mod:`typing`, and must stay that way: the ``loom_isolation`` pytest plugin
-loads it before coverage starts, so whatever it imported would show as
-unmeasured.
+The environment selector, the configuration overrides and paths, the Spark,
+spool and schema-command settings, the database password prefix and the two
+variables the AWS Lambda runtime sets; :mod:`loom.core.environment` reads
+them. This module imports nothing outside :mod:`typing`, so the
+``loom_isolation`` plugin, loaded in every consumer's pytest run, does not pull
+loom's configuration stack with it.
 """
 
 from typing import Final
@@ -55,3 +54,21 @@ MIGRATOR_URL_VARIABLE: Final = "LOOM_MIGRATOR_URL"
 
 DB_PASSWORD_PREFIX: Final = "LOOM_DB_PASSWORD_"
 """Prefix of the variables holding a database login's password, by upper-case login."""
+
+__all__ = [
+    "CONFIG_DIR_VARIABLE",
+    "DB_PASSWORD_PREFIX",
+    "ENVIRONMENT_VARIABLE",
+    "ETL_CONFIG_VARIABLE",
+    "LAMBDA_FUNCTION_VARIABLE",
+    "LAMBDA_LOG_FORMAT_VARIABLE",
+    "MIGRATOR_URL_VARIABLE",
+    "OVERRIDE_PREFIX",
+    "OWNED_VARIABLE_PREFIX",
+    "SPARK_IVY_DIR_VARIABLE",
+    "SPARK_OFFLINE_VARIABLE",
+    "SPOOL_DIR_VARIABLE",
+    "STORAGE_CONFIG_VARIABLE",
+    "SUPERUSER_URL_VARIABLE",
+    "VERIFY_URL_VARIABLE",
+]
