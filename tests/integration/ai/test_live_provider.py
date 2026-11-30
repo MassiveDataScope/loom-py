@@ -55,7 +55,9 @@ def _live_target() -> InferenceTarget | None:
             provider="anthropic", model=os.environ.get("LOOM_LIVE_MODEL", "claude-sonnet-4-5")
         )
     aws_key = os.environ.get("AWS_ACCESS_KEY_ID")
-    if os.environ.get("AWS_PROFILE") or aws_key not in (None, FAKE_AWS_SETUP["AWS_ACCESS_KEY_ID"]):
+    if os.environ.get("AWS_PROFILE") or (
+        bool(aws_key) and aws_key != FAKE_AWS_SETUP["AWS_ACCESS_KEY_ID"]
+    ):
         return InferenceTarget(
             provider="bedrock",
             model=os.environ.get("LOOM_LIVE_MODEL", "anthropic.claude-sonnet-4-5-20250929-v1:0"),

@@ -9,10 +9,10 @@ from tests.helpers.aws import build_moto_client
 
 
 class TestBareEnvironment:
-    def test_only_the_plugin_fake_aws_setup_is_left(self) -> None:
+    def test_only_the_plugin_fake_aws_setup_without_a_region_is_left(self) -> None:
         left = {name: value for name, value in os.environ.items() if name.startswith("AWS_")}
 
-        assert left == FAKE_AWS_SETUP
+        assert left == {k: v for k, v in FAKE_AWS_SETUP.items() if k != "AWS_DEFAULT_REGION"}
 
     def test_no_proxy_is_named_and_every_host_bypasses_it(self) -> None:
         proxies = {name for name in os.environ if name.lower().endswith("_proxy")}
