@@ -190,13 +190,13 @@ class IntoTable:
         table is not partitioned by, use :meth:`replace_by`.
 
         Args:
-            *cols:     Partition column names to collect from the frame.
+            *cols:       Partition column names to collect from the frame.
             schema_mode: Schema evolution strategy.
-            streaming: When ``True`` the Polars backend streams the batch
-                       form through an Arrow spool.
-            **values:  Partition column name →
-                       :class:`~loom.etl.declarative.expr._params.ParamExpr`
-                       pairs (e.g. ``year=params.run_date.year``).
+            streaming:   When ``True`` the Polars backend streams the batch
+                         form through an Arrow spool.
+            **values:    Partition column name →
+                         :class:`~loom.etl.declarative.expr._params.ParamExpr`
+                         pairs (e.g. ``year=params.run_date.year``).
 
         Returns:
             New ``IntoTable`` with REPLACE_PARTITIONS mode.
@@ -252,10 +252,10 @@ class IntoTable:
         slices whole and substitutes exactly those rows, idempotently.
 
         Args:
-            *cols:     Column names whose frame values pick the replaced rows.
+            *cols:       Column names whose frame values pick the replaced rows.
             schema_mode: Schema evolution strategy.
-            streaming: When ``True`` the Polars backend streams the frame
-                       through an Arrow spool.
+            streaming:   When ``True`` the Polars backend streams the frame
+                         through an Arrow spool.
 
         Returns:
             New ``IntoTable`` with REPLACE_BY mode.
@@ -292,8 +292,8 @@ class IntoTable:
         Typical use case: backfill / reprocessing a date range.
 
         Args:
-            predicate: Predicate built with the :func:`~loom.etl.col` /
-                       :data:`~loom.etl.params` DSL.
+            predicate:   Predicate built with the :func:`~loom.etl.col` /
+                         :data:`~loom.etl.params` DSL.
             schema_mode: Schema evolution strategy.
 
         Returns:
