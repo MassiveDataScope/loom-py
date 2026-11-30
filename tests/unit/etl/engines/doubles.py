@@ -29,7 +29,7 @@ class NoParams(ETLParams):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PassthroughSchema:
     """A physical schema that leaves every frame as it is."""
 
