@@ -292,14 +292,17 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec = AppendSpec(table_ref=table_ref, schema_mode=SchemaMode.EVOLVE)
         self.write(frame, spec, params_instance, streaming=streaming)
 
-    def to_frame(self, records: Sequence[LineageRecord], /) -> pl.LazyFrame:
+    def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> pl.LazyFrame:
         """Convert lineage records into a Polars LazyFrame."""
         if not records:
-            raise InvalidValue("PolarsTargetWriter.to_frame requires at least one record.")
+            raise InvalidValue(
+                "PolarsTargetWriter.build_lineage_frame requires at least one record."
+            )
         record_type = type(records[0])
         if any(type(record) is not record_type for record in records):
             raise InvalidType(
-                "PolarsTargetWriter.to_frame requires homogeneous record types per batch."
+                "PolarsTargetWriter.build_lineage_frame requires homogeneous record types "
+                "per batch."
             )
         rows = [record.to_row() for record in records]
         lineage = StructType.of_columns(get_lineage_schema(record_type))

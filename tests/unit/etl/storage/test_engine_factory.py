@@ -49,11 +49,11 @@ def _path_defaults(root: str) -> StorageDefaults:
 
 class _DummyTargetWriter:
     def __init__(self) -> None:
-        self.to_frame_calls: list[list[object]] = []
+        self.build_lineage_frame_calls: list[list[object]] = []
         self.append_calls: list[tuple[object, object, object]] = []
 
-    def to_frame(self, records: list[object], /) -> object:
-        self.to_frame_calls.append(records)
+    def build_lineage_frame(self, records: list[object], /) -> object:
+        self.build_lineage_frame_calls.append(records)
         return {"rows": records}
 
     def append(self, frame: object, table_ref: object, params_instance: object, /) -> None:
@@ -299,7 +299,7 @@ class TestLineageWiring:
         )
 
         writer.write_record(record, TableRef("ops.pipeline_runs"))
-        assert len(target_writer.to_frame_calls) == 1
+        assert len(target_writer.build_lineage_frame_calls) == 1
         assert len(target_writer.append_calls) == 1
 
     def test_make_lineage_store_returns_table_store_when_enabled(self) -> None:

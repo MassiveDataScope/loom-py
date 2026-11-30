@@ -1,4 +1,4 @@
-"""Tests for PolarsTargetWriter.to_frame execution-record conversion."""
+"""Tests for PolarsTargetWriter.build_lineage_frame execution-record conversion."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from loom.etl.lineage._records import (
 
 
 class TestWriterToFrame:
-    def test_to_frame_builds_lazyframe_with_explicit_types(self, tmp_path: Path) -> None:
+    def test_build_lineage_frame_builds_lazyframe_with_explicit_types(self, tmp_path: Path) -> None:
         writer = PolarsTargetWriter(str(tmp_path))
         record = StepRunRecord(
             event=EventName.STEP_END,
@@ -32,19 +32,19 @@ class TestWriterToFrame:
             duration_ms=17,
         )
 
-        frame = writer.to_frame([record]).collect()
+        frame = writer.build_lineage_frame([record]).collect()
 
         assert frame.shape == (1, 11)
         assert frame.schema["status"] == pl.String
         assert frame.schema["error_code"] == pl.String
         assert frame.select("status").item() == "success"
 
-    def test_to_frame_rejects_empty_batch(self, tmp_path: Path) -> None:
+    def test_build_lineage_frame_rejects_empty_batch(self, tmp_path: Path) -> None:
         writer = PolarsTargetWriter(str(tmp_path))
         with pytest.raises(ValueError, match="at least one record"):
-            writer.to_frame([])
+            writer.build_lineage_frame([])
 
-    def test_to_frame_rejects_heterogeneous_batch(self, tmp_path: Path) -> None:
+    def test_build_lineage_frame_rejects_heterogeneous_batch(self, tmp_path: Path) -> None:
         writer = PolarsTargetWriter(str(tmp_path))
         step = StepRunRecord(
             event=EventName.STEP_END,
@@ -68,4 +68,4 @@ class TestWriterToFrame:
             duration_ms=23,
         )
         with pytest.raises(TypeError, match="homogeneous record types"):
-            writer.to_frame([step, pipeline])
+            writer.build_lineage_frame([step, pipeline])

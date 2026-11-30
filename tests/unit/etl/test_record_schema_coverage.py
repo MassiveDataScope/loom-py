@@ -1,7 +1,7 @@
 """Schema coverage: assert _RECORD_SCHEMA_MAP columns match each record dataclass.
 
 If a field is added to a RunRecord dataclass but the corresponding
-tuple[ColumnSchema, ...] in records.py is not updated, to_frame() will
+tuple[ColumnSchema, ...] in records.py is not updated, build_lineage_frame() will
 silently drop or mis-type the new column.  These tests detect that drift.
 """
 

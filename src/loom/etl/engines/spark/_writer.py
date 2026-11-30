@@ -107,15 +107,17 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         """Whether *error* is the engine refusing a JSON document while decoding a column."""
         return is_json_decode_failure(error)
 
-    def to_frame(self, records: Sequence[LineageRecord], /) -> DataFrame:
+    def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> DataFrame:
         """Convert lineage records into a Spark DataFrame."""
         if not records:
-            raise InvalidValue("SparkTargetWriter.to_frame requires at least one record.")
+            raise InvalidValue(
+                "SparkTargetWriter.build_lineage_frame requires at least one record."
+            )
         first = records[0]
         record_type = type(first)
         if any(type(record) is not record_type for record in records):
             raise InvalidType(
-                "SparkTargetWriter.to_frame requires homogeneous record types per batch."
+                "SparkTargetWriter.build_lineage_frame requires homogeneous record types per batch."
             )
         rows = [record.to_row() for record in records]
         return self._spark.createDataFrame(rows, schema=_spark_record_schema(first))
