@@ -397,8 +397,12 @@ class TestDerivedKey:
         with pytest.raises(BoundaryValidationError) as raised:
             derived.complete({"portal": "idealista", "external_id": "123", "id": "other"})
 
-        assert "other" not in raised.value.message
-        assert raised.value.violations == (("id", "does not match the derived id"),)
+        assert (raised.value.message, raised.value.violations) == (
+            "AcmeListing.id is derived from (portal, external_id) with "
+            "uuid5(6ba7b811-9dad-11d1-80b4-00c04fd430c8); "
+            "the id given does not match the derived one",
+            (("id", "does not match the derived id"),),
+        )
 
     def test_updating_a_business_key_field_is_refused(self) -> None:
         derived = derived_key_of(AcmeListing)
