@@ -555,6 +555,15 @@ class TestConflicts:
         with pytest.raises(BulkWriteError):
             await repo.create_many(payload)
 
+    async def test_a_secondary_duplicate_names_the_field_without_its_value(self) -> None:
+        error = BulkWriteError({"writeErrors": [_write_error(1, 11000, key="title")]})
+        repo = _articles(RaisingCollection(error))
+
+        with pytest.raises(Conflict) as raised:
+            await repo.create_many([make(ArticleCreate)], on_conflict=OnConflict.IGNORE)
+
+        assert raised.value.message == "Article with the same title already exists."
+
 
 class TestCreateMany:
     async def test_empty_input_makes_no_round_trip(self) -> None:

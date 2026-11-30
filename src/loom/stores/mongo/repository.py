@@ -313,8 +313,8 @@ class MongoRepository(
         document = self._new_document(data)
         try:
             await self._collection.insert_one(document, session=self._write_session())
-        except DuplicateKeyError as exc:
-            raise self._conflict(document[_ID]) from exc
+        except DuplicateKeyError:
+            raise self._conflict(document[_ID]) from None
         return self._to_output(document)
 
     async def create_many(
@@ -372,7 +372,7 @@ class MongoRepository(
             conflict = self._conflict(documents[index][_ID])
             if session is None:
                 await self._undo_inserts(documents[:index], conflict)
-            raise conflict from exc
+            raise conflict from None
 
     async def _insert_new(self, documents: list[Document]) -> list[Document]:
         """Insert the *documents* whose ``_id`` is not stored yet and return them.
@@ -417,18 +417,23 @@ class MongoRepository(
         return missing
 
     def _raise_secondary_conflict(self, exc: BulkWriteError) -> None:
-        """Raise ``Conflict`` when *exc* reports a duplicate in a unique index but ``_id``."""
+        """Raise ``Conflict`` when *exc* reports a duplicate in a unique index but ``_id``.
+
+        The error names the index fields, never their values.
+        """
         secondary = next(
             (
-                error["keyValue"]
+                error["keyPattern"]
                 for error in exc.details["writeErrors"]
                 if _ID not in error.get("keyPattern", {_ID: 1})
             ),
             None,
         )
         if secondary is not None:
-            values = ", ".join(f"{name}={value!r}" for name, value in secondary.items())
-            raise Conflict(f"{self._model.__qualname__} with {values} already exists.") from exc
+            fields = ", ".join(secondary)
+            raise Conflict(
+                f"{self._model.__qualname__} with the same {fields} already exists."
+            ) from None
 
     @staticmethod
     def _duplicate_indexes(exc: BulkWriteError) -> list[int]:

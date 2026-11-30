@@ -276,7 +276,7 @@ class DynamoDBRepository(
             await self._write(self._client.put_item, **self._new_item_put(item))
         except self._client_error as exc:
             if aws_error_code(exc) == _CONDITIONAL_CHECK_FAILED:
-                raise self._conflict(item.get(self._id_attr)) from exc
+                raise self._conflict(item.get(self._id_attr)) from None
             raise
 
     async def _put_all_new(self, items: list[dict[str, Any]]) -> None:
@@ -301,7 +301,7 @@ class DynamoDBRepository(
                 None,
             )
             if existing is not None:
-                raise self._conflict(existing.get(self._id_attr)) from exc
+                raise self._conflict(existing.get(self._id_attr)) from None
             raise
 
     def _refuse_repeated_keys(self, items: list[dict[str, Any]]) -> None:
