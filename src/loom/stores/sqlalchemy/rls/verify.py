@@ -32,6 +32,7 @@ from sqlalchemy.pool import NullPool
 from loom.core.model.introspection import declared_privileges, get_table_name, is_row_scoped
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.scoped import ScopedTable, registered_model_tables
+from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.audit_verify import (
     audit_findings,
     audit_privilege_findings,
@@ -47,7 +48,6 @@ from loom.stores.sqlalchemy.rls.integrity import (
     table_problems,
 )
 from loom.stores.sqlalchemy.scoped_ddl import ASSERT_SCHEMA, GUARD_FIRST
-from loom.stores.sqlalchemy.session_manager import async_engine_from_config
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -128,7 +128,7 @@ async def verify(url: str, schema: StoreSchema) -> Report:
     if bootstrap is None:
         return Report(ok=True, findings=())
     guard = {"guard": bootstrap.names.guard}
-    engine = async_engine_from_config(schema.database.with_url(url), poolclass=NullPool)
+    engine = create_store_engine(schema.database.with_url(url), poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             await connection.execute(_GUARD_FIRST, guard)

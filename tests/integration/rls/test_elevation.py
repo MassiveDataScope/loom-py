@@ -19,7 +19,7 @@ from loom.stores.sqlalchemy.rls import create_schema, elevate, rls_session_setti
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from tests.helpers.elevation import sink_for
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     FLAG,
@@ -41,7 +41,7 @@ class TestElevationFlag:
         await create_schema(database.migrator, application)
         await seed_notes(database.bypass)
 
-        manager = session_manager_at(
+        manager = open_session_manager_at(
             database.write, session_settings=rls_session_settings(application)
         )
         decision = Decision(
@@ -79,7 +79,7 @@ class TestElevationFlag:
         await create_schema(database.migrator, application)
         await seed_notes(database.bypass)
 
-        manager = session_manager_at(
+        manager = open_session_manager_at(
             database.write, session_settings=rls_session_settings(application)
         )
         decision = Decision(
@@ -149,7 +149,9 @@ async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> _Nested:
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
     await create_schema(database.migrator, application)
-    manager = session_manager_at(database.write, session_settings=rls_session_settings(application))
+    manager = open_session_manager_at(
+        database.write, session_settings=rls_session_settings(application)
+    )
     decision = Decision(
         allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
     )

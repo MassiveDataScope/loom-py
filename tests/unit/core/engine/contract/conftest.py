@@ -22,16 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.database import DatabaseConfig
-from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.uow.abc import UnitOfWork, UnitOfWorkFactory
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import current_handle
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.stores.mongo.uow import MongoUnitOfWorkFactory
-from loom.stores.sqlalchemy.session_manager import SessionManager, build_session_manager
+from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from loom.testing import make
+from tests.helpers.persistence import open_session_manager_at
 
 from ...repository.mongo._fake import FakeMongoClient
 from .._lifecycle_doubles import Broker, Log, RecordingExecutionObserver, start_hanging
@@ -112,7 +110,7 @@ class CountingSessionManager:
 @asynccontextmanager
 async def sqlite_session_manager() -> AsyncIterator[CountingSessionManager]:
     """Yield a counting session manager over an in-memory sqlite engine."""
-    manager = build_session_manager(make(DatabaseConfig), SERVER_PROFILE, database=DEFAULT_STORE)
+    manager = open_session_manager_at()
     try:
         yield CountingSessionManager(manager)
     finally:

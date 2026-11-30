@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -25,6 +25,9 @@ from loom.testing import make
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.session_manager import SessionManager
+
+SessionManagerAt = Callable[..., "SessionManager"]
+"""The ``session_manager_at`` fixture: :func:`open_session_manager_at`, closed at teardown."""
 
 
 def build_backend(
@@ -64,7 +67,7 @@ def record_catalogs(monkeypatch: pytest.MonkeyPatch) -> list[StoreCatalog]:
     return built
 
 
-def session_manager_at(
+def open_session_manager_at(
     url: str | None = None,
     *,
     pool: PoolConfig | None = None,
@@ -76,6 +79,7 @@ def session_manager_at(
     The section is ``make(DatabaseConfig)``, an in-memory SQLite store, at *url*
     when given and with *pool* as its pool keys; *options* are further
     :class:`~loom.stores.sqlalchemy.session_manager.SessionManager` keywords.
+    The caller closes it.
     """
     from loom.stores.sqlalchemy.session_manager import build_session_manager
 

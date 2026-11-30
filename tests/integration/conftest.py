@@ -8,7 +8,7 @@ import pytest
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.testing import RepositoryIntegrationHarness, build_repository_harness
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.fake_repo.product.category.model import Category
 from tests.integration.fake_repo.product.model import Product
 from tests.integration.fake_repo.product.relations import ProductCategoryLink
@@ -23,7 +23,7 @@ async def integration_context(tmp_path: Path) -> AsyncGenerator[RepositoryIntegr
     db_path = tmp_path / "integration.sqlite"
     database_url = f"sqlite+aiosqlite:///{db_path}"
 
-    manager = session_manager_at(database_url)
+    manager = open_session_manager_at(database_url)
 
     integration_context = build_repository_harness(
         session_manager=manager,

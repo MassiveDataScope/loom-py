@@ -33,7 +33,7 @@ from tests.helpers.acme_recording_callbacks import (
 )
 from tests.helpers.composition import WithOverrides, scanning
 from tests.helpers.jobs import InlineServiceFixture
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 
 
 class _Record(BaseModel):
@@ -259,7 +259,7 @@ class _RecordRepository(SQLAlchemyRepository[_Record, int]):
 
 
 async def _create_schema(db_url: str) -> None:
-    manager = session_manager_at(db_url)
+    manager = open_session_manager_at(db_url)
     try:
         async with manager.engine.begin() as conn:
             await conn.run_sync(get_metadata().create_all)
@@ -268,7 +268,7 @@ async def _create_schema(db_url: str) -> None:
 
 
 async def _drop_schema(db_url: str) -> None:
-    manager = session_manager_at(db_url)
+    manager = open_session_manager_at(db_url)
     try:
         async with manager.engine.begin() as conn:
             await conn.run_sync(get_metadata().drop_all)

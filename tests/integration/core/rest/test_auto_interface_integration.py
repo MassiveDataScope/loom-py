@@ -32,7 +32,7 @@ from loom.stores.sqlalchemy import build_sqlalchemy_repository_registration_modu
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.support.logical_repo_fixtures import (
     GetTaskViewUseCase,
     TaskView,
@@ -102,7 +102,7 @@ def _make_register_repos(
 
 def _build_app(db_path: Path, codec: CursorCodec | None = None) -> FastAPI:
     database_url = f"sqlite+aiosqlite:///{db_path}"
-    session_manager = session_manager_at(database_url, pool=PoolConfig(pre_ping=False))
+    session_manager = open_session_manager_at(database_url, pool=PoolConfig(pre_ping=False))
 
     use_cases = tuple(r.use_case for r in AutoProductInterface.routes)
 
@@ -134,7 +134,7 @@ def _build_app(db_path: Path, codec: CursorCodec | None = None) -> FastAPI:
 
 def _build_logical_app(db_path: Path) -> FastAPI:
     database_url = f"sqlite+aiosqlite:///{db_path}"
-    session_manager = session_manager_at(database_url, pool=PoolConfig(pre_ping=False))
+    session_manager = open_session_manager_at(database_url, pool=PoolConfig(pre_ping=False))
 
     result = create_kernel(
         config={"name": "logical-test"},

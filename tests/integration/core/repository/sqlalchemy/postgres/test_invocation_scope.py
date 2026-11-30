@@ -26,7 +26,7 @@ from loom.core.stores.uow.coordinator import OrderedCommits, Uncertain
 from loom.core.stores.uow.scope import Frame, current_scope, invocation
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.support.scope_doubles import BusinessError, Run
 
 
@@ -51,7 +51,7 @@ async def table(pg_admin_uri: str) -> AsyncIterator[str]:
 
 @pytest.fixture
 async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
-    session_manager = session_manager_at(
+    session_manager = open_session_manager_at(
         pg_admin_uri, pool=PoolConfig(size=2, max_overflow=0, timeout=5)
     )
     try:

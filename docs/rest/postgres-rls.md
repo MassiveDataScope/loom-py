@@ -184,7 +184,7 @@ platform_sessions = SessionManager(DatabaseConfig(url=Dsn(PLATFORM_URL)), store=
 - The values travel as statement parameters, so `echo=True` and the text of a
   `DBAPIError` include them. Set `stores.<name>.hide_parameters: true` when the boundary
   or subject identifiers are sensitive. Admin and migration engines (the migrator, a
-  superuser URL) do not take this key.
+  superuser URL) take it too, with `echo`, because they connect with the same section.
 - On this level loom sets values and nothing else; the policies, roles and grants are
   yours. Row-scoped tables, below, are the level where loom creates and checks them.
 
@@ -807,7 +807,7 @@ the application with `mode: external` and the URL of a `read` or `write` user.
 `load_store_schema()` loads the `default` store. Each other Postgres store whose models
 are row-scoped is prepared and checked on its own: `load_store_schema(store=...)` loads
 that store's models and its `stores.<store>.schema` section, and the bootstrap,
-`create_schema` and `verify` take that `Application` with that store's URLs.
+`create_schema` and `verify` take that `StoreSchema` with that store's URLs.
 
 ```python
 audit = load_store_schema(store="audit")
@@ -866,9 +866,10 @@ named: those `app.packages` scans and the store serves. A store that is not decl
 with the SQLAlchemy backend is a `ConfigError` naming its section.
 
 The environment connects through
-{func}`~loom.stores.sqlalchemy.async_engine_from_config`, the function every engine of
+{func}`~loom.stores.sqlalchemy.create_store_engine`, the function every engine of
 the store comes from, with the store section at the URL `alembic_config` recorded
-({meth}`~loom.core.stores.database.DatabaseConfig.with_url`). A revision therefore runs
+({func}`~loom.stores.sqlalchemy.migrations.migration_database`, a `ConfigError` when
+`sqlalchemy.url` is not set). A revision therefore runs
 with the store's `connect_args` (SSL, `server_settings`), `connect_timeout` and
 `read_timeout`: a statement that runs longer than `read_timeout` fails, whatever the
 runner's `statement_timeout`. An `env.py` of your own connects the same way:
@@ -877,12 +878,12 @@ runner's `statement_timeout`. An `env.py` of your own connects the same way:
 from alembic import context
 from sqlalchemy.pool import NullPool
 
-from loom.stores.sqlalchemy import async_engine_from_config
+from loom.stores.sqlalchemy import create_store_engine
 from loom.stores.sqlalchemy.alembic import load_store_schema
+from loom.stores.sqlalchemy.migrations import migration_database
 
 schema = load_store_schema(store="default")
-url = context.config.get_main_option("sqlalchemy.url").replace("%%", "%")
-engine = async_engine_from_config(schema.database.with_url(url), poolclass=NullPool)
+engine = create_store_engine(migration_database(context.config, schema), poolclass=NullPool)
 ```
 
 Generate and apply structural revisions with the migrator URL:

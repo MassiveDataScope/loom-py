@@ -25,7 +25,7 @@ from loom.stores.sqlalchemy.plugin import (
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 from tests.helpers.elevation import sink_for
-from tests.helpers.persistence import build_backend, session_manager_at
+from tests.helpers.persistence import SessionManagerAt, build_backend, open_session_manager_at
 
 
 class Plain(BaseModel):
@@ -96,8 +96,8 @@ class TestSchemaMode:
 
     def test_has_session_settings_is_false_without_a_provider_and_true_with_one(self) -> None:
         url = "postgresql+asyncpg://u:p@localhost/db"
-        plain = session_manager_at(url)
-        scoped = session_manager_at(url, session_settings=lambda: None)
+        plain = open_session_manager_at(url)
+        scoped = open_session_manager_at(url, session_settings=lambda: None)
 
         assert plain.has_session_settings is False
         assert scoped.has_session_settings is True
@@ -224,9 +224,11 @@ class TestSchemaMode:
         with pytest.raises(ConfigError, match="unregistered_source"):
             wiring.prepare_models((Scoped,))
 
-    def test_create_kernel_keeps_the_elevation_sink_a_module_registered(self) -> None:
+    async def test_create_kernel_keeps_the_elevation_sink_a_module_registered(
+        self, session_manager_at: SessionManagerAt
+    ) -> None:
         config = convert_config({"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True)
-        manager = session_manager_at("sqlite+aiosqlite://")
+        manager = session_manager_at()
         sink = sink_for(manager, "editor")
 
         def register(container: LoomContainer) -> None:

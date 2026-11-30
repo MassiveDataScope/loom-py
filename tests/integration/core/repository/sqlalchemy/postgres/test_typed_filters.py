@@ -23,7 +23,7 @@ from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec,
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.testing import make
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 
 pytestmark = pytest.mark.integration
 
@@ -80,7 +80,7 @@ _SECOND = CreateSample(
 async def repo(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[Sample, int]]:
     reset_registry()
     compile_all(Sample)
-    manager = session_manager_at(
+    manager = open_session_manager_at(
         pg_admin_uri, pool=PoolConfig(size=1, max_overflow=0, pre_ping=False)
     )
     async with manager.engine.begin() as conn:

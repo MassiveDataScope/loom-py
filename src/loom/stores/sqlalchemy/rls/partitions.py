@@ -25,6 +25,7 @@ from loom.core.config import ConfigError
 from loom.core.model.introspection import get_table_name
 from loom.core.model.partition import Interval, range_partitions
 from loom.core.model.scoped import ScopedTable
+from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import PARTITION_GUARD_REVISION
 from loom.stores.sqlalchemy.rls.integrity import require_guard_revision
@@ -41,7 +42,6 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     detach_partition_calls,
     validate_timeout,
 )
-from loom.stores.sqlalchemy.session_manager import async_engine_from_config
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -158,7 +158,7 @@ async def _guarded(
             if not aborted:
                 await target.execute(_APP_FIRST, _path(bootstrap))
         return
-    engine = async_engine_from_config(schema.database.with_url(target), poolclass=NullPool)
+    engine = create_store_engine(schema.database.with_url(target), poolclass=NullPool)
     try:
         async with engine.begin() as connection:
             yield await _prepared(connection, bootstrap, lock_timeout), bootstrap.schema

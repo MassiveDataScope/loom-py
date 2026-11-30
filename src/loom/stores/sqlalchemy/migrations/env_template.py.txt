@@ -5,8 +5,8 @@ tree): ``alembic_config`` records which tree a script location is. The
 application comes from ``config.attributes["application"]`` or, failing that,
 from the default config directory (``LOOM_CONFIG_DIR`` or ``./config``) through
 ``load_store_schema``. The engine connects to the URL ``alembic_config`` recorded with
-the store section's driver arguments (``async_engine_from_config``), as the runtime
-engine does. Offline mode is refused because the guard needs a connection.
+the store section's driver arguments (``migration_database``, ``create_store_engine``),
+as the runtime engine does. Offline mode is refused because the guard needs a connection.
 """
 
 from __future__ import annotations
@@ -16,13 +16,14 @@ import asyncio
 from alembic import context
 from sqlalchemy.pool import NullPool
 
+from loom.stores.sqlalchemy import create_store_engine
 from loom.stores.sqlalchemy.alembic import load_store_schema
-from loom.stores.sqlalchemy.migrations.runners import (
-    DATA_TREE,
+from loom.stores.sqlalchemy.migrations import (
+    migration_database,
     run_data_migrations,
     run_migrations,
 )
-from loom.stores.sqlalchemy.session_manager import async_engine_from_config
+from loom.stores.sqlalchemy.migrations.runners import DATA_TREE
 
 config = context.config
 application = config.attributes.get("application") or load_store_schema(
@@ -32,8 +33,7 @@ runner = run_data_migrations if config.attributes.get("tree") == DATA_TREE else 
 
 
 async def _run() -> None:
-    url = str(config.get_main_option("sqlalchemy.url")).replace("%%", "%")
-    engine = async_engine_from_config(application.database.with_url(url), poolclass=NullPool)
+    engine = create_store_engine(migration_database(config, application), poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             await connection.run_sync(runner, application)

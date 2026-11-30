@@ -34,7 +34,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 
 pytestmark = pytest.mark.integration
 
@@ -129,7 +129,7 @@ async def repository(pg_admin_uri: str) -> AsyncIterator[NoteRepository]:
         .set(username=_ROLE, password=_PASSWORD)
         .render_as_string(hide_password=False)
     )
-    manager = session_manager_at(
+    manager = open_session_manager_at(
         reader_uri,
         # Two: a custom read opens its own session beside an open transaction.
         pool=PoolConfig(size=2, max_overflow=0, pre_ping=False),

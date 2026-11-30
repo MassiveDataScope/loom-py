@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
 
 import pytest
 from sqlalchemy import text
@@ -12,17 +11,15 @@ from loom.core.errors import Unauthenticated
 from loom.core.identity import Identity
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.delegation import acting_as
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import SessionManagerAt
 
 _ALICE = Identity(subject="acme-alice", mechanism="test")
 
 
 @pytest.fixture
-async def manager() -> AsyncIterator[SessionManager]:
+def manager(session_manager_at: SessionManagerAt) -> SessionManager:
     """A store with no row-level security and no session settings."""
-    manager = session_manager_at("sqlite+aiosqlite:///:memory:")
-    yield manager
-    await manager.close()
+    return session_manager_at()
 
 
 class TestATransactionBegin:

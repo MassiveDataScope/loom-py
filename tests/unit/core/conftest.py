@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.conftest import SessionManagerFor
+from tests.helpers.persistence import SessionManagerAt
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -138,7 +138,7 @@ def session_double() -> RecordingSession:
 
 
 @pytest.fixture
-def sqlite_manager_for(session_manager_for: SessionManagerFor) -> SessionManagerFactory:
+def sqlite_manager_for(session_manager_at: SessionManagerAt) -> SessionManagerFactory:
     """Open in-memory SQLite managers with a model's tables created.
 
     Every manager the factory opened is disposed when the test ends.
@@ -147,7 +147,7 @@ def sqlite_manager_for(session_manager_for: SessionManagerFor) -> SessionManager
 
     async def open_for(model: type) -> SessionManager:
         compile_all(model)
-        manager = session_manager_for()
+        manager = session_manager_at()
         compiled = get_compiled(model)
         assert compiled is not None
         async with manager.engine.begin() as connection:

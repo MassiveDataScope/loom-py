@@ -6,8 +6,10 @@ from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
+from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.audit import reconcile_audited
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import required_guard_revision
@@ -22,7 +24,6 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     check_dialect,
     validate_timeout,
 )
-from loom.stores.sqlalchemy.session_manager import SessionManager
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -66,22 +67,22 @@ async def create_schema(
         validate_timeout(lock_timeout)
     except ValueError as exc:
         raise ConfigError(f"create_schema: {exc}") from exc
-    manager = SessionManager(schema.database.with_url(migrator_url), store=schema.store)
+    engine = create_store_engine(schema.database.with_url(migrator_url), poolclass=NullPool)
     try:
         check_dialect(
-            manager.engine.dialect.name,
+            engine.dialect.name,
             schema.scoped,
             allow_unprotected=schema.database.schema.allow_unprotected_dialect,
             path=schema.path,
         )
         bootstrap = schema.bootstrap if schema.is_guarded else None
-        async with manager.engine.begin() as connection:
+        async with engine.begin() as connection:
             if bootstrap is None:
                 await connection.run_sync(schema.metadata.create_all)
             else:
                 await _create_protected(connection, schema, bootstrap, lock_timeout)
     finally:
-        await manager.close()
+        await engine.dispose()
 
 
 async def _create_protected(

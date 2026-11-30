@@ -19,12 +19,14 @@ from loom.core.environment import (
     VERIFY_URL_VARIABLE,
     loom_variable,
 )
+from loom.core.errors import InvalidValue
 from loom.core.schema_names import SchemaNames
 from loom.core.stores.catalog import BACKEND_KEY, DEFAULT_STORE, SQLALCHEMY_BACKEND
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
 
+    from loom.core.stores.database import DatabaseConfig
     from loom.stores.sqlalchemy.alembic import StoreSchema
     from loom.stores.sqlalchemy.rls import BootstrapConfig
     from loom.stores.sqlalchemy.rls.verify import Report
@@ -152,7 +154,7 @@ def bootstrap(config: _ConfigOption = None) -> None:
             name for name, user in settings.database_users.items() if user.login
         ]
         passwords = {name: _env(DB_PASSWORD_PREFIX + name.upper()) for name in logins}
-        superuser = schema.database.with_url(_env(SUPERUSER_URL_VARIABLE))
+        superuser = _login(schema, SUPERUSER_URL_VARIABLE)
         asyncio.run(apply_bootstrap(superuser, settings, passwords))
     except ConfigError as exc:
         _fail(exc)
@@ -171,8 +173,8 @@ def verify_schema(config: _ConfigOption = None) -> None:
 
     try:
         schema = _store_schema(config)
-        url = loom_variable(VERIFY_URL_VARIABLE) or _env(SUPERUSER_URL_VARIABLE)
-        report = asyncio.run(verify(url, schema))
+        verifier = _login(schema, VERIFY_URL_VARIABLE, SUPERUSER_URL_VARIABLE)
+        report = asyncio.run(verify(verifier.url.reveal(), schema))
     except ConfigError as exc:
         _fail(exc)
     _print_report(report)
@@ -225,10 +227,10 @@ async def _as_migrator(
     """
     from sqlalchemy.pool import NullPool
 
-    from loom.stores.sqlalchemy.session_manager import async_engine_from_config
+    from loom.stores.sqlalchemy.engine import create_store_engine
 
-    migrator = _store_schema(config).database.with_url(_env(MIGRATOR_URL_VARIABLE))
-    engine = async_engine_from_config(migrator, poolclass=NullPool)
+    migrator = _login(_store_schema(config), MIGRATOR_URL_VARIABLE)
+    engine = create_store_engine(migrator, poolclass=NullPool)
     try:
         async with engine.begin() as connection:
             return await action(connection)
@@ -247,6 +249,20 @@ def _bootstrap_config(schema: StoreSchema) -> BootstrapConfig:
     if settings is None:
         raise ConfigError("the configuration declares no row-scoped schema to bootstrap")
     return settings
+
+
+def _login(schema: StoreSchema, *variables: str) -> DatabaseConfig:
+    """The store section at the URL of the first of *variables* that is set.
+
+    Raises:
+        ConfigError: When none is set, or the URL does not fit the section,
+            naming the variable.
+    """
+    variable = next((name for name in variables if loom_variable(name)), variables[-1])
+    try:
+        return schema.database.with_url(_env(variable))
+    except InvalidValue as exc:
+        raise ConfigError(f"{variable}: {exc}") from exc
 
 
 def _env(name: str) -> str:

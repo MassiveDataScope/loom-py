@@ -22,7 +22,7 @@ from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from tests.conftest import SessionManagerFor
+from tests.helpers.persistence import SessionManagerAt
 
 from .mongo._fake import FakeMongoClient
 
@@ -68,13 +68,13 @@ def _mongo_stores() -> AcmeActiveSessionStores:
 
 @pytest.fixture(params=["sqlalchemy", "mongo"])
 async def stores(
-    request: pytest.FixtureRequest, session_manager_for: SessionManagerFor
+    request: pytest.FixtureRequest, session_manager_at: SessionManagerAt
 ) -> AsyncIterator[AcmeActiveSessionStores]:
     if request.param == "mongo":
         yield _mongo_stores()
         return
-    managers = {key: session_manager_for(store=key) for key in (DEFAULT_STORE, AUDIT)}
-    managers[StoreKey("other")] = session_manager_for()
+    managers = {key: session_manager_at(store=key) for key in (DEFAULT_STORE, AUDIT)}
+    managers[StoreKey("other")] = session_manager_at()
     yield _sqlalchemy_stores(managers)
 
 

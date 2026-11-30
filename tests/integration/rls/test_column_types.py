@@ -11,7 +11,7 @@ from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls import create_schema, rls_session_settings
 from loom.stores.sqlalchemy.schema import compile_all, reset_registry
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import devices
 from tests.integration.rls.conftest import BootstrapFactory, application_for, scalar
 
@@ -31,7 +31,7 @@ class TestColumnTypes:
         await create_schema(database.migrator, application)
         reset_registry()
         compile_all(*devices.MODELS)
-        manager = session_manager_at(
+        manager = open_session_manager_at(
             database.write, session_settings=rls_session_settings(application)
         )
         repository: SQLAlchemyRepository[devices.Device, tuple[int, str]] = SQLAlchemyRepository(

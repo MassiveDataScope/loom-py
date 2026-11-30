@@ -19,7 +19,7 @@ from loom.stores.sqlalchemy.rls import (
     rls_session_settings,
 )
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import BootstrapFactory, application_for
 
@@ -61,7 +61,7 @@ class TestPoolResidue:
         await create_schema(database.migrator, application)
         await _seed(database.bypass)
 
-        manager = session_manager_at(
+        manager = open_session_manager_at(
             database.write,
             session_settings=rls_session_settings(application),
             pool=PoolConfig(size=1, max_overflow=0),

@@ -23,7 +23,7 @@ from loom.stores.sqlalchemy.session_settings import (
     install_session_settings,
     settings_statement,
 )
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import SessionManagerAt, open_session_manager_at
 
 
 def _sqlite_session_class(provider: SessionSettings) -> tuple[Engine, type[Session]]:
@@ -77,7 +77,7 @@ class TestSessionSettings:
 
     def test_session_settings_on_a_non_postgres_url_is_rejected_at_construction(self) -> None:
         with pytest.raises(ValueError, match="postgresql"):
-            session_manager_at(
+            open_session_manager_at(
                 "sqlite+aiosqlite:///:memory:", session_settings=lambda: {"app.tenant_id": "acme"}
             )
 
@@ -105,22 +105,22 @@ class TestSessionSettings:
         engine_kwargs: dict[str, Any],
     ) -> None:
         with pytest.raises(ValueError, match="AUTOCOMMIT"):
-            session_manager_at(
+            open_session_manager_at(
                 "postgresql+asyncpg://user:secret@localhost/db",
                 session_settings=lambda: None,
                 **engine_kwargs,
             )
 
-    async def test_without_session_settings_sessions_carry_only_the_delegation_check(self) -> None:
+    async def test_without_session_settings_sessions_carry_only_the_delegation_check(
+        self, session_manager_at: SessionManagerAt
+    ) -> None:
         """Every store's session class refuses an expired caller (T09a); none applies settings."""
-        manager = session_manager_at("sqlite+aiosqlite:///:memory:")
-        try:
-            async with manager.session() as session:
-                assert type(session.sync_session).__name__ == "LoomSession"
-                assert isinstance(session.sync_session, Session)
-            assert not manager.has_session_settings
-        finally:
-            await manager.close()
+        manager = session_manager_at()
+
+        async with manager.session() as session:
+            assert type(session.sync_session).__name__ == "LoomSession"
+            assert isinstance(session.sync_session, Session)
+        assert not manager.has_session_settings
 
     def test_a_provider_returning_none_lets_the_transaction_run_untouched(self) -> None:
         engine, session_class = _sqlite_session_class(lambda: None)
@@ -164,14 +164,14 @@ class TestSessionSettings:
                 session.execute(statement)
             assert session.connection().invalidated
 
-    async def test_a_provider_on_a_postgres_url_installs_on_the_store_s_session_class(self) -> None:
+    async def test_a_provider_on_a_postgres_url_installs_on_the_store_s_session_class(
+        self, session_manager_at: SessionManagerAt
+    ) -> None:
         manager = session_manager_at(
             "postgresql+asyncpg://user:secret@localhost/db", session_settings=lambda: None
         )
-        try:
-            assert manager.session_factory.kw["sync_session_class"].__name__ == "LoomSession"
-        finally:
-            await manager.close()
+
+        assert manager.session_factory.kw["sync_session_class"].__name__ == "LoomSession"
 
     async def test_the_configured_constructor_installs_the_provider_on_a_postgres_url(self) -> None:
         manager = build_session_manager(

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
+
 import pytest
+from alembic.config import Config
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.migrations import alembic_config
+from loom.stores.sqlalchemy.alembic import StoreSchema, load_store_schema
+from loom.stores.sqlalchemy.migrations import alembic_config, migration_database
 from loom.stores.sqlalchemy.migrations.runners import (
     LOCK,
     assert_revision,
@@ -32,6 +37,47 @@ class _Recorder:
 
     def one(self) -> tuple[str, str]:
         return self.row
+
+
+@pytest.fixture
+def store_schema(tmp_path: Path) -> StoreSchema:
+    config = tmp_path / "app.yaml"
+    config.write_text(
+        "app:\n  name: plain\n  packages: []\n"
+        "stores:\n  default:\n    backend: sqlalchemy\n"
+        "    url: postgresql+asyncpg://app@db/app\n    connect_timeout: 3\n"
+    )
+    return load_store_schema(str(config))
+
+
+class TestMigrationDatabase:
+    def test_the_recorded_url_carries_the_store_section(
+        self, tmp_path: Path, store_schema: StoreSchema
+    ) -> None:
+        url = "postgresql+asyncpg://m:p%40ss@db/app"
+
+        database = migration_database(alembic_config(str(tmp_path), url), store_schema)
+
+        assert database == store_schema.database.with_url(url)
+
+    @pytest.mark.parametrize(
+        "config",
+        [Config, lambda: alembic_config("alembic", "")],
+        ids=["missing", "empty"],
+    )
+    def test_an_unset_url_names_the_option(
+        self, store_schema: StoreSchema, config: Callable[[], Config]
+    ) -> None:
+        with pytest.raises(ConfigError, match=r"set sqlalchemy\.url"):
+            migration_database(config(), store_schema)
+
+    def test_a_url_the_section_does_not_fit_names_the_option(
+        self, tmp_path: Path, store_schema: StoreSchema
+    ) -> None:
+        config = alembic_config(str(tmp_path), "sqlite+aiosqlite://")
+
+        with pytest.raises(ConfigError, match=r"sqlalchemy\.url: connect_timeout applies"):
+            migration_database(config, store_schema)
 
 
 class TestRunnerConfiguration:

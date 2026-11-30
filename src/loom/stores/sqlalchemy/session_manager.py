@@ -8,18 +8,12 @@ from typing import Any, cast
 from sqlalchemy import MetaData, event
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.engine.default import DefaultDialect
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import Pool, QueuePool
 
 from loom.core.errors import InvalidValue
 from loom.core.identity import Acting
-from loom.core.model.redaction import reveal_for_driver
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
@@ -27,6 +21,7 @@ from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
 from loom.core.stores.uow.scope import current_handle
 from loom.core.tracing import get_trace_id
 from loom.stores.sqlalchemy._pool_metrics import instrumented_pool_class
+from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.schema import get_metadata
@@ -60,7 +55,7 @@ class SessionManager:
 
         Args:
             config: The store section the engine is created from
-                (:func:`async_engine_from_config`).
+                (:func:`~loom.stores.sqlalchemy.create_store_engine`).
             pool_pre_ping: Test connections before checkout to detect stale ones.
             pool_size: Number of permanent connections in the pool.
             max_overflow: Maximum additional connections beyond ``pool_size``.
@@ -85,13 +80,14 @@ class SessionManager:
                 :func:`~loom.stores.sqlalchemy.schema.compile_all` fills
                 by default.
             store: Key of the store this manager serves, which errors name.
-            **engine_kwargs: Further ``create_async_engine`` keywords; the
-                ones *config* decides are refused with a ``TypeError``.
+            **engine_kwargs: Further ``create_async_engine`` keywords.
 
         Raises:
             InvalidValue: If ``session_settings`` is given and *config* does not
                 name a Postgres URL, or the engine is configured with
                 ``isolation_level="AUTOCOMMIT"``.
+            TypeError: When *engine_kwargs* names ``connect_args``, ``echo`` or
+                ``hide_parameters``, which *config* decides.
         """
         if session_settings is not None:
             backend = make_url(str(config.url)).get_backend_name()
@@ -113,7 +109,7 @@ class SessionManager:
             engine_config["pool_timeout"] = pool_timeout
         if pool_recycle is not None:
             engine_config["pool_recycle"] = pool_recycle
-        self._engine = async_engine_from_config(config, **engine_config)
+        self._engine = create_store_engine(config, **engine_config)
         self._session_settings = session_settings
         self._metadata = metadata if metadata is not None else get_metadata()
         self.store = store
@@ -351,45 +347,6 @@ def build_session_manager(
     if instrumented:
         cast(PoolMetricsSink, pool_metrics).register_engine(manager.engine.sync_engine, database)
     return manager
-
-
-def async_engine_from_config(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEngine:
-    """Create the async engine of a relational store section.
-
-    The one place loom creates an async engine: the session manager, the
-    migrations and the schema tools all connect through it, so a store's
-    driver arguments reach each of them. ``username`` and ``password``, when
-    set, win over the URL's credentials; the driver's ``connect()`` takes
-    :meth:`~loom.core.stores.database.DatabaseConfig.client_options`, and the
-    engine takes ``echo`` and ``hide_parameters``. Secrets are revealed only
-    here, to the driver.
-
-    Args:
-        config: The store section, or :meth:`~loom.core.stores.database.DatabaseConfig.with_url`
-            of it for another database login.
-        **engine_kwargs: Further ``create_async_engine`` keywords, such as
-            ``poolclass``.
-
-    Raises:
-        TypeError: When *engine_kwargs* names ``connect_args``, ``echo`` or
-            ``hide_parameters``, which *config* decides.
-
-    Example::
-
-        engine = async_engine_from_config(schema.database.with_url(url), poolclass=NullPool)
-    """
-    url = make_url(config.url.reveal())
-    if config.username is not None:
-        url = url.set(username=config.username)
-    if config.password is not None:
-        url = url.set(password=config.password.reveal())
-    return create_async_engine(
-        url,
-        echo=config.echo,
-        hide_parameters=config.hide_parameters,
-        connect_args=reveal_for_driver(config.client_options()),
-        **engine_kwargs,
-    )
 
 
 def _default_pool_class(url: str) -> type[Pool]:

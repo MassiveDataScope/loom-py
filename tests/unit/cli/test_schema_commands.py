@@ -1,187 +1,147 @@
-"""``loom schema bootstrap``, ``verify`` and ``audit drop-expired``: the deploy pipeline steps."""
+"""``loom schema bootstrap``, ``verify`` and ``audit``: what they read before connecting.
+
+The connected paths run against Postgres in ``tests/integration/rls``.
+"""
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
-from loom.cli import schema as schema_cli
 from loom.cli.app import app
-from loom.core.model.redaction import Dsn
-from loom.core.stores.database import DatabaseConfig
-from loom.stores.sqlalchemy import alembic, rls
-from loom.stores.sqlalchemy.rls import DatabaseUser, Finding, Report
+from loom.stores.sqlalchemy.schema import reset_registry
 
 runner = CliRunner()
 
-
-def _application(users: dict[str, DatabaseUser]) -> Any:
-    bootstrap = SimpleNamespace(
-        roles=SimpleNamespace(migrator="app_migrator"), database_users=users
-    )
-    database = DatabaseConfig(url=Dsn("postgresql+asyncpg://app@db/app"))
-    return SimpleNamespace(bootstrap=bootstrap, database=database)
+_URL = "postgresql+asyncpg://app@db.invalid/notes"
+_MODELS = """
+from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.model.types import Integer, String
 
 
-@pytest.fixture
-def config(tmp_path: Path) -> Path:
-    path = tmp_path / "base.yaml"
-    path.write_text("{}\n")
+class Note(BaseModel, RowScoped):
+    __tablename__ = "notes"
+    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+    id: int = ColumnField(Integer, primary_key=True)
+"""
+
+
+def _write_config(directory: Path, packages: list[str]) -> Path:
+    section = {
+        "backend": "sqlalchemy",
+        "url": _URL,
+        "connect_timeout": 3,
+        "schema": {
+            "mode": "external",
+            "name": "notes",
+            "roles": {"owner": "notes_owner", "migrator": "notes_migrator"},
+            "database_users": {"notes_rw": {"login": True, "access": "write"}},
+            "scopes": {"owner": "identity.tenant"},
+            "guard": "loom_guard_notes",
+            "groups": {"readers": "notes_readers", "writers": "notes_writers"},
+            "version_tables": {"structure": "alembic_version", "data": "alembic_version_data"},
+        },
+    }
+    document = {
+        "app": {"name": "notes", "code_path": str(directory), "packages": packages},
+        "stores": {"default": section},
+    }
+    path = directory / "base.yaml"
+    path.write_text(yaml.safe_dump(document))
     return path
 
 
+@pytest.fixture
+def guarded_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A configuration declaring a row-scoped model, so the commands need a guard."""
+    package = tmp_path / "schema_cli_notes"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "models.py").write_text(_MODELS)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    yield _write_config(tmp_path, ["schema_cli_notes"])
+    reset_registry()
+
+
+@pytest.fixture
+def plain_config(tmp_path: Path) -> Path:
+    """A configuration declaring no row-scoped model."""
+    return _write_config(tmp_path, [])
+
+
+@pytest.fixture(autouse=True)
+def _login_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("LOOM_SUPERUSER_URL", "LOOM_VERIFY_URL", "LOOM_MIGRATOR_URL", "LOOM_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOM_DB_PASSWORD_NOTES_MIGRATOR", "m1grator")
+    monkeypatch.setenv("LOOM_DB_PASSWORD_NOTES_RW", "s3cret")
+
+
 class TestSchemaCommands:
-    def test_bootstrap_reads_the_superuser_url_and_the_migrator_and_login_passwords(
-        self, config: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        calls: list[tuple[str, dict[str, str]]] = []
-
-        async def apply(
-            superuser: DatabaseConfig, bootstrap: Any, passwords: dict[str, str]
-        ) -> None:
-            calls.append((superuser.url.reveal(), dict(passwords)))
-
-        users = {
-            "app_rw": DatabaseUser(login=True, access="write"),
-            "app_nologin": DatabaseUser(login=False, access="read"),
-        }
-        monkeypatch.setattr(alembic, "load_store_schema", lambda path: _application(users))
-        monkeypatch.setattr(rls, "apply_bootstrap", apply)
-        monkeypatch.setenv("LOOM_SUPERUSER_URL", "postgresql+asyncpg://su@db/app")
-        monkeypatch.setenv("LOOM_DB_PASSWORD_APP_RW", "s3cret")
-        monkeypatch.setenv("LOOM_DB_PASSWORD_APP_MIGRATOR", "m1grator")
-
-        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(config)])
-
-        assert result.exit_code == 0, result.output
-        assert calls == [
-            ("postgresql+asyncpg://su@db/app", {"app_migrator": "m1grator", "app_rw": "s3cret"})
-        ]
-
     def test_bootstrap_names_the_missing_password_variable(
-        self, config: Path, monkeypatch: pytest.MonkeyPatch
+        self, guarded_config: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        users = {"app_rw": DatabaseUser(login=True, access="write")}
-        monkeypatch.setattr(alembic, "load_store_schema", lambda path: _application(users))
-        monkeypatch.setenv("LOOM_SUPERUSER_URL", "postgresql+asyncpg://su@db/app")
-        monkeypatch.setenv("LOOM_DB_PASSWORD_APP_MIGRATOR", "m1grator")
-        monkeypatch.delenv("LOOM_DB_PASSWORD_APP_RW", raising=False)
+        monkeypatch.setenv("LOOM_SUPERUSER_URL", _URL)
+        monkeypatch.delenv("LOOM_DB_PASSWORD_NOTES_RW")
 
-        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(config)])
+        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(guarded_config)])
 
         assert result.exit_code == 1
-        assert "LOOM_DB_PASSWORD_APP_RW" in result.output
+        assert "LOOM_DB_PASSWORD_NOTES_RW" in result.output
 
-    def test_bootstrap_without_the_superuser_url_fails(
-        self, config: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("command", ["bootstrap", "verify"], ids=["bootstrap", "verify"])
+    def test_a_command_without_the_superuser_url_names_it(
+        self, guarded_config: Path, command: str
     ) -> None:
-        monkeypatch.setattr(alembic, "load_store_schema", lambda path: _application({}))
-        monkeypatch.setenv("LOOM_DB_PASSWORD_APP_MIGRATOR", "m1grator")
-        monkeypatch.delenv("LOOM_SUPERUSER_URL", raising=False)
-
-        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(config)])
+        result = runner.invoke(app, ["schema", command, "--config", str(guarded_config)])
 
         assert result.exit_code == 1
-        assert "LOOM_SUPERUSER_URL" in result.output
+        assert "set LOOM_SUPERUSER_URL" in result.output
 
-    def test_verify_prints_one_finding_per_line_and_exits_one(
-        self, config: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("command", "variable"),
+        [
+            (["bootstrap"], "LOOM_SUPERUSER_URL"),
+            (["verify"], "LOOM_VERIFY_URL"),
+            (["audit", "ensure-partitions"], "LOOM_MIGRATOR_URL"),
+        ],
+        ids=["bootstrap", "verify", "migrator"],
+    )
+    def test_a_login_url_the_section_does_not_fit_names_its_variable(
+        self,
+        guarded_config: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        command: list[str],
+        variable: str,
     ) -> None:
-        report = Report(
-            ok=False,
-            findings=(Finding("orders", "audit.trigger", "present", "missing"),),
-            expired_audit_partitions=("audit_log_p202401",),
-        )
+        monkeypatch.setenv(variable, "sqlite+aiosqlite://")
 
-        async def check(url: str, application: Any) -> Report:
-            assert url == "postgresql+asyncpg://verifier@db/app"
-            return report
-
-        monkeypatch.setattr(alembic, "load_store_schema", lambda path: _application({}))
-        monkeypatch.setattr(rls, "verify", check)
-        monkeypatch.setenv("LOOM_VERIFY_URL", "postgresql+asyncpg://verifier@db/app")
-
-        result = runner.invoke(app, ["schema", "verify", "--config", str(config)])
+        result = runner.invoke(app, ["schema", *command, "--config", str(guarded_config)])
 
         assert result.exit_code == 1
-        assert "orders audit.trigger: expected present, found missing" in result.output
-        assert "audit_log_p202401" in result.output
+        assert f"{variable}: connect_timeout applies" in result.output
 
-    def test_verify_clean_exits_zero(self, config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        async def check(url: str, application: Any) -> Report:
-            return Report(ok=True, findings=())
+    def test_verify_without_a_row_scoped_model_exits_zero(
+        self, plain_config: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LOOM_SUPERUSER_URL", _URL)
 
-        monkeypatch.setattr(alembic, "load_store_schema", lambda path: _application({}))
-        monkeypatch.setattr(rls, "verify", check)
-        monkeypatch.delenv("LOOM_VERIFY_URL", raising=False)
-        monkeypatch.setenv("LOOM_SUPERUSER_URL", "postgresql+asyncpg://su@db/app")
-
-        result = runner.invoke(app, ["schema", "verify", "--config", str(config)])
+        result = runner.invoke(app, ["schema", "verify", "--config", str(plain_config)])
 
         assert result.exit_code == 0, result.output
 
-    @pytest.mark.parametrize("command", ["bootstrap", "verify"])
-    def test_without_config_the_default_directory_is_left_to_the_loader(
-        self, command: str, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("command", ["bootstrap", "verify"], ids=["bootstrap", "verify"])
+    def test_without_config_the_default_directory_is_read(
+        self, guarded_config: Path, monkeypatch: pytest.MonkeyPatch, command: str
     ) -> None:
-        paths: list[str | None] = []
-
-        def load(path: str | None) -> Any:
-            paths.append(path)
-            return _application({})
-
-        async def noop(*args: Any) -> Report:
-            return Report(ok=True, findings=())
-
-        monkeypatch.setattr(alembic, "load_store_schema", load)
-        monkeypatch.setattr(rls, "apply_bootstrap", noop)
-        monkeypatch.setattr(rls, "verify", noop)
-        monkeypatch.setenv("LOOM_SUPERUSER_URL", "postgresql+asyncpg://su@db/app")
-        monkeypatch.setenv("LOOM_DB_PASSWORD_APP_MIGRATOR", "m1grator")
+        monkeypatch.setenv("LOOM_CONFIG_DIR", str(guarded_config.parent))
 
         result = runner.invoke(app, ["schema", command])
 
-        assert result.exit_code == 0, result.output
-        assert paths == [None]
-
-    @pytest.mark.parametrize(
-        ("dropped", "expected"),
-        [("audit_log_p202401", "audit_log_p202401"), (None, "no audit partition")],
-    )
-    def test_drop_expired_drops_at_most_one_partition(
-        self, config: Path, monkeypatch: pytest.MonkeyPatch, dropped: str | None, expected: str
-    ) -> None:
-        actions: list[str] = []
-
-        async def as_migrator(config: Path | None, action: Any) -> str | None:
-            actions.append(action.__name__)
-            return dropped
-
-        monkeypatch.setattr(schema_cli, "_as_migrator", as_migrator)
-
-        result = runner.invoke(app, ["schema", "audit", "drop-expired"])
-
-        assert result.exit_code == 0, result.output
-        assert actions == ["drop_expired_audit_partition"]
-        assert expected in result.output
-
-    def test_ensure_partitions_reports_how_many_were_created(
-        self, config: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        actions: list[str] = []
-
-        async def as_migrator(config: Path | None, action: Any) -> int:
-            actions.append(action.__name__)
-            return 1
-
-        monkeypatch.setattr(schema_cli, "_as_migrator", as_migrator)
-
-        result = runner.invoke(app, ["schema", "audit", "ensure-partitions"])
-
-        assert result.exit_code == 0, result.output
-        assert actions == ["ensure_audit_partitions"]
-        assert "created 1 audit partition" in result.output
+        assert result.exit_code == 1
+        assert "set LOOM_SUPERUSER_URL" in result.output

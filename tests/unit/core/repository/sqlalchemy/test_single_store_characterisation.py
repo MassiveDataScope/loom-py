@@ -47,7 +47,7 @@ from loom.stores.sqlalchemy.uow import (
 from loom.testing import make
 from tests.helpers.composition import ProjectFactory, fixture_project, uow_factory
 from tests.helpers.elevation import sink_for
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 
 __all__ = ["fixture_project"]
 
@@ -227,7 +227,7 @@ def _spy_units(monkeypatch: pytest.MonkeyPatch, application: Application) -> lis
 
 
 def _session_manager(path: Path) -> SessionManager:
-    return session_manager_at(_sqlite_url(path))
+    return open_session_manager_at(_sqlite_url(path))
 
 
 async def _create_schema(manager: SessionManager) -> None:

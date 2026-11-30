@@ -35,8 +35,6 @@ from loom.core.model import (
     get_table_name,
 )
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
-from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import CursorCodec, FilterGroup, FilterOp, FilterSpec, SortSpec
 from loom.core.stores.repository.registration import capabilities_of
 from loom.core.stores.uow.abc import UnitOfWork
@@ -46,12 +44,11 @@ from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork, NoOpMongoUnitOfWork
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
-from loom.stores.sqlalchemy.session_manager import build_session_manager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
-from loom.testing import make
 from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
+from tests.helpers.persistence import open_session_manager_at
 
 from ..mongo._fake import FakeMongoClient
 
@@ -315,7 +312,7 @@ async def _sqlalchemy_repository(
     model: type[BaseModel] = AcmeContractOrder,
 ) -> AsyncIterator[SQLAlchemyRepository[Any, Any]]:
     compile_all(model)
-    manager = build_session_manager(make(DatabaseConfig), SERVER_PROFILE, database=DEFAULT_STORE)
+    manager = open_session_manager_at()
     compiled = get_compiled(model)
     assert compiled is not None
     try:

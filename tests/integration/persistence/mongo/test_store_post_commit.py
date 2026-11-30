@@ -32,7 +32,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 
 pytestmark = [pytest.mark.integration, pytest.mark.mongo, pytest.mark.timeout(60)]
 
@@ -98,7 +98,7 @@ class _WriteOrderThenEntry(UseCase[_Order, None]):
 @pytest.fixture
 async def sql() -> AsyncIterator[SessionManager]:
     compile_all(_Order)
-    manager = session_manager_at("sqlite+aiosqlite:///:memory:")
+    manager = open_session_manager_at("sqlite+aiosqlite:///:memory:")
     compiled = get_compiled(_Order)
     assert compiled is not None
     async with manager.engine.begin() as connection:

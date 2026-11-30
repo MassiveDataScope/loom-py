@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from loom.core.stores.database import PoolConfig
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import SessionSettings
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 
 from .conftest import ROWS_TABLE, TENANT_SETTING
 
@@ -44,7 +44,7 @@ def raising_provider() -> Mapping[str, str] | None:
 def _manager(
     uri: str, session_settings: SessionSettings | None, pool_size: int = 4
 ) -> SessionManager:
-    return session_manager_at(
+    return open_session_manager_at(
         uri,
         session_settings=session_settings,
         pool=PoolConfig(size=pool_size, max_overflow=0, pre_ping=False),

@@ -29,11 +29,11 @@ from sqlalchemy.pool import NullPool
 from loom.core.config import ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE_PATH
 from loom.core.stores.database import DatabaseConfig
+from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.config import POSTGRES_SCRAM_ITERATIONS, BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import pending_revisions, preflight_sql
 from loom.stores.sqlalchemy.rls.integrity import guard_problems
 from loom.stores.sqlalchemy.scoped_ddl import LOCK_TIMEOUT, SCHEMA_LOCK, validate_timeout
-from loom.stores.sqlalchemy.session_manager import async_engine_from_config
 
 MIN_SERVER_VERSION_NUM: Final = 140000
 
@@ -107,7 +107,7 @@ async def apply_bootstrap(
         )
         for user, password in passwords.items()
     }
-    engine = async_engine_from_config(superuser, poolclass=NullPool)
+    engine = create_store_engine(superuser, poolclass=NullPool)
     try:
         async with engine.begin() as connection:
             await connection.execute(_QUIET_LOGS)

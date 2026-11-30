@@ -1,0 +1,95 @@
+"""Every engine loom creates for a store connects with the store's driver arguments.
+
+The store's ``server_settings`` carry a value Postgres refuses when the
+connection starts, so a site that connects with them fails naming the
+parameter, and a site that connects with the URL alone does not.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from pathlib import Path
+
+import msgspec
+import pytest
+import yaml
+from sqlalchemy.exc import DBAPIError
+from typer.testing import CliRunner
+
+from loom.cli.app import app
+from loom.core.model.redaction import RedactedMap
+from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.rls import (
+    apply_bootstrap,
+    create_schema,
+    ensure_range_partitions,
+    verify,
+)
+from tests.integration.agnosticism import notes
+from tests.integration.rls.conftest import ScopedDatabase, application_for
+
+pytestmark = pytest.mark.integration
+
+SCHEMA = "engine_sites"
+_REFUSED = {"server_settings": {"statement_timeout": "not-a-duration"}}
+
+Site = Callable[[StoreSchema, str, Path], Awaitable[object]]
+
+
+async def _bootstrap(application: StoreSchema, url: str, config: Path) -> object:
+    bootstrap = application.require_bootstrap("bootstrap")
+    logins = [bootstrap.roles.migrator, *bootstrap.database_users]
+    return await apply_bootstrap(
+        application.database.with_url(url), bootstrap, dict.fromkeys(logins, "pw")
+    )
+
+
+async def _cli_migrator(application: StoreSchema, url: str, config: Path) -> object:
+    with pytest.MonkeyPatch.context() as environment:
+        environment.setenv("LOOM_MIGRATOR_URL", url)
+        result = await asyncio.to_thread(
+            CliRunner().invoke,
+            app,
+            ["schema", "audit", "ensure-partitions", "--config", str(config)],
+        )
+    if result.exception is not None:
+        raise result.exception
+    return result.output
+
+
+_SITES: dict[str, Site] = {
+    "verify": lambda application, url, config: verify(url, application),
+    "create_schema": lambda application, url, config: create_schema(url, application),
+    "ensure_partitions": lambda application, url, config: ensure_range_partitions(
+        url, application, notes.NoteEvent, dt.date(2026, 1, 1), dt.date(2026, 2, 1)
+    ),
+    "bootstrap": _bootstrap,
+    "cli_migrator": _cli_migrator,
+}
+
+
+@pytest.fixture
+def refusing_store(module_database_uri: str, tmp_path: Path) -> tuple[StoreSchema, Path]:
+    """The notes store whose driver arguments Postgres refuses, and its configuration file."""
+    database = ScopedDatabase(SCHEMA, *[module_database_uri] * 5)
+    application = application_for(notes, database, tmp_path, schema=SCHEMA)
+    config = tmp_path / f"{SCHEMA}.yaml"
+    document = yaml.safe_load(config.read_text())
+    document["stores"]["default"]["connect_args"] = _REFUSED
+    config.write_text(yaml.safe_dump(document))
+    section = msgspec.structs.replace(application.database, connect_args=RedactedMap(_REFUSED))
+    return replace(application, database=section), config
+
+
+class TestEngineSites:
+    @pytest.mark.parametrize("site", list(_SITES), ids=list(_SITES))
+    async def test_the_site_connects_with_the_stores_server_settings(
+        self, module_database_uri: str, refusing_store: tuple[StoreSchema, Path], site: str
+    ) -> None:
+        application, config = refusing_store
+
+        with pytest.raises(DBAPIError, match="statement_timeout"):
+            await _SITES[site](application, module_database_uri, config)

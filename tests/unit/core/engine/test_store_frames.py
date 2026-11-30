@@ -35,7 +35,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from tests.conftest import SessionManagerFor
+from tests.helpers.persistence import SessionManagerAt
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -108,9 +108,9 @@ class _Stores:
 
 
 @pytest.fixture
-async def stores(session_manager_for: SessionManagerFor) -> AsyncIterator[_Stores]:
+async def stores(session_manager_at: SessionManagerAt) -> AsyncIterator[_Stores]:
     compile_all(_Order, _AuditEntry)
-    default, audit = session_manager_for(), session_manager_for(store=AUDIT)
+    default, audit = session_manager_at(), session_manager_at(store=AUDIT)
     codec = CursorCodec(signing="ephemeral")
     pair = _Stores(
         default=default,

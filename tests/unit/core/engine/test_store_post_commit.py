@@ -45,9 +45,9 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
-from tests.conftest import SessionManagerFor
 from tests.helpers.jobs import SQS_URL, EmailJob, SQSClient, sqs_service
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core.cache._doubles import CountingCacheStore
 
 pytestmark = pytest.mark.timeout(30)
@@ -213,9 +213,9 @@ class _Stores:
 
 
 @pytest.fixture
-async def stores(session_manager_for: SessionManagerFor) -> AsyncIterator[_Stores]:
+async def stores(session_manager_at: SessionManagerAt) -> AsyncIterator[_Stores]:
     compile_all(_Order, _Entry)
-    default, audit = session_manager_for(), session_manager_for(store=AUDIT)
+    default, audit = session_manager_at(), session_manager_at(store=AUDIT)
     for model, manager in ((_Order, default), (_Entry, audit)):
         compiled = get_compiled(model)
         assert compiled is not None

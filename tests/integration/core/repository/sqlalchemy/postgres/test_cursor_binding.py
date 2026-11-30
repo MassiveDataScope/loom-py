@@ -33,7 +33,7 @@ from loom.core.stores.repository import (
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.testing import make
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 
 pytestmark = pytest.mark.integration
 
@@ -63,7 +63,7 @@ def _scope_settings() -> Mapping[str, str]:
 async def repository(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[Reading, int]]:
     reset_registry()
     compile_all(Reading)
-    manager = session_manager_at(
+    manager = open_session_manager_at(
         pg_admin_uri,
         pool=PoolConfig(size=1, max_overflow=0, pre_ping=False),
         session_settings=_scope_settings,

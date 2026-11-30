@@ -151,6 +151,13 @@ class TestRelationalConnectOptions:
         with pytest.raises(ValueError, match="connect_args sets command_timeout"):
             DatabaseConfig(url=address, read_timeout=30, connect_args=connect_args)
 
+    @pytest.mark.parametrize("argument", ["user", "password"], ids=["user", "password"])
+    def test_a_login_in_connect_args_is_refused(self, argument: str) -> None:
+        connect_args = RedactedMap({argument: "ops"})
+
+        with pytest.raises(ValueError, match=f"connect_args sets {argument}; the login is the URL"):
+            DatabaseConfig(url=Dsn("postgresql+asyncpg://h/db"), connect_args=connect_args)
+
     def test_a_decoded_section_names_its_path_when_a_timeout_does_not_apply(self) -> None:
         section = {"url": "sqlite+aiosqlite:///:memory:", "connect_timeout": 3}
 
@@ -167,14 +174,14 @@ class TestDatabaseReprHidesSecrets:
         assert "s3cr3t" not in shown
         assert "postgresql+asyncpg://app:***@h/db" in shown
 
-    def test_the_database_repr_hides_a_password_inside_connect_args(self) -> None:
+    def test_the_database_repr_hides_a_secret_inside_connect_args(self) -> None:
         config = DatabaseConfig(
             url=Dsn("postgresql+asyncpg://h/db"),
-            connect_args=RedactedMap({"password": "s3cr3t", "ssl": "require"}),
+            connect_args=RedactedMap({"ssl_password": "s3cr3t", "ssl": "require"}),
         )
 
         shown = repr(config) + repr([config])
 
         assert "s3cr3t" not in shown
         assert "'ssl': 'require'" in shown
-        assert "'password': '***'" in shown
+        assert "'ssl_password': '***'" in shown

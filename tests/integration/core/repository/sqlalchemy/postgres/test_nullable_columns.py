@@ -15,7 +15,7 @@ from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
-from tests.helpers.persistence import session_manager_at
+from tests.helpers.persistence import open_session_manager_at
 
 pytestmark = pytest.mark.integration
 
@@ -39,7 +39,7 @@ class CreateGauge(Command, frozen=True):
 async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     reset_registry()
     compile_all(Gauge)
-    session_manager = session_manager_at(
+    session_manager = open_session_manager_at(
         pg_admin_uri, pool=PoolConfig(size=1, max_overflow=0, pre_ping=False)
     )
     async with session_manager.engine.begin() as conn:

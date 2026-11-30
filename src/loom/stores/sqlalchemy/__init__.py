@@ -1,3 +1,4 @@
+from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.model import (
     AuditableModel,
     AuditActorMixin,
@@ -12,11 +13,7 @@ from loom.stores.sqlalchemy.registry import (
     build_sqlalchemy_repository_registration_module,
 )
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
-from loom.stores.sqlalchemy.session_manager import (
-    SessionManager,
-    async_engine_from_config,
-    build_session_manager,
-)
+from loom.stores.sqlalchemy.session_manager import SessionManager, build_session_manager
 from loom.stores.sqlalchemy.session_settings import SessionSettings
 from loom.stores.sqlalchemy.transactional import SupportsPostCommit, transactional
 
@@ -33,8 +30,8 @@ __all__ = [
     "SupportsPostCommit",
     "TimestampMixin",
     "SQLAlchemyDefaultRepositoryBuilder",
-    "async_engine_from_config",
     "build_session_manager",
+    "create_store_engine",
     "build_sqlalchemy_repository_registration_module",
     "transactional",
     "with_session_scope",
