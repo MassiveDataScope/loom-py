@@ -1,6 +1,7 @@
 """Boot an agents-only application with the SQLAlchemy extra blocked (AC1).
 
-Run by ``test_auto_without_sqlalchemy.py`` in a fresh interpreter: the first
+Run by ``test_auto_without_sqlalchemy.py`` in a fresh interpreter, with the
+directory to write the application into as its argument: the first
 statement installs a ``sys.meta_path`` finder that refuses ``sqlalchemy`` and
 every submodule, so any module-level SQLAlchemy import on the ``create_app``
 path fails loudly.  Nothing from ``conftest`` is imported: the engine provider
@@ -37,8 +38,6 @@ sys.meta_path.insert(0, _BlockSqlAlchemy())
 
 # The finder above must be installed before any loom import.
 # ruff: noqa: E402
-import shutil
-import tempfile
 import traceback
 from collections.abc import Sequence
 from importlib.metadata import entry_points as _real_entry_points
@@ -159,8 +158,7 @@ def _assert_block_effective() -> None:
     raise RuntimeError("the SQLAlchemy model compiler imported although sqlalchemy is blocked")
 
 
-def main() -> int:
-    root = Path(tempfile.mkdtemp(prefix="loom-agentsonly-"))
+def main(root: Path) -> int:
     try:
         entrypoints_module.entry_points = _FakeEntryPoints  # type: ignore[attr-defined]
         config_path = _write_project(root)
@@ -171,11 +169,9 @@ def main() -> int:
     except Exception:
         traceback.print_exc()
         return 1
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
     print(SENTINEL)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(Path(sys.argv[1])))
