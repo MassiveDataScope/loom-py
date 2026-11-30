@@ -612,13 +612,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     ) -> HistorifyRepairReport | None:
         """SCD Type 2 historify policy: read existing, validate, transform, write.
 
-        Materialises *frame* once, reads the existing target data the batch
-        touches, validates creation rights when absent, runs
-        :func:`~loom.etl.engines._historify.scd2_transform` with the engine's
-        :meth:`_historify_ops`, aligns the rebuilt history to the physical schema of the
-        table, or to its model's schema, then writes it. The existing frame is dropped
-        before the write, so eager backends release the table snapshot instead of
-        holding it alongside the rebuilt history.
+        Refuses a missing table it may not create before *frame* runs, then
+        materialises *frame* once, reads the existing target data the batch
+        touches, runs :func:`~loom.etl.engines._historify.scd2_transform` with
+        the engine's :meth:`_historify_ops`, aligns the rebuilt history to the
+        physical schema of the table, or to its model's schema, then writes it.
+        The existing frame is dropped before the write, so eager backends
+        release the table snapshot instead of holding it alongside the rebuilt
+        history.
 
         Args:
             frame:           Incoming input frame.
@@ -637,16 +638,16 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             HistorifyDateCollisionError:    Same-date ties in LOG mode.
             HistorifyTemporalConflictError: Future-open records detected.
         """
-        physical = self._physical_schema(target) if spec.model_table is None else None
-        materialized = self._materialize_checked(frame, target, streaming=False)
-        existing = self._read_existing_data(target, materialized, spec)
-        create = existing is None
-        if create:
+        physical = self._physical_schema(target)
+        if physical is None:
             _ensure_can_create_missing_table(
                 target=target,
                 schema_mode=spec.schema_mode,
                 missing_table_policy=self._missing_table_policy,
             )
+        materialized = self._materialize_checked(frame, target, streaming=False)
+        existing = self._read_existing_data(target, materialized, spec)
+        create = existing is None
         result, report = scd2_transform(
             self._historify_ops(), materialized, existing, spec, params_instance
         )
