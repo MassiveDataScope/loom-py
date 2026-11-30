@@ -17,16 +17,8 @@ from tests.unit.etl.doubles import UPSERT
 
 from .doubles import make_polars_writer, read_delta_table, seed_delta_table
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 
 class TestUpsertCreatesTheTable:
-    # ---------------------------------------------------------------------------
-    # First run: table does not exist → overwrite creates it
-    # ---------------------------------------------------------------------------
-
     def test_upsert_first_run_creates_table(self, tmp_path: Path) -> None:
         writer = make_polars_writer(tmp_path, missing_table_policy=MissingTablePolicy.CREATE)
         frame = pl.LazyFrame({"id": [1, 2], "name": ["alice", "bob"]})
@@ -39,10 +31,6 @@ class TestUpsertCreatesTheTable:
 
 
 class TestUpsertUpdatesMatchedRows:
-    # ---------------------------------------------------------------------------
-    # Subsequent run: existing rows updated, new rows inserted
-    # ---------------------------------------------------------------------------
-
     def test_upsert_updates_matched_rows(self, tmp_path: Path) -> None:
         initial = pl.DataFrame({"id": [1, 2], "status": ["pending", "pending"]})
         seed_delta_table(tmp_path, "test.orders", initial)
@@ -58,10 +46,6 @@ class TestUpsertUpdatesMatchedRows:
 
 
 class TestUpsertNeverUpdate:
-    # ---------------------------------------------------------------------------
-    # never_update= keeps specified columns unchanged on match
-    # ---------------------------------------------------------------------------
-
     def test_upsert_never_update_preserves_column(self, tmp_path: Path) -> None:
         initial = pl.DataFrame(
             {
@@ -89,10 +73,6 @@ class TestUpsertNeverUpdate:
 
 
 class TestUpsertUpdateOnly:
-    # ---------------------------------------------------------------------------
-    # update_only= updates only the listed columns on match
-    # ---------------------------------------------------------------------------
-
     def test_upsert_update_only_updates_only_listed_columns(self, tmp_path: Path) -> None:
         initial = pl.DataFrame(
             {
@@ -120,10 +100,6 @@ class TestUpsertUpdateOnly:
 
 
 class TestUpsertAcrossPartitions:
-    # ---------------------------------------------------------------------------
-    # Multi-partition batch: only touched partitions are merged
-    # ---------------------------------------------------------------------------
-
     def test_upsert_multi_partition_merges_correctly(self, tmp_path: Path) -> None:
         initial = pl.DataFrame(
             {
@@ -152,10 +128,6 @@ class TestUpsertAcrossPartitions:
 
 
 class TestUpsertInsertsNewRows:
-    # ---------------------------------------------------------------------------
-    # Upsert inserts new rows without affecting existing ones
-    # ---------------------------------------------------------------------------
-
     def test_upsert_inserts_new_rows_without_affecting_existing(self, tmp_path: Path) -> None:
         initial = pl.DataFrame({"id": [1], "name": ["alice"]})
         seed_delta_table(tmp_path, "test.users", initial)

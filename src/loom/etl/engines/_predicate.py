@@ -1,17 +1,22 @@
-"""Predicate renderers for backend execution.
+"""Predicate renderers for backend execution, and the partition predicate both writers share.
 
-This module keeps one predicate AST (`io/source/_predicate.py`) and offers
-backend render targets:
+One predicate AST (`declarative/expr/_predicate.py`) renders to:
 
 - SQL string (`predicate_to_sql`)
 - Polars expression (`predicate_to_polars`)
+
+Distinct partition rows render to a SQL predicate (`partition_predicate`), and so
+do the partition values a run's params name (`partition_values_predicate`).
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
+from loom.core.errors import InvalidValue
+from loom.etl.declarative.expr._params import ParamExpr, resolve_param_expr
 from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 
@@ -135,3 +140,56 @@ def predicate_to_sql(node: PredicateNode, params_instance: Any) -> str:
 def predicate_to_polars(node: PredicateNode, params_instance: Any) -> pl.Expr:
     """Convert *node* to ``polars.Expr`` for ``LazyFrame.filter``."""
     return fold_predicate(node, params_instance, _POLARS_PREDICATE_DIALECT)
+
+
+def partition_predicate(
+    rows: Iterable[Mapping[str, Any]],
+    partitions: tuple[str, ...],
+    *,
+    alias: str = "",
+) -> str:
+    """The SQL predicate matching exactly the distinct partition *rows*, nulls included.
+
+    Args:
+        rows:       Distinct partition rows, each a mapping of column name to value.
+        partitions: Ordered partition column names.
+        alias:      Table alias prefixed to every column (``"t"`` gives
+                    ``t.year = 2024``); empty for none.
+
+    Returns:
+        An ``OR`` of ``AND`` matches, one per row, where a null value matches
+        with ``IS NULL``, e.g. ``(year = 2024 AND month IS NULL) OR (year = 2024 AND month = 2)``.
+
+    Raises:
+        InvalidValue: If *rows* or *partitions* is empty, which matches no partition.
+    """
+    rows = list(rows)
+    if not rows or not partitions:
+        raise InvalidValue("partition_predicate: needs at least one row and one partition column.")
+    prefix = f"{alias}." if alias else ""
+    clauses = [
+        " AND ".join(
+            f"{prefix}{column} IS NULL"
+            if row[column] is None
+            else f"{prefix}{column} = {sql_literal(row[column])}"
+            for column in partitions
+        )
+        for row in rows
+    ]
+    return " OR ".join(f"({clause})" for clause in clauses)
+
+
+def partition_values_predicate(
+    values: Iterable[tuple[str, ParamExpr]], params_instance: Any
+) -> str:
+    """The SQL predicate matching the one partition *values* name, resolved against the params.
+
+    Args:
+        values:          Each partition column paired with the param expression of its value.
+        params_instance: The run params the expressions resolve against.
+
+    Returns:
+        The predicate of the resolved partition row, a null value matching with ``IS NULL``.
+    """
+    row = {column: resolve_param_expr(value, params_instance) for column, value in values}
+    return partition_predicate([row], tuple(row))

@@ -23,7 +23,7 @@ from loom.etl.compiler._validators_model import validate_model_sources, validate
 from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.source import FileSourceSpec
-from loom.etl.declarative.target import MergeSpec, TargetSpec
+from loom.etl.declarative.target import MergeSpec, ReplacePartitionValuesSpec, TargetSpec
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.engines._path_template import extract_template_fields
 from loom.etl.event import EtlEvent, EtlKey
@@ -297,6 +297,10 @@ def validate_param_exprs(
         target_spec = cast(_ReplaceWhereSpecLike, target_binding.spec)
         _collect_exprs(target_spec.replace_predicate, exprs)
 
+    if isinstance(target_binding.spec, ReplacePartitionValuesSpec):
+        for _, value in target_binding.spec.values:
+            _collect_value(value, exprs)
+
     if _is_historify_like(target_binding.spec):
         historify_spec = cast(_HistorifySpecLike, target_binding.spec)
         if _is_param_expr(historify_spec.effective_date):
@@ -457,7 +461,7 @@ def validate_merge_spec(step_type: type[Any], spec: TargetSpec) -> None:
         (not spec.keys, ETLErrorCode.UPSERT_NO_KEYS, {}),
         (
             bool(spec.never_update and spec.update_only),
-            ETLErrorCode.UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT,
+            ETLErrorCode.UPSERT_UPDATE_COLUMNS_CONFLICT,
             {},
         ),
         (

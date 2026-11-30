@@ -17,7 +17,7 @@ from loom.etl.lineage._records import (
 )
 
 
-class TestWriterToFrame:
+class TestPolarsLineageFrame:
     def test_build_lineage_frame_builds_lazyframe_with_explicit_types(self, tmp_path: Path) -> None:
         writer = PolarsTargetWriter(str(tmp_path))
         record = StepRunRecord(

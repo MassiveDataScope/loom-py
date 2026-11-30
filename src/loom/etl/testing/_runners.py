@@ -15,9 +15,9 @@ from loom.etl.checkpoint._io._memory import _InMemoryCheckpointIO
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
 from loom.etl.declarative.target import TargetSpec
-from loom.etl.declarative.target._table import ReplaceWhereSpec
+from loom.etl.declarative.target._table import ReplacePartitionValuesSpec, ReplaceWhereSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
-from loom.etl.engines._predicate import predicate_to_sql
+from loom.etl.engines._predicate import partition_values_predicate, predicate_to_sql
 from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.engines.polars._reader import (
     _apply_source_schema,
@@ -408,10 +408,14 @@ class PolarsStepRunner:
 
         Returns ``None`` when the write mode has no predicate.
         """
-        spec = self._writer.spec
-        if not isinstance(spec, ReplaceWhereSpec):
-            return None
-        return predicate_to_sql(spec.replace_predicate, self._writer._last_params)
+        params_instance = self._writer._last_params
+        match self._writer.spec:
+            case ReplaceWhereSpec() as spec:
+                return predicate_to_sql(spec.replace_predicate, params_instance)
+            case ReplacePartitionValuesSpec() as spec:
+                return partition_values_predicate(spec.values, params_instance)
+            case _:
+                return None
 
     def _io(self) -> tuple[SourceReader, _CapturingWriter]:
         if self._delta is None:

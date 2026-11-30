@@ -37,9 +37,6 @@ class _UnsupportedWriter(
     def _pin_rows(self, frame: list[int]) -> tuple[list[int], bool]:
         return frame, not frame
 
-    def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
-        return ""
-
     def _create(
         self,
         frame: list[int],
@@ -58,22 +55,13 @@ class _UnsupportedWriter(
     ) -> None:
         return None
 
-    def _replace_by(
-        self,
-        frame: list[int],
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        schema_mode: SchemaMode,
-    ) -> None:
-        return None
-
     def _replace_where(
         self,
         frame: list[int],
         target: ResolvedTarget,
         *,
         predicate: str,
+        mode: str,
         schema_mode: SchemaMode,
     ) -> None:
         return None

@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Callable, Sequence
-from functools import partial
+from collections.abc import Callable
 from typing import Any, cast
 
 from delta.tables import DeltaMergeBuilder, DeltaTable
@@ -16,7 +15,7 @@ from pyspark.sql import types as T
 from pyspark.sql.column import Column
 from pyspark.storagelevel import StorageLevel
 
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidValue
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._write_options import (
     CsvWriteOptions,
@@ -34,23 +33,14 @@ from loom.etl.declarative.target import (
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._history import HistorifySpec
 from loom.etl.engines._format_registry import resolve_format_handler, write_options_or_default
-from loom.etl.engines._merge import (
-    SOURCE_ALIAS,
-    TARGET_ALIAS,
-    MergePlan,
-    merge_partition_combos,
-    partition_filter,
-)
-from loom.etl.engines._path_template import resolve_file_uri
-from loom.etl.engines._predicate import predicate_to_sql
+from loom.etl.engines._merge import SOURCE_ALIAS, TARGET_ALIAS, MergePlan
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._historify import SparkHistorifyOps
 from loom.etl.engines.spark._schema import SparkPhysicalSchema
-from loom.etl.event import EtlEvent
-from loom.etl.lineage._records import LineageRecord, get_lineage_schema
-from loom.etl.schema._schema import StructType
+from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.schema._schema import ColumnSchema, StructType
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator
 from loom.etl.storage._locator import TableLocator, _as_locator
@@ -90,8 +80,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         super().__init__(
             resolver=resolver,
             missing_table_policy=missing_table_policy,
+            file_locator=file_locator,
         )
-        self._file_locator = file_locator
 
     def append(
         self,
@@ -109,20 +99,22 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         """Whether *error* is the engine refusing a JSON document while decoding a column."""
         return is_json_decode_failure(error)
 
-    def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> DataFrame:
-        """Convert lineage records into a Spark DataFrame."""
-        if not records:
-            raise InvalidValue(
-                "SparkTargetWriter.build_lineage_frame requires at least one record."
-            )
-        first = records[0]
-        record_type = type(first)
-        if any(type(record) is not record_type for record in records):
-            raise InvalidType(
-                "SparkTargetWriter.build_lineage_frame requires homogeneous record types per batch."
-            )
-        rows = [record.to_row() for record in records]
-        return self._spark.createDataFrame(rows, schema=_spark_record_schema(first))
+    def _lineage_frame(
+        self, rows: list[dict[str, Any]], columns: tuple[ColumnSchema, ...]
+    ) -> DataFrame:
+        """The DataFrame of lineage *rows* typed by *columns*."""
+        schema = T.StructType(
+            [T.StructField(c.name, frame_type_to_spark(c.dtype), c.nullable) for c in columns]
+        )
+        return self._spark.createDataFrame(rows, schema=schema)
+
+    def _distinct_rows(self, frame: DataFrame, columns: tuple[str, ...]) -> list[dict[str, Any]]:
+        """The distinct rows of *columns* in *frame*."""
+        return [row.asDict() for row in frame.select(*columns).distinct().collect()]
+
+    def _equals_null_safe(self, column: str, value: Any) -> Column:
+        """*column* equal to *value*, null equal to null."""
+        return F.col(column).eqNullSafe(value)
 
     def _physical_schema(self, target: ResolvedTarget) -> SparkPhysicalSchema | None:
         """Read physical schema from Spark/Delta."""
@@ -196,10 +188,6 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         except Exception:
             _log.warning(EtlEvent.PINNED_ROWS_RELEASE_FAILED, exc_info=True)
 
-    def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
-        """Convert predicate to SQL."""
-        return predicate_to_sql(predicate, params)
-
     def _create(
         self,
         frame: DataFrame,
@@ -240,42 +228,18 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         schema_mode: SchemaMode,
     ) -> None:
         """Overwrite existing Delta table."""
-        writer = frame.write.format("delta").option("optimizeWrite", "true").mode("overwrite")
-        if schema_mode is SchemaMode.OVERWRITE:
-            writer = writer.option("overwriteSchema", "true")
-        self._sink(writer, target)
+        self._overwrite(
+            frame, target, mode="replace", overwrite_schema=schema_mode is SchemaMode.OVERWRITE
+        )
 
     def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
         """The partition columns the Delta log of *target* records."""
         detail = self._delta_table(target).detail().select("partitionColumns").first()
         return tuple(detail["partitionColumns"]) if detail is not None else ()
 
-    def _replace_by(
-        self,
-        frame: DataFrame,
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        schema_mode: SchemaMode,
-    ) -> None:
-        """Overwrite the rows whose values of *columns* appear in *frame*."""
-        rows = _distinct_rows(frame, columns)
-        if not rows:
-            return
-
-        predicates = [
-            f"({' AND '.join(f'{c} = {_sql_literal(row[c])}' for c in columns)})" for row in rows
-        ]
-        predicate = " OR ".join(predicates)
-
-        writer = (
-            frame.sortWithinPartitions(*columns)
-            .write.format("delta")
-            .option("optimizeWrite", "true")
-            .mode("overwrite")
-            .option("replaceWhere", predicate)
-        )
-        self._sink(writer, target)
+    def _order_for_replace(self, frame: DataFrame, columns: tuple[str, ...]) -> DataFrame:
+        """*frame* sorted by *columns* within each task, so each writes few files per partition."""
+        return frame.sortWithinPartitions(*columns)
 
     def _replace_where(
         self,
@@ -283,15 +247,39 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         target: ResolvedTarget,
         *,
         predicate: str,
+        mode: str,
         schema_mode: SchemaMode,
     ) -> None:
-        """Overwrite rows matching SQL predicate."""
-        writer = (
-            frame.write.format("delta")
-            .option("optimizeWrite", "true")
-            .mode("overwrite")
-            .option("replaceWhere", predicate)
+        """Overwrite the rows *predicate* matches with *frame*."""
+        self._overwrite(frame, target, mode=mode, predicate=predicate)
+
+    def _overwrite(
+        self,
+        frame: DataFrame,
+        target: ResolvedTarget,
+        *,
+        mode: str,
+        predicate: str | None = None,
+        overwrite_schema: bool = False,
+    ) -> None:
+        """Overwrite *target* with *frame*, only the rows *predicate* matches when given.
+
+        Args:
+            frame:            The rows written.
+            target:           The Delta table written.
+            mode:             The write-mode name the write is logged under.
+            predicate:        SQL predicate of the replaced rows; ``None`` replaces the table.
+            overwrite_schema: Whether the table schema is replaced alongside the data.
+        """
+        _log.info(
+            EtlEvent.DELTA_WRITE_STARTED,
+            extra={EtlKey.MODE: mode, EtlKey.TABLE: target.logical_ref.ref},
         )
+        writer = frame.write.format("delta").option("optimizeWrite", "true").mode("overwrite")
+        if predicate is not None:
+            writer = writer.option("replaceWhere", predicate)
+        if overwrite_schema:
+            writer = writer.option("overwriteSchema", "true")
         self._sink(writer, target)
 
     def _upsert(
@@ -341,10 +329,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         column map.  The caller chains its remaining clauses and executes.
         """
         dt = self._delta_table(target)
-        combos = merge_partition_combos(
-            spec.partitions, target.logical_ref.ref, partial(_distinct_rows, frame)
-        )
-        merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
+        merge_plan = self._merge_plan(frame, spec, target, tuple(frame.columns))
 
         merger = (
             dt.alias(TARGET_ALIAS)
@@ -383,8 +368,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         existing = self._load_existing_df(target)
         if existing is None or not spec.partition_scope:
             return existing
-        combos = _distinct_rows(frame, spec.partition_scope)
-        matches = partition_filter(combos, spec.partition_scope, F.col)
+        combos = self._distinct_rows(frame, spec.partition_scope)
+        matches = self._partition_filter(combos, spec.partition_scope)
         return existing.limit(0) if matches is None else existing.filter(matches)
 
     def _load_existing_df(self, target: ResolvedTarget) -> DataFrame | None:
@@ -414,21 +399,6 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         resolved = self._resolve_file_spec(spec, params_instance)
         write = resolve_format_handler(resolved.format, _FILE_WRITERS)
         write(frame, resolved)
-
-    def _resolve_file_spec(self, spec: FileSpec, params_instance: Any) -> FileSpec:
-        """Return a FileSpec with a physical URI, resolving alias and template."""
-        return FileSpec(
-            path=resolve_file_uri(
-                spec.path,
-                is_alias=spec.is_alias,
-                locator=self._file_locator,
-                params_instance=params_instance,
-                role="IntoFile.from_alias",
-            ),
-            format=spec.format,
-            is_alias=False,
-            write_options=spec.write_options,
-        )
 
     def _delta_table(self, target: ResolvedTarget) -> DeltaTable:
         """The Delta table *target* names, by catalog name or by path."""
@@ -485,37 +455,3 @@ _FILE_WRITERS: dict[Format, Callable[[DataFrame, FileSpec], None]] = {
     Format.JSON: _write_json_file,
     Format.PARQUET: _write_parquet_file,
 }
-
-
-def _distinct_rows(frame: DataFrame, columns: tuple[str, ...]) -> list[dict[str, Any]]:
-    """The distinct rows of *columns* in *frame*."""
-    return [row.asDict() for row in frame.select(*columns).distinct().collect()]
-
-
-def _sql_literal(value: Any) -> str:
-    """Format *value* as a SQL literal safe for use in a predicate string.
-
-    Handles the types typically found in Delta partition columns: integers,
-    floats, strings, booleans, ``None``, and date/datetime objects (via their
-    ``str()`` representation which produces ISO-8601 strings).
-
-    Args:
-        value: Python scalar value from a Spark Row.
-
-    Returns:
-        SQL literal string.
-    """
-    if value is None:
-        return "NULL"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    return "'" + str(value).replace("'", "''") + "'"
-
-
-def _spark_record_schema(record: LineageRecord) -> T.StructType:
-    cols = get_lineage_schema(type(record))
-    return T.StructType(
-        [T.StructField(c.name, frame_type_to_spark(c.dtype), c.nullable) for c in cols]
-    )

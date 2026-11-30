@@ -45,18 +45,9 @@ class ValidPipeline(ETLPipeline[RunDateETLParams]):
 
 
 class TestValidTempFlow:
-    # ---------------------------------------------------------------------------
-    # Valid temp flow passes
-    # ---------------------------------------------------------------------------
-
     def test_valid_temp_flow_passes(self) -> None:
         plan = ETLCompiler().compile(ValidPipeline)
         validate_plan_temps(plan)
-
-
-# ---------------------------------------------------------------------------
-# Forward reference (consume before produce) raises
-# ---------------------------------------------------------------------------
 
 
 class ConsumeFirstProc(ETLProcess[RunDateETLParams]):
@@ -76,11 +67,6 @@ class TestForwardTempReference:
         assert exc_info.value.code is ETLErrorCode.TEMP_NOT_PRODUCED
 
 
-# ---------------------------------------------------------------------------
-# Orphan temp (no IntoTemp anywhere) raises
-# ---------------------------------------------------------------------------
-
-
 class OrphanConsumeProc(ETLProcess[RunDateETLParams]):
     steps = [OrdersTempConsumeStep]
 
@@ -96,11 +82,6 @@ class TestOrphanTempReference:
             compiler.compile(OrphanConsumePipeline)
 
         assert exc_info.value.code is ETLErrorCode.TEMP_NOT_PRODUCED
-
-
-# ---------------------------------------------------------------------------
-# Duplicate name (strict) — blocked at compile time
-# ---------------------------------------------------------------------------
 
 
 class ProduceStep2(ETLStep[RunDateETLParams]):
@@ -134,12 +115,7 @@ class TestDuplicateStrictTemp:
         assert exc_info.value.code == ETLErrorCode.DUPLICATE_TEMP_NAME
 
 
-# ---------------------------------------------------------------------------
-# Fan-in (is_fan_in=True on all writers) — allowed
-# ---------------------------------------------------------------------------
-
-
-class AppendPart1(ETLStep[RunDateETLParams]):
+class FanInFirstPart(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
     target = IntoTemp("parts", is_fan_in=True)
 
@@ -147,7 +123,7 @@ class AppendPart1(ETLStep[RunDateETLParams]):
         return orders
 
 
-class AppendPart2(ETLStep[RunDateETLParams]):
+class FanInSecondPart(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
     target = IntoTemp("parts", is_fan_in=True)  # same name, both is_fan_in=True
 
@@ -164,25 +140,20 @@ class ConsumeParts(ETLStep[RunDateETLParams]):
 
 
 class FanInProc(ETLProcess[RunDateETLParams]):
-    steps = [AppendPart1, AppendPart2, ConsumeParts]
+    steps = [FanInFirstPart, FanInSecondPart, ConsumeParts]
 
 
 class FanInPipeline(ETLPipeline[RunDateETLParams]):
     processes = [FanInProc]
 
 
-class TestFanInAppend:
+class TestFanInTemp:
     def test_fan_in_passes(self) -> None:
         plan = ETLCompiler().compile(FanInPipeline)
         validate_plan_temps(plan)
 
 
-# ---------------------------------------------------------------------------
-# Mixed modes (one is_fan_in=True, one is_fan_in=False) — blocked
-# ---------------------------------------------------------------------------
-
-
-class MixedAppendStep(ETLStep[RunDateETLParams]):
+class MixedFanInStep(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
     target = IntoTemp(
         "orders_temp", is_fan_in=True
@@ -193,14 +164,14 @@ class MixedAppendStep(ETLStep[RunDateETLParams]):
 
 
 class MixedModeProc(ETLProcess[RunDateETLParams]):
-    steps = [OrdersTempProduceStep, MixedAppendStep, OrdersTempConsumeStep]
+    steps = [OrdersTempProduceStep, MixedFanInStep, OrdersTempConsumeStep]
 
 
 class MixedModePipeline(ETLPipeline[RunDateETLParams]):
     processes = [MixedModeProc]
 
 
-class TestMixedAppendModes:
+class TestMixedFanInModes:
     def test_mixed_fan_in_modes_raises(self) -> None:
         compiler = ETLCompiler()
         with pytest.raises(ETLCompilationError, match="mixes is_fan_in"):

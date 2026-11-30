@@ -35,6 +35,7 @@ from loom.etl.declarative.target._history import (
 from loom.etl.declarative.target._table import (
     AppendSpec,
     ReplaceBySpec,
+    ReplacePartitionValuesSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpdateSpec,
@@ -49,7 +50,8 @@ from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.storage.routing import ResolvedTarget
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.engines.doubles import PassthroughSchema, PassthroughSchemaWriter
+from tests.unit.etl.doubles import RUN_2024
+from tests.unit.etl.engines.doubles import NoParams, PassthroughSchema, PassthroughSchemaWriter
 
 # ---------------------------------------------------------------------------
 # Minimal concrete _WritePolicy for testing dispatch
@@ -99,7 +101,7 @@ class _StubWritePolicy(
         self.historify_calls = self.historify.calls
         self.create_calls: list[tuple[Any, ...]] = []
         self.replace_calls: list[tuple[Any, ...]] = []
-        self.replace_by_calls: list[tuple[Any, ...]] = []
+        self.replace_where_calls: list[tuple[Any, ...]] = []
 
     def _physical_schema(self, target: ResolvedTarget) -> PassthroughSchema | None:
         return PassthroughSchema() if self._schema_exists else None
@@ -109,9 +111,6 @@ class _StubWritePolicy(
 
     def _pin_rows(self, frame: list[int]) -> tuple[list[int], bool]:
         return frame, not frame
-
-    def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
-        return ""
 
     def _create(
         self,
@@ -131,15 +130,8 @@ class _StubWritePolicy(
     ) -> None:
         self.replace_calls.append((frame, schema_mode))
 
-    def _replace_by(
-        self,
-        frame: list[int],
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        schema_mode: SchemaMode,
-    ) -> None:
-        self.replace_by_calls.append((frame, columns, schema_mode))
+    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...]:
+        return ("season",)
 
     def _replace_where(
         self,
@@ -147,9 +139,10 @@ class _StubWritePolicy(
         target: ResolvedTarget,
         *,
         predicate: str,
+        mode: str,
         schema_mode: SchemaMode,
     ) -> None:
-        pass  # Stub — not used in historify dispatch tests.
+        self.replace_where_calls.append((frame, predicate, mode))
 
     def _upsert(
         self,
@@ -377,7 +370,7 @@ class TestHistorifyResultWrite:
         )
         writer.write([1], _spec(partition_scope=("season",)), None)
         assert writer.create_calls == [([1, -1], SchemaMode.STRICT, ("season",))]
-        assert writer.replace_calls == writer.replace_by_calls == []
+        assert writer.replace_calls == writer.replace_where_calls == []
 
     def test_existing_table_is_replaced(self, fake_scd2_transform: None) -> None:
         writer = _StubWritePolicy(schema_exists=True)
@@ -398,7 +391,9 @@ class TestHistorifyResultWrite:
     ) -> None:
         writer = _StubWritePolicy(schema_exists=True)
         writer.write([1], _spec(partition_scope=("season",)), None)
-        assert writer.replace_by_calls == [([1, -1], ("season",), SchemaMode.STRICT)]
+        assert writer.replace_where_calls == [
+            ([1, -1], "(season = 1) OR (season = -1)", "historify")
+        ]
 
     def test_existing_frame_is_released_before_the_write(self, fake_scd2_transform: None) -> None:
         class _TrackingWriter(_StubWritePolicy):
@@ -425,7 +420,6 @@ class TestHistorifyResultWrite:
 _HOOKS = (
     "_append",
     "_replace",
-    "_replace_by",
     "_replace_where",
     "_upsert",
     "_update",
@@ -439,7 +433,13 @@ _WRITE_MODES: tuple[tuple[Any, str], ...] = (
     (ReplaceSpec(table_ref=_TABLE_REF), "_replace"),
     (
         ReplaceBySpec(table_ref=_TABLE_REF, columns=("season",)),
-        "_replace_by",
+        "_replace_where",
+    ),
+    (
+        ReplacePartitionValuesSpec(
+            table_ref=_TABLE_REF, values=(("season", params.run_date.year),)
+        ),
+        "_replace_where",
     ),
     (
         ReplaceWhereSpec(
@@ -474,7 +474,7 @@ class TestWriteModeRouting:
         for name in _HOOKS:
             monkeypatch.setattr(writer, name, _recorder(reached, name))
 
-        writer.write([1], spec, None)
+        writer.write([1], spec, RUN_2024)
 
         writes_history = hook == "_historify_ops"
         assert reached == ([hook, "_replace"] if writes_history else [hook])
@@ -490,18 +490,17 @@ class TestReplaceWherePredicateOrder:
     """The predicate is compiled before the frame is materialised."""
 
     class _FailingWriter(_StubWritePolicy):
-        def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
-            raise ValueError("unresolvable predicate")
-
         def _materialize_for_write(self, frame: list[int], streaming: bool) -> list[int]:
             raise SchemaError("null-dtype column")
 
-    def test_an_unresolvable_predicate_fails_before_materialization(self) -> None:
+    def test_a_predicate_naming_a_param_the_run_lacks_fails_before_materialization(
+        self,
+    ) -> None:
         writer = self._FailingWriter(schema_exists=True)
         spec = ReplaceWhereSpec(
             table_ref=_TABLE_REF,
             replace_predicate=col("season") == params.run_date.year,
         )
 
-        with pytest.raises(ValueError, match="unresolvable predicate"):
-            writer.write([1], spec, None)
+        with pytest.raises(AttributeError, match="run_date"):
+            writer.write([1], spec, NoParams())

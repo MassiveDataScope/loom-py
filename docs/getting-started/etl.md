@@ -73,7 +73,7 @@ Every `IntoTable` target declares exactly one write mode by chaining a method.
 | `append` | Add rows to the table | `IntoTable("staging.orders").append()` |
 | `replace` | Full overwrite | `IntoTable("staging.orders").replace()` |
 | `replace_partitions` | Overwrite the physical partitions present in the batch | `IntoTable("staging.orders").replace_partitions("year", "month")` |
-| `replace_partitions` | Overwrite a single known physical partition | `IntoTable("staging.orders").replace_partitions(year=params.run_date.year)` |
+| `replace_partitions` | Overwrite a single known physical partition | `IntoTable("staging.orders").replace_partitions(values={"year": params.run_date.year})` |
 | `replace_by` | Overwrite the rows whose column values appear in the batch | `IntoTable("staging.orders").replace_by("day")` |
 | `replace_where` | Overwrite rows matching a predicate | `IntoTable("staging.orders").replace_where(col("date") == params.run_date)` |
 | `upsert` | Merge on key columns | `IntoTable("staging.orders").upsert(keys=("order_id",))` |

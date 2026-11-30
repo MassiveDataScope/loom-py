@@ -8,17 +8,22 @@ while delegating backend-specific operations to abstract hooks.
 from __future__ import annotations
 
 import logging
+import operator
 from abc import abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import reduce
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
 
-from loom.core.errors import InternalError, InvalidValue
+from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.etl.declarative.target import (
     AppendSpec,
     ClientSpec,
     EmptyReplaceError,
     FileSpec,
+    MergeSpec,
     ReplaceBySpec,
+    ReplacePartitionValuesSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     SchemaMode,
@@ -32,15 +37,23 @@ from loom.etl.declarative.target import (
 )
 from loom.etl.declarative.target._history import HistorifyRepairReport, HistorifySpec
 from loom.etl.engines._historify import HistorifyOps, scd2_transform
+from loom.etl.engines._merge import MergePlan
+from loom.etl.engines._path_template import resolve_file_uri
+from loom.etl.engines._predicate import (
+    partition_predicate,
+    partition_values_predicate,
+    predicate_to_sql,
+)
+from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.lineage._records import LineageRecord, get_lineage_schema
 from loom.etl.ports.contracts import TargetWriter
 from loom.etl.schema._schema import ColumnSchema, SchemaNotFoundError, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
+from loom.etl.storage._file_locator import FileLocator
 from loom.etl.storage.routing import ResolvedTarget, TableRouteResolver
 
 if TYPE_CHECKING:
     from loom.etl.lineage._records import WriteContext
-
-from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
 
@@ -127,10 +140,32 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         resolver: TableRouteResolver,
         missing_table_policy: MissingTablePolicy,
         audit_config: AuditConfig | None = None,
+        file_locator: FileLocator | None = None,
     ) -> None:
         self._resolver = resolver
         self._missing_table_policy = missing_table_policy
         self._audit_config: AuditConfig = audit_config or AuditConfig()
+        self._file_locator = file_locator
+
+    def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> InputFrameT:
+        """Convert a batch of lineage records of one type into a frame of their schema.
+
+        Raises:
+            InvalidValue: *records* is empty.
+            InvalidType: *records* mixes record types.
+        """
+        if not records:
+            raise InvalidValue(
+                f"{type(self).__name__}.build_lineage_frame requires at least one record."
+            )
+        record_type = type(records[0])
+        if any(type(record) is not record_type for record in records):
+            raise InvalidType(
+                f"{type(self).__name__}.build_lineage_frame requires homogeneous record "
+                "types per batch."
+            )
+        rows = [record.to_row() for record in records]
+        return self._lineage_frame(rows, get_lineage_schema(record_type))
 
     def write(
         self,
@@ -188,6 +223,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 self._do_replace(frame, target, spec, streaming)
             case ReplaceBySpec():
                 self._do_replace_by(frame, target, spec, streaming)
+            case ReplacePartitionValuesSpec():
+                self._do_replace_partition_values(frame, target, spec, params_instance, streaming)
             case ReplaceWhereSpec():
                 self._do_replace_where(frame, target, spec, params_instance, streaming)
             case UpsertSpec():
@@ -252,8 +289,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 allow_empty=allow_empty,
             )
             return None
-        if physical_partitions:
-            self._check_physical_partitions(target, physical_partitions)
+        self._check_physical_partitions(target, physical_partitions)
         aligned = self._align(frame, existing, spec)
         return _PreparedWrite(
             frame=self._materialize_checked(aligned, target, streaming, allow_empty=allow_empty),
@@ -346,17 +382,70 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             target,
             spec=spec,
             streaming=streaming,
-            create_partitions=spec.columns,
+            create_partitions=spec.physical_partitions,
             physical_partitions=spec.physical_partitions,
         )
         if prepared is None:
             return
-        self._replace_by(
+        self._replace_rows_of(
             prepared.frame,
             target,
-            columns=spec.columns,
+            spec.columns,
+            mode=spec.method,
             schema_mode=spec.schema_mode,
         )
+
+    def _do_replace_partition_values(
+        self,
+        frame: InputFrameT,
+        target: ResolvedTarget,
+        spec: ReplacePartitionValuesSpec,
+        params_instance: Any,
+        streaming: bool,
+    ) -> None:
+        """Partition-value policy: resolve the row → check exists → create OR align → write."""
+        predicate = partition_values_predicate(spec.values, params_instance)
+        self._replace_matching(
+            frame, target, spec, predicate, streaming, partitions=spec.physical_partitions
+        )
+
+    def _replace_rows_of(
+        self,
+        frame: WriteFrameT,
+        target: ResolvedTarget,
+        columns: tuple[str, ...],
+        *,
+        mode: str,
+        schema_mode: SchemaMode,
+    ) -> None:
+        """Replace the rows whose values of *columns* appear in *frame*, nulls included."""
+        predicate = self._rows_predicate(self._distinct_rows(frame, columns), columns, target)
+        if predicate is not None:
+            self._replace_where(
+                self._order_for_replace(frame, columns),
+                target,
+                predicate=predicate,
+                mode=mode,
+                schema_mode=schema_mode,
+            )
+
+    def _order_for_replace(self, frame: WriteFrameT, columns: tuple[str, ...]) -> WriteFrameT:
+        """*frame* laid out for replacing the rows of *columns*; as it is unless an engine sorts."""
+        return frame
+
+    def _rows_predicate(
+        self, rows: list[dict[str, Any]], columns: tuple[str, ...], target: ResolvedTarget
+    ) -> str | None:
+        """The predicate replacing the distinct *rows* of *columns*, ``None`` when there are none.
+
+        A write with no rows replaces nothing, which is logged.
+        """
+        if not rows:
+            _log.warning(
+                EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.TABLE: target.logical_ref.ref}
+            )
+            return None
+        return partition_predicate(rows, columns)
 
     def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
         """The table's physical partition columns, or ``None`` when the backend cannot tell.
@@ -368,6 +457,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     def _check_physical_partitions(
         self, target: ResolvedTarget, partitions: tuple[str, ...]
     ) -> None:
+        """Refuse a write whose *partitions* the table is not physically partitioned by.
+
+        Raises:
+            InvalidValue: The backend cannot tell the table's partitioning, or
+                the table lacks one of *partitions*.
+        """
+        if not partitions:
+            return
         physical = self._physical_partition_columns(target)
         if physical is None:
             raise InvalidValue(
@@ -392,14 +489,29 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         streaming: bool,
     ) -> None:
         """Replace where policy: compile predicate → check exists → create OR align → write."""
-        predicate = self._predicate_to_sql(spec.replace_predicate, params_instance)
+        predicate = predicate_to_sql(spec.replace_predicate, params_instance)
+        self._replace_matching(frame, target, spec, predicate, streaming)
+
+    def _replace_matching(
+        self,
+        frame: InputFrameT,
+        target: ResolvedTarget,
+        spec: ReplacePartitionValuesSpec | ReplaceWhereSpec,
+        predicate: str,
+        streaming: bool,
+        partitions: tuple[str, ...] = (),
+    ) -> None:
+        """Replace the rows *predicate* matches, on a table physically partitioned by *partitions*.
+
+        A missing table is created partitioned by *partitions*.
+        """
         prepared = self._prepare_write(
             frame,
             target,
             spec=spec,
             streaming=streaming,
-            create_partitions=spec.partitions,
-            physical_partitions=spec.partitions,
+            create_partitions=partitions,
+            physical_partitions=partitions,
         )
         if prepared is None:
             return
@@ -407,6 +519,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             prepared.frame,
             target,
             predicate=predicate,
+            mode=spec.method,
             schema_mode=spec.schema_mode,
         )
 
@@ -563,8 +676,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 partitions=spec.partition_scope or (),
             )
         elif spec.partition_scope:
-            self._replace_by(
-                result, target, columns=spec.partition_scope, schema_mode=spec.schema_mode
+            self._replace_rows_of(
+                result,
+                target,
+                spec.partition_scope,
+                mode=spec.method,
+                schema_mode=spec.schema_mode,
             )
         else:
             self._replace(result, target, schema_mode=spec.schema_mode)
@@ -672,6 +789,77 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             },
         )
 
+    def _merge_plan(
+        self,
+        frame: WriteFrameT,
+        spec: MergeSpec,
+        target: ResolvedTarget,
+        columns: tuple[str, ...],
+    ) -> MergePlan:
+        """The MERGE of *spec* for the source *frame* of *columns*.
+
+        Without partitions it warns that the MERGE cannot prune and reads no
+        partition from *frame*; otherwise it prefilters on the partition
+        combinations *frame* holds and logs how many it found.
+        """
+        table_ref = target.logical_ref.ref
+        if not spec.partitions:
+            _log.warning(EtlEvent.MERGE_PARTITIONS_UNDECLARED, extra={EtlKey.TABLE: table_ref})
+            return MergePlan.from_spec(spec, [], columns)
+        combos = self._distinct_rows(frame, spec.partitions)
+        _log.debug(
+            EtlEvent.MERGE_PARTITIONS_FOUND,
+            extra={EtlKey.TABLE: table_ref, EtlKey.PARTITIONS: len(combos)},
+        )
+        return MergePlan.from_spec(spec, combos, columns)
+
+    def _partition_filter(
+        self, combos: list[dict[str, Any]], partitions: tuple[str, ...]
+    ) -> Any | None:
+        """The engine filter matching exactly the partition *combos*, nulls included.
+
+        ``None`` when there is no combination to match.
+        """
+        if not combos:
+            return None
+        matches = (
+            reduce(
+                operator.and_,
+                (self._equals_null_safe(column, combo[column]) for column in partitions),
+            )
+            for combo in combos
+        )
+        return reduce(operator.or_, matches)
+
+    def _resolve_file_spec(self, spec: FileSpec, params_instance: Any) -> FileSpec:
+        """Return a FileSpec with a physical URI, resolving alias and template."""
+        return FileSpec(
+            path=resolve_file_uri(
+                spec.path,
+                is_alias=spec.is_alias,
+                locator=self._file_locator,
+                params_instance=params_instance,
+                role="IntoFile.from_alias",
+            ),
+            format=spec.format,
+            is_alias=False,
+            write_options=spec.write_options,
+        )
+
+    @abstractmethod
+    def _distinct_rows(self, frame: WriteFrameT, columns: tuple[str, ...]) -> list[dict[str, Any]]:
+        """The distinct rows of *columns* in *frame*."""
+
+    @abstractmethod
+    def _equals_null_safe(self, column: str, value: Any) -> Any:
+        """The engine expression testing *column* equal to *value*, null equal to null."""
+
+    @abstractmethod
+    def _lineage_frame(
+        self, rows: list[dict[str, Any]], columns: tuple[ColumnSchema, ...]
+    ) -> InputFrameT:
+        """Build the engine frame of lineage *rows* typed by *columns*."""
+
     def _row_count_if_cheap(self, frame: WriteFrameT) -> int | None:
         """Rows in *frame*, or ``None`` when the backend cannot tell without a scan."""
         _ = frame
@@ -736,10 +924,6 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """Convert input frame into write-ready frame for backend sinks."""
 
     @abstractmethod
-    def _predicate_to_sql(self, predicate: Any, params: Any) -> str:
-        """Convert predicate to SQL string."""
-
-    @abstractmethod
     def _create(
         self,
         frame: WriteFrameT,
@@ -771,26 +955,16 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """Replace existing table."""
 
     @abstractmethod
-    def _replace_by(
-        self,
-        frame: WriteFrameT,
-        target: ResolvedTarget,
-        *,
-        columns: tuple[str, ...],
-        schema_mode: SchemaMode,
-    ) -> None:
-        """Replace the rows whose values of *columns* appear in *frame*."""
-
-    @abstractmethod
     def _replace_where(
         self,
         frame: WriteFrameT,
         target: ResolvedTarget,
         *,
         predicate: str,
+        mode: str,
         schema_mode: SchemaMode,
     ) -> None:
-        """Replace where predicate matches."""
+        """Replace the rows *predicate* matches with *frame*, logged as *mode*."""
 
     @abstractmethod
     def _upsert(

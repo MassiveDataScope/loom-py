@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import ClassVar
 
 from loom.core.schema import SchemaMode
 from loom.etl.declarative._declared_table import ModelBoundSpec
@@ -58,8 +59,12 @@ class HistorifySpec(ModelBoundSpec):
             period before its effective date and opens none. Every gap in stored
             history is read as a deletion. Never written to the table. ``None``
             disables tombstones.
+
+    Attributes:
+        method: The write-mode name the writer logs a history write under.
     """
 
+    method: ClassVar[str] = "historify"
     keys: tuple[str, ...]
     effective_date: str | ParamExpr
     mode: HistorifyInputMode

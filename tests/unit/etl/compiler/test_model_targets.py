@@ -14,7 +14,7 @@ from loom.core.model import BaseModel, BusinessKey, ColumnField, Field
 from loom.core.model.types import DateTime, Text
 from loom.core.routing import LogicalRef
 from loom.core.schema import SchemaMode
-from loom.etl import Format, FromFile, FromTable, IntoHistory, IntoTable, col
+from loom.etl import Format, FromFile, FromTable, IntoHistory, IntoTable, col, params
 from loom.etl.compiler import ETLCompilationError, ETLErrorCode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._history import HistoryDateType
@@ -93,6 +93,11 @@ _UNKNOWN_COLUMNS = {
         "status",
         "replace_partitions",
     ),
+    "unknown-partition-value": (
+        IntoTable(Order).replace_partitions(values={"status": params.run_date}),
+        "status",
+        "replace_partitions",
+    ),
     "unknown-replace-by": (IntoTable(Order).replace_by("status"), "status", "replace_by"),
     "unknown-track": (
         IntoHistory(Rate, keys=(Rate.c.rate_id,), track=("tier",), effective_date="d"),
@@ -126,7 +131,7 @@ _REFUSALS = {
         IntoTable(Order).append(schema_mode=SchemaMode.EVOLVE),
         ETLErrorCode.MODEL_SCHEMA_MODE_UNSUPPORTED,
         "schema",
-        "EVOLVE.*only allows STRICT",
+        r"EVOLVE.*only allows STRICT\. Use schema_mode=SchemaMode\.STRICT",
     ),
     "autoincrement-key": (
         IntoTable(Ledger).upsert(),

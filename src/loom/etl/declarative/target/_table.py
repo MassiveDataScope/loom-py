@@ -15,6 +15,7 @@ from typing import ClassVar
 from loom.core.model.introspection import ModelKeys
 from loom.core.schema import SchemaMode
 from loom.etl.declarative._declared_table import ModelBoundSpec
+from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._predicate_dialect import columns_in
 
@@ -26,12 +27,14 @@ class AppendSpec(ModelBoundSpec):
     Args:
         table_ref:   Logical table reference.
         schema_mode: Schema evolution strategy.  Defaults to ``STRICT``.
-        streaming:   When ``True`` requests a streaming Arrow write.  In
-                     this release the Polars backend honours the flag
-                     only for :class:`ReplaceBySpec`; other modes accept
-                     the flag but still materialise the frame.
+        streaming:   Set by ``append(streaming=...)``; an append does not
+                     read it.
+
+    Attributes:
+        method: The ``IntoTable`` method that declares this spec.
     """
 
+    method: ClassVar[str] = "append"
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
 
@@ -44,15 +47,17 @@ class ReplaceSpec(ModelBoundSpec):
         table_ref:   Logical table reference.
         schema_mode: Schema evolution strategy.  ``OVERWRITE`` replaces the
                      table schema alongside the data.
-        streaming:   Set by ``replace(streaming=...)``; no backend reads it
-                     for a full replace.  The Polars backend collects the
-                     frame with the streaming engine when the step sets
-                     ``streaming = True``.
+        streaming:   Set by ``replace(streaming=...)``; a full replace does
+                     not read it.
         allow_empty: When ``False`` the writer raises
                      :class:`~loom.etl.EmptyReplaceError` instead of
                      writing a frame with no rows.
+
+    Attributes:
+        method: The ``IntoTable`` method that declares this spec.
     """
 
+    method: ClassVar[str] = "replace"
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
     allow_empty: bool = True
@@ -63,84 +68,100 @@ class ReplaceBySpec(ModelBoundSpec):
     """Overwrite the rows whose values of ``columns`` appear in the source frame.
 
     The writer collects the distinct combinations of ``columns`` from the
-    frame and builds the ``replaceWhere`` predicate at write time.  The
-    table need not be partitioned by ``columns``.
+    frame and replaces the rows matching one of them, nulls included.
 
     Args:
         table_ref:   Logical table reference.
         columns:     Columns whose frame values pick the replaced rows.
+        partitioned: Whether the table must be physically partitioned by
+                     ``columns``, and a missing table is created partitioned
+                     by them.
         schema_mode: Schema evolution strategy.
-        streaming:   When ``True`` the Polars backend writes via an
-                     Arrow ``RecordBatchReader`` and computes the
-                     predicate via a cheap projection over the spool,
-                     bounding peak memory.
+        streaming:   When ``True`` the writer spools the frame, takes the
+                     distinct combinations from the spool and writes it as a
+                     stream, bounding peak memory.
+    """
+
+    columns: tuple[str, ...]
+    partitioned: bool = False
+    schema_mode: SchemaMode = SchemaMode.STRICT
+    streaming: bool = False
+
+    @property
+    def physical_partitions(self) -> tuple[str, ...]:
+        """The columns the table must be physically partitioned by."""
+        return self.columns if self.partitioned else ()
+
+    @property
+    def method(self) -> str:
+        """The ``IntoTable`` method that declares this spec."""
+        return "replace_partitions" if self.partitioned else "replace_by"
+
+    @property
+    def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
+        """The model columns this spec names, keyed by the name of their declaring method."""
+        return {self.method: self.columns}
+
+
+@dataclass(frozen=True)
+class ReplacePartitionValuesSpec(ModelBoundSpec):
+    """Overwrite the one physical partition whose column values come from the run params.
+
+    The writer resolves ``values`` against the run params and replaces the
+    rows matching them, a null value matching a null partition.
+
+    Args:
+        table_ref:   Logical table reference.
+        values:      Each partition column paired with the param expression
+                     of its value.
+        schema_mode: Schema evolution strategy.
+        streaming:   Set by the declaring method; a partition-value replace
+                     does not read it.
 
     Attributes:
         method: The ``IntoTable`` method that declares this spec.
     """
 
-    method: ClassVar[str] = "replace_by"
-    columns: tuple[str, ...]
+    method: ClassVar[str] = "replace_partitions"
+    values: tuple[tuple[str, ParamExpr], ...]
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
 
     @property
     def physical_partitions(self) -> tuple[str, ...]:
-        """The columns the table must be physically partitioned by: none."""
-        return ()
+        """The columns the table must be physically partitioned by: those ``values`` names."""
+        return tuple(column for column, _ in self.values)
 
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
-        """The model columns this spec names, by the argument that names them."""
-        return {self.method: self.columns}
-
-
-@dataclass(frozen=True)
-class ReplacePartitionsSpec(ReplaceBySpec):
-    """Overwrite the physical partitions present in the source frame.
-
-    A :class:`ReplaceBySpec` whose ``columns`` are partition columns: the
-    writer refuses unless the table is physically partitioned by every one
-    of them, and creates a missing table partitioned by them.
-    """
-
-    method: ClassVar[str] = "replace_partitions"
-
-    @property
-    def physical_partitions(self) -> tuple[str, ...]:
-        """The columns the table must be physically partitioned by: ``columns``."""
-        return self.columns
+        """The model columns this spec names, keyed by the name of their declaring method."""
+        return {self.method: self.physical_partitions}
 
 
 @dataclass(frozen=True)
 class ReplaceWhereSpec(ModelBoundSpec):
-    """Overwrite rows matching a static predicate (Delta ``replaceWhere``).
-
-    The predicate is resolved from run params at write time and passed
-    directly to delta-rs.
+    """Overwrite the rows matching a predicate resolved against the run params.
 
     Args:
         table_ref:         Logical table reference.
         replace_predicate: Predicate node built with the col/params DSL.
-        partitions:        Columns the table must be physically partitioned
-                           by, and a missing table is created partitioned
-                           by; empty for a free predicate.
         schema_mode:       Schema evolution strategy.
-        streaming:         When ``True`` requests a streaming Arrow write.
-                           The Polars backend honours the flag only for
-                           :class:`ReplaceBySpec`; other modes accept the
-                           flag but still materialise the frame.
+        streaming:         Set by ``replace_where(streaming=...)``; a
+                           predicate replace does not read it.
+
+    Attributes:
+        method: The ``IntoTable`` method that declares this spec.
     """
 
+    method: ClassVar[str] = "replace_where"
     replace_predicate: PredicateNode
-    partitions: tuple[str, ...] = ()
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
 
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
-        """The model columns this spec names, by the argument that names them."""
-        return {"replace_where": columns_in(self.replace_predicate)}
+        """The model columns this spec names, keyed by the name of their declaring method."""
+        return {self.method: columns_in(self.replace_predicate)}
 
 
 @dataclass(frozen=True)

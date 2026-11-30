@@ -1,4 +1,4 @@
-"""Tests for the shared Delta MERGE clauses and partition predicates."""
+"""Tests for the shared Delta MERGE clauses."""
 
 from __future__ import annotations
 
@@ -7,67 +7,8 @@ from dataclasses import replace
 import pytest
 
 from loom.etl.declarative.target import MergeSpec
-from loom.etl.engines._merge import MergePlan, partition_predicate
-from loom.etl.engines._predicate import sql_literal
+from loom.etl.engines._merge import MergePlan
 from tests.unit.etl.doubles import UPSERT
-
-
-class TestSqlLiteral:
-    @pytest.mark.parametrize(
-        ("value", "expected"),
-        [
-            ("hello", "'hello'"),
-            ("it's", "'it''s'"),
-            (True, "TRUE"),
-            (False, "FALSE"),
-            (42, "42"),
-            (3.14, "3.14"),
-            (None, "NULL"),
-        ],
-    )
-    def test_a_value_renders_as_its_sql_literal(self, value: object, expected: str) -> None:
-        assert sql_literal(value) == expected
-
-
-class TestPartitionFiltering:
-    @pytest.mark.parametrize(
-        ("rows", "partitions", "alias", "expected"),
-        [
-            pytest.param([{"year": 2023}], ("year",), "t", "(t.year = 2023)", id="one-column"),
-            pytest.param(
-                [{"year": 2023, "month": 1}],
-                ("year", "month"),
-                "t",
-                "(t.year = 2023 AND t.month = 1)",
-                id="two-columns",
-            ),
-            pytest.param(
-                [{"region": "eu-west"}], ("region",), "t", "(t.region = 'eu-west')", id="text"
-            ),
-            pytest.param(
-                [{"year": 2024, "month": 1}],
-                ("year", "month"),
-                "",
-                "(year = 2024 AND month = 1)",
-                id="without-alias",
-            ),
-        ],
-    )
-    def test_a_partition_predicate_matches_every_partition_column(
-        self,
-        rows: list[dict[str, object]],
-        partitions: tuple[str, ...],
-        alias: str,
-        expected: str,
-    ) -> None:
-        assert partition_predicate(rows, partitions, alias=alias) == expected
-
-    def test_a_partition_predicate_matches_any_written_partition(self) -> None:
-        rows: list[dict[str, object]] = [{"year": 2023, "month": 1}, {"year": 2024, "month": 3}]
-
-        predicate = partition_predicate(rows, ("year", "month"), alias="t")
-
-        assert predicate == "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)"
 
 
 class TestMergePlan:
@@ -84,14 +25,14 @@ class TestMergePlan:
             pytest.param(
                 replace(UPSERT, partitions=("year",)),
                 [],
-                "t.id = s.id AND t.year = s.year",
+                "t.id = s.id AND t.year IS NOT DISTINCT FROM s.year",
                 id="partition-keys",
             ),
             pytest.param(
                 replace(UPSERT, partitions=("year", "month")),
                 [{"year": 2023, "month": 1}],
-                "((t.year = 2023 AND t.month = 1)) AND "
-                "(t.id = s.id AND t.year = s.year AND t.month = s.month)",
+                "((t.year = 2023 AND t.month = 1)) AND (t.id = s.id AND "
+                "t.year IS NOT DISTINCT FROM s.year AND t.month IS NOT DISTINCT FROM s.month)",
                 id="partition-values-prune",
             ),
         ],
@@ -107,7 +48,7 @@ class TestMergePlan:
         plan = MergePlan.from_spec(spec, [{"year": 2024}], ("id", "year", "name", "created_at"))
 
         assert plan == MergePlan(
-            predicate="((t.year = 2024)) AND (t.id = s.id AND t.year = s.year)",
+            predicate="((t.year = 2024)) AND (t.id = s.id AND t.year IS NOT DISTINCT FROM s.year)",
             update_set={"name": "s.name"},
             insert_values={
                 "id": "s.id",

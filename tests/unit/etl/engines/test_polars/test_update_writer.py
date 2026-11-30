@@ -22,10 +22,6 @@ from tests.unit.etl.engines.doubles import table_path
 
 from .doubles import read_delta_table, seed_delta_table
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 
 def _last_merge_metrics(root: Path, ref: str) -> dict[str, int]:
     dt = DeltaTable(str(table_path(root, TableRef(ref))))
@@ -38,10 +34,6 @@ def _writer(root: Path) -> PolarsTargetWriter:
 
 
 class TestMatchedRowUpdate:
-    # ---------------------------------------------------------------------------
-    # Matched rows are updated; only update_only= columns change
-    # ---------------------------------------------------------------------------
-
     def test_update_matched_rows_update_only(self, tmp_path: Path) -> None:
         initial = pl.DataFrame(
             {
@@ -69,10 +61,6 @@ class TestMatchedRowUpdate:
 
 
 class TestUnmatchedSourceRows:
-    # ---------------------------------------------------------------------------
-    # Source rows without a match are ignored — nothing is ever inserted
-    # ---------------------------------------------------------------------------
-
     def test_update_ignores_unmatched_source_rows(self, tmp_path: Path) -> None:
         initial = pl.DataFrame({"id": [1, 2], "status": ["pending", "pending"]})
         seed_delta_table(tmp_path, "test.orders", initial)
@@ -92,10 +80,6 @@ class TestUnmatchedSourceRows:
 
 
 class TestPartitionedUpdate:
-    # ---------------------------------------------------------------------------
-    # Partition pre-filter: matched rows in touched partitions, no inserts
-    # ---------------------------------------------------------------------------
-
     def test_update_multi_partition_never_inserts(self, tmp_path: Path) -> None:
         initial = pl.DataFrame(
             {
@@ -125,10 +109,6 @@ class TestPartitionedUpdate:
 
 
 class TestUpdateOfMissingTable:
-    # ---------------------------------------------------------------------------
-    # Missing table: update never creates — there is nothing to update
-    # ---------------------------------------------------------------------------
-
     def test_update_missing_table_raises(self, tmp_path: Path) -> None:
         writer = PolarsTargetWriter(str(tmp_path), missing_table_policy=MissingTablePolicy.CREATE)
         frame = pl.LazyFrame({"id": [1], "name": ["alice"]})

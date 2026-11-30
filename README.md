@@ -545,8 +545,7 @@ Write modes — `append`, `replace`, `replace_partitions`, `replace_by`, `replac
 from loom.etl import params
 
 target = IntoTable("staging.orders").replace_partitions(
-    year=params.run_date.year,
-    month=params.run_date.month,
+    values={"year": params.run_date.year, "month": params.run_date.month},
 )
 ```
 

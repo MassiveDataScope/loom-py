@@ -20,6 +20,10 @@ class RunDateETLParams(ETLParams):
     run_date: date
 
 
+RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
+"""The params of a run on 2024-01-01."""
+
+
 class RunDateIgnoredParams(ETLParams):  # type: ignore[misc]
     run_date: date
 

@@ -554,6 +554,41 @@ class HistorifyContractTests:
         )
         assert len(read_table(self._uri(root))) == 2
 
+    def test_a_team_change_in_a_null_partition_keeps_its_history(
+        self,
+        writer: Any,
+        root: Path,
+        make_frame: Callable,
+        read_table: Callable,
+    ) -> None:
+        spec = _snapshot_spec(partition_scope=("season",))
+        writer.write(
+            make_frame(
+                [
+                    {"player_id": 2, "team_id": "RM", "season": "s1"},
+                    {"player_id": 1, "team_id": "RM", "season": None},
+                ]
+            ),
+            spec,
+            RunDateParams(run_date=date(2024, 1, 1)),
+        )
+        writer.write(
+            make_frame(
+                [
+                    {"player_id": 2, "team_id": "RM", "season": "s1"},
+                    {"player_id": 1, "team_id": "BCA", "season": None},
+                ]
+            ),
+            spec,
+            RunDateParams(run_date=date(2024, 6, 1)),
+        )
+        rows = read_table(self._uri(root))
+        assert sorted((r["player_id"], r["team_id"], r["valid_to"]) for r in rows) == [
+            (1, "BCA", None),
+            (1, "RM", date(2024, 5, 31)),
+            (2, "RM", None),
+        ]
+
     def test_old_row_valid_to_is_prev_day(
         self,
         writer: Any,

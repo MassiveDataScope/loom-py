@@ -19,11 +19,7 @@ from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec
 from loom.etl.declarative.target import IntoTable, SchemaMode
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.declarative.target._table import (
-    AppendSpec,
-    ReplacePartitionsSpec,
-    ReplaceSpec,
-)
+from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 from loom.etl.engines.polars._schema import PolarsPhysicalSchema
 from loom.etl.event import EtlEvent
@@ -33,7 +29,7 @@ from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaError
 from loom.etl.storage._config import AuditConfig, CustomColumnDef, MissingTablePolicy
 from loom.etl.storage._locator import MappingLocator, TableLocation
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.doubles import RunDateETLParams
+from tests.unit.etl.doubles import RUN_2024
 from tests.unit.etl.engines.doubles import table_path
 
 from .doubles import read_delta_table, seed_delta_table
@@ -399,116 +395,17 @@ class TestPolarsWriteKwargs:
         assert kwargs["commit_properties"] is not None
 
 
-_RUN_2024 = RunDateETLParams(run_date=date(2024, 1, 1))
-
-
 class TestPolarsReplacePartitions:
-    @pytest.mark.parametrize(
-        ("declared", "partition_by", "keys"),
-        [
-            pytest.param(IntoTable("staging.t").replace_by("k"), None, (2023, 2024), id="by-int"),
-            pytest.param(IntoTable("staging.t").replace_by("k"), None, ("eu", "us"), id="by-str"),
-            pytest.param(IntoTable("staging.t").replace_by("k"), None, (False, True), id="by-bool"),
-            pytest.param(
-                IntoTable("staging.t").replace_partitions("k"), ["k"], (2023, 2024), id="partitions"
-            ),
-            pytest.param(
-                IntoTable("staging.t").replace_where(col("k") == p.run_date.year),
-                None,
-                (2023, 2024),
-                id="where",
-            ),
-        ],
-    )
-    def test_a_partial_replace_overwrites_only_the_matching_rows(
-        self,
-        tmp_path: Path,
-        declared: IntoTable,
-        partition_by: list[str] | None,
-        keys: tuple[object, object],
-    ) -> None:
-        kept, replaced = keys
-        path = table_path(tmp_path, TableRef("staging.t"))
-        path.mkdir(parents=True)
-        seed = pl.DataFrame({"k": [kept, replaced], "v": [10, 20]})
-        write_deltalake(str(path), seed, mode="overwrite", partition_by=partition_by)
-        frame = pl.DataFrame({"k": [replaced], "v": [99]}).lazy()
-
-        PolarsTargetWriter(tmp_path).write(frame, declared._to_spec(), _RUN_2024)
-
-        assert set(read_delta_table(tmp_path, "staging.t").rows()) == {(kept, 10), (replaced, 99)}
-
-    @pytest.mark.parametrize(
-        "declared",
-        [
-            pytest.param(IntoTable("staging.flat").replace_partitions("year"), id="batch"),
-            pytest.param(
-                IntoTable("staging.flat").replace_partitions("year", streaming=True),
-                id="batch-streaming",
-            ),
-            pytest.param(
-                IntoTable("staging.flat").replace_partitions(year=p.run_date.year), id="values"
-            ),
-        ],
-    )
-    def test_writer_replace_partitions_refuses_an_unpartitioned_table(
-        self, tmp_path: Path, declared: IntoTable
-    ) -> None:
-        seed_delta_table(
-            tmp_path, "staging.flat", pl.DataFrame({"year": [2023, 2024], "v": [10, 20]})
-        )
-        writer = PolarsTargetWriter(tmp_path)
-        frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
-
-        with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
-            writer.write(frame, declared._to_spec(), _RUN_2024)
-
-    @pytest.mark.parametrize(
-        "declared",
-        [
-            pytest.param(
-                IntoTable("staging.fresh").replace_partitions(
-                    "year", schema_mode=SchemaMode.OVERWRITE
-                ),
-                id="batch",
-            ),
-            pytest.param(
-                IntoTable("staging.fresh").replace_partitions(
-                    year=p.run_date.year, schema_mode=SchemaMode.OVERWRITE
-                ),
-                id="values",
-            ),
-        ],
-    )
-    def test_writer_replace_partitions_first_run_creates_partitioned_table(
-        self, tmp_path: Path, declared: IntoTable
-    ) -> None:
-        frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
-
-        PolarsTargetWriter(tmp_path).write(frame, declared._to_spec(), _RUN_2024)
-
-        dt = DeltaTable(str(table_path(tmp_path, TableRef("staging.fresh"))))
-        assert dt.metadata().partition_columns == ["year"]
-
     def test_writer_replace_partitions_first_run_empty_frame_missing_partitions_skips(
         self,
         tmp_path: Path,
     ) -> None:
-        """Empty frame whose schema omits the partition columns must be a no-op.
-
-        This is the case produced by decomposition fallbacks that emit an empty
-        frame with only the root id column when the source field is absent. The
-        create path used to surface a cryptic delta-rs error ("Partition column(s)
-        not found in write schema"); it should silently skip instead, mirroring
-        ``_replace_by`` on the update path.
-        """
         writer = PolarsTargetWriter(tmp_path)
-        # No "year" column at all — empty schema, empty rows. Mimics _empty_frame().
         empty = pl.DataFrame({"transaction_id": []}, schema={"transaction_id": pl.Utf8})
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.empty_no_partitions"),
-            columns=("year",),
-            schema_mode=SchemaMode.OVERWRITE,
+        spec = (
+            IntoTable("staging.empty_no_partitions")
+            .replace_partitions("year", schema_mode=SchemaMode.OVERWRITE)
+            ._to_spec()
         )
 
         writer.write(empty.lazy(), spec, None)
@@ -520,19 +417,12 @@ class TestPolarsReplacePartitions:
         self,
         tmp_path: Path,
     ) -> None:
-        """Non-empty frame missing partition columns must raise a clear loom error.
-
-        Without this guard the delta-rs error ``Partition column(s) not found in
-        write schema`` surfaces to callers and gives no hint that the frame is the
-        cause.
-        """
         writer = PolarsTargetWriter(tmp_path)
-        # Has data, but partition column "year" is absent from the schema.
         frame = pl.DataFrame({"v": [1, 2]})
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.missing_partition"),
-            columns=("year",),
-            schema_mode=SchemaMode.OVERWRITE,
+        spec = (
+            IntoTable("staging.missing_partition")
+            .replace_partitions("year", schema_mode=SchemaMode.OVERWRITE)
+            ._to_spec()
         )
 
         lazy_frame = frame.lazy()
@@ -552,7 +442,7 @@ class TestPolarsReplaceWhere:
         empty = pl.DataFrame(schema={"year": pl.Int64, "v": pl.Int64})
         spec = IntoTable("staging.yearly").replace_where(col("year") == p.run_date.year)._to_spec()
 
-        writer.write(empty.lazy(), spec, RunDateETLParams(run_date=date(2024, 1, 1)))
+        writer.write(empty.lazy(), spec, RUN_2024)
 
         assert read_delta_table(tmp_path, "staging.yearly").rows() == [(2023, 10)]
 
@@ -561,7 +451,7 @@ class TestPolarsReplaceWhere:
         new_data = pl.DataFrame({"year": [2024], "v": [99]})
         declared = IntoTable("staging.fresh").replace_where(col("year") == p.run_date.year)
         spec = replace(declared._to_spec(), schema_mode=SchemaMode.OVERWRITE)
-        writer.write(new_data.lazy(), spec, RunDateETLParams(run_date=date(2024, 1, 1)))
+        writer.write(new_data.lazy(), spec, RUN_2024)
         assert read_delta_table(tmp_path, "staging.fresh")["v"].to_list() == [99]
 
 
@@ -706,7 +596,6 @@ class TestApplyAuditColumns:
         assert result["env"][0] == "prod"
 
     def test_custom_from_param_column_reads_param_attribute(self, tmp_path: Path) -> None:
-        from datetime import date
 
         class AuditRunDateParams:
             run_date = date(2024, 1, 15)

@@ -28,7 +28,6 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import FileSourceSpec
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.declarative.target._table import ReplacePartitionsSpec
 from loom.etl.engines.spark._dtype import spark_to_frame_type
 from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._records import EventName, RunStatus
@@ -89,37 +88,6 @@ def _read(spark: SparkSession, root: Path, ref: str) -> DataFrame:
 
 
 class TestSparkWriterFirstWrite:
-    def test_writer_replace_partitions_first_run_creates_partitioned_table(
-        self,
-        spark: SparkSession,
-        spark_writer: SparkTargetWriter,
-        spark_root: Path,
-    ) -> None:
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.partitioned"),
-            columns=("year",),
-            schema_mode=SchemaMode.OVERWRITE,
-        )
-        frame = spark.createDataFrame([(2024, 99.0)], ["year", "v"])
-        spark_writer.write(frame, spec, None)
-
-        path = table_path(spark_root, TableRef("staging.partitioned"))
-        detail = spark.sql(f"DESCRIBE DETAIL delta.`{path}`").collect()[0].asDict()
-        assert detail["partitionColumns"] == ["year"]
-
-    def test_writer_replace_partitions_refuses_an_unpartitioned_table(
-        self,
-        spark: SparkSession,
-        spark_writer: SparkTargetWriter,
-        spark_root: Path,
-    ) -> None:
-        frame = spark.createDataFrame([(2024, 99.0)], ["year", "v"])
-        frame.write.format("delta").save(str(table_path(spark_root, TableRef("staging.flat"))))
-        spec = ReplacePartitionsSpec(table_ref=TableRef("staging.flat"), columns=("year",))
-
-        with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
-            spark_writer.write(frame, spec, None)
-
     def test_writer_append_creates_table_on_first_write(
         self,
         spark: SparkSession,

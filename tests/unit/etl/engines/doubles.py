@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
 import polars as pl
+from deltalake import DeltaTable, write_deltalake
 
 from loom.etl import ETLParams, FromTable, TableRef
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter, polars_to_frame_type
+from loom.etl.engines.polars._dtype import loom_to_polars
 from loom.etl.ports.contracts import SourceReader, TargetWriter
-from loom.etl.schema import FrameType, StructType
+from loom.etl.schema import FrameType, LoomDtype, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 
 
@@ -41,6 +44,18 @@ class PassthroughSchemaWriter:
         """Ignore *schema*: nothing is aligned to it."""
         return PassthroughSchema()
 
+    def _distinct_rows(self, frame: list[int], columns: tuple[str, ...]) -> list[dict[str, Any]]:
+        """Read each distinct value of *frame* as the value of every one of *columns*."""
+        return [dict.fromkeys(columns, value) for value in dict.fromkeys(frame)]
+
+    def _equals_null_safe(self, column: str, value: Any) -> tuple[str, Any]:
+        """Return the *column* and *value* the engine would compare."""
+        return column, value
+
+    def _lineage_frame(self, rows: list[dict[str, Any]], columns: tuple[Any, ...]) -> Any:
+        """Return the lineage *rows* themselves as the frame."""
+        return rows
+
 
 class ModelEngine(Protocol):
     """What a test needs of a backend: a reader, a writer, frames, and what a table stores."""
@@ -48,7 +63,19 @@ class ModelEngine(Protocol):
     reader: SourceReader
     writer: TargetWriter
 
-    def frame(self, columns: dict[str, list[Any]]) -> Any: ...
+    def frame(
+        self, columns: dict[str, list[Any]], schema: Mapping[str, LoomDtype] | None = None
+    ) -> Any: ...
+
+    def seed(
+        self,
+        ref: str,
+        columns: dict[str, list[Any]],
+        schema: Mapping[str, LoomDtype],
+        partition_by: tuple[str, ...] = (),
+    ) -> None: ...
+
+    def partition_columns(self, ref: str) -> list[str]: ...
 
     def rows(self, frame: Any) -> list[dict[str, Any]]: ...
 
@@ -74,9 +101,30 @@ class PolarsEngine:
             str(root), missing_table_policy=MissingTablePolicy.CREATE, audit_config=audit
         )
 
-    def frame(self, columns: dict[str, list[Any]]) -> pl.LazyFrame:
-        """A lazy frame of *columns*."""
-        return pl.LazyFrame(columns)
+    def frame(
+        self, columns: dict[str, list[Any]], schema: Mapping[str, LoomDtype] | None = None
+    ) -> pl.LazyFrame:
+        """A lazy frame of *columns*, typed by *schema* when given."""
+        if schema is None:
+            return pl.LazyFrame(columns)
+        return pl.LazyFrame(columns, {name: loom_to_polars(schema[name]) for name in columns})
+
+    def seed(
+        self,
+        ref: str,
+        columns: dict[str, list[Any]],
+        schema: Mapping[str, LoomDtype],
+        partition_by: tuple[str, ...] = (),
+    ) -> None:
+        """Write *columns* as Delta table *ref*, partitioned by *partition_by*."""
+        path = table_path(self._root, TableRef(ref))
+        path.mkdir(parents=True)
+        rows = self.frame(columns, schema).collect()
+        write_deltalake(str(path), rows, partition_by=list(partition_by) or None)
+
+    def partition_columns(self, ref: str) -> list[str]:
+        """The physical partition columns of table *ref*."""
+        return DeltaTable(str(table_path(self._root, TableRef(ref)))).metadata().partition_columns
 
     def rows(self, frame: pl.LazyFrame) -> list[dict[str, Any]]:
         """The rows of *frame*."""
@@ -107,9 +155,35 @@ class SparkEngine:
         self.reader = SparkSourceReader(spark, str(root))
         self.writer = SparkTargetWriter(spark, root, missing_table_policy=MissingTablePolicy.CREATE)
 
-    def frame(self, columns: dict[str, list[Any]]) -> Any:
-        """A DataFrame of *columns*."""
-        return self._spark.createDataFrame(list(zip(*columns.values(), strict=True)), list(columns))
+    def frame(
+        self, columns: dict[str, list[Any]], schema: Mapping[str, LoomDtype] | None = None
+    ) -> Any:
+        """A DataFrame of *columns*, typed by *schema* when given."""
+        rows = list(zip(*columns.values(), strict=True))
+        if schema is None:
+            return self._spark.createDataFrame(rows, list(columns))
+        from pyspark.sql import types as T
+
+        from loom.etl.engines.spark._dtype import loom_to_spark
+
+        fields = [T.StructField(name, loom_to_spark(schema[name])) for name in columns]
+        return self._spark.createDataFrame(rows, T.StructType(fields))
+
+    def seed(
+        self,
+        ref: str,
+        columns: dict[str, list[Any]],
+        schema: Mapping[str, LoomDtype],
+        partition_by: tuple[str, ...] = (),
+    ) -> None:
+        """Write *columns* as Delta table *ref*, partitioned by *partition_by*."""
+        path = str(table_path(self._root, TableRef(ref)))
+        self.frame(columns, schema).write.format("delta").partitionBy(*partition_by).save(path)
+
+    def partition_columns(self, ref: str) -> list[str]:
+        """The physical partition columns of table *ref*."""
+        path = table_path(self._root, TableRef(ref))
+        return list(self._spark.sql(f"DESCRIBE DETAIL delta.`{path}`").first()["partitionColumns"])
 
     def rows(self, frame: Any) -> list[dict[str, Any]]:
         """The rows of *frame*, every ``timestamp`` in them a UTC instant."""
