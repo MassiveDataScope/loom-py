@@ -112,6 +112,12 @@ class TestMergeSpec:
                 ("value", "name"),
                 id="included-in-their-order",
             ),
+            pytest.param(
+                replace(UPSERT, delete_flag="_deleted"),
+                ("id", "name", "_deleted"),
+                ("name",),
+                id="all-but-the-delete-flag",
+            ),
         ],
     )
     def test_update_columns_are_what_update_set_writes(
