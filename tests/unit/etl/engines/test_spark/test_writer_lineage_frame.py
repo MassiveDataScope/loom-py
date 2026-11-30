@@ -28,7 +28,7 @@ class _FakeSpark:
         return {"rows": rows, "schema": schema}
 
 
-class TestSparkWriterToFrame:
+class TestSparkLineageFrame:
     def test_build_lineage_frame_uses_spark_create_dataframe(self, tmp_path: Path) -> None:
         spark = _FakeSpark()
         writer = SparkTargetWriter(cast(Any, spark), str(tmp_path))
