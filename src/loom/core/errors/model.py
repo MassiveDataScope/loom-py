@@ -18,8 +18,9 @@ class BoundaryValidationError(DomainError, ValueError):
     keeps its text. A repository raises it when its own check, before the
     write, finds a value its storage cannot hold, such as the SQLAlchemy
     repository for a ``time`` whose UTC offset, present or missing, its column
-    cannot take; a value the database itself refuses reaches the caller as the
-    driver raised it. It is also a :class:`ValueError`.
+    cannot take; a value the database itself refuses with a data error (not
+    an integrity violation) reaches the caller as the driver raised it. It is
+    also a :class:`ValueError`.
 
     Args:
         message: One-line description of the failure.
