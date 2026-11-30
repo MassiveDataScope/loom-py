@@ -60,13 +60,10 @@ class _DeltaRoot:
         """
         self.last_merge = None
         table = self._merged_table(spec)
-        if table is None:
-            self.writer.write(
-                frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx
-            )
-            return
-        before = table.load_last_commit()
+        before = table.load_last_commit() if table is not None else None
         self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
+        if table is None or before is None:
+            return
         table.refresh()
         self.last_merge = MergeMetrics.from_delta_rs(before, table.load_last_commit())
 

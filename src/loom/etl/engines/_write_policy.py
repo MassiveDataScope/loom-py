@@ -319,13 +319,16 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             must still issue its mode-specific write, or ``None`` when the
             table was absent and has just been created from *frame*.
         """
-        if table.exists():
+        exists = table.exists()
+        if exists:
             self._check_physical_partitions(table, physical_partitions)
         else:
             self._ensure_can_create(table, spec)
         aligned = self._align(frame, table, spec)
-        with self._rows_for_write(aligned, table.target, streaming, allow_empty) as rows:
-            if table.exists():
+        with self._rows_for_write(
+            aligned, table.target, streaming=streaming, allow_empty=allow_empty
+        ) as rows:
+            if exists:
                 yield self._prepared_at_latest_commit(table, rows, spec.schema_mode)
                 return
             self._create(rows, table, partitions=create_partitions)
@@ -333,7 +336,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
 
     @contextmanager
     def _rows_for_write(
-        self, frame: InputFrameT, target: ResolvedTarget, streaming: bool, allow_empty: bool
+        self, frame: InputFrameT, target: ResolvedTarget, *, streaming: bool, allow_empty: bool
     ) -> Iterator[WriteFrameT]:
         """The materialised rows of *frame*, kept for the block when *allow_empty* is ``False``.
 
@@ -354,8 +357,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             self._release_pinned(pinned)
 
     def _prepared_at_latest_commit(
-        self, table: PhysicalTableT, frame: WriteFrameT, schema_mode: SchemaMode
-    ) -> _PreparedWrite[WriteFrameT, PhysicalTableT]:
+        self, table: PhysicalTableT, frame: FrameT, schema_mode: SchemaMode
+    ) -> _PreparedWrite[FrameT, PhysicalTableT]:
         """Bring *table* to its latest commit, then pair it with the rows *frame* writes to it.
 
         Called once per write, after the step plan ran, so a write that

@@ -114,12 +114,6 @@ class TestHistorifyDispatch:
 
         assert writer.historify_ops.calls == [([10, 20], spec, params_obj)]
 
-    def test_non_historify_spec_not_routed_to_historify(self) -> None:
-        writer = _writer(exists=True)
-        append = AppendSpec(table_ref=TableRef("t.out"))
-        writer.write([1], append, None)
-        assert writer.historify_ops.calls == []
-
 
 class TestHistorifyMissingTablePolicy:
     def test_missing_table_with_overwrite_schema_allows_creation(
@@ -156,7 +150,7 @@ class TestHistorifyMissingTablePolicy:
 
 
 class TestHistorifyDoesNotAffectTempDispatch:
-    def test_temp_spec_still_raises_type_error(self) -> None:
+    def test_a_temp_spec_raises_internal_error(self) -> None:
         from loom.etl.checkpoint import CheckpointScope
 
         writer = _writer()

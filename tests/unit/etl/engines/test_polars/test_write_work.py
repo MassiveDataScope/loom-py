@@ -12,7 +12,7 @@ from typing import Any
 
 import polars as pl
 import pytest
-from deltalake import write_deltalake
+from deltalake import DeltaTable, write_deltalake
 from deltalake.exceptions import DeltaError
 from polars.io.plugins import register_io_source
 
@@ -140,14 +140,14 @@ def measure_write(
     return _measure
 
 
-class TestStepPlanRuns:
+class TestWriteWork:
     @pytest.mark.parametrize("form", _WRITE_FORMS.values(), ids=_WRITE_FORMS.keys())
-    def test_the_step_plan_runs_once_per_write(
+    def test_a_write_runs_its_plan_once_and_opens_only_the_tables_its_form_needs(
         self, form: _WriteForm, measure_write: Callable[[_WriteForm], _WriteWork]
     ) -> None:
         work = measure_write(form)
 
-        assert work.plan_runs == 1
+        assert work == _WriteWork(plan_runs=1, delta_opens=form.opens)
 
     def test_a_historify_refused_for_a_missing_table_never_runs_the_step_plan(
         self, delta_root: Path
@@ -160,34 +160,42 @@ class TestStepPlanRuns:
         assert step.runs == 0
 
 
-class TestDeltaTableOpens:
-    @pytest.mark.parametrize("form", _WRITE_FORMS.values(), ids=_WRITE_FORMS.keys())
-    def test_a_write_opens_only_the_delta_tables_its_form_needs(
-        self, form: _WriteForm, measure_write: Callable[[_WriteForm], _WriteWork]
-    ) -> None:
-        work = measure_write(form)
-
-        assert work.delta_opens == form.opens
-
-
 class TestCommitLog:
     @pytest.mark.parametrize(
-        "spec",
-        [AppendSpec(table_ref=_REF), replace(UPSERT, table_ref=_REF)],
-        ids=["append", "upsert"],
+        ("spec", "rows"),
+        [(AppendSpec(table_ref=_REF), 1), (replace(UPSERT, table_ref=_REF), 2)],
+        ids=["append", "upsert_rewriting_the_unmatched_row"],
     )
     def test_a_write_logs_the_version_rows_and_files_it_committed(
-        self, spec: TargetSpec, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, spec: TargetSpec, rows: int, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         engine = PolarsEngine(tmp_path)
         _seed_partitioned(engine, spec)
 
         with caplog.at_level(logging.INFO):
-            engine.writer.write(_BATCH.lazy(), spec, _SECOND_RUN)
+            engine.writer.write(_BATCH.head(1).lazy(), spec, _SECOND_RUN)
 
         [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_WRITE_COMMITTED)
         committed = (fields[EtlKey.VERSION], fields[EtlKey.ROWS], fields[EtlKey.FILES])
-        assert committed == (1, _BATCH.height, 1)
+        assert committed == (1, rows, 1)
+
+    def test_an_unreadable_history_warns_naming_the_write_and_keeps_its_rows(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        spec = AppendSpec(table_ref=_REF)
+        _seed_partitioned(engine, spec)
+
+        def _unreadable(*_: Any, **__: Any) -> Any:
+            raise OSError("history unreadable")
+
+        with monkeypatch.context() as patch, caplog.at_level(logging.WARNING):
+            patch.setattr(DeltaTable, "history", _unreadable)
+            engine.writer.write(_BATCH.lazy(), spec, _SECOND_RUN)
+
+        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_COMMIT_UNREADABLE)
+        warned = (fields[EtlKey.MODE], fields[EtlKey.URI], len(engine.stored(_REF.ref)))
+        assert warned == ("append", str(table_path(tmp_path, _REF)), 2 * _BATCH.height)
 
 
 class TestEarlierWritesSeen:

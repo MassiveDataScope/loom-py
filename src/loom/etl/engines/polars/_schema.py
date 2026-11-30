@@ -1,8 +1,7 @@
-"""Polars physical schema and the physical Delta table one write reads it from."""
+"""Polars physical schema, the physical Delta table one write reads it from, and its commits."""
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -23,8 +22,6 @@ from loom.etl.engines.polars._schema_aligner import (
 )
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError, StructType
 from loom.etl.storage import PathTarget, TableLocation
-
-_log = logging.getLogger(__name__)
 
 __all__ = [
     "DeltaCommit",
@@ -140,15 +137,26 @@ class DeltaCommit:
     operation: str
     metrics: Mapping[str, Any]
 
+    @classmethod
+    def first_write(cls, rows: int) -> DeltaCommit:
+        """The commit that created a table by writing *rows* rows: version 0."""
+        return cls(version=0, operation="WRITE", metrics={_ROWS_METRIC["WRITE"]: rows})
+
     @property
     def rows(self) -> int | None:
-        """The rows the commit wrote, when its operation records them."""
-        return self.metrics.get(_ROWS_METRIC.get(self.operation, ""))
+        """The rows the commit wrote, when its operation records them.
+
+        For a MERGE it is delta-rs ``num_output_rows``, which also counts the
+        target rows rewritten unchanged.
+        """
+        key = _ROWS_METRIC.get(self.operation)
+        return None if key is None else self.metrics.get(key)
 
     @property
     def files(self) -> int | None:
         """The files the commit added, when its operation records them."""
-        return self.metrics.get(_FILES_METRIC.get(self.operation, ""))
+        key = _FILES_METRIC.get(self.operation)
+        return None if key is None else self.metrics.get(key)
 
 
 @dataclass(frozen=True, eq=False)

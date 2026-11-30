@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import cast
@@ -18,8 +17,6 @@ from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._schema_aligner import SparkModelSchemaAligner, SparkSchemaAligner
 from loom.etl.schema._schema import SchemaNotFoundError, StructType
 from loom.etl.storage.routing import CatalogTarget, ResolvedTarget
-
-_log = logging.getLogger(__name__)
 
 __all__ = ["apply_schema_spark", "SparkPhysicalSchema", "SparkPhysicalTable"]
 

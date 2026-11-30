@@ -300,10 +300,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             rows = distinct_rows_from_spool(spool.spool_path, spec.columns)
             predicate = self._rows_predicate(rows, spec.columns, table.target)
             if predicate is not None:
-                table.refresh()
-                prepared = _PreparedWrite(
-                    frame=spool.reader, table=table, schema_mode=spec.schema_mode
-                )
+                prepared = self._prepared_at_latest_commit(table, spool.reader, spec.schema_mode)
                 self._overwrite(prepared, mode=spec.method, predicate=predicate)
 
     def _create(
@@ -345,10 +342,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             partition_by=list(partitions) or None,
             **_delta_write_kwargs(location),
         )
-        created = DeltaCommit(
-            version=0, operation="WRITE", metrics={"num_added_rows": frame.height}
-        )
-        _log_write_commit("create", location, created)
+        _log_write_commit("create", location, DeltaCommit.first_write(frame.height))
 
     def _append(self, prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable]) -> None:
         """Append the prepared frame to its stored Delta table."""
