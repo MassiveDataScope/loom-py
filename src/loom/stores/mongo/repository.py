@@ -397,7 +397,12 @@ class MongoRepository(
             await self._collection.insert_many(documents, ordered=False, session=session)
         except BulkWriteError as exc:
             skipped = set(self._duplicate_indexes(exc))
-            self._raise_secondary_conflict(exc)
+            not_skippable = next(
+                (error for error in exc.details["writeErrors"] if not self._is_id_duplicate(error)),
+                None,
+            )
+            if not_skippable is not None:
+                raise self._conflict(not_skippable) from None
             return [document for index, document in enumerate(documents) if index not in skipped]
         return documents
 
@@ -419,21 +424,9 @@ class MongoRepository(
                 missing.append(document)
         return missing
 
-    def _raise_secondary_conflict(self, exc: BulkWriteError) -> None:
-        """Raise ``Conflict`` when *exc* reports a duplicate that is not certainly the key's.
-
-        The error names the index fields, never their values.
-        """
-        secondary = next(
-            (
-                error
-                for error in exc.details["writeErrors"]
-                if self._collided_fields(error) != (self._id_attr,)
-            ),
-            None,
-        )
-        if secondary is not None:
-            raise self._conflict(secondary) from None
+    def _is_id_duplicate(self, write_error: Mapping[str, Any]) -> bool:
+        """Whether the server reports *write_error* on the key, and on the key alone."""
+        return self._duplicate_fields(write_error) == (self._id_attr,)
 
     @staticmethod
     def _duplicate_indexes(exc: BulkWriteError) -> list[int]:
@@ -637,7 +630,7 @@ class MongoRepository(
             FilterGroup(filters=(FilterSpec(field, FilterOp.EQ, value),))
         )
 
-    def _collided_fields(self, write_error: Mapping[str, Any] | None) -> tuple[str, ...]:
+    def _duplicate_fields(self, write_error: Mapping[str, Any] | None) -> tuple[str, ...]:
         """The fields a duplicate-key error names, ``_id`` as the id field; empty if it names none.
 
         Read from the ``keyPattern`` of the server's error document, else
@@ -649,7 +642,7 @@ class MongoRepository(
 
     def _conflict(self, write_error: Mapping[str, Any] | None) -> Conflict:
         """The error for a duplicate key the server reported, naming its fields, never values."""
-        fields = ", ".join(self._collided_fields(write_error)) or "values"
+        fields = ", ".join(self._duplicate_fields(write_error)) or "values"
         return Conflict(f"{self._model.__qualname__} with the same {fields} already exists.")
 
     def _new_document(self, data: msgspec.Struct) -> Document:
