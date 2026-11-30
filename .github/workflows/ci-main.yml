@@ -96,7 +96,7 @@ jobs:
       # The strict report runs the Spark tests. PySpark 3.5 runs on Java 8, 11
       # or 17; the runner's default Java is newer, where Hadoop's getSubject call
       # fails at start-up, so pin the release Spark supports, as ci-pr does.
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
@@ -107,7 +107,7 @@ jobs:
           pip install --only-binary :all: "uv==0.10.2"
 
       - name: Quality report (strict)
-        uses: MassiveDataScope/loom-actions/actions/python/quality-report@33251672d6e8a7f25305ce7a50c39933c7284921 # v1.13.5
+        uses: MassiveDataScope/loom-actions/actions/python/quality-report@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
         with:
           src-dir: src
           test-dir: tests
@@ -168,7 +168,7 @@ jobs:
 
       - name: SonarQube scan
         if: ${{ env.SONAR_TOKEN != '' && env.SONAR_HOST_URL != '' && env.SONAR_PROJECT_KEY != '' }}
-        uses: SonarSource/sonarqube-scan-action@e805d875275f728fac1885b413934be6d7c63f65 # v8.4.1
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         with:
           args: >
             -Dsonar.projectKey=${{ env.SONAR_PROJECT_KEY }}
