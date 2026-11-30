@@ -612,7 +612,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     ) -> HistorifyRepairReport | None:
         """SCD Type 2 historify policy: read existing, validate, transform, write.
 
-        Reads existing target data, validates creation rights when absent, runs
+        Materialises *frame* once, reads the existing target data the batch
+        touches, validates creation rights when absent, runs
         :func:`~loom.etl.engines._historify.scd2_transform` with the engine's
         :meth:`_historify_ops`, aligns the rebuilt history to the physical schema of the
         table, or to its model's schema, then writes it. The existing frame is dropped
@@ -637,7 +638,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             HistorifyTemporalConflictError: Future-open records detected.
         """
         physical = self._physical_schema(target) if spec.model_table is None else None
-        existing = self._read_existing_data(target, frame, spec)
+        materialized = self._materialize_checked(frame, target, streaming=False)
+        existing = self._read_existing_data(target, materialized, spec)
         create = existing is None
         if create:
             _ensure_can_create_missing_table(
@@ -645,7 +647,6 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 schema_mode=spec.schema_mode,
                 missing_table_policy=self._missing_table_policy,
             )
-        materialized = self._materialize_checked(frame, target, streaming=False)
         result, report = scd2_transform(
             self._historify_ops(), materialized, existing, spec, params_instance
         )
@@ -721,24 +722,20 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     def _read_existing_data(
         self,
         target: ResolvedTarget,
-        frame: InputFrameT,
+        frame: WriteFrameT,
         spec: HistorifySpec,
     ) -> WriteFrameT | None:
         """Read existing target data for SCD Type 2, pruned to relevant partitions.
 
-        Called before the incoming frame is fully materialized so that backends
-        can extract partition-column values cheaply (e.g. from a LazyFrame) and
-        use them to push down a partition filter — reading only the files that
-        could be affected by the incoming delta, not the entire history table.
-
         When ``spec.partition_scope`` is set the implementation SHOULD restrict
-        the read to the partitions present in ``frame``.  When it is ``None``
-        the full table must be returned.
+        the read to the partitions present in ``frame``, pushing them down as
+        a filter so only the files the batch could affect are read.  When it
+        is ``None`` the full table must be returned.
 
         Args:
             target: Resolved Delta target.
-            frame:  Incoming input frame, not yet fully materialized.  Use it
-                    only to extract distinct partition-column values.
+            frame:  The materialised incoming batch; read only for its
+                    distinct partition-column values.
             spec:   Compiled historify spec; ``spec.partition_scope`` carries
                     the partition column names.
 

@@ -595,35 +595,32 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
     def _read_existing_data(
         self,
         target: ResolvedTarget,
-        frame: pl.LazyFrame,
+        frame: pl.DataFrame,
         spec: HistorifySpec,
     ) -> pl.DataFrame | None:
         """Read existing Delta data pruned to the partitions present in ``frame``.
 
-        When ``spec.partition_scope`` is set, distinct partition-column values
-        are extracted from ``frame`` (still lazy, one cheap ``collect``) and
-        pushed down as a filter before the Delta scan — so only the affected
-        Parquet files are opened.  Without a partition scope the full table is
-        returned.
+        When ``spec.partition_scope`` is set, the distinct partition-column
+        values of the collected ``frame`` are pushed down as a filter before
+        the Delta scan, so only the affected Parquet files are opened.
+        Without a partition scope the full table is returned.
 
         Args:
             target: Resolved path target.
-            frame:  Incoming LazyFrame; only partition columns are touched here.
+            frame:  Collected incoming batch; only partition columns are read.
             spec:   Historify spec; ``partition_scope`` carries column names.
 
         Returns:
             Collected DataFrame of existing rows, or ``None`` if the table has
             not been created yet.
         """
-        from deltalake.exceptions import TableNotFoundError
-
         path_target = _require_path_target(target)
         location = path_target.location
         storage_options = location.storage_options or {}
         try:
             if not spec.partition_scope:
                 return pl.read_delta(location.uri, storage_options=storage_options or None)
-            combos = frame.select(list(spec.partition_scope)).unique().collect().to_dicts()
+            combos = self._distinct_rows(frame, spec.partition_scope)
             scan = pl.scan_delta(location.uri, storage_options=storage_options or None)
             matches = self._partition_filter(combos, spec.partition_scope)
             return scan.filter(pl.lit(False) if matches is None else matches).collect()
