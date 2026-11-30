@@ -179,6 +179,21 @@ class TestCommitLog:
         committed = (fields[EtlKey.VERSION], fields[EtlKey.ROWS], fields[EtlKey.FILES])
         assert committed == (1, rows, 1)
 
+    def test_a_merge_that_changes_nothing_logs_it_unchanged_and_no_commit(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        engine = PolarsEngine(tmp_path)
+        spec = replace(UPDATE, table_ref=_REF)
+        _seed_partitioned(engine, spec)
+        unmatched = pl.LazyFrame({"id": [99], "year": [2026], "team_id": [990]})
+
+        with caplog.at_level(logging.INFO):
+            engine.writer.write(unmatched, spec, _SECOND_RUN)
+
+        log = CapturedLog(caplog)
+        unchanged = [fields[EtlKey.VERSION] for fields in log.named(EtlEvent.DELTA_MERGE_UNCHANGED)]
+        assert (unchanged, log.named(EtlEvent.DELTA_WRITE_COMMITTED)) == ([0], [])
+
     def test_an_unreadable_history_warns_naming_the_write_and_keeps_its_rows(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
     ) -> None:

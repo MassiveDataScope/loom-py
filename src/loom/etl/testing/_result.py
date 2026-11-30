@@ -11,7 +11,6 @@ from loom.core.errors import InvalidUse
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._table import UpsertSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
-from loom.etl.engines.polars._schema import DeltaCommit
 from loom.etl.engines.polars._writer import _require_boolean_flag_column
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing._model_rows import ModelRows, RowDifference
@@ -34,26 +33,6 @@ class MergeMetrics:
     inserted: int
     updated: int
     deleted: int
-
-    @classmethod
-    def from_delta_rs(cls, before: DeltaCommit, after: DeltaCommit) -> MergeMetrics | None:
-        """What a MERGE applied between two commits of one table, from delta-rs metrics.
-
-        A MERGE that changes nothing commits nothing, so the same commit
-        before and after reads as zeros.
-
-        Returns:
-            The rows the MERGE applied, or ``None`` when *after* is not a MERGE.
-        """
-        if after.version == before.version:
-            return cls(inserted=0, updated=0, deleted=0)
-        if after.operation != "MERGE":
-            return None
-        return cls(
-            inserted=int(after.metrics.get("num_target_rows_inserted", 0)),
-            updated=int(after.metrics.get("num_target_rows_updated", 0)),
-            deleted=int(after.metrics.get("num_target_rows_deleted", 0)),
-        )
 
 
 @dataclass(frozen=True)

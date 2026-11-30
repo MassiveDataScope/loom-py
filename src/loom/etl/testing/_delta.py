@@ -11,7 +11,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target import MergeSpec, ReplaceSpec, SchemaMode, TargetSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
-from loom.etl.engines.polars._schema import PolarsPhysicalTable
+from loom.etl.engines.polars._schema import DeltaCommit, PolarsPhysicalTable
 from loom.etl.storage import MissingTablePolicy, PathTarget, PrefixLocator
 from loom.etl.testing._result import MergeMetrics
 
@@ -65,7 +65,7 @@ class _DeltaRoot:
         if table is None or before is None:
             return
         table.refresh()
-        self.last_merge = MergeMetrics.from_delta_rs(before, table.load_last_commit())
+        self.last_merge = _merge_metrics(before, table.load_last_commit())
 
     def _merged_table(self, spec: TargetSpec) -> PolarsPhysicalTable | None:
         """The existing table an upsert or update *spec* merges into; else ``None``.
@@ -80,3 +80,23 @@ class _DeltaRoot:
             PathTarget(spec.table_ref, self._locator.locate(spec.table_ref))
         )
         return table if table.exists() else None
+
+
+def _merge_metrics(before: DeltaCommit, after: DeltaCommit) -> MergeMetrics | None:
+    """What a MERGE applied between two commits of one table, from delta-rs metrics.
+
+    A MERGE that changes nothing commits nothing, so the same commit before
+    and after reads as zeros.
+
+    Returns:
+        The rows the MERGE applied, or ``None`` when *after* is not a MERGE.
+    """
+    if after.version == before.version:
+        return MergeMetrics(inserted=0, updated=0, deleted=0)
+    if after.operation != "MERGE":
+        return None
+    return MergeMetrics(
+        inserted=int(after.metrics.get("num_target_rows_inserted", 0)),
+        updated=int(after.metrics.get("num_target_rows_updated", 0)),
+        deleted=int(after.metrics.get("num_target_rows_deleted", 0)),
+    )

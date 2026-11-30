@@ -49,6 +49,7 @@ class EtlEvent(LogEvent):
     DELTA_WRITE_STARTED = "loom.etl.delta_write_started"
     DELTA_WRITE_COMMITTED = "loom.etl.delta_write_committed"
     DELTA_COMMIT_UNREADABLE = "loom.etl.delta_commit_unreadable"
+    DELTA_MERGE_UNCHANGED = "loom.etl.delta_merge_unchanged"
     REPLACE_PARTITIONS_EMPTY = "loom.etl.replace_partitions_empty"
     CREATE_SKIPPED_EMPTY = "loom.etl.create_skipped_empty"
     UNITY_CATALOG_CREATE_UNREGISTERED = "loom.etl.unity_catalog_create_unregistered"

@@ -440,12 +440,15 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
 
         Partition-combo pre-filter, ON predicate and matched update are shared
         by upsert and update; the matched delete comes with a delete flag, and
-        the insert of unmatched rows only when ``spec.inserts_unmatched``.
+        the insert of unmatched rows only when ``spec.inserts_unmatched``. A
+        MERGE that changes nothing makes no commit, and is logged as unchanged.
         """
         frame, table = prepared.frame, prepared.table
         plan = self._merge_plan(frame, spec, table.target, tuple(frame.columns))
         _log_write_start(spec.method, table.location, frame.height)
-        merger = table.delta_table().merge(
+        delta = table.delta_table()
+        before = delta.version()
+        merger = delta.merge(
             source=frame,
             predicate=plan.predicate,
             source_alias=SOURCE_ALIAS,
@@ -462,9 +465,17 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 updates=plan.insert_values, predicate=plan.not_matched_insert_predicate
             )
         metrics = merger.execute()
-        merged = DeltaCommit(
-            version=table.delta_table().version(), operation="MERGE", metrics=metrics
-        )
+        if delta.version() == before:
+            _log.info(
+                EtlEvent.DELTA_MERGE_UNCHANGED,
+                extra={
+                    EtlKey.MODE: spec.method,
+                    EtlKey.URI: table.location.uri,
+                    EtlKey.VERSION: before,
+                },
+            )
+            return
+        merged = DeltaCommit(version=delta.version(), operation="MERGE", metrics=metrics)
         _log_write_commit(spec.method, table.location, merged)
 
     def _read_existing_data(
