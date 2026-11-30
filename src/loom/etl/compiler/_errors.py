@@ -86,8 +86,8 @@ class ETLErrorCode(IssueCode):
             'Pass keys=("col",) to identify rows uniquely.'
         ),
     )
-    UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT = (
-        "UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT",
+    UPSERT_UPDATE_COLUMNS_CONFLICT = (
+        "UPSERT_UPDATE_COLUMNS_CONFLICT",
         Template(
             "{component}: {method}() never_update= and update_only= are mutually exclusive. "
             "Use one or the other, not both."
@@ -307,8 +307,8 @@ class ETLErrorCode(IssueCode):
         "MODEL_SCHEMA_MODE_UNSUPPORTED",
         Template(
             "{component}: model {model} (table {table!r}) is written with schema mode "
-            "{mode}, but a model target only allows STRICT; EVOLVE and "
-            "OVERWRITE are not supported on a model target yet.",
+            "{mode}, but a model target only allows STRICT. Use schema_mode=SchemaMode.STRICT; "
+            "EVOLVE and OVERWRITE are not supported on a model target yet.",
             field="{field}",
         ),
     )

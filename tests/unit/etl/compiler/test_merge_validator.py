@@ -58,13 +58,13 @@ class TestValidateMergeSpec:
             ),
             pytest.param(
                 replace(UPSERT, never_update=("x",), update_only=("y",)),
-                ETLErrorCode.UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT,
+                ETLErrorCode.UPSERT_UPDATE_COLUMNS_CONFLICT,
                 r"upsert\(\) never_update= and update_only= are mutually exclusive",
                 id="upsert-never-update-and-update-only",
             ),
             pytest.param(
                 replace(UPDATE, never_update=("x",), update_only=("y",)),
-                ETLErrorCode.UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT,
+                ETLErrorCode.UPSERT_UPDATE_COLUMNS_CONFLICT,
                 r"update\(\) never_update= and update_only= are mutually exclusive",
                 id="update-never-update-and-update-only",
             ),

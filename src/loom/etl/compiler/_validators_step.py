@@ -457,7 +457,7 @@ def validate_merge_spec(step_type: type[Any], spec: TargetSpec) -> None:
         (not spec.keys, ETLErrorCode.UPSERT_NO_KEYS, {}),
         (
             bool(spec.never_update and spec.update_only),
-            ETLErrorCode.UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT,
+            ETLErrorCode.UPSERT_UPDATE_COLUMNS_CONFLICT,
             {},
         ),
         (

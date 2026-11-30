@@ -114,7 +114,7 @@ class TestCompileUpsertSpecs:
             (
                 _NeverUpdateAndUpdateOnly,
                 "mutually exclusive",
-                ETLErrorCode.UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT,
+                ETLErrorCode.UPSERT_UPDATE_COLUMNS_CONFLICT,
             ),
             (
                 _NeverUpdateOverlapsKeys,
