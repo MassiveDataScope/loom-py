@@ -11,7 +11,7 @@ from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
 from loom.etl.ports.contracts import ClientCommandExecutor, SourceReader, TargetWriter
 from loom.etl.runner._engines import EtlEngine
-from loom.etl.storage._config import StorageConfig, StorageEngine
+from loom.etl.storage._config import StorageConfig
 from loom.etl.storage._locator import StorageLocator
 
 
@@ -28,7 +28,7 @@ class SparkEtlEngine(EtlEngine):
                 "A SparkSession is required for the Spark ETL engine. "
                 "Pass spark=<session> to ETLRunner.from_yaml() or ETLRunner.from_config()."
             )
-        locator = StorageLocator.from_config(config, StorageEngine.SPARK)
+        locator = StorageLocator.from_config(config)
         file_locator = config.to_file_locator()
         return (
             SparkSourceReader(spark, locator, file_locator=file_locator),
@@ -51,14 +51,9 @@ class SparkEtlEngine(EtlEngine):
                 "A SparkSession is required to configure observability.lineage "
                 "with storage.engine='spark'."
             )
-        locator = (
-            StorageLocator.from_catalogs(config)
-            if lineage.database
-            else StorageLocator.under(lineage.to_table_path())
-        )
         target_writer = SparkTargetWriter(
             spark,
-            locator,
+            lineage.locator(config),
             missing_table_policy=config.missing_table_policy,
         )
         return TargetLineageWriter(cast(RecordFrameTargetWriter, target_writer))

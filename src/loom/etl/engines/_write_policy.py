@@ -52,7 +52,6 @@ from loom.etl.ports.contracts import TargetWriter
 from loom.etl.schema._schema import ColumnSchema, SchemaNotFoundError, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator
-from loom.etl.storage._location import TableLocation
 from loom.etl.storage._locator import StorageLocator
 
 if TYPE_CHECKING:
@@ -246,7 +245,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             )
 
         frame = self._apply_audit_columns(frame, write_ctx, params_instance, self._audit_config)
-        table = self._physical_table(spec.table_ref, self._locator.locate_table(spec.table_ref))
+        table = self._physical_table(spec.table_ref)
         self._log_model_schema(spec)
         self._dispatch_table_write(frame, table, spec, params_instance, streaming)
 
@@ -708,8 +707,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         return frame
 
     @abstractmethod
-    def _physical_table(self, ref: TableRef, location: TableLocation) -> PhysicalTableT:
-        """The physical table of *ref* at *location* for one write; nothing is read until asked."""
+    def _physical_table(self, ref: TableRef) -> PhysicalTableT:
+        """The physical table of *ref*, located through the locator, for one write.
+
+        Nothing is read until asked.
+        """
 
     @abstractmethod
     def _read_existing_data(

@@ -119,10 +119,10 @@ class TablePathConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True)
         _validate_commit(self.commit, context=f"{context}.commit")
 
     def to_location(self) -> PathLocation:
-        """The location at :attr:`uri`, credentials revealed, with these write options."""
+        """The location at :attr:`uri`, with these credentials and write options."""
         return PathLocation(
             uri="" if self.uri is None else self.uri.reveal(),
-            storage_options=cast(_DriverOptions, reveal_for_driver(self.storage_options)),
+            storage_options=self.storage_options,
             write_options=DeltaWriteOptions(
                 writer=self.writer,
                 commit=self.commit,
@@ -217,7 +217,7 @@ class TableRoute(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
         """The location of this route: its path, else its catalog table named through *catalogs*.
 
         Raises:
-            ConfigError: The catalog table names no catalog (see
+            ConfigError: Polars cannot place the catalog table (see
                 :meth:`~loom.etl.storage._locator.Catalogs.location_of`).
         """
         if self.path is not None:
@@ -431,7 +431,7 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             table_route.validate(catalogs=self.catalogs, context=f"tables[{idx}]")
         for idx, file_route in enumerate(self.files):
             file_route.validate(context=f"files[{idx}]")
-        self._validate_polars_uc_credentials()
+        self._validate_table_locations()
 
     @property
     def checkpoint_root(self) -> str:
@@ -466,25 +466,11 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
         }
         return MappingFileLocator(mapping)
 
-    def _validate_polars_uc_credentials(self) -> None:
-        if self.engine != StorageEngine.POLARS.value:
-            return
-        for idx, table_route in enumerate(self.tables):
-            if not table_route.ref.strip():
-                continue
-            catalog_key = _resolve_polars_catalog_key(table_route, self.catalogs)
-            if not catalog_key:
-                raise ConfigError(
-                    "Polars UC routes require credentials in storage.catalogs. "
-                    f"Missing mapping for storage.tables[{idx}]. "
-                    "Set tables[].catalog or define matching storage.catalogs entry."
-                )
-            connection = self.catalogs[catalog_key]
-            if connection.workspace is None or connection.token is None:
-                raise ConfigError(
-                    "storage.catalogs entries must define non-empty workspace and token "
-                    "for Polars UC routes."
-                )
+    def _validate_table_locations(self) -> None:
+        """Build every table location now, so an entry no engine can open fails at load."""
+        from loom.etl.storage._locator import StorageLocator
+
+        StorageLocator.from_config(self)
 
 
 def convert_storage_config(raw: dict[str, Any]) -> StorageConfig:
@@ -639,23 +625,6 @@ def _ensure_unique_names(names: Any, *, context: str) -> None:
         if name in seen:
             raise ConfigError(f"{context} contains a duplicate name")
         seen.add(name)
-
-
-def _resolve_polars_catalog_key(
-    route: TableRoute,
-    catalogs: Mapping[str, CatalogConnection],
-) -> str:
-    explicit_key = route.catalog.strip()
-    if explicit_key:
-        return explicit_key
-
-    parts = tuple(part for part in route.ref.split(".") if part)
-    if len(parts) == 2:
-        return "default" if "default" in catalogs else ""
-    if len(parts) == 3:
-        catalog_from_ref = parts[0]
-        return catalog_from_ref if catalog_from_ref in catalogs else ""
-    return ""
 
 
 def _is_cloud_uri(path: str) -> bool:

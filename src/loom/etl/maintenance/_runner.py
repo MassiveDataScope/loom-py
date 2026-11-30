@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.core.config import ConfigError
-from loom.core.errors import InvalidUse
 
 if TYPE_CHECKING:
     from loom.etl.maintenance._protocol import DeltaTableMaintainer, OptimizeResult, VacuumResult
@@ -21,8 +20,7 @@ from loom.etl.maintenance._builder import _expand_for_schemas
 from loom.etl.maintenance._errors import MaintenanceError
 from loom.etl.maintenance._ops import CompactSpec, MaintenanceSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance._protocol import TableMaintenanceResult
-from loom.etl.storage._config import StorageEngine
-from loom.etl.storage._location import CatalogLocation, PathLocation
+from loom.etl.storage._location import PathLocation
 from loom.etl.storage._locator import StorageLocator
 
 _log = logging.getLogger(__name__)
@@ -85,7 +83,7 @@ class MaintenanceRunner:
         missing_table_policy: Literal["skip", "error"] = "skip",
     ) -> None:
         self._maintainer = maintainer
-        self._locator = StorageLocator.from_config(config, StorageEngine(config.engine))
+        self._locator = StorageLocator.from_config(config)
         self._config = config
         self._missing_table_policy: Literal["skip", "error"] = missing_table_policy
 
@@ -101,7 +99,7 @@ class MaintenanceRunner:
         Uses delta-rs (``deltalake`` package) as the only backend.
 
         Raises:
-            ConfigError: A catalog entry of *config* names no catalog.
+            ConfigError: A Polars catalog entry of *config* cannot be placed.
         """
         from loom.etl.maintenance.backends._delta_rs import DeltaRsMaintainer  # noqa: PLC0415
 
@@ -182,7 +180,7 @@ class MaintenanceRunner:
         catalog by name and the policy is ``"skip"``; raises otherwise.
         """
         try:
-            return self._path_location(TableRef(table_ref))
+            return self._locator.locate_path(TableRef(table_ref))
         except Exception as exc:
             if self._missing_table_policy == "skip":
                 _log.warning(
@@ -192,21 +190,6 @@ class MaintenanceRunner:
                 )
                 return None
             raise
-
-    def _path_location(self, ref: TableRef) -> PathLocation:
-        """The path *ref* lives at.
-
-        Raises:
-            InvalidUse: *ref* lives in a catalog by name, which delta-rs cannot open.
-        """
-        match self._locator.locate_table(ref):
-            case PathLocation() as location:
-                return location
-            case CatalogLocation(name=name):
-                raise InvalidUse(
-                    f"Maintenance opens Delta tables by path; {ref.ref!r} is the catalog "
-                    f"table {name!r}. Maintain it through the catalog's engine."
-                )
 
     def _run_one(self, spec: MaintenanceSpec) -> TableMaintenanceResult:
         """Execute all ops for one table, catching errors per table."""

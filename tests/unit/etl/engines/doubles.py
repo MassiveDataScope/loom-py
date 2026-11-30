@@ -19,7 +19,6 @@ from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter, pola
 from loom.etl.engines.polars._dtype import loom_to_polars
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
-from loom.etl.storage import TableLocation
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 from tests.unit.etl.doubles import lake
 
@@ -112,9 +111,9 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
 
     def table_of(self, ref: TableRef) -> PassthroughTable:
         """The physical table a write to *ref* reaches."""
-        return self._physical_table(ref, self._locator.locate_table(ref))
+        return self._physical_table(ref)
 
-    def _physical_table(self, ref: TableRef, location: TableLocation) -> PassthroughTable:
+    def _physical_table(self, ref: TableRef) -> PassthroughTable:
         return PassthroughTable(
             ref,
             self._exists,

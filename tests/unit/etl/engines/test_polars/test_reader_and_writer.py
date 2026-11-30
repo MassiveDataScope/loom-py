@@ -326,7 +326,7 @@ class TestPolarsAppend:
 
         monkeypatch.setattr(polars_writer_module, "write_deltalake", lambda *_a, **_k: None)
         _store_no_delta_table(monkeypatch)
-        location = PathLocation(uri="uc://main.raw.orders", storage_options={"token": "t"})
+        location = PathLocation(uri="uc://main.raw.orders")
         writer = PolarsTargetWriter(
             StorageLocator(routes={"raw.uc_orders": location}),
             missing_table_policy=MissingTablePolicy.CREATE,

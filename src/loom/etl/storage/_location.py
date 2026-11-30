@@ -14,12 +14,12 @@ from typing import Any, Final
 
 from deltalake import CommitProperties, WriterProperties
 
+from loom.core.model.redaction import RedactedMap, reveal_for_driver
+from loom.etl._uri import join_uri
 from loom.etl.declarative.expr._refs import TableRef
 
 UNITY_CATALOG_SCHEME: Final = "uc://"
 """Scheme of a delta-rs URI that names a Unity Catalog table."""
-
-_SECRET_KEY_FRAGMENTS: Final = ("secret", "password", "token", "key", "credential")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,22 +48,25 @@ class DeltaWriteOptions:
         """The delta-rs commit properties, ``None`` when no commit setting is declared."""
         return CommitProperties(**self.commit) if self.commit else None
 
+    def delta_rs_kwargs(self) -> dict[str, Any]:
+        """The keyword arguments a delta-rs ``write_deltalake`` call takes from these options."""
+        return {
+            "writer_properties": self.writer_properties(),
+            "commit_properties": self.commit_properties(),
+            "configuration": self.table_properties or None,
+            "target_file_size": self.target_file_size,
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class CatalogLocation:
-    """A table a catalog resolves by name.
+    """A table a Spark session resolves by its catalog name.
 
     Args:
-        name: Fully qualified catalog name, ``catalog.schema.table``.
-        storage_options: Revealed credentials of the catalog; masked in ``repr``.
+        name: The catalog name, ``catalog.schema.table`` or a name the session qualifies.
     """
 
     name: str
-    storage_options: dict[str, str] = field(default_factory=dict)
-
-    def __repr__(self) -> str:
-        masked = _masked(self.storage_options)
-        return f"CatalogLocation(name={self.name!r}, storage_options={masked!r})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,43 +75,30 @@ class PathLocation:
 
     Args:
         uri: Full URI of the table.
-        storage_options: Revealed object-store credentials; masked in ``repr``.
+        storage_options: Object-store credentials; secret-named values are masked in ``repr``.
         write_options: How delta-rs writes and commits to the table.
     """
 
     uri: str
-    storage_options: dict[str, str] = field(default_factory=dict)
+    storage_options: RedactedMap = field(default_factory=RedactedMap.empty)
     write_options: DeltaWriteOptions = field(default_factory=DeltaWriteOptions)
-
-    def __repr__(self) -> str:
-        masked = _masked(self.storage_options)
-        return (
-            f"PathLocation(uri={self.uri!r}, storage_options={masked!r}, "
-            f"write_options={self.write_options!r})"
-        )
 
     @property
     def is_unity_catalog(self) -> bool:
         """Whether the URI names a Unity Catalog table instead of a storage path."""
         return self.uri.lower().startswith(UNITY_CATALOG_SCHEME)
 
+    def driver_storage_options(self) -> dict[str, str] | None:
+        """The storage options revealed for delta-rs; ``None`` when there are none."""
+        return reveal_for_driver(self.storage_options) or None
+
     def child(self, ref: TableRef) -> PathLocation:
         """The location of table *ref* under this one: ``raw.orders`` is ``<uri>/raw/orders``."""
-        return replace(self, uri=f"{self.uri.rstrip('/')}/{'/'.join(ref.ref.split('.'))}")
+        return replace(self, uri=join_uri(self.uri, *ref.ref.split(".")))
 
 
 TableLocation = CatalogLocation | PathLocation
 """Where one table lives: by catalog name or at a path."""
-
-
-def _masked(options: dict[str, str]) -> dict[str, str]:
-    """*options* with every credential-bearing value replaced by ``"***"``."""
-    return {key: "***" if _is_secret_key(key) else value for key, value in options.items()}
-
-
-def _is_secret_key(key: str) -> bool:
-    lowered = key.lower()
-    return "endpoint" not in lowered and any(part in lowered for part in _SECRET_KEY_FRAGMENTS)
 
 
 __all__ = [

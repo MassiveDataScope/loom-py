@@ -35,7 +35,6 @@ from ._dtype import frame_type_to_polars
 from ._frame import FrameT
 from ._json_decoder import JsonDecoder
 from ._predicate import predicate_to_polars
-from ._schema import PolarsPhysicalTable
 
 _log = logging.getLogger(__name__)
 
@@ -195,8 +194,8 @@ class PolarsSourceReader(SourceReader):
     def _read_table(self, spec: TableSourceSpec, params: Any) -> pl.LazyFrame:
         """Read Delta table."""
         ref = spec.table_ref
-        location = PolarsPhysicalTable.of(ref, self._locator.locate_table(ref)).location
-        frame = pl.scan_delta(location.uri, storage_options=location.storage_options or None)
+        location = self._locator.locate_path(ref)
+        frame = pl.scan_delta(location.uri, storage_options=location.driver_storage_options())
         return _finalize_source_frame(frame, spec, params)
 
     def _read_file(self, spec: FileSourceSpec, params_instance: Any) -> pl.LazyFrame:

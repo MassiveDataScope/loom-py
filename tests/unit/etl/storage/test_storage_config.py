@@ -110,7 +110,7 @@ class TestStorageConfig:
             pytest.param("orders", "schema.table", id="validate_rejects_invalid_ref_shape"),
             pytest.param(
                 "main.raw.orders",
-                "Polars UC routes require credentials",
+                "storage.catalogs.main must declare",
                 id="validate_rejects_polars_three_part_ref_without_catalog_credentials",
             ),
         ],

@@ -10,7 +10,8 @@ from loom.core.config import ConfigError
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap
 from loom.core.observability.config import LogObservabilityConfig, ObservabilityConfig
-from loom.etl.storage._config import TablePathConfig
+from loom.etl.storage._config import StorageConfig, StorageEngine, TablePathConfig
+from loom.etl.storage._locator import Catalogs, StorageLocator
 
 
 class LineageConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -33,14 +34,23 @@ class LineageConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         if has_root == has_database:
             raise ConfigError("lineage requires exactly one destination: root or database")
 
-    def to_table_path(self) -> TablePathConfig:
-        """The Delta root the lineage tables are written under, with their write settings."""
-        return TablePathConfig(
-            uri=self.root,
-            storage_options=self.storage_options,
-            writer=self.writer,
-            delta_config=self.delta_config,
-            commit=self.commit,
+    def locator(self, storage: StorageConfig) -> StorageLocator:
+        """Where the lineage tables live, whatever the table routes and root of *storage*.
+
+        With :attr:`database`, a Spark session reads them from the catalogs of
+        *storage* by name; otherwise they live under :attr:`root` with these
+        write settings.
+        """
+        if self.database:
+            return StorageLocator(catalogs=Catalogs(storage.catalogs, StorageEngine.SPARK))
+        return StorageLocator.under(
+            TablePathConfig(
+                uri=self.root,
+                storage_options=self.storage_options,
+                writer=self.writer,
+                delta_config=self.delta_config,
+                commit=self.commit,
+            )
         )
 
 

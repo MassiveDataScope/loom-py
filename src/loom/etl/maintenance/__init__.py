@@ -70,7 +70,8 @@ appends the op to each :class:`MaintenanceSpec`::
         name: ClassVar[str] = "checkpoint"
 
         def execute(self, maintainer, location) -> OptimizeResult:
-            DeltaTable(location.uri, storage_options=location.storage_options).create_checkpoint()
+            options = location.driver_storage_options()
+            DeltaTable(location.uri, storage_options=options).create_checkpoint()
             return OptimizeResult()
 
     class Checkpointed:

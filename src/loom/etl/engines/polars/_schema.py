@@ -12,7 +12,6 @@ from deltalake import DeltaTable
 from deltalake.exceptions import TableNotFoundError
 from polars.datatypes import DataTypeClass
 
-from loom.core.errors import InvalidType
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
@@ -23,7 +22,7 @@ from loom.etl.engines.polars._schema_aligner import (
     PolarsSchemaAligner,
 )
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError, StructType
-from loom.etl.storage import CatalogLocation, PathLocation, TableLocation
+from loom.etl.storage import PathLocation
 
 __all__ = [
     "DeltaCommit",
@@ -178,23 +177,6 @@ class PolarsPhysicalTable:
     ref: TableRef
     location: PathLocation
 
-    @classmethod
-    def of(cls, ref: TableRef, location: TableLocation) -> PolarsPhysicalTable:
-        """The table *ref* at *location*, which Polars reaches by URI through delta-rs.
-
-        Raises:
-            InvalidType: *location* is a catalog table, which Polars cannot open by name.
-        """
-        match location:
-            case PathLocation():
-                return cls(ref, location)
-            case CatalogLocation(name=name):
-                raise InvalidType(
-                    f"Polars opens Delta tables by URI; {ref.ref!r} is the catalog table "
-                    f"{name!r}. Locate it with a Polars storage locator, which opens "
-                    "catalog tables through Unity Catalog."
-                )
-
     def delta_table(self) -> DeltaTable:
         """The Delta table, opened the first time any fact of the table is asked for.
 
@@ -243,7 +225,7 @@ class PolarsPhysicalTable:
     def _opened(self) -> DeltaTable | None:
         try:
             return DeltaTable(
-                self.location.uri, storage_options=self.location.storage_options or None
+                self.location.uri, storage_options=self.location.driver_storage_options()
             )
         except TableNotFoundError:
             return None

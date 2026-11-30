@@ -134,7 +134,7 @@ class TestMakeBackends:
         config = StorageConfig(
             tables=(TableRoute(name="raw.orders", ref="raw.orders"),),
         )
-        with pytest.raises(ConfigError, match="names no catalog"):
+        with pytest.raises(ConfigError, match="cannot place table"):
             make_backends(config)
 
     def test_make_backends_spark_catalog_route_builds_backends(self) -> None:
@@ -213,72 +213,17 @@ class TestLineageWiring:
         )
         assert type(writer).__name__ == "TargetLineageWriter"
 
-    def test_spark_provider_lineage_writer_honors_missing_table_policy(self) -> None:
+    @pytest.mark.parametrize("engine", ["spark", "polars"])
+    def test_a_lineage_writer_honors_the_missing_table_policy(self, engine: str) -> None:
         from unittest.mock import MagicMock
 
-        captured: dict[str, MissingTablePolicy] = {}
+        config = StorageConfig(engine=engine, missing_table_policy=MissingTablePolicy.CREATE)
+        lineage = LineageConfig(enabled=True, root=Dsn("s3://bucket/runs"))
+        spark = MagicMock() if engine == "spark" else None
 
-        class _FakeSparkTargetWriter:
-            def __init__(
-                self,
-                spark: object,
-                locator: object | None,
-                *,
-                route_resolver: object | None = None,
-                missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
-                file_locator: object | None = None,
-            ) -> None:
-                _ = (spark, locator, route_resolver, file_locator)
-                captured["policy"] = missing_table_policy
+        writer = make_lineage_writer(config, lineage, spark=spark)
 
-        spark = MagicMock()
-        provider = SparkEtlEngine()
-        store = LineageConfig(enabled=True, root=Dsn("s3://bucket/runs"))
-        config = StorageConfig(engine="spark", missing_table_policy=MissingTablePolicy.CREATE)
-
-        monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr(
-            "loom.etl.engines.spark.engine.SparkTargetWriter", _FakeSparkTargetWriter
-        )
-        try:
-            writer = provider.create_lineage_writer(config, store, spark=spark)
-        finally:
-            monkeypatch.undo()
-
-        assert type(writer).__name__ == "TargetLineageWriter"
-        assert captured["policy"] is MissingTablePolicy.CREATE
-
-    def test_polars_provider_lineage_writer_honors_missing_table_policy(self) -> None:
-        from loom.etl.engines.polars.engine import PolarsEtlEngine
-
-        captured: dict[str, MissingTablePolicy] = {}
-
-        class _FakePolarsTargetWriter:
-            def __init__(
-                self,
-                locator: object,
-                *,
-                missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
-                file_locator: object | None = None,
-            ) -> None:
-                _ = (locator, file_locator)
-                captured["policy"] = missing_table_policy
-
-        provider = PolarsEtlEngine()
-        store = LineageConfig(enabled=True, root=Dsn("s3://bucket/runs"))
-        config = StorageConfig(engine="polars", missing_table_policy=MissingTablePolicy.CREATE)
-
-        monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr(
-            "loom.etl.engines.polars.engine.PolarsTargetWriter", _FakePolarsTargetWriter
-        )
-        try:
-            writer = provider.create_lineage_writer(config, store)
-        finally:
-            monkeypatch.undo()
-
-        assert type(writer).__name__ == "TargetLineageWriter"
-        assert captured["policy"] is MissingTablePolicy.CREATE
+        assert writer._writer._missing_table_policy is MissingTablePolicy.CREATE  # type: ignore[union-attr]
 
     def test_target_lineage_writer_direct_module_import_executes_frame_and_append(self) -> None:
         from loom.etl.declarative.expr._refs import TableRef

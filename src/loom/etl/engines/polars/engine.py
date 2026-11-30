@@ -19,7 +19,7 @@ from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
 from loom.etl.ports.contracts import ClientCommandExecutor, SourceReader, TargetWriter
 from loom.etl.runner._engines import EtlEngine
-from loom.etl.storage._config import StorageConfig, StorageEngine
+from loom.etl.storage._config import StorageConfig
 from loom.etl.storage._locator import StorageLocator
 
 
@@ -40,7 +40,7 @@ class PolarsEtlEngine(EtlEngine):
         spark: Any = None,
     ) -> tuple[SourceReader, TargetWriter]:
         _ = spark
-        locator = StorageLocator.from_config(config, StorageEngine.POLARS)
+        locator = StorageLocator.from_config(config)
         file_locator = config.to_file_locator()
         mongo_reader = (
             MongoSourceReader(_build_mongo_client(config.mongo), config.mongo.database)
@@ -82,7 +82,7 @@ class PolarsEtlEngine(EtlEngine):
         lineage: LineageConfig,
         spark: Any = None,
     ) -> TargetLineageWriter:
-        _ = (config, spark)
+        _ = spark
         if lineage.database:
             raise ConfigError(
                 "observability.lineage.database is only supported "
@@ -91,7 +91,7 @@ class PolarsEtlEngine(EtlEngine):
             )
 
         target_writer = PolarsTargetWriter(
-            StorageLocator.under(lineage.to_table_path()),
+            lineage.locator(config),
             missing_table_policy=config.missing_table_policy,
         )
         return TargetLineageWriter(cast(RecordFrameTargetWriter, target_writer))

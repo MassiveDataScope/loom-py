@@ -34,19 +34,19 @@ class StubMaintainer:
         self.z_order_calls: list[dict[str, Any]] = []
 
     def vacuum(self, location: PathLocation, spec: VacuumSpec) -> VacuumResult:
-        self.vacuum_calls.append({"uri": location.uri, "spec": spec, "location": location})
+        self.vacuum_calls.append({"location": location, "spec": spec})
         if location.uri in self.raise_on:
             raise RuntimeError(f"stub error on vacuum uri={location.uri}")
         return VacuumResult(files_deleted=["old_file.parquet"])
 
     def compact(self, location: PathLocation, spec: CompactSpec) -> OptimizeResult:
-        self.compact_calls.append({"uri": location.uri, "spec": spec, "location": location})
+        self.compact_calls.append({"location": location, "spec": spec})
         if location.uri in self.raise_on:
             raise RuntimeError(f"stub error on compact uri={location.uri}")
         return OptimizeResult(num_files_added=1, num_files_removed=3)
 
     def z_order(self, location: PathLocation, spec: ZOrderSpec) -> OptimizeResult:
-        self.z_order_calls.append({"uri": location.uri, "spec": spec, "location": location})
+        self.z_order_calls.append({"location": location, "spec": spec})
         if location.uri in self.raise_on:
             raise RuntimeError(f"stub error on z_order uri={location.uri}")
         return OptimizeResult(num_files_added=2, num_files_removed=5)

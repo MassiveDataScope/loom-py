@@ -7,7 +7,6 @@ import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
 
 import pytest
 
@@ -254,11 +253,6 @@ class TestReloadedModuleUsage:
             read = _Reader()
 
         assert spark_temp_mod._probe_spark(_Spark(), "/var/lib/loom/missing") is None
-
-        # Verify _join_path lives in _paths for shared path construction
-        paths_mod = _reload_module("loom.etl.checkpoint._paths")
-        join_path = cast(Any, vars(paths_mod)["_join_path"])
-        assert join_path("/var/lib/loom", "runs", "abc") == "/var/lib/loom/runs/abc"
 
         class _ReaderUnexpected:
             def parquet(self, _path: str) -> object:

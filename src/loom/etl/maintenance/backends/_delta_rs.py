@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-from deltalake import CommitProperties, DeltaTable, WriterProperties
+from deltalake import DeltaTable
 
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
@@ -22,22 +22,17 @@ _log = logging.getLogger(__name__)
 class DeltaRsMaintainer:
     """Execute maintenance operations via the ``deltalake`` Python package (delta-rs)."""
 
-    def _open(
-        self, location: PathLocation
-    ) -> tuple[DeltaTable, WriterProperties | None, CommitProperties | None]:
-        """Open the Delta table at *location* with the properties its writes take."""
-        options = location.write_options
-        dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
-        return dt, options.writer_properties(), options.commit_properties()
+    def _open(self, location: PathLocation) -> DeltaTable:
+        """The Delta table at *location*."""
+        return DeltaTable(location.uri, storage_options=location.driver_storage_options())
 
     def vacuum(self, location: PathLocation, spec: VacuumSpec) -> VacuumResult:
         """Run VACUUM on the Delta table at *location*."""
-        dt, _writer, commit = self._open(location)
-        deleted = dt.vacuum(
+        deleted = self._open(location).vacuum(
             retention_hours=spec.retention_hours,
             dry_run=spec.dry_run,
             full=spec.full,
-            commit_properties=commit,
+            commit_properties=location.write_options.commit_properties(),
         )
         _log.info(
             EtlEvent.TABLE_VACUUMED,
@@ -47,11 +42,11 @@ class DeltaRsMaintainer:
 
     def compact(self, location: PathLocation, spec: CompactSpec) -> OptimizeResult:
         """Run bin-packing compaction on the Delta table at *location*."""
-        dt, writer, commit = self._open(location)
-        result = dt.optimize.compact(
+        options = location.write_options
+        result = self._open(location).optimize.compact(
             target_size=spec.target_size,
-            writer_properties=writer,
-            commit_properties=commit,
+            writer_properties=options.writer_properties(),
+            commit_properties=options.commit_properties(),
         )
         _log.info(
             EtlEvent.TABLE_COMPACTED,
@@ -64,12 +59,12 @@ class DeltaRsMaintainer:
 
     def z_order(self, location: PathLocation, spec: ZOrderSpec) -> OptimizeResult:
         """Run Z-Order clustering on the Delta table at *location*."""
-        dt, writer, commit = self._open(location)
-        result = dt.optimize.z_order(
+        options = location.write_options
+        result = self._open(location).optimize.z_order(
             columns=spec.columns,
             target_size=spec.target_size,
-            writer_properties=writer,
-            commit_properties=commit,
+            writer_properties=options.writer_properties(),
+            commit_properties=options.commit_properties(),
         )
         _log.info(
             EtlEvent.TABLE_Z_ORDERED,

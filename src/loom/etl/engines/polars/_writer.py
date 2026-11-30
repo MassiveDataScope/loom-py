@@ -32,11 +32,9 @@ from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema._schema import ColumnSchema, SchemaError, StructType
 from loom.etl.storage import (
-    DeltaWriteOptions,
     MissingTablePolicy,
     PathLocation,
     StorageLocator,
-    TableLocation,
 )
 from loom.etl.storage._config import AuditConfig
 from loom.etl.storage._file_locator import FileLocator
@@ -160,25 +158,6 @@ def _check_null_dtype_columns(frame: pl.LazyFrame | pl.DataFrame) -> None:
     )
 
 
-def _delta_properties(options: DeltaWriteOptions) -> dict[str, Any]:
-    """The delta-rs writer and commit properties *options* declare."""
-    return {
-        "writer_properties": options.writer_properties(),
-        "commit_properties": options.commit_properties(),
-    }
-
-
-def _delta_write_kwargs(location: PathLocation) -> dict[str, Any]:
-    """The delta-rs write keyword arguments of the table at *location*."""
-    options = location.write_options
-    return {
-        "storage_options": location.storage_options or None,
-        "configuration": options.table_properties or None,
-        "target_file_size": options.target_file_size,
-        **_delta_properties(options),
-    }
-
-
 class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysicalTable]):
     """Polars target writer using delta-rs for Delta tables."""
 
@@ -225,9 +204,9 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         """*column* equal to *value*, null equal to null."""
         return pl.col(column).eq_missing(value)
 
-    def _physical_table(self, ref: TableRef, location: TableLocation) -> PolarsPhysicalTable:
-        """The physical Delta table of *ref* at *location*."""
-        return PolarsPhysicalTable.of(ref, location)
+    def _physical_table(self, ref: TableRef) -> PolarsPhysicalTable:
+        """The physical Delta table at the path of *ref*."""
+        return PolarsPhysicalTable(ref, self._locator.locate_path(ref))
 
     def _physical_of(self, schema: StructType) -> PolarsPhysicalSchema:
         """The Polars schema of the lake *schema*."""
@@ -323,7 +302,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             frame,
             mode="error",
             partition_by=list(partitions) or None,
-            **_delta_write_kwargs(location),
+            storage_options=location.driver_storage_options(),
+            **location.write_options.delta_rs_kwargs(),
         )
         _log_write_commit("create", location, DeltaCommit.first_write(frame.height))
 
@@ -336,7 +316,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             prepared.frame,
             mode="append",
             schema_mode=_DELTA_SCHEMA_MODES.get(prepared.schema_mode),
-            **_delta_write_kwargs(table.location),
+            storage_options=table.location.driver_storage_options(),
+            **table.location.write_options.delta_rs_kwargs(),
         )
         _log_last_commit("append", table)
 
@@ -379,7 +360,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             mode="overwrite",
             predicate=predicate,
             schema_mode=_DELTA_SCHEMA_MODES.get(prepared.schema_mode),
-            **_delta_write_kwargs(table.location),
+            storage_options=table.location.driver_storage_options(),
+            **table.location.write_options.delta_rs_kwargs(),
         )
         _log_last_commit(mode, table)
 
@@ -436,7 +418,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             predicate=plan.predicate,
             source_alias=SOURCE_ALIAS,
             target_alias=TARGET_ALIAS,
-            **_delta_properties(table.location.write_options),
+            writer_properties=table.location.write_options.writer_properties(),
+            commit_properties=table.location.write_options.commit_properties(),
         )
         if plan.matched_delete_predicate is not None:
             merger = merger.when_matched_delete(predicate=plan.matched_delete_predicate)

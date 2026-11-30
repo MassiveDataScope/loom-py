@@ -38,7 +38,6 @@ from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema._schema import ColumnSchema, StructType
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator
-from loom.etl.storage._location import TableLocation
 from loom.etl.storage._locator import StorageLocator
 
 _log = logging.getLogger(__name__)
@@ -95,9 +94,9 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         """*column* equal to *value*, null equal to null."""
         return F.col(column).eqNullSafe(value)
 
-    def _physical_table(self, ref: TableRef, location: TableLocation) -> SparkPhysicalTable:
-        """The physical Delta table of *ref* at *location*, by catalog name or by path."""
-        return SparkPhysicalTable(self._spark, ref, location)
+    def _physical_table(self, ref: TableRef) -> SparkPhysicalTable:
+        """The physical Delta table of *ref*, by catalog name or by path."""
+        return SparkPhysicalTable(self._spark, ref, self._locator.locate_table(ref))
 
     def _physical_of(self, schema: StructType) -> SparkPhysicalSchema:
         """The Spark schema of the lake *schema*."""

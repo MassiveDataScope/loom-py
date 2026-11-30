@@ -79,7 +79,7 @@ class _DeltaRoot:
         if not isinstance(spec, MergeSpec):
             return None
         ref = spec.table_ref
-        table = PolarsPhysicalTable.of(ref, self._locator.locate_table(ref))
+        table = PolarsPhysicalTable(ref, self._locator.locate_path(ref))
         return table if table.exists() else None
 
 

@@ -128,8 +128,7 @@ class ReportPipeline(ETLPipeline[DailyParams]):
    catalog table;
 2. else its path under `storage.defaults.table_path` (`raw.orders` is
    `<uri>/raw/orders`);
-3. else, under `engine: spark`, the catalog table named by the ref; under
-   `engine: polars`, a `ConfigError`.
+3. else the catalog table named by the ref.
 
 A catalog ref is named per engine. A 3-part ref (`catalog.schema.table`) is
 used as is, and a 2-part ref (`schema.table`) takes the route's `catalog`.
@@ -137,7 +136,8 @@ Otherwise Spark opens the table by the ref itself, resolved in its session's
 current catalog, and so does the lineage `database:` of a Spark run. Polars
 puts a 2-part ref under `default` when `storage.catalogs` declares it and
 raises `ConfigError` for any other ref; it opens the table through delta-rs at
-`uc://<name>` with the workspace and token of its catalog.
+`uc://<name>` with the workspace and token of its catalog, which must be
+declared. Each catalog route is checked when the config is validated.
 
 Maintenance opens path tables with delta-rs. A table Spark reads from a catalog
 by name is skipped under `missing_table_policy="skip"` and refused under
@@ -679,7 +679,8 @@ class CheckpointSpec:
     name: ClassVar[str] = "checkpoint"
 
     def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> OptimizeResult:
-        DeltaTable(location.uri, storage_options=location.storage_options).create_checkpoint()
+        options = location.driver_storage_options()
+        DeltaTable(location.uri, storage_options=options).create_checkpoint()
         return OptimizeResult()
 
 
