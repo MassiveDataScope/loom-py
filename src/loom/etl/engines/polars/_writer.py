@@ -93,27 +93,6 @@ def _log_write_commit(mode: str, location: TableLocation) -> None:
     _log.info(EtlEvent.DELTA_WRITE_COMMITTED, extra=fields)
 
 
-def _check_null_dtype_columns_lazy(frame: pl.LazyFrame) -> None:
-    """Lazy variant of :func:`_check_null_dtype_columns`.
-
-    Raises :exc:`~loom.etl.schema.SchemaError` if any column in the lazy
-    schema has dtype ``Null``.  Operates on ``collect_schema()`` (metadata
-    only), so it is safe to call on a frame about to be streamed.
-    """
-    schema = frame.collect_schema()
-    null_cols = [name for name, dtype in schema.items() if isinstance(dtype, pl.Null)]
-    if not null_cols:
-        return
-    schema_repr = "\n".join(f"  {n}: {d}" for n, d in schema.items())
-    raise SchemaError(
-        f"Delta Lake does not support the Null dtype. "
-        f"Column(s) with Null dtype: {null_cols}.\n"
-        f"Cast each column to its intended type before writing "
-        f"(use an explicit schema declaration or .cast() in the pipeline step).\n"
-        f"Full frame schema:\n{schema_repr}"
-    )
-
-
 def _require_delete_flag(frame: pl.LazyFrame, spec: UpsertSpec, flag: str) -> None:
     """Check that *flag* names a usable boolean column of *frame*.
 
@@ -159,23 +138,19 @@ def _require_flag_not_in_target(flag: str, existing: PolarsPhysicalSchema) -> No
         )
 
 
-def _check_null_dtype_columns(frame: pl.DataFrame) -> None:
-    """Raise :exc:`~loom.etl.schema.SchemaError` if any column has dtype ``Null``.
+def _check_null_dtype_columns(frame: pl.LazyFrame | pl.DataFrame) -> None:
+    """Refuse a frame with a ``Null``-typed column, which Delta Lake cannot store.
 
-    Delta Lake rejects ``Null``-typed columns.  This check surfaces the
-    offending column names before the write attempt so the error is
-    actionable rather than an opaque external exception.
-
-    Args:
-        frame: Collected DataFrame about to be written to Delta.
+    Reads only the frame's schema, so a lazy frame is not executed.
 
     Raises:
-        SchemaError: When one or more columns carry ``pl.Null`` dtype.
+        SchemaError: Naming every ``Null``-typed column and the full frame schema.
     """
-    null_cols = [name for name, dtype in frame.schema.items() if isinstance(dtype, pl.Null)]
+    schema = frame.collect_schema()
+    null_cols = [name for name, dtype in schema.items() if isinstance(dtype, pl.Null)]
     if not null_cols:
         return
-    schema_repr = "\n".join(f"  {n}: {d}" for n, d in frame.schema.items())
+    schema_repr = "\n".join(f"  {n}: {d}" for n, d in schema.items())
     raise SchemaError(
         f"Delta Lake does not support the Null dtype. "
         f"Column(s) with Null dtype: {null_cols}.\n"
@@ -331,12 +306,22 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         spec: ReplaceBySpec,
         streaming: bool,
     ) -> None:
-        if not spec.streaming or (existing := self._physical_schema(target)) is None:
+        if not spec.streaming:
             super()._do_replace_by(frame, target, spec, streaming)
             return
-        self._check_physical_partitions(target, spec.physical_partitions)
+        existing = self._physical_schema(target)
+        if existing is None:
+            self._create_missing(
+                frame,
+                target,
+                spec=spec,
+                streaming=streaming,
+                partitions=spec.physical_partitions,
+            )
+            return
+        self._check_physical_partitions(existing, spec.physical_partitions)
         aligned = self._align(frame, existing, spec)
-        _check_null_dtype_columns_lazy(aligned)
+        _check_null_dtype_columns(aligned)
         self._streaming_replace_by(aligned, target, spec)
 
     def _streaming_replace_by(
@@ -441,11 +426,6 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         location = _require_path_target(target).location
         _overwrite(location, frame, mode="replace", schema_mode=schema_mode, rows=frame.height)
 
-    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
-        location = _require_path_target(target).location
-        dt = DeltaTable(location.uri, storage_options=location.storage_options or {})
-        return tuple(dt.metadata().partition_columns)
-
     def _replace_where(
         self,
         frame: pl.DataFrame,
@@ -496,9 +476,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
 
         The flag column is removed before schema alignment. Rows whose flag
         is true are omitted when the table is created. A null flag is false.
-        The source is collected once and the flag is reattached to the
-        aligned columns of that same collected frame, so every flag stays on
-        its row.
+        The source is collected once and aligned as collected, so every flag
+        stays on its row.
         """
         _require_delete_flag(frame, spec, flag)
         existing = self._physical_schema(target)
@@ -513,12 +492,9 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             return
         _require_flag_not_in_target(flag, existing)
         source = frame.collect()
-        flagless = source.drop(flag).lazy()
-        aligned = self._materialize_checked(
-            self._align(flagless, existing, spec),
-            target,
-            streaming=False,
-        )
+        aligned = self._align(source.drop(flag), existing, spec)
+        _check_null_dtype_columns(aligned)
+        self._warn_when_empty(aligned, target)
         merge_source = aligned.with_columns(source.get_column(flag))
         del source, aligned
         self._upsert(merge_source, target, spec=spec, existing_schema=existing)
@@ -593,40 +569,19 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
     def _read_existing_data(
         self,
         target: ResolvedTarget,
-        frame: pl.LazyFrame,
+        frame: pl.DataFrame,
         spec: HistorifySpec,
-    ) -> pl.DataFrame | None:
-        """Read existing Delta data pruned to the partitions present in ``frame``.
-
-        When ``spec.partition_scope`` is set, distinct partition-column values
-        are extracted from ``frame`` (still lazy, one cheap ``collect``) and
-        pushed down as a filter before the Delta scan — so only the affected
-        Parquet files are opened.  Without a partition scope the full table is
-        returned.
-
-        Args:
-            target: Resolved path target.
-            frame:  Incoming LazyFrame; only partition columns are touched here.
-            spec:   Historify spec; ``partition_scope`` carries column names.
-
-        Returns:
-            Collected DataFrame of existing rows, or ``None`` if the table has
-            not been created yet.
-        """
-        from deltalake.exceptions import TableNotFoundError
-
-        path_target = _require_path_target(target)
-        location = path_target.location
-        storage_options = location.storage_options or {}
-        try:
-            if not spec.partition_scope:
-                return pl.read_delta(location.uri, storage_options=storage_options or None)
-            combos = frame.select(list(spec.partition_scope)).unique().collect().to_dicts()
-            scan = pl.scan_delta(location.uri, storage_options=storage_options or None)
-            matches = self._partition_filter(combos, spec.partition_scope)
-            return scan.filter(pl.lit(False) if matches is None else matches).collect()
-        except (TableNotFoundError, FileNotFoundError):
-            return None
+    ) -> pl.DataFrame:
+        location = _require_path_target(target).location
+        storage_options = location.storage_options or None
+        if not spec.partition_scope:
+            return pl.read_delta(location.uri, storage_options=storage_options)
+        scan = pl.scan_delta(location.uri, storage_options=storage_options)
+        combos = self._distinct_rows(frame, spec.partition_scope)
+        matches = self._partition_filter(combos, spec.partition_scope)
+        if matches is None:
+            return pl.DataFrame(schema=scan.collect_schema())
+        return scan.filter(matches).collect()
 
     def _historify_ops(self) -> PolarsHistorifyOps:
         return PolarsHistorifyOps()

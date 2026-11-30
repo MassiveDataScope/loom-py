@@ -65,6 +65,11 @@ FrameT = TypeVar("FrameT")
 class PhysicalSchema(Protocol):
     """The schema of a table as an engine reads and writes it, which a frame aligns to."""
 
+    @property
+    def partition_columns(self) -> tuple[str, ...]:
+        """The columns the table is physically partitioned by, in order."""
+        ...
+
     def align(self, frame: Any, mode: SchemaMode) -> Any:
         """Align *frame* with this schema under *mode*."""
         ...
@@ -289,7 +294,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 allow_empty=allow_empty,
             )
             return None
-        self._check_physical_partitions(target, physical_partitions)
+        self._check_physical_partitions(existing, physical_partitions)
         aligned = self._align(frame, existing, spec)
         return _PreparedWrite(
             frame=self._materialize_checked(aligned, target, streaming, allow_empty=allow_empty),
@@ -447,30 +452,17 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             return None
         return partition_predicate(rows, columns)
 
-    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
-        """The table's physical partition columns, or ``None`` when the backend cannot tell.
-
-        ``None`` makes a physical-partition write refuse rather than guess.
-        """
-        return None
-
     def _check_physical_partitions(
-        self, target: ResolvedTarget, partitions: tuple[str, ...]
+        self, existing: PhysicalSchemaT, partitions: tuple[str, ...]
     ) -> None:
-        """Refuse a write whose *partitions* the table is not physically partitioned by.
+        """Refuse a write whose *partitions* the *existing* table is not physically partitioned by.
 
         Raises:
-            InvalidValue: The backend cannot tell the table's partitioning, or
-                the table lacks one of *partitions*.
+            InvalidValue: The table lacks one of *partitions*.
         """
         if not partitions:
             return
-        physical = self._physical_partition_columns(target)
-        if physical is None:
-            raise InvalidValue(
-                "replace_partitions: backend cannot verify the physical partitioning of "
-                "the target. Use replace_by, or a backend that exposes partition metadata."
-            )
+        physical = existing.partition_columns
         missing = [col for col in partitions if col not in physical]
         if missing:
             raise InvalidValue(
@@ -607,19 +599,13 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         spec: HistorifySpec,
         params_instance: Any,
     ) -> HistorifyRepairReport | None:
-        """SCD Type 2 historify policy: read existing, validate, transform, write.
+        """Rebuild the SCD Type 2 history of *target* with *frame* and write it.
 
-        Reads existing target data, validates creation rights when absent, runs
-        :func:`~loom.etl.engines._historify.scd2_transform` with the engine's
-        :meth:`_historify_ops`, aligns the rebuilt history to the physical schema of the
-        table, or to its model's schema, then writes it. The existing frame is dropped
-        before the write, so eager backends release the table snapshot instead of
-        holding it alongside the rebuilt history.
+        *frame* is materialised once through :meth:`_materialize_for_write`,
+        and never when a missing table may not be created. The existing
+        history is released before the write.
 
         Args:
-            frame:           Incoming input frame.
-            target:          Resolved Delta target.
-            spec:            Compiled historify spec.
             params_instance: Runtime params; forwarded to the engine for
                              ``effective_date`` resolution.
 
@@ -628,14 +614,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             performed, or ``None`` for a normal forward-only run.
 
         Raises:
+            SchemaNotFoundError:            The table is missing and may not be created.
             HistorifyDeleteMarkerError:     ``delete_marker`` missing or not boolean.
             HistorifyKeyConflictError:      Duplicate entity state vectors.
             HistorifyDateCollisionError:    Same-date ties in LOG mode.
             HistorifyTemporalConflictError: Future-open records detected.
         """
-        physical = self._physical_schema(target) if spec.model_table is None else None
-        existing = self._read_existing_data(target, frame, spec)
-        create = existing is None
+        physical = self._physical_schema(target)
+        create = physical is None
         if create:
             _ensure_can_create_missing_table(
                 target=target,
@@ -643,6 +629,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
                 missing_table_policy=self._missing_table_policy,
             )
         materialized = self._materialize_checked(frame, target, streaming=False)
+        existing = None if create else self._read_existing_data(target, materialized, spec)
         result, report = scd2_transform(
             self._historify_ops(), materialized, existing, spec, params_instance
         )
@@ -718,30 +705,21 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
     def _read_existing_data(
         self,
         target: ResolvedTarget,
-        frame: InputFrameT,
+        frame: WriteFrameT,
         spec: HistorifySpec,
-    ) -> WriteFrameT | None:
-        """Read existing target data for SCD Type 2, pruned to relevant partitions.
+    ) -> WriteFrameT:
+        """Read the existing history of *target*, pruned to the partitions *frame* touches.
 
-        Called before the incoming frame is fully materialized so that backends
-        can extract partition-column values cheaply (e.g. from a LazyFrame) and
-        use them to push down a partition filter — reading only the files that
-        could be affected by the incoming delta, not the entire history table.
-
-        When ``spec.partition_scope`` is set the implementation SHOULD restrict
-        the read to the partitions present in ``frame``.  When it is ``None``
-        the full table must be returned.
+        Called only for a table whose physical schema was just read; a table
+        that vanished since then raises the engine's error, never reads as a
+        first run. When ``spec.partition_scope`` is set the implementation
+        SHOULD restrict the read to the partitions present in *frame*, pushing
+        them down as a filter so only the files the batch could affect are
+        read.  When it is ``None`` the full table must be returned.
 
         Args:
-            target: Resolved Delta target.
-            frame:  Incoming input frame, not yet fully materialized.  Use it
-                    only to extract distinct partition-column values.
-            spec:   Compiled historify spec; ``spec.partition_scope`` carries
-                    the partition column names.
-
-        Returns:
-            Backend frame with the (optionally pruned) current state, or
-            ``None`` when the target table does not yet exist.
+            frame:  The materialised incoming batch; read only for its
+                    distinct partition-column values.
         """
 
     def _align(self, frame: FrameT, existing: PhysicalSchemaT | None, spec: TableSpec) -> FrameT:
@@ -908,16 +886,20 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """
         materialized = self._materialize_for_write(frame, streaming)
         if allow_empty:
-            if self._row_count_if_cheap(materialized) == 0:
-                _log.warning(
-                    EtlEvent.WRITE_PRODUCED_NO_ROWS, extra={EtlKey.TABLE: target.logical_ref.ref}
-                )
+            self._warn_when_empty(materialized, target)
             return materialized
         pinned, empty = self._pin_rows(materialized)
         if empty:
             self._release_pinned(pinned)
             raise EmptyReplaceError(target.logical_ref.ref)
         return pinned
+
+    def _warn_when_empty(self, frame: WriteFrameT, target: ResolvedTarget) -> None:
+        """Warn that the write to *target* carries no rows, when *frame* tells cheaply."""
+        if self._row_count_if_cheap(frame) == 0:
+            _log.warning(
+                EtlEvent.WRITE_PRODUCED_NO_ROWS, extra={EtlKey.TABLE: target.logical_ref.ref}
+            )
 
     @abstractmethod
     def _materialize_for_write(self, frame: InputFrameT, streaming: bool) -> WriteFrameT:

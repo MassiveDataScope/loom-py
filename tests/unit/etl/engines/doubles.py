@@ -29,8 +29,11 @@ class NoParams(ETLParams):
     pass
 
 
+@dataclass(frozen=True, slots=True)
 class PassthroughSchema:
     """A physical schema that leaves every frame as it is."""
+
+    partition_columns: tuple[str, ...] = ()
 
     def align(self, frame: Any, mode: SchemaMode) -> Any:
         """Return *frame* untouched."""

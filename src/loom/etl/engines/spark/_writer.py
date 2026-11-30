@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from collections.abc import Callable
 from typing import Any, cast
@@ -26,7 +25,6 @@ from loom.etl.declarative.target import (
     AppendSpec,
     MergeSpec,
     SchemaMode,
-    UnsupportedUpsertDeleteFlagError,
     UpdateSpec,
     UpsertSpec,
 )
@@ -121,12 +119,12 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         if isinstance(target, CatalogTarget):
             if not self._spark.catalog.tableExists(target.catalog_ref.ref):
                 return None
-            fields = self._spark.table(target.catalog_ref.ref).schema.fields
-            return SparkPhysicalSchema(schema=T.StructType(list(fields)))
+            dt = DeltaTable.forName(self._spark, target.catalog_ref.ref)
+            return SparkPhysicalSchema(schema=dt.toDF().schema, delta_table=dt)
 
         try:
             dt = DeltaTable.forPath(self._spark, target.location.uri)
-            return SparkPhysicalSchema(schema=dt.toDF().schema)
+            return SparkPhysicalSchema(schema=dt.toDF().schema, delta_table=dt)
         except AnalysisException:
             return None
 
@@ -232,11 +230,6 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             frame, target, mode="replace", overwrite_schema=schema_mode is SchemaMode.OVERWRITE
         )
 
-    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...] | None:
-        """The partition columns the Delta log of *target* records."""
-        detail = self._delta_table(target).detail().select("partitionColumns").first()
-        return tuple(detail["partitionColumns"]) if detail is not None else ()
-
     def _order_for_replace(self, frame: DataFrame, columns: tuple[str, ...]) -> DataFrame:
         """*frame* sorted by *columns* within each task, so each writes few files per partition."""
         return frame.sortWithinPartitions(*columns)
@@ -291,8 +284,6 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         existing_schema: SparkPhysicalSchema,
     ) -> None:
         """Merge frame into target using Delta MERGE (delta-spark)."""
-        if spec.delete_flag is not None:
-            raise UnsupportedUpsertDeleteFlagError(type(self).__name__, spec.delete_flag)
         _ = existing_schema
         merger, plan = self._matched_update_merger(frame, target, spec)
         merger.whenNotMatchedInsert(
@@ -343,12 +334,8 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         target: ResolvedTarget,
         frame: DataFrame,
         spec: HistorifySpec,
-    ) -> DataFrame | None:
+    ) -> DataFrame:
         """Read existing Delta data pruned to the partitions present in ``frame``.
-
-        For ``CatalogTarget`` tables the catalog existence check is used as a
-        guard.  For path targets an ``AnalysisException`` on load signals the
-        table does not yet exist.
 
         When ``spec.partition_scope`` is set the returned DataFrame carries a
         filter on the partition columns.  Spark's Delta scan optimizer pushes
@@ -360,27 +347,19 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             frame:  Incoming Spark DataFrame; partition-column values are
                     collected with a small distinct action.
             spec:   Historify spec; ``partition_scope`` carries column names.
-
-        Returns:
-            DataFrame of existing rows (possibly filtered), or ``None`` if the
-            table does not yet exist.
         """
         existing = self._load_existing_df(target)
-        if existing is None or not spec.partition_scope:
+        if not spec.partition_scope:
             return existing
         combos = self._distinct_rows(frame, spec.partition_scope)
         matches = self._partition_filter(combos, spec.partition_scope)
         return existing.limit(0) if matches is None else existing.filter(matches)
 
-    def _load_existing_df(self, target: ResolvedTarget) -> DataFrame | None:
+    def _load_existing_df(self, target: ResolvedTarget) -> DataFrame:
         """Load the full existing DataFrame from a catalog or path target."""
         if isinstance(target, CatalogTarget):
-            if not self._spark.catalog.tableExists(target.catalog_ref.ref):
-                return None
             return self._spark.table(target.catalog_ref.ref)
-        with contextlib.suppress(AnalysisException):
-            return self._spark.read.format("delta").load(target.location.uri)
-        return None
+        return self._spark.read.format("delta").load(target.location.uri)
 
     def _historify_ops(self) -> SparkHistorifyOps:
         return SparkHistorifyOps()

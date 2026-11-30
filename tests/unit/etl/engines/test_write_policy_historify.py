@@ -104,7 +104,7 @@ class _StubWritePolicy(
         self.replace_where_calls: list[tuple[Any, ...]] = []
 
     def _physical_schema(self, target: ResolvedTarget) -> PassthroughSchema | None:
-        return PassthroughSchema() if self._schema_exists else None
+        return PassthroughSchema(partition_columns=("season",)) if self._schema_exists else None
 
     def _materialize_for_write(self, frame: list[int], streaming: bool) -> list[int]:
         return list(frame)  # return a copy so we can track it
@@ -129,9 +129,6 @@ class _StubWritePolicy(
         self, frame: list[int], target: ResolvedTarget, *, schema_mode: SchemaMode
     ) -> None:
         self.replace_calls.append((frame, schema_mode))
-
-    def _physical_partition_columns(self, target: ResolvedTarget) -> tuple[str, ...]:
-        return ("season",)
 
     def _replace_where(
         self,
