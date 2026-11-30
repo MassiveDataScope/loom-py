@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, cast
@@ -32,24 +31,23 @@ class SparkPhysicalSchema:
     Args:
         schema: Native Spark StructType for write-time alignment.
         aligner: How a frame column is cast to the schema's type.
-        delta_table: Opens the Delta table the schema was read from; ``None``
-            for a schema with no table, such as a model's.
+        delta_table: The Delta table the schema was read from; ``None`` for a
+            schema with no table, such as a model's.
     """
 
     schema: T.StructType
     aligner: SparkSchemaAligner = field(default_factory=SparkSchemaAligner)
-    delta_table: Callable[[], DeltaTable] | None = field(default=None, compare=False, repr=False)
-
-    @property
-    def partition_columns(self) -> tuple[str, ...]:
-        """The partition columns the Delta log records, read on first use; none without a table."""
-        return self._recorded_partition_columns
+    delta_table: DeltaTable | None = field(default=None, compare=False, repr=False)
 
     @cached_property
-    def _recorded_partition_columns(self) -> tuple[str, ...]:
+    def partition_columns(self) -> tuple[str, ...]:
+        """The partition columns the Delta log records; none without a table.
+
+        The first read runs one Delta ``detail()`` query.
+        """
         if self.delta_table is None:
             return ()
-        detail = self.delta_table().detail().select("partitionColumns").first()
+        detail = self.delta_table.detail().select("partitionColumns").first()
         return tuple(detail["partitionColumns"]) if detail is not None else ()
 
     @classmethod

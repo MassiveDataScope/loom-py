@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from functools import partial
 from typing import Any, cast
 
 from delta.tables import DeltaMergeBuilder, DeltaTable
@@ -55,7 +54,7 @@ from loom.etl.storage.routing import (
 _log = logging.getLogger(__name__)
 
 
-class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema]):
+class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema]):  # pyright: ignore[reportInvalidTypeArguments]
     """Spark target writer using Delta Lake."""
 
     def __init__(
@@ -121,16 +120,12 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         if isinstance(target, CatalogTarget):
             if not self._spark.catalog.tableExists(target.catalog_ref.ref):
                 return None
-            fields = self._spark.table(target.catalog_ref.ref).schema.fields
-            return SparkPhysicalSchema(
-                schema=T.StructType(list(fields)), delta_table=partial(self._delta_table, target)
-            )
+            dt = DeltaTable.forName(self._spark, target.catalog_ref.ref)
+            return SparkPhysicalSchema(schema=dt.toDF().schema, delta_table=dt)
 
         try:
             dt = DeltaTable.forPath(self._spark, target.location.uri)
-            return SparkPhysicalSchema(
-                schema=dt.toDF().schema, delta_table=partial(self._delta_table, target)
-            )
+            return SparkPhysicalSchema(schema=dt.toDF().schema, delta_table=dt)
         except AnalysisException:
             return None
 
