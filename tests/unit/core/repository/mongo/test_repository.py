@@ -37,7 +37,7 @@ from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import ObjectIdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.repository import MongoRepository, SessionProvider
 from loom.testing import make
-from tests.helpers.driver_errors import ROW_VALUE
+from tests.helpers.driver_errors import ROW_VALUE, is_raised_unchained
 
 from ._fake import FakeCollection, FakeMongoClient
 from .conftest import Article
@@ -587,7 +587,7 @@ class TestConflicts:
         with pytest.raises(Conflict) as raised:
             await repo.create(ArticleCreate(slug="a", title="A"))
 
-        assert (raised.value.__cause__, raised.value.__suppress_context__) == (None, True)
+        assert is_raised_unchained(raised.value)
 
 
 class TestCreateMany:

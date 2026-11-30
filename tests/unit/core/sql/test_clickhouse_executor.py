@@ -13,6 +13,7 @@ from loom.core.errors import RuleViolationError
 from loom.core.errors import SystemError as LoomSystemError
 from loom.core.stores.sql.abc import SqlColumn, SqlExecutionError, SqlExecutionOptions
 from loom.stores.clickhouse import ClickHouseConnectionRegistry, ClickHouseSqlExecutor
+from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.extras import CLICKHOUSE_ISLAND
 from tests.unit.core.sql._fakes import (
     FakeClickHouseClient,
@@ -215,7 +216,7 @@ class TestClickHouseExecutor:
         with pytest.raises(SqlExecutionError) as exc_info:
             await _executor(client).execute("SELEC 1", options=_options())
 
-        assert (exc_info.value.__cause__, exc_info.value.__suppress_context__) == (None, True)
+        assert is_raised_unchained(exc_info.value)
 
     async def test_unreachable_backend_does_not_leak_the_url_in_the_error(self) -> None:
         """A network failure becomes a generic system error without host or DSN."""

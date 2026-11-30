@@ -12,6 +12,7 @@ from loom.core.model import BaseModel, ColumnField, CreatedAtField, UpdatedAtFie
 from loom.core.stores.repository import OnConflict
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from tests.helpers.aws import moto_client
+from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.dynamodb import MotoTable
 
 from .conftest import Product, ProductCreate, ProductUpdate
@@ -102,7 +103,7 @@ class TestDynamoDBRepositoryRoundTrip:
         with pytest.raises(Conflict) as raised:
             await repo.create(ProductCreate(id=1))
 
-        assert (raised.value.__cause__, raised.value.__suppress_context__) == (None, True)
+        assert is_raised_unchained(raised.value)
 
     async def test_update_conditional_failure_returns_none(
         self, monkeypatch: pytest.MonkeyPatch, products_table: MotoTable
