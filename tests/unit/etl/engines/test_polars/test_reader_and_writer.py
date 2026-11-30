@@ -22,14 +22,14 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import AppendSpec, ReplaceSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 from loom.etl.engines.polars._schema import PolarsPhysicalSchema
-from loom.etl.event import EtlEvent
+from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.lineage._records import WriteContext
 from loom.etl.schema import SchemaNotFoundError
 from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaError
 from loom.etl.storage._config import AuditConfig, CustomColumnDef, MissingTablePolicy
 from loom.etl.storage._locator import MappingLocator, TableLocation
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.doubles import RUN_2024, RunDateETLParams
+from tests.unit.etl.doubles import RUN_2024
 from tests.unit.etl.engines.doubles import table_path
 
 from .doubles import read_delta_table, seed_delta_table
@@ -572,7 +572,7 @@ class TestPolarsReplaceWhere:
         empty = pl.DataFrame(schema={"year": pl.Int64, "v": pl.Int64})
         spec = IntoTable("staging.yearly").replace_where(col("year") == p.run_date.year)._to_spec()
 
-        writer.write(empty.lazy(), spec, RunDateETLParams(run_date=date(2024, 1, 1)))
+        writer.write(empty.lazy(), spec, RUN_2024)
 
         assert read_delta_table(tmp_path, "staging.yearly").rows() == [(2023, 10)]
 
@@ -581,11 +581,51 @@ class TestPolarsReplaceWhere:
         new_data = pl.DataFrame({"year": [2024], "v": [99]})
         declared = IntoTable("staging.fresh").replace_where(col("year") == p.run_date.year)
         spec = replace(declared._to_spec(), schema_mode=SchemaMode.OVERWRITE)
-        writer.write(new_data.lazy(), spec, RunDateETLParams(run_date=date(2024, 1, 1)))
+        writer.write(new_data.lazy(), spec, RUN_2024)
         assert read_delta_table(tmp_path, "staging.fresh")["v"].to_list() == [99]
 
 
 class TestPolarsWriteLog:
+    @pytest.mark.parametrize(
+        ("declared", "mode"),
+        [
+            pytest.param(IntoTable("staging.t").replace_by("k"), "replace_by", id="by"),
+            pytest.param(
+                IntoTable("staging.t").replace_by("k", streaming=True),
+                "replace_by",
+                id="by-streaming",
+            ),
+            pytest.param(
+                IntoTable("staging.t").replace_partitions("k"),
+                "replace_partitions",
+                id="partitions",
+            ),
+            pytest.param(
+                IntoTable("staging.t").replace_partitions(values={"k": p.run_date.year}),
+                "replace_partitions",
+                id="partitions-values",
+            ),
+            pytest.param(
+                IntoTable("staging.t").replace_where(col("k") == p.run_date.year),
+                "replace_where",
+                id="where",
+            ),
+        ],
+    )
+    def test_a_partial_replace_logs_the_method_that_declares_it(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, declared: IntoTable, mode: str
+    ) -> None:
+        path = table_path(tmp_path, TableRef("staging.t"))
+        path.mkdir(parents=True)
+        write_deltalake(str(path), pl.DataFrame({"k": [2024], "v": [1]}), partition_by=["k"])
+
+        PolarsTargetWriter(tmp_path).write(
+            pl.DataFrame({"k": [2024], "v": [2]}).lazy(), declared._to_spec(), RUN_2024
+        )
+
+        [fields] = CapturedLog(caplog).named(EtlEvent.DELTA_WRITE_STARTED)
+        assert fields[EtlKey.MODE] == mode
+
     def test_a_replace_where_logs_no_value_of_its_predicate(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -726,7 +766,6 @@ class TestApplyAuditColumns:
         assert result["env"][0] == "prod"
 
     def test_custom_from_param_column_reads_param_attribute(self, tmp_path: Path) -> None:
-        from datetime import date
 
         class AuditRunDateParams:
             run_date = date(2024, 1, 15)
