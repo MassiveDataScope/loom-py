@@ -2,7 +2,7 @@
 
 ## 💥 Breaking
 
-- **testing:** installing loom turns on the `loom_isolation` pytest plugin in every project that runs pytest: test runs drop inherited `AWS_*` variables, `LOOM__*` overrides and the environment and config selectors (`LOOM_ENV`, `LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`), and use fake AWS credentials. Extend it with the `loom_isolation_prefixes` ini option or pytest-env; turn it off with `-p no:loom_isolation`.
+- **testing:** installing loom turns on the `loom_isolation` pytest plugin in every project that runs pytest: test runs drop inherited `AWS_*` variables, `LOOM__*` overrides and the environment and config selectors (`LOOM_ENV`, `LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`) and `LOOM_DB_PASSWORD_*` passwords, and use fake AWS credentials. Extend it with the `loom_isolation_prefixes` ini option or pytest-env; turn it off with `-p no:loom_isolation`.
 
 - **environment:** the names of the variables loom reads from the host (`ENVIRONMENT_VARIABLE`, `OVERRIDE_PREFIX`, `CONFIG_DIR_VARIABLE`, `DB_PASSWORD_PREFIX` and the other `*_VARIABLE` constants) move from `loom.core.environment` to `loom.core.environment_variables`, a module that imports nothing outside `typing`, with no alias left behind. Import them from there.
 

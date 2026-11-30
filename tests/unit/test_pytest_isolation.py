@@ -27,6 +27,7 @@ _HOSTILE_HOST = {
     "LOOM__APP__NAME": "host",
     "LOOM_ENV": "production",
     "LOOM_CONFIG_DIR": "/host/config",
+    "LOOM_DB_PASSWORD_APP": "host-secret",
     "LOOM_AWS_IT_URL": "http://localhost:4566",
     "APP__X": "host",
 }
@@ -44,6 +45,7 @@ _CLAIMS = {
     "fake aws setup set": ("", (), FAKE_AWS_SETUP),
     "loom overrides dropped": ("", (), {"LOOM__APP__NAME": None}),
     "selectors dropped": ("", (), {"LOOM_ENV": None, "LOOM_CONFIG_DIR": None}),
+    "database passwords dropped": ("", (), {"LOOM_DB_PASSWORD_APP": None}),
     "other loom variables kept": ("", (), {"LOOM_AWS_IT_URL": "http://localhost:4566"}),
     "unlisted prefix kept": ("", (), {"APP__X": "host"}),
     "ini prefix dropped": (_PREFIXES.format('"APP__"'), (), {"APP__X": None}),

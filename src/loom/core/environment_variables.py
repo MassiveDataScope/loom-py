@@ -55,11 +55,17 @@ MIGRATOR_URL_VARIABLE: Final = "LOOM_MIGRATOR_URL"
 DB_PASSWORD_PREFIX: Final = "LOOM_DB_PASSWORD_"
 """Prefix of the variables holding a database login's password, by upper-case login."""
 
+HOST_SELECTORS: Final = frozenset(
+    {ENVIRONMENT_VARIABLE, CONFIG_DIR_VARIABLE, STORAGE_CONFIG_VARIABLE, ETL_CONFIG_VARIABLE}
+)
+"""The variables that select the environment and configuration a process runs with."""
+
 __all__ = [
     "CONFIG_DIR_VARIABLE",
     "DB_PASSWORD_PREFIX",
     "ENVIRONMENT_VARIABLE",
     "ETL_CONFIG_VARIABLE",
+    "HOST_SELECTORS",
     "LAMBDA_FUNCTION_VARIABLE",
     "LAMBDA_LOG_FORMAT_VARIABLE",
     "MIGRATOR_URL_VARIABLE",

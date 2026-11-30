@@ -17,6 +17,7 @@ it drops these inherited variables:
 - every `LOOM__*` configuration override;
 - the environment and config selectors: `LOOM_ENV`, `LOOM_CONFIG_DIR`,
   `LOOM_STORAGE_CONFIG_PATH` and `LOOM_ETL_CONFIG`;
+- every `LOOM_DB_PASSWORD_*` database password;
 - every prefix the `loom_isolation_prefixes` ini option lists.
 
 Then it sets a fake AWS setup (`loom.pytest_isolation.FAKE_AWS_SETUP`): keys
