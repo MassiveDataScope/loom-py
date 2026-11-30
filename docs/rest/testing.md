@@ -8,14 +8,17 @@ integration tests.
 ## Host isolation
 
 Installing loom turns on the `loom_isolation` pytest plugin in every project
-that runs pytest, so a suite never reads the developer's machine. Before any
-conftest loads, it:
+that runs pytest, so a suite does not use the developer's AWS profile, AWS
+endpoints or loom overrides. Before any conftest loads, it:
 
+- drops every inherited `AWS_*` and `LOOM__*` variable, which takes the
+  profile, session token, endpoints and CA bundle with it;
 - points `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` at `os.devnull`;
-- removes `AWS_PROFILE`, `AWS_DEFAULT_PROFILE` and `AWS_SESSION_TOKEN`;
 - sets fake `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (`testing`) and
-  `AWS_DEFAULT_REGION=us-east-1`;
-- drops every inherited `LOOM__*` configuration override.
+  `AWS_DEFAULT_REGION=us-east-1`.
+
+When the session ends, it restores the environment it found, so an embedded
+`pytest.main()` leaves its caller as it was.
 
 Drop your own prefixes with the `loom_isolation_prefixes` ini option, and set
 any other variable with [pytest-env](https://github.com/pytest-dev/pytest-env).
@@ -31,7 +34,10 @@ AWS_DEFAULT_REGION = "eu-west-1"
 ```
 
 Turn it off with `-p no:loom_isolation`, for instance in a lane that calls a
-real AWS account.
+real AWS account. With `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set, turn it on with
+`-p loom_isolation`. Always name it `loom_isolation`, never by its module
+path (`-p loom.pytest_isolation` or `pytest_plugins`): pytest would register
+it twice and stop.
 
 ## Unit-test a use case directly
 

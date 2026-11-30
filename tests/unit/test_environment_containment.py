@@ -38,7 +38,7 @@ _NOT_A_VARIABLE = {
 # Files whose read of the process environment is dynamic by design, with why.
 _DYNAMIC_READERS = {
     "core/config/resolution.py": "expands the %VAR% placeholders a configuration names",
-    "testing/isolation.py": "drops inherited variables by prefix before a test run",
+    "pytest_isolation.py": "drops inherited variables by prefix before a test run",
 }
 # LOOM_* names loom owns outside loom.core.environment, with why.
 _OWNED_ELSEWHERE = {
