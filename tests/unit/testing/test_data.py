@@ -69,7 +69,7 @@ class TestMake:
 
         assert (customer.name, customer.address.city) == ("Ada", "Lyon")
 
-    def test_same_call_builds_the_same_values(self):
+    def test_same_call_builds_the_same_values(self) -> None:
         first, second = make(Customer), make(Customer)
 
         assert first == second

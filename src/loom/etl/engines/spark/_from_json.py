@@ -27,7 +27,7 @@ def json_decoded(column: str, schema: T.DataType, on_mismatch: JsonMismatch) -> 
     """The JSON text of *column* decoded into *schema* under the *on_mismatch* policy.
 
     Raises:
-        InvalidType: *schema* is neither a struct nor an array, the shapes Spark decodes into.
+        InvalidType: *schema* is neither a ``StructType`` nor an ``ArrayType``.
     """
     if not isinstance(schema, T.StructType | T.ArrayType):
         raise InvalidType(f"schema must be a Spark struct or array, not {type(schema).__name__}")

@@ -423,7 +423,7 @@ class TestSparkReaderWriterTypeGuards:
             ._to_spec("events")
         )
 
-        with pytest.raises(InvalidType, match="schema must be a Spark struct or array"):
+        with pytest.raises(InvalidType, match="struct or array"):
             spark_reader.read(spec, None)
 
     def test_unified_components_reject_xlsx_without_plugin(
