@@ -80,7 +80,7 @@ def with_session_scope(
     return decorate
 
 
-class SQLAlchemyRepository(  # type: ignore[misc]
+class SQLAlchemyRepository(
     SQLAlchemyCreateMixin[OutputT, IdT],
     SQLAlchemyBulkCreateMixin[OutputT, IdT],
     SQLAlchemyReadMixin[OutputT, IdT],
