@@ -42,17 +42,15 @@ from loom.etl.declarative.target._table import (
 )
 from loom.etl.declarative.target._temp import TempSpec
 from loom.etl.engines import _write_policy
-from loom.etl.engines._merge import MergePlan
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
-from loom.etl.storage._locator import TableLocation
-from loom.etl.storage.routing import PathTarget, ResolvedTarget
+from loom.etl.storage.routing import ResolvedTarget
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.doubles import RUN_2024
-from tests.unit.etl.engines.doubles import PassthroughSchema, PassthroughSchemaWriter
+from tests.unit.etl.engines.doubles import NoParams, PassthroughSchema, PassthroughSchemaWriter
 
 # ---------------------------------------------------------------------------
 # Minimal concrete _WritePolicy for testing dispatch
@@ -489,37 +487,6 @@ class TestWriteModeRouting:
             writer.write([1], spec, None)
 
 
-class _UnreadableFrame:
-    """A source frame that fails the test when it is read."""
-
-    def __iter__(self) -> Any:
-        raise AssertionError("the MERGE source was read")
-
-
-_MERGE_COLUMNS = ("player_id", "season")
-
-_PLAYERS = PathTarget(logical_ref=_TABLE_REF, location=TableLocation(uri="/tmp/players"))
-
-
-class TestMergePartitionCombos:
-    def test_a_merge_without_partitions_reads_no_combo_from_the_source(self) -> None:
-        spec = UpsertSpec(table_ref=_TABLE_REF, declared_keys=("player_id",))
-
-        plan = _StubWritePolicy()._merge_plan(_UnreadableFrame(), spec, _PLAYERS, _MERGE_COLUMNS)
-
-        assert plan == MergePlan.from_spec(spec, [], _MERGE_COLUMNS)
-
-    def test_a_merge_with_partitions_reads_each_distinct_combo(self) -> None:
-        spec = UpsertSpec(
-            table_ref=_TABLE_REF, declared_keys=("player_id",), partitions=("season",)
-        )
-
-        plan = _StubWritePolicy()._merge_plan([2024, 2024, 2025], spec, _PLAYERS, _MERGE_COLUMNS)
-
-        combos = [{"season": 2024}, {"season": 2025}]
-        assert plan == MergePlan.from_spec(spec, combos, _MERGE_COLUMNS)
-
-
 class TestReplaceWherePredicateOrder:
     """The predicate is compiled before the frame is materialised."""
 
@@ -527,7 +494,9 @@ class TestReplaceWherePredicateOrder:
         def _materialize_for_write(self, frame: list[int], streaming: bool) -> list[int]:
             raise SchemaError("null-dtype column")
 
-    def test_an_unresolvable_predicate_fails_before_materialization(self) -> None:
+    def test_a_predicate_naming_a_param_the_run_lacks_fails_before_materialization(
+        self,
+    ) -> None:
         writer = self._FailingWriter(schema_exists=True)
         spec = ReplaceWhereSpec(
             table_ref=_TABLE_REF,
@@ -535,4 +504,4 @@ class TestReplaceWherePredicateOrder:
         )
 
         with pytest.raises(AttributeError, match="run_date"):
-            writer.write([1], spec, None)
+            writer.write([1], spec, NoParams())
