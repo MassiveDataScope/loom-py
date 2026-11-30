@@ -5,11 +5,13 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any, cast
 
 from delta.tables import DeltaMergeBuilder, DeltaTable
 from pyspark.errors.exceptions.base import AnalysisException
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 from pyspark.sql import types as T
 from pyspark.sql.column import Column
 from pyspark.storagelevel import StorageLevel
@@ -36,8 +38,8 @@ from loom.etl.engines._merge import (
     SOURCE_ALIAS,
     TARGET_ALIAS,
     MergePlan,
-    log_partitions_found,
-    warn_partitions_undeclared,
+    merge_partition_combos,
+    partition_filter,
 )
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import predicate_to_sql
@@ -257,7 +259,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         schema_mode: SchemaMode,
     ) -> None:
         """Overwrite the rows whose values of *columns* appear in *frame*."""
-        rows = frame.select(*columns).distinct().collect()
+        rows = _distinct_rows(frame, columns)
         if not rows:
             return
 
@@ -339,7 +341,9 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         column map.  The caller chains its remaining clauses and executes.
         """
         dt = self._delta_table(target)
-        combos = _collect_partition_combos(frame, spec.partitions, target.logical_ref.ref)
+        combos = merge_partition_combos(
+            spec.partitions, target.logical_ref.ref, partial(_distinct_rows, frame)
+        )
         merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
 
         merger = (
@@ -379,7 +383,9 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         existing = self._load_existing_df(target)
         if existing is None or not spec.partition_scope:
             return existing
-        return _filter_to_partitions(existing, frame, spec.partition_scope)
+        combos = _distinct_rows(frame, spec.partition_scope)
+        matches = partition_filter(combos, spec.partition_scope, F.col)
+        return existing.limit(0) if matches is None else existing.filter(matches)
 
     def _load_existing_df(self, target: ResolvedTarget) -> DataFrame | None:
         """Load the full existing DataFrame from a catalog or path target."""
@@ -438,7 +444,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
             writer.save(target.location.uri)
 
 
-__all__ = ["SparkTargetWriter", "_collect_partition_combos"]
+__all__ = ["SparkTargetWriter"]
 
 
 def _write_delta_file(frame: DataFrame, spec: FileSpec) -> None:
@@ -481,56 +487,9 @@ _FILE_WRITERS: dict[Format, Callable[[DataFrame, FileSpec], None]] = {
 }
 
 
-def _filter_to_partitions(
-    existing: DataFrame,
-    incoming: DataFrame,
-    partition_scope: tuple[str, ...],
-) -> DataFrame:
-    """Return ``existing`` filtered to the exact partition combos in ``incoming``.
-
-    Collects the distinct partition-column combinations from ``incoming`` and
-    builds an ``OR`` of ``AND`` equalities on ``existing``.  Spark's Delta scan
-    optimizer pushes these predicates to file-selection, so only the partition
-    directories that match the *exact* combinations are opened — no bounding
-    hyper-rectangle over-read.
-
-    Args:
-        existing:        Full logical plan for the existing Delta table.
-        incoming:        Incoming Spark DataFrame; only partition cols are used.
-        partition_scope: Partition column names.
-
-    Returns:
-        ``existing`` with an exact-partition filter applied (still lazy).
-    """
-    import operator
-    from functools import reduce
-
-    from pyspark.sql import functions as F
-
-    partition_rows = incoming.select(*partition_scope).distinct().collect()
-    if not partition_rows:
-        return existing.limit(0)
-
-    predicates: list[Any] = []
-    for row in partition_rows:
-        ands = [F.col(col) == row[col] for col in partition_scope]
-        predicates.append(reduce(operator.and_, ands))
-    return existing.filter(reduce(operator.or_, predicates))
-
-
-def _collect_partition_combos(
-    frame: DataFrame,
-    partitions: tuple[str, ...],
-    table_ref: str,
-) -> list[dict[str, Any]]:
-    """Collect unique partition value combinations."""
-    if not partitions:
-        warn_partitions_undeclared(table_ref)
-        return []
-    combos = frame.select(*partitions).distinct().collect()
-    result = [{c: row[c] for c in partitions} for row in combos]
-    log_partitions_found(result, table_ref)
-    return result
+def _distinct_rows(frame: DataFrame, columns: tuple[str, ...]) -> list[dict[str, Any]]:
+    """The distinct rows of *columns* in *frame*."""
+    return [row.asDict() for row in frame.select(*columns).distinct().collect()]
 
 
 def _sql_literal(value: Any) -> str:

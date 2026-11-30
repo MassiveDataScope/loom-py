@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import Sequence
+from functools import partial
 from typing import Any, Literal
 
 import polars as pl
@@ -27,9 +28,9 @@ from loom.etl.engines._merge import (
     SOURCE_ALIAS,
     TARGET_ALIAS,
     MergePlan,
-    log_partitions_found,
+    merge_partition_combos,
+    partition_filter,
     partition_predicate,
-    warn_partitions_undeclared,
 )
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import predicate_to_sql
@@ -245,18 +246,9 @@ def _replace_by_predicate(rows: list[dict[str, Any]], columns: tuple[str, ...]) 
     return partition_predicate(rows, columns)
 
 
-def _collect_partition_combos(
-    frame: pl.DataFrame,
-    partitions: tuple[str, ...],
-    table_ref: str,
-) -> list[dict[str, Any]]:
-    """Return the unique partition value combinations in ``frame``."""
-    if not partitions:
-        warn_partitions_undeclared(table_ref)
-        return []
-    combos = frame.unique(subset=list(partitions)).select(list(partitions)).to_dicts()
-    log_partitions_found(combos, table_ref)
-    return combos
+def _distinct_rows(frame: pl.DataFrame, columns: tuple[str, ...]) -> list[dict[str, Any]]:
+    """The distinct rows of *columns* in *frame*."""
+    return frame.select(list(columns)).unique().to_dicts()
 
 
 class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysicalSchema]):
@@ -500,10 +492,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             return
 
         location = path_target.location
-        partition_rows: list[dict[str, Any]] = list(
-            frame.select(list(columns)).unique().iter_rows(named=True)
-        )
-        predicate = _replace_by_predicate(partition_rows, columns)
+        predicate = _replace_by_predicate(_distinct_rows(frame, columns), columns)
         _log_write_start("replace_partitions", location, frame)
         write_deltalake(
             location.uri,
@@ -640,10 +629,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         path_target = _require_path_target(target)
         location = path_target.location
 
-        combos = _collect_partition_combos(
-            frame,
-            spec.partitions,
-            path_target.logical_ref.ref,
+        combos = merge_partition_combos(
+            spec.partitions, path_target.logical_ref.ref, partial(_distinct_rows, frame)
         )
 
         merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
@@ -699,10 +686,10 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         try:
             if not spec.partition_scope:
                 return pl.read_delta(location.uri, storage_options=storage_options or None)
-            partition_vals = frame.select(list(spec.partition_scope)).unique().collect()
+            combos = frame.select(list(spec.partition_scope)).unique().collect().to_dicts()
             scan = pl.scan_delta(location.uri, storage_options=storage_options or None)
-            filter_expr = _partition_filter(partition_vals, spec.partition_scope)
-            return scan.filter(filter_expr).collect()
+            matches = partition_filter(combos, spec.partition_scope, pl.col)
+            return scan.filter(pl.lit(False) if matches is None else matches).collect()
         except (TableNotFoundError, FileNotFoundError):
             return None
 
@@ -775,38 +762,3 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
 
 
 __all__ = ["PolarsTargetWriter"]
-
-
-def _partition_filter(
-    partition_vals: pl.DataFrame,
-    partition_scope: tuple[str, ...],
-) -> pl.Expr:
-    """Build a Polars filter expression that matches exact partition combinations.
-
-    Instead of a loose column-wise ``is_in`` (which forms a bounding hyper-
-    rectangle and may read unwanted partition combinations), this builds an
-    ``OR`` of ``AND`` equalities — one per distinct partition combo present in
-    ``partition_vals``.  Delta-rs pushes these predicates to the file-scan level,
-    opening only the Parquet files that belong to the exact combinations needed.
-
-    Args:
-        partition_vals: DataFrame with one column per partition key and one row
-                        per distinct combination present in the incoming frame.
-        partition_scope: Ordered column names that form the partition key.
-
-    Returns:
-        A Polars expression suitable for use in ``.filter()``.
-    """
-    combos = partition_vals.select(list(partition_scope)).unique().iter_rows(named=True)
-    exprs: list[pl.Expr] = []
-    for combo in combos:
-        and_expr: pl.Expr = pl.col(partition_scope[0]) == combo[partition_scope[0]]
-        for col in partition_scope[1:]:
-            and_expr = and_expr & (pl.col(col) == combo[col])
-        exprs.append(and_expr)
-    if not exprs:
-        return pl.lit(False)
-    result = exprs[0]
-    for expr in exprs[1:]:
-        result = result | expr
-    return result
