@@ -2,7 +2,9 @@
 
 The store's ``server_settings`` carry a value Postgres refuses when the
 connection starts, so a site that connects with them fails naming the
-parameter, and a site that connects with the URL alone does not.
+parameter, and a site that connects with the URL alone does not. The drift
+check runs with an environment that compares nothing, so the registry
+engine is its only connection.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from typer.testing import CliRunner
 from loom.cli.app import app
 from loom.core.model.redaction import RedactedMap
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.migrations import alembic_config, check
 from loom.stores.sqlalchemy.rls import (
     apply_bootstrap,
     create_schema,
@@ -35,6 +38,7 @@ pytestmark = pytest.mark.integration
 
 SCHEMA = "engine_sites"
 _REFUSED = {"server_settings": {"statement_timeout": "not-a-duration"}}
+_SILENT_ENV = "from alembic import context\n"
 
 Site = Callable[[StoreSchema, str, Path], Awaitable[object]]
 
@@ -60,6 +64,13 @@ async def _cli_migrator(application: StoreSchema, url: str, config: Path) -> obj
     return result.output
 
 
+async def _check(application: StoreSchema, url: str, config: Path) -> object:
+    tree = config.parent / "drift_tree"
+    tree.mkdir()
+    (tree / "env.py").write_text(_SILENT_ENV)
+    return await asyncio.to_thread(check, alembic_config(str(tree), url), application)
+
+
 _SITES: dict[str, Site] = {
     "verify": lambda application, url, config: verify(url, application),
     "create_schema": lambda application, url, config: create_schema(url, application),
@@ -68,13 +79,21 @@ _SITES: dict[str, Site] = {
     ),
     "bootstrap": _bootstrap,
     "cli_migrator": _cli_migrator,
+    "check": _check,
 }
 
 
 @pytest.fixture
 def refusing_store(module_database_uri: str, tmp_path: Path) -> tuple[StoreSchema, Path]:
     """The notes store whose driver arguments Postgres refuses, and its configuration file."""
-    database = ScopedDatabase(SCHEMA, *[module_database_uri] * 5)
+    database = ScopedDatabase(
+        schema=SCHEMA,
+        superuser=module_database_uri,
+        migrator=module_database_uri,
+        read=module_database_uri,
+        write=module_database_uri,
+        bypass=module_database_uri,
+    )
     application = application_for(notes, database, tmp_path, schema=SCHEMA)
     config = tmp_path / f"{SCHEMA}.yaml"
     document = yaml.safe_load(config.read_text())

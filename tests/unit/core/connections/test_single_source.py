@@ -4,8 +4,7 @@ Both checks walk the source tree. A class declaring the keys that identify an
 engine's connection must be that engine's type; a context extends it instead
 of declaring the keys again (SC-001). A driver client is built only inside
 the ``client`` island of the engine's package of :mod:`loom.core.connections`;
-every other module goes through it (SC-002). A relational store's async engine
-is created only by :func:`~loom.stores.sqlalchemy.create_store_engine`.
+every other module goes through it (SC-002).
 """
 
 from __future__ import annotations
@@ -39,8 +38,6 @@ _BUILDERS = frozenset(
         "connections/mongo/client.py",
     }
 )
-_ASYNC_ENGINE_FACTORY = "create_async_engine"
-_ASYNC_ENGINE_BUILDER = "stores/sqlalchemy/engine.py"
 
 
 def _modules() -> list[tuple[str, ast.Module]]:
@@ -149,45 +146,3 @@ class TestDriverClientsComeFromBuilders:
             if isinstance(node, ast.Call) and _builds_a_driver_client(node, modules, factories)
         ]
         assert sorted(found) == [5, 6, 7, 8]
-
-
-def _creates_an_async_engine(tree: ast.Module) -> list[int]:
-    bound = {_ASYNC_ENGINE_FACTORY} | {
-        alias.asname or alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("sqlalchemy")
-        for alias in node.names
-        if alias.name == _ASYNC_ENGINE_FACTORY
-    }
-    return [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and (
-            (isinstance(node.func, ast.Name) and node.func.id in bound)
-            or (isinstance(node.func, ast.Attribute) and node.func.attr == _ASYNC_ENGINE_FACTORY)
-        )
-    ]
-
-
-class TestAsyncEnginesComeFromTheStoreEngine:
-    def test_async_engines_are_created_only_by_create_store_engine(self) -> None:
-        outside = [
-            f"{relative}:{line}"
-            for relative, tree in _modules()
-            if relative != _ASYNC_ENGINE_BUILDER
-            for line in _creates_an_async_engine(tree)
-        ]
-
-        assert outside == []
-
-    def test_the_engine_call_check_sees_aliased_and_qualified_forms(self) -> None:
-        sample = ast.parse(
-            "from sqlalchemy.ext.asyncio import create_async_engine as cae\n"
-            "from sqlalchemy.ext import asyncio\n"
-            "cae('sqlite+aiosqlite://')\n"
-            "asyncio.create_async_engine('sqlite+aiosqlite://')\n"
-            "create_store_engine(config)\n"
-        )
-
-        assert _creates_an_async_engine(sample) == [3, 4]
