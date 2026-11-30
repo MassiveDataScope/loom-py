@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 from loom.core.checks import DeployCheckError
-from loom.core.environment import ENVIRONMENT_VARIABLE
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.etl.runner import ETLRunner
 from tests.helpers.deploy_checks import FailingCheckModule, write_failing_check_module
 

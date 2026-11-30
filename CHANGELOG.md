@@ -1,5 +1,9 @@
 # Unreleased
 
+## 💥 Breaking
+
+- **environment:** the names of the variables loom reads from the host (`ENVIRONMENT_VARIABLE`, `OVERRIDE_PREFIX`, `CONFIG_DIR_VARIABLE`, `DB_PASSWORD_PREFIX` and the other `*_VARIABLE` constants) move from `loom.core.environment` to `loom.core.environment_variables`, a module that imports nothing, with no alias left behind. Import them from there.
+
 ## ✨ Features
 
 - **testing:** installing loom turns on the `loom_isolation` pytest plugin: test runs drop inherited `AWS_*` and `LOOM__*` variables and use fake AWS credentials. Extend it with the `loom_isolation_prefixes` ini option or pytest-env; turn it off with `-p no:loom_isolation`.

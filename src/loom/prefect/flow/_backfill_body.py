@@ -12,12 +12,8 @@ from uuid import uuid4
 
 import msgspec
 
-from loom.core.environment import (
-    STORAGE_CONFIG_VARIABLE,
-    Environment,
-    confirm_environment,
-    loom_variable,
-)
+from loom.core.environment import Environment, confirm_environment, loom_variable
+from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.errors import InvalidValue
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner

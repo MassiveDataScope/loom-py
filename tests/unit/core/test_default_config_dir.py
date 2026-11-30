@@ -11,12 +11,8 @@ from loom.cli.app import app as cli
 from loom.cli.check import check_config
 from loom.composition import Project
 from loom.core.config.errors import ConfigError
-from loom.core.environment import (
-    CONFIG_DIR_VARIABLE,
-    Environment,
-    resolve_config_dir,
-    select_config_paths,
-)
+from loom.core.environment import Environment, resolve_config_dir, select_config_paths
+from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 
 
 def _config_dir(parent: Path, name: str) -> Path:

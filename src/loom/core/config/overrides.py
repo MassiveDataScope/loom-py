@@ -66,12 +66,8 @@ from loom.core.config.event import ConfigEvent, ConfigKey
 from loom.core.config.keys import INTERPOLATION, ConfigSection
 from loom.core.config.loader import config_strings, load_config
 from loom.core.config.retired import reject_retired_sections
-from loom.core.environment import (
-    OVERRIDE_PREFIX,
-    Environment,
-    override_variables,
-    resolve_environment,
-)
+from loom.core.environment import Environment, override_variables, resolve_environment
+from loom.core.environment_variables import OVERRIDE_PREFIX
 
 if TYPE_CHECKING:
     from omegaconf import DictConfig

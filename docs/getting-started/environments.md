@@ -41,8 +41,9 @@ class DescribeDeployment(UseCase[Deployment, str]):
         self._environment = environment
 ```
 
-Only `loom.core.environment` names or reads `LOOM_ENV`, the `LOOM__*`
-variables or any other `LOOM_*` variable; an architecture test enforces it.
+Only `loom.core.environment_variables` names, and only `loom.core.environment`
+reads, `LOOM_ENV`, the `LOOM__*` variables or any other `LOOM_*` variable; an
+architecture test enforces it.
 
 ### Prefect flows
 

@@ -20,7 +20,7 @@ from typing import Any
 import msgspec
 
 from loom.core.config import ConfigError, expand_config_glob
-from loom.core.environment import ETL_CONFIG_VARIABLE
+from loom.core.environment_variables import ETL_CONFIG_VARIABLE
 from loom.core.errors import UnknownKey
 from loom.etl import ETLPipeline
 from loom.prefect._flow_yaml import read_yaml, resolve_config_uri

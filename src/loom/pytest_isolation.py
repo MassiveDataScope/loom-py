@@ -19,7 +19,7 @@ from typing import Final
 
 import pytest
 
-from loom.core.environment import OVERRIDE_PREFIX
+from loom.core.environment_variables import OVERRIDE_PREFIX
 
 _PREFIXES_OPTION: Final = "loom_isolation_prefixes"
 _AWS_PREFIX: Final = "AWS_"

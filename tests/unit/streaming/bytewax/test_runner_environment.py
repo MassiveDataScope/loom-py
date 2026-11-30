@@ -24,7 +24,7 @@ from bytewax.dataflow import Dataflow  # noqa: E402
 
 from loom.core.checks import DeployCheckError  # noqa: E402
 from loom.core.config import ConfigContext  # noqa: E402
-from loom.core.environment import ENVIRONMENT_VARIABLE  # noqa: E402
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE  # noqa: E402
 from loom.streaming.bytewax.runner import StreamingRunner  # noqa: E402
 from loom.streaming.graph._flow import StreamFlow  # noqa: E402
 from tests.helpers.deploy_checks import (  # noqa: E402

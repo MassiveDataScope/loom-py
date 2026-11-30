@@ -18,7 +18,8 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.ipc as ipc
 
-from loom.core.environment import SPOOL_DIR_VARIABLE, loom_variable
+from loom.core.environment import loom_variable
+from loom.core.environment_variables import SPOOL_DIR_VARIABLE
 
 
 class StreamingSpool(NamedTuple):
