@@ -241,7 +241,8 @@ class DerivedKey:
 
         Raises:
             BoundaryValidationError: If *values* carries an id other than the
-                derived one, or a business-key field is missing.
+                derived one, or a business-key field is missing. It names the
+                field and the business key, never the ids.
         """
         values = self._with_normalized_text(values)
         derived = self.id_for(values)
@@ -250,8 +251,8 @@ class DerivedKey:
             fields = ", ".join(self.business_key.fields)
             raise BoundaryValidationError(
                 f"{self.model}.{self.field} is derived from ({fields}) with "
-                f"{self.key_hash.label}; the id {supplied!r} does not match {derived!r}",
-                ((self.field, f"must be {derived}"),),
+                f"{self.key_hash.label}; the id given does not match the derived one",
+                ((self.field, "does not match the derived id"),),
             )
         return {**values, self.field: derived}
 
