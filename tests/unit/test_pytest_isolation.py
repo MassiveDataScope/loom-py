@@ -15,10 +15,16 @@ import pytest
 from loom.core.environment_variables import HOST_SELECTORS
 from loom.pytest_isolation import FAKE_AWS_SETUP
 
-_AWS_SESSION = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN", "AWS_ENDPOINT_URL")
+_HOST_AWS = (
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_SESSION_TOKEN",
+    "AWS_ENDPOINT_URL",
+    "AWS_DEFAULT_REGION",
+)
 _LOOM_HOST = ("LOOM__APP__NAME", *HOST_SELECTORS, "LOOM_DB_PASSWORD_APP")
 _KEPT = ("LOOM_AWS_IT_URL", "APP__X")
-_HOSTILE_HOST = dict.fromkeys((*_AWS_SESSION, *_LOOM_HOST, *_KEPT, *FAKE_AWS_SETUP), "host")
+_HOSTILE_HOST = dict.fromkeys((*_HOST_AWS, *_LOOM_HOST, *_KEPT, *FAKE_AWS_SETUP), "host")
 _DROPPED_HEADER = f"loom_isolation: {len(_HOSTILE_HOST) - len(_KEPT)} inherited variables dropped"
 _PREFIXES = "[tool.pytest.ini_options]\nloom_isolation_prefixes = [{}]\n"
 _PROJECT_VALUES = {"AWS_DEFAULT_REGION": "eu-west-1", "LOOM__APP__NAME": "project"}
@@ -37,7 +43,7 @@ class _Claim(NamedTuple):
 
 
 _CLAIMS = {
-    "aws session dropped": _Claim(dict.fromkeys(_AWS_SESSION)),
+    "host aws session and region dropped": _Claim(dict.fromkeys(_HOST_AWS)),
     "fake aws setup set": _Claim(FAKE_AWS_SETUP),
     "loom overrides, selectors and passwords dropped": _Claim(dict.fromkeys(_LOOM_HOST)),
     "other variables kept": _Claim(dict.fromkeys(_KEPT, "host")),
@@ -91,7 +97,7 @@ class TestInnerRun:
         assert (run.returncode, seen) == (0, dict(claim.expected))
 
     def test_the_header_counts_the_dropped_variables(self, inner_run: _Runner) -> None:
-        run = inner_run(_CLAIMS["aws session dropped"])
+        run = inner_run(_CLAIMS["host aws session and region dropped"])
 
         assert _DROPPED_HEADER in run.output
 

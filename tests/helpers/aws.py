@@ -17,7 +17,7 @@ from loom.core.model.redaction import reveal_for_driver
 from loom.pytest_isolation import FAKE_AWS_SETUP
 from loom.testing._moto import UNANSWERED, unanswered
 
-REGION = FAKE_AWS_SETUP["AWS_DEFAULT_REGION"]
+REGION = "us-east-1"
 OTHER_REGION = "eu-west-1"
 ACCOUNT = "123456789012"
 FAKE_KEY = FAKE_AWS_SETUP["AWS_ACCESS_KEY_ID"]

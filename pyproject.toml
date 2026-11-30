@@ -589,7 +589,6 @@ POLARS_MAX_THREADS = "1"
 RAYON_NUM_THREADS = "1"
 OMP_NUM_THREADS = "1"
 TOKIO_WORKER_THREADS = "1"
-AWS_DEFAULT_REGION = { unset = true }
 TEST_SERVER_MODE = { unset = true }
 TEST_SERVER_MODE_ENDPOINT = { unset = true }
 TEST_PROXY_MODE = { unset = true }

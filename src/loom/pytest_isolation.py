@@ -34,11 +34,10 @@ FAKE_AWS_SETUP: Final[Mapping[str, str]] = MappingProxyType(
         "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
         "AWS_ACCESS_KEY_ID": "testing",
         "AWS_SECRET_ACCESS_KEY": "testing",
-        "AWS_DEFAULT_REGION": "us-east-1",
         "AWS_EC2_METADATA_DISABLED": "true",
     }
 )
-"""The AWS variables a test run starts with: fake keys, a region, no files, no metadata service."""
+"""The AWS variables a test run starts with: fake keys, no files, no metadata service, no region."""
 
 _PREFIXES_OPTION: Final = "loom_isolation_prefixes"
 _AWS_PREFIX: Final = "AWS_"
