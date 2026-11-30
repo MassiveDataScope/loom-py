@@ -60,16 +60,16 @@ class TestIntoTableModes:
             pytest.param(
                 lambda t: t.upsert(
                     keys=("order_id",),
-                    partition_cols=("year", "month"),
-                    exclude=("created_at",),
-                    include=("status",),
+                    partitions=("year", "month"),
+                    never_update=("created_at",),
+                    update_only=("status",),
                 ),
                 UpsertSpec(
                     table_ref=_ORDERS,
                     declared_keys=("order_id",),
-                    partition_cols=("year", "month"),
-                    exclude=("created_at",),
-                    include=("status",),
+                    partitions=("year", "month"),
+                    never_update=("created_at",),
+                    update_only=("status",),
                 ),
                 id="upsert-with-columns",
             ),
@@ -86,16 +86,16 @@ class TestIntoTableModes:
             pytest.param(
                 lambda t: t.update(
                     keys=("order_id",),
-                    partition_cols=("year", "month"),
-                    exclude=("created_at",),
-                    include=("status",),
+                    partitions=("year", "month"),
+                    never_update=("created_at",),
+                    update_only=("status",),
                 ),
                 UpdateSpec(
                     table_ref=_ORDERS,
                     declared_keys=("order_id",),
-                    partition_cols=("year", "month"),
-                    exclude=("created_at",),
-                    include=("status",),
+                    partitions=("year", "month"),
+                    never_update=("created_at",),
+                    update_only=("status",),
                 ),
                 id="update-with-columns",
             ),
@@ -170,7 +170,7 @@ class TestIntoTableModes:
 
     @pytest.mark.parametrize("schema", [SchemaMode.STRICT, SchemaMode.EVOLVE, SchemaMode.OVERWRITE])
     def test_replace_propagates_schema_mode(self, schema: SchemaMode) -> None:
-        spec = IntoTable("staging.orders").replace(schema=schema)._to_spec()
+        spec = IntoTable("staging.orders").replace(schema_mode=schema)._to_spec()
         assert isinstance(spec, ReplaceSpec)
         assert spec.schema_mode is schema
 
@@ -199,7 +199,7 @@ class TestIntoTableModes:
         spec = (
             IntoTable("staging.orders")
             .replace_partitions(
-                schema=schema,
+                schema_mode=schema,
                 year=params.run_date.year,
             )
             ._to_spec()

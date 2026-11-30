@@ -247,14 +247,14 @@ def _replace_by_predicate(rows: list[dict[str, Any]], columns: tuple[str, ...]) 
 
 def _collect_partition_combos(
     frame: pl.DataFrame,
-    partition_cols: tuple[str, ...],
+    partitions: tuple[str, ...],
     table_ref: str,
 ) -> list[dict[str, Any]]:
     """Return the unique partition value combinations in ``frame``."""
-    if not partition_cols:
+    if not partitions:
         warn_partitions_undeclared(table_ref)
         return []
-    combos = frame.unique(subset=list(partition_cols)).select(list(partition_cols)).to_dicts()
+    combos = frame.unique(subset=list(partitions)).select(list(partitions)).to_dicts()
     log_partitions_found(combos, table_ref)
     return combos
 
@@ -577,7 +577,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 target,
                 spec=spec,
                 streaming=False,
-                partitions=spec.partition_cols,
+                partitions=spec.partitions,
             )
             return
         _require_flag_not_in_target(flag, existing)
@@ -639,7 +639,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
 
         combos = _collect_partition_combos(
             frame,
-            spec.partition_cols,
+            spec.partitions,
             path_target.logical_ref.ref,
         )
 

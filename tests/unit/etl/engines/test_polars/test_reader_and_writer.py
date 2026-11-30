@@ -509,7 +509,7 @@ class TestPolarsReplacePartitions:
         dt = DeltaTable(str(table_path(tmp_path, TableRef("staging.partitioned"))))
         assert dt.metadata().partition_columns == ["year"]
 
-    def test_writer_replace_partitions_first_run_empty_frame_missing_partition_cols_skips(
+    def test_writer_replace_partitions_first_run_empty_frame_missing_partitions_skips(
         self,
         tmp_path: Path,
     ) -> None:
@@ -525,17 +525,17 @@ class TestPolarsReplacePartitions:
         # No "year" column at all — empty schema, empty rows. Mimics _empty_frame().
         empty = pl.DataFrame({"transaction_id": []}, schema={"transaction_id": pl.Utf8})
         spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.empty_no_partition_cols"),
+            table_ref=TableRef("staging.empty_no_partitions"),
             columns=("year",),
             schema_mode=SchemaMode.OVERWRITE,
         )
 
         writer.write(empty.lazy(), spec, None)
 
-        target_dir = table_path(tmp_path, TableRef("staging.empty_no_partition_cols"))
+        target_dir = table_path(tmp_path, TableRef("staging.empty_no_partitions"))
         assert not target_dir.exists() or not any(target_dir.iterdir())
 
-    def test_writer_replace_partitions_first_run_missing_partition_cols_raises_loom_error(
+    def test_writer_replace_partitions_first_run_missing_partitions_raises_loom_error(
         self,
         tmp_path: Path,
     ) -> None:
@@ -613,7 +613,7 @@ class TestPolarsReplaceWhere:
     ) -> None:
         writer = PolarsTargetWriter(tmp_path)
         declared = IntoTable("staging.fresh").replace_partitions(
-            year=p.run_date.year, schema=SchemaMode.OVERWRITE
+            year=p.run_date.year, schema_mode=SchemaMode.OVERWRITE
         )
         frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
 

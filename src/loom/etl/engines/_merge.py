@@ -70,13 +70,11 @@ class MergePlan:
     def _predicate(spec: MergeSpec, combos: list[dict[str, Any]]) -> str:
         join = _SQL_AND.join(
             f"{TARGET_ALIAS}.{column} = {SOURCE_ALIAS}.{column}"
-            for column in (*spec.keys, *spec.partition_cols)
+            for column in (*spec.keys, *spec.partitions)
         )
-        if not combos or not spec.partition_cols:
+        if not combos or not spec.partitions:
             return join
-        return (
-            f"({partition_predicate(combos, spec.partition_cols, alias=TARGET_ALIAS)}) AND ({join})"
-        )
+        return f"({partition_predicate(combos, spec.partitions, alias=TARGET_ALIAS)}) AND ({join})"
 
 
 def warn_partitions_undeclared(table_ref: str) -> None:
@@ -94,7 +92,7 @@ def log_partitions_found(combos: list[dict[str, Any]], table_ref: str) -> None:
 
 def partition_predicate(
     rows: Iterable[Mapping[str, Any]],
-    partition_cols: tuple[str, ...],
+    partitions: tuple[str, ...],
     *,
     alias: str = "",
 ) -> str:
@@ -109,7 +107,7 @@ def partition_predicate(
     Args:
         rows:           Distinct partition-column rows (each a mapping of
                         column name → value).
-        partition_cols: Ordered partition column names.
+        partitions: Ordered partition column names.
         alias:          Optional table alias prepended to column references
                         (e.g. ``"t"`` → ``t.year = 2024``).  Defaults to no
                         prefix (plain ``year = 2024``).
@@ -120,7 +118,7 @@ def partition_predicate(
     """
     prefix = f"{alias}." if alias else ""
     clauses = [
-        _SQL_AND.join(f"{prefix}{col} = {sql_literal(row[col])}" for col in partition_cols)
+        _SQL_AND.join(f"{prefix}{col} = {sql_literal(row[col])}" for col in partitions)
         for row in rows
     ]
     return " OR ".join(f"({c})" for c in clauses)

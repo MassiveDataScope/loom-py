@@ -300,7 +300,7 @@ class TestRunStepContracts:
 
         class OverwriteStep(ETLStep[NoParams]):
             orders: FromTable = FromTable("raw.orders")  # type: ignore[assignment]
-            target = IntoTable("staging.new").replace(schema=SchemaMode.OVERWRITE)
+            target = IntoTable("staging.new").replace(schema_mode=SchemaMode.OVERWRITE)
 
             def execute(self, params: NoParams, *, orders: DataFrame) -> DataFrame:  # type: ignore[override]
                 return orders

@@ -95,7 +95,7 @@ needs `__tablename__` and resolvable annotations; otherwise compilation fails wi
 
 `IntoHistory` needs the model to declare the named `valid_from` / `valid_to`
 (and `deleted_at` under `delete_policy="soft_delete"`). An explicit `date_type`
-that contradicts the model fails at compile time. Only `schema=STRICT` is
+that contradicts the model fails at compile time. Only `schema_mode=STRICT` is
 available for a model.
 
 A declaration only names the model; the compiler translates it. A column named in a
@@ -112,10 +112,10 @@ business key, else the primary key.
 ```python
 IntoTable(CustomerTotal).upsert()                                    # customer_id
 IntoTable(CustomerTotal).upsert(keys=(CustomerTotal.c.orders,))      # another key
-IntoTable(CustomerTotal).update(include=(CustomerTotal.c.spent,))
+IntoTable(CustomerTotal).update(update_only=(CustomerTotal.c.spent,))
 ```
 
-Explicit `keys` stay allowed. Every key and every `include` / `exclude` column
+Explicit `keys` stay allowed. Every key and every `update_only` / `never_update` column
 must be a model column. Without `keys`, a model whose key cannot come from the
 frame (autoincrement, derived or server-filled primary key and no business key)
 is refused at compile time.

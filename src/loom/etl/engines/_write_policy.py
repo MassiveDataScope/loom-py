@@ -430,7 +430,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
             target,
             spec=spec,
             streaming=False,
-            create_partitions=spec.partition_cols,
+            create_partitions=spec.partitions,
         )
         if prepared is None:
             return

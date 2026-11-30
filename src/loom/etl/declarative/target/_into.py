@@ -7,15 +7,15 @@ set by chaining a write-intent method::
 
     IntoTable("staging.orders").append()
     IntoTable("staging.orders").replace()
-    IntoTable("staging.orders").replace(schema=SchemaMode.EVOLVE)
-    IntoTable("staging.orders").replace(schema=SchemaMode.OVERWRITE)
+    IntoTable("staging.orders").replace(schema_mode=SchemaMode.EVOLVE)
+    IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
     IntoTable("staging.orders").replace_partitions("year", "month")
     IntoTable("staging.orders").replace_by("day")
     IntoTable("staging.orders").replace_where(
         (col("year") == params.run_date.year) & (col("month") == params.run_date.month)
     )
     IntoTable("staging.orders").upsert(keys=("order_id",))
-    IntoTable("staging.orders").update(keys=("order_id",), include=("status",))
+    IntoTable("staging.orders").update(keys=("order_id",), update_only=("status",))
     IntoFile("s3://exports/report_{run_date}.csv", format=Format.CSV)
 """
 
@@ -105,28 +105,28 @@ class IntoTable:
     def append(
         self,
         *,
-        schema: SchemaMode = SchemaMode.STRICT,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
     ) -> IntoTable:
         """Write mode: append rows to the target table.
 
         Args:
-            schema:    Schema evolution strategy.  Defaults to
-                       :attr:`~SchemaMode.STRICT`.
-            streaming: Kept on the :class:`AppendSpec`; an append does not
-                       read it.  The Polars backend collects the frame with
-                       the streaming engine when the step sets
-                       ``streaming = True``.
+            schema_mode: Schema evolution strategy.  Defaults to
+                         :attr:`~SchemaMode.STRICT`.
+            streaming:   Kept on the :class:`AppendSpec`; an append does not
+                         read it.  The Polars backend collects the frame with
+                         the streaming engine when the step sets
+                         ``streaming = True``.
 
         Returns:
             New ``IntoTable`` with APPEND mode.
         """
-        return self._with(AppendSpec, schema_mode=schema, streaming=streaming)
+        return self._with(AppendSpec, schema_mode=schema_mode, streaming=streaming)
 
     def replace(
         self,
         *,
-        schema: SchemaMode = SchemaMode.STRICT,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
         allow_empty: bool = True,
     ) -> IntoTable:
@@ -136,7 +136,7 @@ class IntoTable:
         partition-scoped overwrite or :meth:`replace_where` for predicate-scoped.
 
         Args:
-            schema:      Schema evolution strategy.  Use
+            schema_mode: Schema evolution strategy.  Use
                          :attr:`~SchemaMode.OVERWRITE` to replace the table
                          schema entirely alongside the data.
             streaming:   Kept on the :class:`ReplaceSpec`; a full replace
@@ -161,7 +161,7 @@ class IntoTable:
         """
         return self._with(
             ReplaceSpec,
-            schema_mode=schema,
+            schema_mode=schema_mode,
             streaming=streaming,
             allow_empty=allow_empty,
         )
@@ -169,7 +169,7 @@ class IntoTable:
     def replace_partitions(
         self,
         *cols: str,
-        schema: SchemaMode = SchemaMode.STRICT,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
         **values: ParamExpr,
     ) -> IntoTable:
@@ -191,7 +191,7 @@ class IntoTable:
 
         Args:
             *cols:     Partition column names to collect from the frame.
-            schema:    Schema evolution strategy.
+            schema_mode: Schema evolution strategy.
             streaming: When ``True`` the Polars backend streams the batch
                        form through an Arrow spool.
             **values:  Partition column name →
@@ -222,7 +222,7 @@ class IntoTable:
                 ReplaceWhereSpec,
                 replace_predicate=_build_eq_predicate(values),
                 partitions=tuple(values),
-                schema_mode=schema,
+                schema_mode=schema_mode,
                 streaming=streaming,
             )
         if not cols:
@@ -233,14 +233,14 @@ class IntoTable:
         return self._with(
             ReplacePartitionsSpec,
             columns=cols,
-            schema_mode=schema,
+            schema_mode=schema_mode,
             streaming=streaming,
         )
 
     def replace_by(
         self,
         *cols: str,
-        schema: SchemaMode = SchemaMode.STRICT,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
     ) -> IntoTable:
         """Write mode: replace the rows whose values of *cols* appear in the batch.
@@ -253,7 +253,7 @@ class IntoTable:
 
         Args:
             *cols:     Column names whose frame values pick the replaced rows.
-            schema:    Schema evolution strategy.
+            schema_mode: Schema evolution strategy.
             streaming: When ``True`` the Polars backend streams the frame
                        through an Arrow spool.
 
@@ -272,7 +272,7 @@ class IntoTable:
         return self._with(
             ReplaceBySpec,
             columns=cols,
-            schema_mode=schema,
+            schema_mode=schema_mode,
             streaming=streaming,
         )
 
@@ -280,7 +280,7 @@ class IntoTable:
         self,
         predicate: PredicateNode,
         *,
-        schema: SchemaMode = SchemaMode.STRICT,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
     ) -> IntoTable:
         """Write mode: replace rows matching an explicit predicate.
@@ -294,7 +294,7 @@ class IntoTable:
         Args:
             predicate: Predicate built with the :func:`~loom.etl.col` /
                        :data:`~loom.etl.params` DSL.
-            schema:    Schema evolution strategy.
+            schema_mode: Schema evolution strategy.
 
         Returns:
             New ``IntoTable`` with REPLACE_WHERE mode.
@@ -308,7 +308,7 @@ class IntoTable:
         return self._with(
             ReplaceWhereSpec,
             replace_predicate=predicate,
-            schema_mode=schema,
+            schema_mode=schema_mode,
             streaming=streaming,
         )
 
@@ -316,10 +316,10 @@ class IntoTable:
         self,
         *,
         keys: tuple[str, ...] | None = None,
-        partition_cols: tuple[str, ...] = (),
-        exclude: tuple[str, ...] = (),
-        include: tuple[str, ...] = (),
-        schema: SchemaMode = SchemaMode.STRICT,
+        partitions: tuple[str, ...] = (),
+        never_update: tuple[str, ...] = (),
+        update_only: tuple[str, ...] = (),
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         delete_flag: str | None = None,
     ) -> IntoTable:
         """Write mode: merge rows using the given key columns (UPSERT / MERGE).
@@ -328,7 +328,7 @@ class IntoTable:
         issue a Delta MERGE: matched rows are updated, unmatched rows are
         inserted.
 
-        Declaring ``partition_cols`` is strongly recommended for large tables —
+        Declaring ``partitions`` is strongly recommended for large tables —
         it allows Delta to prune files at the log level before evaluating the
         join condition.  Without it, every MERGE forces a full table scan.
 
@@ -340,7 +340,7 @@ class IntoTable:
         :attr:`~SchemaMode.STRICT`, so it is never written to the target and
         never appears in the update or insert maps.  It must exist on the
         source frame, be boolean, must not be a key, a partition column, or
-        listed in ``exclude`` or ``include``, and must not name a column of the
+        listed in ``never_update`` or ``update_only``, and must not name a column of the
         target table.  On first write the table is created from the rows whose
         flag is false or null, so a batch where every row is flagged creates
         an empty table.  Each key may appear once in the source: a key carried
@@ -356,16 +356,17 @@ class IntoTable:
                             MERGE ``ON`` join condition.  A model target
                             defaults to the model's business key, else its
                             primary key; a string target requires it.
-            partition_cols: Partition columns to include in the MERGE ``ON``
+            partitions:     Partition columns to include in the MERGE ``ON``
                             predicate and for Delta log pruning.  Must be a
                             subset of the frame columns.
-            exclude:        Columns to exclude from ``UPDATE SET`` on match.
-                            Keys and partition columns are always excluded.
-                            Mutually exclusive with *include*.
-            include:        Explicit allow-list of columns to update on match.
-                            Keys and partition columns are always excluded even
-                            if listed here.  Mutually exclusive with *exclude*.
-            schema:         Schema evolution strategy.  Defaults to
+            never_update:   Columns never updated on match.  Keys and
+                            partition columns are never updated either.
+                            Mutually exclusive with *update_only*.
+            update_only:    The only columns updated on match.  Keys and
+                            partition columns are never updated even if
+                            listed here.  Mutually exclusive with
+                            *never_update*.
+            schema_mode:    Schema evolution strategy.  Defaults to
                             :attr:`~SchemaMode.STRICT`.
             delete_flag:    Boolean source column that deletes matched rows
                             when true and skips unmatched rows.  ``None``
@@ -382,8 +383,8 @@ class IntoTable:
 
             target = IntoTable("events.orders").upsert(
                 keys=("order_id",),
-                partition_cols=("year", "month"),
-                exclude=("created_at",),
+                partitions=("year", "month"),
+                never_update=("created_at",),
                 delete_flag="_deleted",
             )
         """
@@ -392,10 +393,10 @@ class IntoTable:
         return self._with(
             UpsertSpec,
             declared_keys=keys,
-            partition_cols=partition_cols,
-            exclude=exclude,
-            include=include,
-            schema_mode=schema,
+            partitions=partitions,
+            never_update=never_update,
+            update_only=update_only,
+            schema_mode=schema_mode,
             delete_flag=delete_flag,
         )
 
@@ -403,10 +404,10 @@ class IntoTable:
         self,
         *,
         keys: tuple[str, ...] | None = None,
-        partition_cols: tuple[str, ...] = (),
-        exclude: tuple[str, ...] = (),
-        include: tuple[str, ...] = (),
-        schema: SchemaMode = SchemaMode.STRICT,
+        partitions: tuple[str, ...] = (),
+        never_update: tuple[str, ...] = (),
+        update_only: tuple[str, ...] = (),
+        schema_mode: SchemaMode = SchemaMode.STRICT,
     ) -> IntoTable:
         """Write mode: update matching rows only (matched-only MERGE).
 
@@ -417,7 +418,7 @@ class IntoTable:
         table must already exist — the first-write creation path of
         :meth:`upsert` does not apply and a missing table is a write error.
 
-        Declaring ``partition_cols`` is strongly recommended for large tables —
+        Declaring ``partitions`` is strongly recommended for large tables —
         it allows Delta to prune files at the log level before evaluating the
         join condition.  Without it, every MERGE forces a full table scan.
 
@@ -426,16 +427,17 @@ class IntoTable:
                             MERGE ``ON`` join condition.  A model target
                             defaults to the model's business key, else its
                             primary key; a string target requires it.
-            partition_cols: Partition columns to include in the MERGE ``ON``
+            partitions:     Partition columns to include in the MERGE ``ON``
                             predicate and for Delta log pruning.  Must be a
                             subset of the frame columns.
-            exclude:        Columns to exclude from ``UPDATE SET`` on match.
-                            Keys and partition columns are always excluded.
-                            Mutually exclusive with *include*.
-            include:        Explicit allow-list of columns to update on match.
-                            Keys and partition columns are always excluded even
-                            if listed here.  Mutually exclusive with *exclude*.
-            schema:         Schema evolution strategy.  Defaults to
+            never_update:   Columns never updated on match.  Keys and
+                            partition columns are never updated either.
+                            Mutually exclusive with *update_only*.
+            update_only:    The only columns updated on match.  Keys and
+                            partition columns are never updated even if
+                            listed here.  Mutually exclusive with
+                            *never_update*.
+            schema_mode:    Schema evolution strategy.  Defaults to
                             :attr:`~SchemaMode.STRICT`.
 
         Returns:
@@ -446,17 +448,17 @@ class IntoTable:
             # Repair one column of an existing fact — never add rows
             target = IntoTable("mg.fact_orders").update(
                 keys=("order_id",),
-                partition_cols=("year", "month"),
-                include=("family_id",),
+                partitions=("year", "month"),
+                update_only=("family_id",),
             )
         """
         return self._with(
             UpdateSpec,
             declared_keys=keys,
-            partition_cols=partition_cols,
-            exclude=exclude,
-            include=include,
-            schema_mode=schema,
+            partitions=partitions,
+            never_update=never_update,
+            update_only=update_only,
+            schema_mode=schema_mode,
         )
 
     def _build_spec(self, spec_type: type[_IntoTableSpec], **fields: Any) -> _IntoTableSpec:

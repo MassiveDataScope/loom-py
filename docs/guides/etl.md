@@ -239,7 +239,7 @@ Full overwrite. Replaces all data in the table.
 ```python
 target = IntoTable("staging.orders").replace()
 # Overwrite schema too:
-target = IntoTable("staging.orders").replace(schema=SchemaMode.OVERWRITE)
+target = IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
 ```
 
 ### replace\_partitions
@@ -305,13 +305,13 @@ MERGE on key columns. Inserts new rows and updates existing ones.
 ```python
 target = IntoTable("events.orders").upsert(
     keys=("order_id",),
-    partition_cols=("year", "month"),  # strongly recommended for large tables
-    exclude=("created_at",),  # columns excluded from UPDATE SET
+    partitions=("year", "month"),  # strongly recommended for large tables
+    never_update=("created_at",),  # columns never updated on match
     delete_flag="_deleted",  # optional boolean column; omit to keep update+insert
 )
 ```
 
-`partition_cols` is optional but strongly recommended — without it every MERGE
+`partitions` is optional but strongly recommended — without it every MERGE
 forces a full table scan.
 
 `delete_flag` is optional. It names a boolean column of the source frame.
@@ -322,11 +322,11 @@ the delete clause and `NOT coalesce(s.<flag>, false)` on the update and
 insert clauses. The column is removed before schema alignment, including
 `SchemaMode.STRICT`, so it is never written to the target and never appears
 in the update or insert maps. It must exist on the source frame, be boolean,
-must not be a key, a partition column, or listed in `exclude` or `include`,
+must not be a key, a partition column, or listed in `never_update` or `update_only`,
 and must not name a column of the target table. A blank name, or a column
 that breaks one of these rules, raises `UpsertDeleteFlagError` before
-anything is written. A conflict with a key, a partition column, `exclude` or
-`include` declared in a step is caught earlier, when the pipeline compiles,
+anything is written. A conflict with a key, a partition column, `never_update` or
+`update_only` declared in a step is caught earlier, when the pipeline compiles,
 as `ETLCompilationError` with code `UPSERT_DELETE_FLAG_CONFLICT`. The Polars
 writer applies it. Any other writer, including Spark,
 raises `UnsupportedUpsertDeleteFlagError` and does not write. Omitting `delete_flag` (or passing `None`) leaves the MERGE as it is
@@ -356,8 +356,8 @@ already exist: a missing table is a write error, not a create.
 ```python
 target = IntoTable("events.orders").update(
     keys=("order_id",),
-    partition_cols=("year", "month"),  # strongly recommended for large tables
-    include=("status",),  # only these columns are updated
+    partitions=("year", "month"),  # strongly recommended for large tables
+    update_only=("status",),  # only these columns are updated
 )
 ```
 

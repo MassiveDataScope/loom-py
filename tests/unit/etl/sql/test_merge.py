@@ -31,7 +31,7 @@ class TestSqlLiteral:
 
 class TestPartitionFiltering:
     @pytest.mark.parametrize(
-        ("rows", "partition_cols", "alias", "expected"),
+        ("rows", "partitions", "alias", "expected"),
         [
             pytest.param([{"year": 2023}], ("year",), "t", "(t.year = 2023)", id="one-column"),
             pytest.param(
@@ -56,11 +56,11 @@ class TestPartitionFiltering:
     def test_a_partition_predicate_matches_every_partition_column(
         self,
         rows: list[dict[str, object]],
-        partition_cols: tuple[str, ...],
+        partitions: tuple[str, ...],
         alias: str,
         expected: str,
     ) -> None:
-        assert partition_predicate(rows, partition_cols, alias=alias) == expected
+        assert partition_predicate(rows, partitions, alias=alias) == expected
 
     def test_a_partition_predicate_matches_any_written_partition(self) -> None:
         rows: list[dict[str, object]] = [{"year": 2023, "month": 1}, {"year": 2024, "month": 3}]
@@ -82,13 +82,13 @@ class TestMergePlan:
                 id="compound-keys",
             ),
             pytest.param(
-                replace(UPSERT, partition_cols=("year",)),
+                replace(UPSERT, partitions=("year",)),
                 [],
                 "t.id = s.id AND t.year = s.year",
                 id="partition-keys",
             ),
             pytest.param(
-                replace(UPSERT, partition_cols=("year", "month")),
+                replace(UPSERT, partitions=("year", "month")),
                 [{"year": 2023, "month": 1}],
                 "((t.year = 2023 AND t.month = 1)) AND "
                 "(t.id = s.id AND t.year = s.year AND t.month = s.month)",
@@ -102,7 +102,7 @@ class TestMergePlan:
         assert MergePlan.from_spec(spec, combos, ("id",)).predicate == expected
 
     def test_without_a_delete_flag_every_action_is_unconditional(self) -> None:
-        spec = replace(UPSERT, partition_cols=("year",), exclude=("created_at",))
+        spec = replace(UPSERT, partitions=("year",), never_update=("created_at",))
 
         plan = MergePlan.from_spec(spec, [{"year": 2024}], ("id", "year", "name", "created_at"))
 

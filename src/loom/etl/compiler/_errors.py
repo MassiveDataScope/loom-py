@@ -86,27 +86,27 @@ class ETLErrorCode(IssueCode):
             'Pass keys=("col",) to identify rows uniquely.'
         ),
     )
-    UPSERT_EXCLUDE_INCLUDE_CONFLICT = (
-        "UPSERT_EXCLUDE_INCLUDE_CONFLICT",
+    UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT = (
+        "UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT",
         Template(
-            "{component}: {method}() exclude= and include= are mutually exclusive. "
+            "{component}: {method}() never_update= and update_only= are mutually exclusive. "
             "Use one or the other, not both."
         ),
     )
-    UPSERT_KEY_IN_EXCLUDE = (
-        "UPSERT_KEY_IN_EXCLUDE",
+    UPSERT_KEY_IN_NEVER_UPDATE = (
+        "UPSERT_KEY_IN_NEVER_UPDATE",
         Template(
-            "{component}: {method}() exclude={overlap} overlaps with {method} keys — key "
-            "columns are always excluded from UPDATE SET."
+            "{component}: {method}() never_update={overlap} overlaps with {method} keys — key "
+            "columns are never updated."
         ),
     )
     UPDATE_EMPTY_UPDATE_SET = (
         "UPDATE_EMPTY_UPDATE_SET",
         Template(
-            "{component}: {method}() include={include} is fully covered by keys/partition_cols, "
-            "which are always excluded from UPDATE SET — the MERGE would update no columns "
-            "and the write would be a guaranteed no-op. List at least one non-key, "
-            "non-partition column."
+            "{component}: {method}() update_only={update_only} is fully covered by "
+            "keys/partitions, which are always excluded from UPDATE SET — the MERGE would "
+            "update no columns and the write would be a guaranteed no-op. List at least one "
+            "non-key, non-partition column."
         ),
     )
     UPSERT_DELETE_FLAG_CONFLICT = (
@@ -306,8 +306,8 @@ class ETLErrorCode(IssueCode):
     MODEL_SCHEMA_MODE_UNSUPPORTED = (
         "MODEL_SCHEMA_MODE_UNSUPPORTED",
         Template(
-            "{component}: model {model} (table {table!r}) is written with schema={mode}, "
-            "but a model target only allows STRICT. Use schema=SchemaMode.STRICT; EVOLVE and "
+            "{component}: model {model} (table {table!r}) is written with schema mode "
+            "{mode}, but a model target only allows STRICT; EVOLVE and "
             "OVERWRITE are not supported on a model target yet.",
             field="{field}",
         ),

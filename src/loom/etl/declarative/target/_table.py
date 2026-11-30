@@ -151,12 +151,12 @@ class MergeSpec(ModelBoundSpec):
         table_ref:      Logical table reference.
         declared_keys:  Columns that uniquely identify a row (MERGE ON); ``None``
                         follows the model's conflict key, ``()`` stays empty.
-        partition_cols: Partition columns added to the MERGE ON predicate
+        partitions:     Partition columns added to the MERGE ON predicate
                         for file-level pruning.
-        exclude:        Columns excluded from ``UPDATE SET`` on match.
-                        Mutually exclusive with *include*.
-        include:        Explicit allow-list for ``UPDATE SET``.
-                        Mutually exclusive with *exclude*.
+        never_update:   Columns never updated on match.
+                        Mutually exclusive with *update_only*.
+        update_only:    The only columns updated on match.
+                        Mutually exclusive with *never_update*.
         schema_mode:    Schema evolution strategy.
 
     Attributes:
@@ -166,9 +166,9 @@ class MergeSpec(ModelBoundSpec):
 
     method: ClassVar[str]
     declared_keys: tuple[str, ...] | None = None
-    partition_cols: tuple[str, ...] = field(default_factory=tuple)
-    exclude: tuple[str, ...] = field(default_factory=tuple)
-    include: tuple[str, ...] = field(default_factory=tuple)
+    partitions: tuple[str, ...] = field(default_factory=tuple)
+    never_update: tuple[str, ...] = field(default_factory=tuple)
+    update_only: tuple[str, ...] = field(default_factory=tuple)
     schema_mode: SchemaMode = SchemaMode.STRICT
     delete_flag: str | None = field(default=None, init=False, repr=False)
 
@@ -182,28 +182,28 @@ class MergeSpec(ModelBoundSpec):
     @property
     def match_columns(self) -> frozenset[str]:
         """The keys and partition columns of the MERGE ON, never in ``UPDATE SET``."""
-        return frozenset(self.keys) | frozenset(self.partition_cols)
+        return frozenset(self.keys) | frozenset(self.partitions)
 
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
         """The model columns this spec names, by the argument that names them."""
         return {
             "keys": self.keys,
-            "partition_cols": self.partition_cols,
-            "exclude": self.exclude,
-            "include": self.include,
+            "partitions": self.partitions,
+            "never_update": self.never_update,
+            "update_only": self.update_only,
         }
 
     @property
-    def excluded_keys(self) -> frozenset[str]:
-        """The keys ``exclude`` also names."""
-        return frozenset(self.exclude) & frozenset(self.keys)
+    def never_updated_keys(self) -> frozenset[str]:
+        """The keys ``never_update`` also names."""
+        return frozenset(self.never_update) & frozenset(self.keys)
 
     @property
     def delete_flag_conflict(self) -> str | None:
         """The option ``delete_flag`` also names, ``None`` when it is unset or usable.
 
-        The option is ``keys``, ``partition_cols``, ``exclude`` or ``include``.
+        The option is ``keys``, ``partitions``, ``never_update`` or ``update_only``.
         """
         if self.delete_flag is None:
             return None
@@ -224,13 +224,14 @@ class MergeSpec(ModelBoundSpec):
     def update_columns(self, df_columns: tuple[str, ...]) -> tuple[str, ...]:
         """The columns ``UPDATE SET`` writes on match, in order.
 
-        Match columns and the delete flag are never updated; ``include`` keeps only
-        its own columns, ``exclude`` drops its columns from the written columns.
+        Match columns and the delete flag are never updated; ``update_only`` keeps
+        only its own columns, ``never_update`` drops its columns from the written
+        columns.
         """
         match_columns = self.match_columns
-        if self.include:
-            return tuple(column for column in self.include if column not in match_columns)
-        excluded = match_columns | frozenset(self.exclude)
+        if self.update_only:
+            return tuple(column for column in self.update_only if column not in match_columns)
+        excluded = match_columns | frozenset(self.never_update)
         return tuple(
             column for column in self.written_columns(df_columns) if column not in excluded
         )
@@ -261,5 +262,5 @@ class UpdateSpec(MergeSpec):
 
     @property
     def is_no_op(self) -> bool:
-        """Whether ``include`` names only match columns, so ``UPDATE SET`` writes nothing."""
-        return bool(self.include) and frozenset(self.include) <= self.match_columns
+        """Whether ``update_only`` names only match columns, so ``UPDATE SET`` writes nothing."""
+        return bool(self.update_only) and frozenset(self.update_only) <= self.match_columns

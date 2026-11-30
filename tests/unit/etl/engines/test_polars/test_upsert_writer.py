@@ -57,12 +57,12 @@ class TestUpsertUpdatesMatchedRows:
         assert result["status"].to_list() == ["pending", "done", "new"]
 
 
-class TestUpsertExclude:
+class TestUpsertNeverUpdate:
     # ---------------------------------------------------------------------------
-    # exclude= keeps specified columns unchanged on match
+    # never_update= keeps specified columns unchanged on match
     # ---------------------------------------------------------------------------
 
-    def test_upsert_exclude_preserves_column(self, tmp_path: Path) -> None:
+    def test_upsert_never_update_preserves_column(self, tmp_path: Path) -> None:
         initial = pl.DataFrame(
             {
                 "id": [1],
@@ -80,7 +80,7 @@ class TestUpsertExclude:
                 "created_at": ["9999-99-99"],
             }
         )
-        spec = replace(UPSERT, table_ref=TableRef("test.orders"), exclude=("created_at",))
+        spec = replace(UPSERT, table_ref=TableRef("test.orders"), never_update=("created_at",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.orders")
@@ -88,12 +88,12 @@ class TestUpsertExclude:
         assert result["created_at"].to_list() == ["2024-01-01"]
 
 
-class TestUpsertInclude:
+class TestUpsertUpdateOnly:
     # ---------------------------------------------------------------------------
-    # include= updates only the listed columns on match
+    # update_only= updates only the listed columns on match
     # ---------------------------------------------------------------------------
 
-    def test_upsert_include_updates_only_listed_columns(self, tmp_path: Path) -> None:
+    def test_upsert_update_only_updates_only_listed_columns(self, tmp_path: Path) -> None:
         initial = pl.DataFrame(
             {
                 "id": [1],
@@ -111,7 +111,7 @@ class TestUpsertInclude:
                 "notes": ["should not change"],
             }
         )
-        spec = replace(UPSERT, table_ref=TableRef("test.orders"), include=("status",))
+        spec = replace(UPSERT, table_ref=TableRef("test.orders"), update_only=("status",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.orders")
@@ -143,7 +143,7 @@ class TestUpsertAcrossPartitions:
                 "value": [99, 40],
             }
         )
-        spec = replace(UPSERT, table_ref=TableRef("test.events"), partition_cols=("year",))
+        spec = replace(UPSERT, table_ref=TableRef("test.events"), partitions=("year",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.events").sort("id")

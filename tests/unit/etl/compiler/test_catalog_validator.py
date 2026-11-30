@@ -24,7 +24,7 @@ class ReplaceStepA(ETLStep[RunDateIgnoredParams]):
 
 class OverwriteStepA(ETLStep[RunDateIgnoredParams]):
     orders = FromTable("raw.orders")
-    target = IntoTable("staging.out").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.out").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunDateIgnoredParams, *, orders: Any) -> Any:  # type: ignore[override]
         return orders

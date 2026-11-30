@@ -337,7 +337,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalSchema])
         column map.  The caller chains its remaining clauses and executes.
         """
         dt = self._delta_table(target)
-        combos = _collect_partition_combos(frame, spec.partition_cols, target.logical_ref.ref)
+        combos = _collect_partition_combos(frame, spec.partitions, target.logical_ref.ref)
         merge_plan = MergePlan.from_spec(spec, combos, tuple(frame.columns))
 
         merger = (
@@ -518,15 +518,15 @@ def _filter_to_partitions(
 
 def _collect_partition_combos(
     frame: DataFrame,
-    partition_cols: tuple[str, ...],
+    partitions: tuple[str, ...],
     table_ref: str,
 ) -> list[dict[str, Any]]:
     """Collect unique partition value combinations."""
-    if not partition_cols:
+    if not partitions:
         warn_partitions_undeclared(table_ref)
         return []
-    combos = frame.select(*partition_cols).distinct().collect()
-    result = [{c: row[c] for c in partition_cols} for row in combos]
+    combos = frame.select(*partitions).distinct().collect()
+    result = [{c: row[c] for c in partitions} for row in combos]
     log_partitions_found(result, table_ref)
     return result
 
