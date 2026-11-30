@@ -29,7 +29,7 @@ import asyncio
 import logging
 from typing import Any, ClassVar
 
-from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.concurrency import held_task
@@ -37,7 +37,7 @@ from loom.core.errors import InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.alone import EntersAlone
 from loom.core.stores.uow.coordinator import CommitUncertain, PhysicalStore
-from loom.stores.sqlalchemy.integrity import handle_integrity_errors
+from loom.stores.sqlalchemy.integrity import classify_integrity_error
 from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
 
 _log = logging.getLogger(__name__)
@@ -104,7 +104,6 @@ class SQLAlchemyUnitOfWork(EntersAlone):
             backend="sqlalchemy", target=bare_url(self._session_manager.engine.url)
         )
 
-    @handle_integrity_errors
     async def flush(self) -> None:
         """Send pending changes to the database without committing them.
 
@@ -114,9 +113,11 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         """
         if self._session is None:
             raise InvalidUse("SQLAlchemyUnitOfWork.flush() called before begin()")
-        await self._session.flush()
+        try:
+            await self._session.flush()
+        except IntegrityError as exc:
+            raise classify_integrity_error(exc) from None
 
-    @handle_integrity_errors
     async def commit(self) -> None:
         """Flush and commit all pending changes to the database.
 
@@ -136,6 +137,8 @@ class SQLAlchemyUnitOfWork(EntersAlone):
             raise InvalidUse("SQLAlchemyUnitOfWork.commit() called before begin()")
         try:
             await self._session.commit()
+        except IntegrityError as exc:
+            raise classify_integrity_error(exc) from None
         except (DBAPIError, OSError) as exc:
             if isinstance(exc, OSError | OperationalError | InterfaceError) or (
                 exc.connection_invalidated

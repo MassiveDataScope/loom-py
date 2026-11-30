@@ -34,16 +34,15 @@ Usage::
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import wraps
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, TypeVar
 
 from sqlalchemy.exc import IntegrityError
 
 from loom.core.errors import CodedError, Conflict, SystemError
 
-P = ParamSpec("P")
 R = TypeVar("R")
 
 
@@ -163,8 +162,8 @@ def classify_integrity_error(exc: IntegrityError) -> CodedError:
 
 
 def handle_integrity_errors(
-    method: Callable[P, Coroutine[Any, Any, R]],
-) -> Callable[P, Coroutine[Any, Any, R]]:
+    method: Callable[..., Awaitable[R]],
+) -> Callable[..., Awaitable[R]]:
     """Decorator that converts ``IntegrityError`` to a domain error.
 
     Apply to any async method that writes: a repository write, or a unit of
@@ -183,7 +182,7 @@ def handle_integrity_errors(
     """
 
     @wraps(method)
-    async def _wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+    async def _wrapper(*args: Any, **kwargs: Any) -> R:
         try:
             return await method(*args, **kwargs)
         except IntegrityError as exc:
