@@ -415,38 +415,30 @@ class TestPolarsReplacePartitions:
         assert result.filter(pl.col("year") == 2024)["v"].to_list() == [99]
         assert result.filter(pl.col("year") == 2023)["v"].to_list() == [10]
 
+    @pytest.mark.parametrize(
+        "declared",
+        [
+            pytest.param(IntoTable("staging.flat").replace_partitions("year"), id="batch"),
+            pytest.param(
+                IntoTable("staging.flat").replace_partitions("year", streaming=True),
+                id="batch-streaming",
+            ),
+            pytest.param(
+                IntoTable("staging.flat").replace_partitions(year=p.run_date.year), id="values"
+            ),
+        ],
+    )
     def test_writer_replace_partitions_refuses_an_unpartitioned_table(
-        self,
-        tmp_path: Path,
+        self, tmp_path: Path, declared: IntoTable
     ) -> None:
-        initial = pl.DataFrame({"year": [2023, 2024], "v": [10, 20]})
-        seed_delta_table(tmp_path, "staging.flatfacts", initial)  # sin particion fisica
-        writer = PolarsTargetWriter(tmp_path)
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.flatfacts"),
-            columns=("year",),
+        seed_delta_table(
+            tmp_path, "staging.flat", pl.DataFrame({"year": [2023, 2024], "v": [10, 20]})
         )
+        writer = PolarsTargetWriter(tmp_path)
         frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
 
         with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
-            writer.write(frame, spec, None)
-
-    def test_writer_replace_partitions_refuses_an_unpartitioned_table_when_streaming(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        initial = pl.DataFrame({"year": [2023, 2024], "v": [10, 20]})
-        seed_delta_table(tmp_path, "staging.streamflat", initial)
-        writer = PolarsTargetWriter(tmp_path)
-        spec = ReplacePartitionsSpec(
-            table_ref=TableRef("staging.streamflat"),
-            columns=("year",),
-            streaming=True,
-        )
-        frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
-
-        with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
-            writer.write(frame, spec, None)
+            writer.write(frame, declared._to_spec(), RunDateETLParams(run_date=date(2024, 1, 1)))
 
     def test_writer_replace_partitions_writes_on_a_partitioned_table(
         self,
@@ -594,19 +586,6 @@ class TestPolarsReplaceWhere:
         spec = replace(declared._to_spec(), schema_mode=SchemaMode.OVERWRITE)
         writer.write(new_data.lazy(), spec, RunDateETLParams(run_date=date(2024, 1, 1)))
         assert read_delta_table(tmp_path, "staging.fresh")["v"].to_list() == [99]
-
-    def test_writer_replace_partitions_values_refuses_an_unpartitioned_table(
-        self, tmp_path: Path
-    ) -> None:
-        seed_delta_table(
-            tmp_path, "staging.yearly", pl.DataFrame({"year": [2023, 2024], "v": [10, 20]})
-        )
-        writer = PolarsTargetWriter(tmp_path)
-        spec = IntoTable("staging.yearly").replace_partitions(year=p.run_date.year)._to_spec()
-        frame = pl.DataFrame({"year": [2024], "v": [99]}).lazy()
-
-        with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
-            writer.write(frame, spec, RunDateETLParams(run_date=date(2024, 1, 1)))
 
     def test_writer_replace_partitions_values_creates_a_partitioned_table(
         self, tmp_path: Path

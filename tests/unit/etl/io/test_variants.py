@@ -16,7 +16,6 @@ from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
     MergeSpec,
-    ReplaceBySpec,
     ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
@@ -39,22 +38,6 @@ class TestTableVariants:
         assert spec.table_ref is _REF
         assert spec.schema_mode is SchemaMode.STRICT
 
-    @pytest.mark.parametrize(
-        ("spec", "physical"),
-        [
-            pytest.param(ReplaceBySpec(table_ref=_REF, columns=("day",)), (), id="by"),
-            pytest.param(
-                ReplacePartitionsSpec(table_ref=_REF, columns=("year", "month")),
-                ("year", "month"),
-                id="partitions",
-            ),
-        ],
-    )
-    def test_only_a_partition_replace_requires_physical_partitions(
-        self, spec: ReplaceBySpec, physical: tuple[str, ...]
-    ) -> None:
-        assert spec.physical_partitions == physical
-
     def test_replace_where_stores_predicate(self) -> None:
         spec = ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED)
         assert spec.replace_predicate is _PRED
@@ -68,7 +51,6 @@ class TestTableVariants:
             AppendSpec(table_ref=_REF),
             ReplaceSpec(table_ref=_REF),
             ReplacePartitionsSpec(table_ref=_REF, columns=("year",)),
-            ReplaceBySpec(table_ref=_REF, columns=("day",)),
             ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED),
             UPSERT,
             UPDATE,
@@ -84,7 +66,6 @@ class TestTableVariants:
             AppendSpec(table_ref=_REF),
             ReplaceSpec(table_ref=_REF),
             ReplacePartitionsSpec(table_ref=_REF, columns=("year",)),
-            ReplaceBySpec(table_ref=_REF, columns=("day",)),
             ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED),
             UPSERT,
             UPDATE,
