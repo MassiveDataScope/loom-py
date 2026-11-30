@@ -566,22 +566,6 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         frame: pl.DataFrame,
         spec: HistorifySpec,
     ) -> pl.DataFrame | None:
-        """Read existing Delta data pruned to the partitions present in ``frame``.
-
-        When ``spec.partition_scope`` is set, the distinct partition-column
-        values of the collected ``frame`` are pushed down as a filter before
-        the Delta scan, so only the affected Parquet files are opened.
-        Without a partition scope the full table is returned.
-
-        Args:
-            target: Resolved path target.
-            frame:  Collected incoming batch; only partition columns are read.
-            spec:   Historify spec; ``partition_scope`` carries column names.
-
-        Returns:
-            Collected DataFrame of existing rows, or ``None`` if the table has
-            not been created yet.
-        """
         path_target = _require_path_target(target)
         location = path_target.location
         storage_options = location.storage_options or {}
