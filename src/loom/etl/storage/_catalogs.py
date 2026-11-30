@@ -112,7 +112,13 @@ class Catalogs:
         named = parsed.under(catalog)
         if self.engine is StorageEngine.SPARK:
             return CatalogLocation(str(named))
-        return self._unity_location(named)
+        declared = self._declared(named)
+        if declared is None:
+            raise UnplacedTableError(
+                f"Polars cannot place table {ref!r}: set the route's catalog "
+                f"or declare storage.catalogs.{named.catalog or _DEFAULT_CATALOG}."
+            )
+        return self._unity_location(declared)
 
     def unrouted_location(self, ref: str) -> TableLocation:
         """The catalog table of *ref*, which no route or root places.
@@ -124,25 +130,28 @@ class Catalogs:
         if self.engine is StorageEngine.SPARK:
             return CatalogLocation(ref)
         parsed = _CatalogRef.parse(ref)
-        if parsed is None:
+        declared = None if parsed is None else self._declared(parsed)
+        if declared is None:
             raise UnplacedTableError(f"Polars cannot place table {ref!r}: {_UNROUTED_ADVICE}.")
-        return self._unity_location(parsed)
+        return self._unity_location(declared)
 
-    def _unity_location(self, named: _CatalogRef) -> PathLocation:
-        """Where Polars opens *named* through Unity Catalog, under ``default`` when it names none.
+    def _declared(self, named: _CatalogRef) -> _CatalogRef | None:
+        """*named* in its declared catalog, ``default`` when it names none.
 
-        Raises:
-            UnplacedTableError: The catalog of *named* is not declared.
-            ConfigError: That catalog declares no workspace and token.
+        Returns:
+            ``None`` when that catalog is not declared.
         """
         if not named.catalog and _DEFAULT_CATALOG in self.connections:
             named = named.under(_DEFAULT_CATALOG)
-        connection = self.connections.get(named.catalog)
-        if connection is None:
-            raise UnplacedTableError(
-                f"Polars cannot place table '{named}': "
-                f"declare storage.catalogs.{named.catalog or _DEFAULT_CATALOG}."
-            )
+        return named if named.catalog in self.connections else None
+
+    def _unity_location(self, named: _CatalogRef) -> PathLocation:
+        """Where Polars opens *named*, of a declared catalog, through Unity Catalog.
+
+        Raises:
+            ConfigError: That catalog declares no workspace and token.
+        """
+        connection = self.connections[named.catalog]
         if connection.workspace is None or connection.token is None:
             raise ConfigError(
                 f"Polars reads catalog table '{named}' through Unity Catalog: "

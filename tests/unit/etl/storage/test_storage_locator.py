@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from loom.core.config import ConfigError
@@ -24,6 +26,7 @@ from loom.etl.storage import (
     UnplacedTableError,
 )
 
+_UNROUTED_ADVICE = "add a storage.tables entry, set storage.defaults.table_path"
 _LAKE = TablePathConfig(uri=Dsn("s3://lake"))
 
 
@@ -111,25 +114,31 @@ class TestQualification:
         assert locator.locate_table(TableRef(ref)) == location
 
     @pytest.mark.parametrize(
-        ("routes", "ref"),
+        ("routes", "ref", "advice"),
         [
             pytest.param(
-                (TableRoute(name="sales", ref="raw.orders"),), "sales", id="route_without_catalog"
+                (TableRoute(name="sales", ref="raw.orders"),),
+                "sales",
+                "set the route's catalog or declare storage.catalogs.default",
+                id="route_without_catalog",
             ),
             pytest.param(
                 (TableRoute(name="sales", ref="main.raw.orders"),),
                 "sales",
+                "set the route's catalog or declare storage.catalogs.main",
                 id="route_of_an_undeclared_catalog",
             ),
-            pytest.param((), "raw.orders", id="unrouted_two_part"),
-            pytest.param((), "orders", id="unrouted_one_part"),
-            pytest.param((), "main.raw.orders", id="unrouted_of_an_undeclared_catalog"),
+            pytest.param((), "raw.orders", _UNROUTED_ADVICE, id="unrouted_two_part"),
+            pytest.param((), "orders", _UNROUTED_ADVICE, id="unrouted_one_part"),
+            pytest.param(
+                (), "main.raw.orders", _UNROUTED_ADVICE, id="unrouted_of_an_undeclared_catalog"
+            ),
         ],
     )
-    def test_polars_refuses_a_catalog_table_it_cannot_place(
-        self, routes: tuple[TableRoute, ...], ref: str
+    def test_polars_refuses_a_catalog_table_it_cannot_place_with_its_fix(
+        self, routes: tuple[TableRoute, ...], ref: str, advice: str
     ) -> None:
-        with pytest.raises(UnplacedTableError, match="cannot place table"):
+        with pytest.raises(UnplacedTableError, match=re.escape(advice)):
             StorageLocator.from_config(
                 _config(*routes, catalogs=("unity",)), StorageEngine.POLARS
             ).locate_table(TableRef(ref))
@@ -186,19 +195,22 @@ class TestPathTables:
 
 
 class TestFixedAfterBuild:
-    def test_a_built_locator_and_its_write_options_ignore_later_input_changes(self) -> None:
+    def test_a_built_locator_keeps_the_credentials_it_was_built_with(self) -> None:
         config = _config(catalogs=("default",))
-        commit = {"custom_metadata": {"loom.pipeline": "orders"}}
         locator = StorageLocator.from_config(config, StorageEngine.POLARS)
-        options = DeltaWriteOptions(commit=commit)
 
         config.catalogs["default"] = _connection("other")
-        commit["custom_metadata"]["loom.pipeline"] = "changed"
 
-        assert (locator.locate_table(TableRef("raw.orders")), options.commit) == (
-            _uc("default.raw.orders"),
-            {"custom_metadata": {"loom.pipeline": "orders"}},
-        )
+        assert locator.locate_table(TableRef("raw.orders")) == _uc("default.raw.orders")
+
+    def test_write_options_ignore_changes_to_their_input_and_to_what_they_hand_out(self) -> None:
+        tags = ["orders"]
+        options = DeltaWriteOptions(commit={"custom_metadata": {"tags": tags}})
+
+        tags.append("input")
+        options.commit_properties().custom_metadata["tags"].append("handed_out")
+
+        assert options.commit_properties().custom_metadata == {"tags": ["orders"]}
 
 
 class TestLineageLocator:
