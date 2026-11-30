@@ -83,7 +83,7 @@ class TestResolveFileUri:
             is_alias=False,
             locator=None,
             params_instance=PARAMS,
-            role="FromFile.alias",
+            role="FromFile.from_alias",
         )
         assert uri == "s3://raw/2026.csv"
 

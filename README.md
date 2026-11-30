@@ -553,7 +553,7 @@ target = IntoTable("staging.orders").replace_partitions(
 File aliases decouple paths from pipelines — declare once in YAML, reference by name:
 
 ```python
-events = FromFile.alias("events_raw", format=Format.CSV)
+events = FromFile.from_alias("events_raw", format=Format.CSV)
 target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 ```
 

@@ -108,7 +108,7 @@ class SparkSourceReader(SourceReader):
             is_alias=spec.is_alias,
             locator=self._file_locator,
             params_instance=params_instance,
-            role="FromFile.alias",
+            role="FromFile.from_alias",
         )
 
     def _finalize_source_frame(

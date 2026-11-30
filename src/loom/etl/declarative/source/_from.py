@@ -296,7 +296,7 @@ class FromFile:
         self._is_alias = False
 
     @classmethod
-    def alias(cls, name: str, *, format: Format) -> FromFile:
+    def from_alias(cls, name: str, *, format: Format) -> FromFile:
         """Declare a file source by logical alias resolved from storage config.
 
         The physical URI is looked up in ``storage.files`` at runtime via the
@@ -314,7 +314,7 @@ class FromFile:
 
         Example::
 
-            events = FromFile.alias("events_raw", format=Format.CSV)
+            events = FromFile.from_alias("events_raw", format=Format.CSV)
         """
         instance = cls.__new__(cls)
         instance._path = name

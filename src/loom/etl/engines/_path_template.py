@@ -108,7 +108,7 @@ def resolve_file_uri(
         locator:         :class:`~loom.etl.storage.FileLocator` or ``None``.
         params_instance: Concrete params for the current run.
         role:            Alias constructor for error messages
-                         (``"FromFile.alias"`` / ``"IntoFile.from_alias"``).
+                         (``"FromFile.from_alias"`` / ``"IntoFile.from_alias"``).
 
     Raises:
         ConfigError: When the alias has no configured locator.

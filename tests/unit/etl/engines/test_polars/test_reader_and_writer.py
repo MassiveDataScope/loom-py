@@ -626,7 +626,7 @@ class TestPolarsPersistedSchema:
 
 
 class TestFileLocatorAliasResolution:
-    """Alias resolution for FromFile.alias() / IntoFile.from_alias() via FileLocator."""
+    """Alias resolution for FromFile.from_alias() / IntoFile.from_alias() via FileLocator."""
 
     def test_reader_resolves_alias_to_physical_path(self, tmp_path: Path) -> None:
         from loom.etl.storage._file_locator import FileLocation, MappingFileLocator

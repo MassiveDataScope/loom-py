@@ -328,7 +328,7 @@ class TestIntoHistoryParameterNormalisation:
             "t",
             keys=("id",),
             effective_date=params.run_date,
-            schema=schema,
+            schema_mode=schema,
         )._to_spec()
         assert spec.schema_mode is schema
 

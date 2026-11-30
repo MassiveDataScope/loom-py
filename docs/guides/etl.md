@@ -123,7 +123,7 @@ class ReportPipeline(ETLPipeline[DailyParams]):
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
-Use `FromFile.alias()` / `IntoFile.from_alias()` to declare a **logical name** and
+Use `FromFile.from_alias()` / `IntoFile.from_alias()` to declare a **logical name** and
 resolve it at runtime through the storage config.
 
 Declare aliases in the `storage.files` block:
@@ -149,7 +149,7 @@ from loom.etl import ETLStep, FromFile, IntoFile, Format
 
 
 class LoadEvents(ETLStep[DailyParams]):
-    events = FromFile.alias("events_raw", format=Format.CSV)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
     target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:
@@ -695,7 +695,7 @@ without wiring full storage infrastructure.
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
-Use `FromFile.alias()` / `IntoFile.from_alias()` to declare a **logical name** and
+Use `FromFile.from_alias()` / `IntoFile.from_alias()` to declare a **logical name** and
 resolve it at runtime through the storage config.
 
 Declare aliases in the `storage.files` block:
@@ -721,7 +721,7 @@ from loom.etl import ETLStep, FromFile, IntoFile, Format
 
 
 class LoadEvents(ETLStep[DailyParams]):
-    events = FromFile.alias("events_raw", format=Format.CSV)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
     target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:

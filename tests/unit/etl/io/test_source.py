@@ -174,19 +174,19 @@ class TestFromFile:
 
 class TestFromFileAlias:
     def test_alias_sets_is_alias_true(self) -> None:
-        spec = FromFile.alias("events_raw", format=Format.CSV)._to_spec("events_raw")
+        spec = FromFile.from_alias("events_raw", format=Format.CSV)._to_spec("events_raw")
         assert spec.is_alias is True
 
     def test_alias_stores_name_as_path(self) -> None:
-        spec = FromFile.alias("events_raw", format=Format.CSV)._to_spec("events_raw")
+        spec = FromFile.from_alias("events_raw", format=Format.CSV)._to_spec("events_raw")
         assert spec.path == "events_raw"
 
     def test_alias_stores_format(self) -> None:
-        spec = FromFile.alias("reports", format=Format.PARQUET)._to_spec("reports")
+        spec = FromFile.from_alias("reports", format=Format.PARQUET)._to_spec("reports")
         assert spec.format is Format.PARQUET
 
     def test_alias_kind_is_file(self) -> None:
-        spec = FromFile.alias("events_raw", format=Format.CSV)._to_spec("events_raw")
+        spec = FromFile.from_alias("events_raw", format=Format.CSV)._to_spec("events_raw")
         assert spec.kind is SourceKind.FILE
 
     def test_direct_path_is_not_alias(self) -> None:
@@ -194,7 +194,7 @@ class TestFromFileAlias:
         assert spec.is_alias is False
 
     def test_alias_columns_preserved(self) -> None:
-        src = FromFile.alias("events_raw", format=Format.CSV).columns("id", "ts")
+        src = FromFile.from_alias("events_raw", format=Format.CSV).columns("id", "ts")
         spec = src._to_spec("events_raw")
         assert spec.is_alias is True
         assert spec.columns == ("id", "ts")
