@@ -24,7 +24,7 @@ from loom.etl.engines.polars._reader import (
     _finalize_source_frame,
     execute_sql,
 )
-from loom.etl.engines.polars._writer import _check_null_dtype_columns_lazy
+from loom.etl.engines.polars._writer import _check_null_dtype_columns
 from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._records import RunContext
 from loom.etl.ports.contracts import SourceReader, TargetWriter
@@ -154,7 +154,7 @@ def _cast(frame: pl.LazyFrame, schema: SeedSchema | None) -> pl.LazyFrame:
 
 def _require_typed_columns(ref: str, frame: pl.LazyFrame) -> None:
     try:
-        _check_null_dtype_columns_lazy(frame)
+        _check_null_dtype_columns(frame)
     except SchemaError as exc:
         raise SchemaError(
             f"seed({ref!r}) has columns without dtype because they are empty or all null; "

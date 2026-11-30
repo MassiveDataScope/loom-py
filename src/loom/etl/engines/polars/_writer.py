@@ -93,27 +93,6 @@ def _log_write_commit(mode: str, location: TableLocation) -> None:
     _log.info(EtlEvent.DELTA_WRITE_COMMITTED, extra=fields)
 
 
-def _check_null_dtype_columns_lazy(frame: pl.LazyFrame) -> None:
-    """Lazy variant of :func:`_check_null_dtype_columns`.
-
-    Raises :exc:`~loom.etl.schema.SchemaError` if any column in the lazy
-    schema has dtype ``Null``.  Operates on ``collect_schema()`` (metadata
-    only), so it is safe to call on a frame about to be streamed.
-    """
-    schema = frame.collect_schema()
-    null_cols = [name for name, dtype in schema.items() if isinstance(dtype, pl.Null)]
-    if not null_cols:
-        return
-    schema_repr = "\n".join(f"  {n}: {d}" for n, d in schema.items())
-    raise SchemaError(
-        f"Delta Lake does not support the Null dtype. "
-        f"Column(s) with Null dtype: {null_cols}.\n"
-        f"Cast each column to its intended type before writing "
-        f"(use an explicit schema declaration or .cast() in the pipeline step).\n"
-        f"Full frame schema:\n{schema_repr}"
-    )
-
-
 def _require_delete_flag(frame: pl.LazyFrame, spec: UpsertSpec, flag: str) -> None:
     """Check that *flag* names a usable boolean column of *frame*.
 
@@ -159,23 +138,19 @@ def _require_flag_not_in_target(flag: str, existing: PolarsPhysicalSchema) -> No
         )
 
 
-def _check_null_dtype_columns(frame: pl.DataFrame) -> None:
-    """Raise :exc:`~loom.etl.schema.SchemaError` if any column has dtype ``Null``.
+def _check_null_dtype_columns(frame: pl.LazyFrame | pl.DataFrame) -> None:
+    """Refuse a frame with a ``Null``-typed column, which Delta Lake cannot store.
 
-    Delta Lake rejects ``Null``-typed columns.  This check surfaces the
-    offending column names before the write attempt so the error is
-    actionable rather than an opaque external exception.
-
-    Args:
-        frame: Collected DataFrame about to be written to Delta.
+    Reads only the frame's schema, so a lazy frame is not executed.
 
     Raises:
-        SchemaError: When one or more columns carry ``pl.Null`` dtype.
+        SchemaError: Naming every ``Null``-typed column and the full frame schema.
     """
-    null_cols = [name for name, dtype in frame.schema.items() if isinstance(dtype, pl.Null)]
+    schema = frame.collect_schema()
+    null_cols = [name for name, dtype in schema.items() if isinstance(dtype, pl.Null)]
     if not null_cols:
         return
-    schema_repr = "\n".join(f"  {n}: {d}" for n, d in frame.schema.items())
+    schema_repr = "\n".join(f"  {n}: {d}" for n, d in schema.items())
     raise SchemaError(
         f"Delta Lake does not support the Null dtype. "
         f"Column(s) with Null dtype: {null_cols}.\n"
@@ -336,7 +311,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             return
         self._check_physical_partitions(target, existing, spec.physical_partitions)
         aligned = self._align(frame, existing, spec)
-        _check_null_dtype_columns_lazy(aligned)
+        _check_null_dtype_columns(aligned)
         self._streaming_replace_by(aligned, target, spec)
 
     def _streaming_replace_by(
