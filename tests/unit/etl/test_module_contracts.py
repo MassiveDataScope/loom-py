@@ -217,7 +217,7 @@ class TestReloadedModuleUsage:
         )._to_spec()
         assert file_target.path == "/var/lib/loom/out.csv"
 
-        temp_target = target_mod.IntoTemp("parts", append=True)._to_spec()
+        temp_target = target_mod.IntoTemp("parts", is_fan_in=True)._to_spec()
         assert temp_target.temp_name == "parts"
 
     def test_reload_checkpoint_store_module_and_helpers(self) -> None:

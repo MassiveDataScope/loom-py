@@ -140,15 +140,15 @@ class ETLErrorCode(IssueCode):
     DUPLICATE_TEMP_NAME = (
         "DUPLICATE_TEMP_NAME",
         Template(
-            "{component}: IntoTemp({name!r}) already written by a prior step. Use append=True "
+            "{component}: IntoTemp({name!r}) already written by a prior step. Use is_fan_in=True "
             "on all writers to enable fan-in, or choose a unique name for each intermediate.",
             field="{name}",
         ),
     )
-    INVALID_TEMP_APPEND_MIX = (
-        "INVALID_TEMP_APPEND_MIX",
+    INVALID_TEMP_FAN_IN_MIX = (
+        "INVALID_TEMP_FAN_IN_MIX",
         Template(
-            "{component}: IntoTemp({name!r}) mixes append=True and append=False. All writers "
+            "{component}: IntoTemp({name!r}) mixes is_fan_in=True and is_fan_in=False. All writers "
             "for the same intermediate must use the same mode.",
             field="{name}",
         ),

@@ -256,21 +256,21 @@ class TestIntoFile:
         assert "xlsx" in repr_value
 
 
-class TestIntoFileAlias:
-    def test_alias_sets_is_alias_true(self) -> None:
-        spec = IntoFile.alias("exports_daily", format=Format.PARQUET)._to_spec()
+class TestIntoFileFromAlias:
+    def test_from_alias_sets_is_alias_true(self) -> None:
+        spec = IntoFile.from_alias("exports_daily", format=Format.PARQUET)._to_spec()
         assert spec.is_alias is True
 
-    def test_alias_stores_name_as_path(self) -> None:
-        spec = IntoFile.alias("exports_daily", format=Format.CSV)._to_spec()
+    def test_from_alias_stores_name_as_path(self) -> None:
+        spec = IntoFile.from_alias("exports_daily", format=Format.CSV)._to_spec()
         assert spec.path == "exports_daily"
 
-    def test_alias_stores_format(self) -> None:
-        spec = IntoFile.alias("reports", format=Format.CSV)._to_spec()
+    def test_from_alias_stores_format(self) -> None:
+        spec = IntoFile.from_alias("reports", format=Format.CSV)._to_spec()
         assert spec.format is Format.CSV
 
-    def test_alias_is_file_spec(self) -> None:
-        spec = IntoFile.alias("exports_daily", format=Format.PARQUET)._to_spec()
+    def test_from_alias_is_file_spec(self) -> None:
+        spec = IntoFile.from_alias("exports_daily", format=Format.PARQUET)._to_spec()
         assert isinstance(spec, FileSpec)
 
     def test_direct_path_is_not_alias(self) -> None:
@@ -280,25 +280,27 @@ class TestIntoFileAlias:
 
 class TestIntoTemp:
     @pytest.mark.parametrize(
-        "append,expected_type",
+        "is_fan_in,expected_type",
         [
             (False, TempSpec),
             (True, TempFanInSpec),
         ],
     )
-    def test_to_spec_selects_variant(self, append: bool, expected_type: type[Any]) -> None:
-        spec = IntoTemp("normalized", scope=CheckpointScope.CORRELATION, append=append)._to_spec()
+    def test_to_spec_selects_variant(self, is_fan_in: bool, expected_type: type[Any]) -> None:
+        spec = IntoTemp(
+            "normalized", scope=CheckpointScope.CORRELATION, is_fan_in=is_fan_in
+        )._to_spec()
         assert isinstance(spec, expected_type)
         assert spec.temp_name == "normalized"
         assert spec.temp_scope is CheckpointScope.CORRELATION
 
     def test_exposes_properties(self) -> None:
-        target = IntoTemp("parts", scope=CheckpointScope.RUN, append=True)
+        target = IntoTemp("parts", scope=CheckpointScope.RUN, is_fan_in=True)
         assert target.temp_name == "parts"
         assert target.scope is CheckpointScope.RUN
-        assert target.append is True
+        assert target.is_fan_in is True
 
-    def test_repr_includes_name_scope_and_append(self) -> None:
-        repr_value = repr(IntoTemp("parts", scope=CheckpointScope.RUN, append=True))
+    def test_repr_includes_name_scope_and_fan_in(self) -> None:
+        repr_value = repr(IntoTemp("parts", scope=CheckpointScope.RUN, is_fan_in=True))
         assert "IntoTemp('parts'" in repr_value
-        assert "append=True" in repr_value
+        assert "is_fan_in=True" in repr_value

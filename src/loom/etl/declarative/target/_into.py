@@ -501,7 +501,7 @@ class IntoFile:
         self._write_options: WriteOptions | None = None
 
     @classmethod
-    def alias(cls, name: str, *, format: Format) -> IntoFile:
+    def from_alias(cls, name: str, *, format: Format) -> IntoFile:
         """Declare a file target by logical alias resolved from storage config.
 
         The physical URI is looked up in ``storage.files`` at runtime via the
@@ -519,7 +519,7 @@ class IntoFile:
 
         Example::
 
-            target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+            target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
         """
         instance = cls.__new__(cls)
         instance._path = name
@@ -579,11 +579,11 @@ class IntoTemp:
                 name must be unique across the pipeline — the compiler raises
                 if two steps write to the same name.
         scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.CheckpointScope.RUN`.
-        append: When ``True``, multiple steps may write to this name; their
-                outputs are concatenated and exposed as one logical intermediate
-                (fan-in pattern).  All writers for a given name must agree on
-                the same ``append`` value — mixing ``True`` and ``False`` is a
-                compile-time error.
+        is_fan_in: When ``True``, multiple steps may write to this name; their
+                   outputs are concatenated and exposed as one logical
+                   intermediate.  All writers for a given name must agree on
+                   the same ``is_fan_in`` value — mixing ``True`` and
+                   ``False`` is a compile-time error.
 
     Example::
 
@@ -591,21 +591,21 @@ class IntoTemp:
         target = IntoTemp("normalized_orders")
 
         # fan-in — multiple partition steps write to the same intermediate
-        target = IntoTemp("order_parts", append=True)
+        target = IntoTemp("order_parts", is_fan_in=True)
     """
 
-    __slots__ = ("_append", "_name", "_scope")
+    __slots__ = ("_is_fan_in", "_name", "_scope")
 
     def __init__(
         self,
         name: str,
         *,
         scope: CheckpointScope = CheckpointScope.RUN,
-        append: bool = False,
+        is_fan_in: bool = False,
     ) -> None:
         self._name = name
         self._scope = scope
-        self._append = append
+        self._is_fan_in = is_fan_in
 
     @property
     def temp_name(self) -> str:
@@ -618,14 +618,14 @@ class IntoTemp:
         return self._scope
 
     @property
-    def append(self) -> bool:
-        """Whether multiple steps may write to this name (fan-in)."""
-        return self._append
+    def is_fan_in(self) -> bool:
+        """Whether multiple steps may write to this name."""
+        return self._is_fan_in
 
     def _to_spec(self) -> Any:
-        if self._append:
+        if self._is_fan_in:
             return TempFanInSpec(temp_name=self._name, temp_scope=self._scope)
         return TempSpec(temp_name=self._name, temp_scope=self._scope)
 
     def __repr__(self) -> str:
-        return f"IntoTemp({self._name!r}, scope={self._scope!r}, append={self._append!r})"
+        return f"IntoTemp({self._name!r}, scope={self._scope!r}, is_fan_in={self._is_fan_in!r})"

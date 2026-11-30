@@ -105,7 +105,7 @@ class TestOrphanTempReference:
 
 class ProduceStep2(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
-    target = IntoTemp("orders_temp")  # same name, no append=True
+    target = IntoTemp("orders_temp")  # same name, no is_fan_in=True
 
     def execute(self, params: RunDateETLParams, *, orders: Any) -> Any:
         return orders
@@ -135,13 +135,13 @@ class TestDuplicateStrictTemp:
 
 
 # ---------------------------------------------------------------------------
-# Fan-in (append=True on all writers) — allowed
+# Fan-in (is_fan_in=True on all writers) — allowed
 # ---------------------------------------------------------------------------
 
 
 class AppendPart1(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
-    target = IntoTemp("parts", append=True)
+    target = IntoTemp("parts", is_fan_in=True)
 
     def execute(self, params: RunDateETLParams, *, orders: Any) -> Any:
         return orders
@@ -149,7 +149,7 @@ class AppendPart1(ETLStep[RunDateETLParams]):
 
 class AppendPart2(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
-    target = IntoTemp("parts", append=True)  # same name, both append=True
+    target = IntoTemp("parts", is_fan_in=True)  # same name, both is_fan_in=True
 
     def execute(self, params: RunDateETLParams, *, orders: Any) -> Any:
         return orders
@@ -172,19 +172,21 @@ class FanInPipeline(ETLPipeline[RunDateETLParams]):
 
 
 class TestFanInAppend:
-    def test_fan_in_append_passes(self) -> None:
+    def test_fan_in_passes(self) -> None:
         plan = ETLCompiler().compile(FanInPipeline)
         validate_plan_temps(plan)
 
 
 # ---------------------------------------------------------------------------
-# Mixed modes (one append=True, one append=False) — blocked
+# Mixed modes (one is_fan_in=True, one is_fan_in=False) — blocked
 # ---------------------------------------------------------------------------
 
 
 class MixedAppendStep(ETLStep[RunDateETLParams]):
     orders = FromTable("raw.orders")
-    target = IntoTemp("orders_temp", append=True)  # mixes with OrdersTempProduceStep (append=False)
+    target = IntoTemp(
+        "orders_temp", is_fan_in=True
+    )  # mixes with OrdersTempProduceStep (is_fan_in=False)
 
     def execute(self, params: RunDateETLParams, *, orders: Any) -> Any:
         return orders
@@ -199,15 +201,15 @@ class MixedModePipeline(ETLPipeline[RunDateETLParams]):
 
 
 class TestMixedAppendModes:
-    def test_mixed_append_modes_raises(self) -> None:
+    def test_mixed_fan_in_modes_raises(self) -> None:
         compiler = ETLCompiler()
-        with pytest.raises(ETLCompilationError, match="mixes append"):
+        with pytest.raises(ETLCompilationError, match="mixes is_fan_in"):
             compiler.compile(MixedModePipeline)
 
-    def test_mixed_append_modes_error_code(self) -> None:
+    def test_mixed_fan_in_modes_error_code(self) -> None:
         from loom.etl.compiler._errors import ETLErrorCode
 
         compiler = ETLCompiler()
         with pytest.raises(ETLCompilationError) as exc_info:
             compiler.compile(MixedModePipeline)
-        assert exc_info.value.code == ETLErrorCode.INVALID_TEMP_APPEND_MIX
+        assert exc_info.value.code == ETLErrorCode.INVALID_TEMP_FAN_IN_MIX

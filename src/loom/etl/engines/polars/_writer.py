@@ -727,7 +727,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 is_alias=spec.is_alias,
                 locator=self._file_locator,
                 params_instance=params_instance,
-                role="IntoFile",
+                role="IntoFile.from_alias",
             ),
             format=spec.format,
             is_alias=False,

@@ -107,8 +107,8 @@ def resolve_file_uri(
         is_alias:        Whether *path* is a ``storage.files`` alias.
         locator:         :class:`~loom.etl.storage.FileLocator` or ``None``.
         params_instance: Concrete params for the current run.
-        role:            Declaration name for error messages
-                         (``"FromFile"`` / ``"IntoFile"``).
+        role:            Alias constructor for error messages
+                         (``"FromFile.alias"`` / ``"IntoFile.from_alias"``).
 
     Raises:
         ConfigError: When the alias has no configured locator.
@@ -119,7 +119,7 @@ def resolve_file_uri(
     if is_alias:
         if locator is None:
             raise ConfigError(
-                f"{role}.alias() requires storage.files to be configured. "
+                f"{role}() requires storage.files to be configured. "
                 "Set storage.files in your config YAML."
             )
         path = locator.locate(path).uri_template

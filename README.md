@@ -554,7 +554,7 @@ File aliases decouple paths from pipelines — declare once in YAML, reference b
 
 ```python
 events = FromFile.alias("events_raw", format=Format.CSV)
-target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 ```
 
 For a full Polars + Spark + Delta Lake example see [`dummy-loom-etl`](https://github.com/the-reacher-data/dummy-loom-etl).

@@ -136,7 +136,7 @@ from loom.etl import ETLStep, FromFile, IntoFile, Format
 
 class LoadEvents(ETLStep[DailyParams]):
     events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:
         return events

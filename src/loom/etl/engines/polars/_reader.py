@@ -222,7 +222,7 @@ class PolarsSourceReader(SourceReader):
             is_alias=spec.is_alias,
             locator=self._file_locator,
             params_instance=params_instance,
-            role="FromFile",
+            role="FromFile.alias",
         )
 
     @staticmethod
