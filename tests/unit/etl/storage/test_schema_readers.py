@@ -22,7 +22,7 @@ class TestPolarsPhysicalTable:
     def test_a_missing_table_does_not_exist(self, tmp_path: Path) -> None:
         table = _table(str(tmp_path / "missing"))
 
-        assert not table.exists
+        assert not table.exists()
 
     def test_a_stored_table_reads_its_columns_and_partitions(self, tmp_path: Path) -> None:
         write_deltalake(
@@ -32,7 +32,7 @@ class TestPolarsPhysicalTable:
         )
         table = _table(str(tmp_path))
 
-        read = (dict(table.schema.schema), table.partition_columns)
+        read = (dict(table.schema().schema), table.partition_columns())
 
         assert read == ({"id": pl.Int64, "year": pl.Int64, "amount": pl.Float64}, ("year",))
 
@@ -62,6 +62,6 @@ class TestPolarsPhysicalTable:
         options = {"databricks_workspace_url": "https://dbc.example"}
         table = _table("uc://main.raw.orders", options)
 
-        _ = (table.exists, table.schema, table.partition_columns)
+        _ = (table.exists(), table.schema(), table.partition_columns())
 
         assert opens == [("uc://main.raw.orders", options)]

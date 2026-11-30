@@ -69,7 +69,7 @@ class _DeltaRoot:
         table = PolarsPhysicalTable(
             PathTarget(spec.table_ref, self._locator.locate(spec.table_ref))
         )
-        version_before = table.last_commit()[0] if table.exists else None
+        version_before = table.last_commit()[0] if table.exists() else None
         self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
         if version_before is None:
             return

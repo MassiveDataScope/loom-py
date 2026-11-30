@@ -139,9 +139,9 @@ class PolarsPhysicalTable:
     """The physical Delta table of one target, for one Polars write.
 
     The table is opened once, the first time a write asks whether it exists;
-    its schema and partition columns load the first time a write asks for
-    them, from that handle, and describe the snapshot read at open.
-    :meth:`refresh` brings the handle to the latest commit without changing them.
+    its schema, partition columns, rows and last commit are read from that
+    handle when asked for, so after :meth:`refresh` they describe the latest
+    commit. An absent table stays absent for this write.
 
     Args:
         target: Where the table lives.
@@ -155,36 +155,35 @@ class PolarsPhysicalTable:
         return self.target.location
 
     @property
-    def exists(self) -> bool:
-        """Whether storage holds the table."""
-        return self._opened is not None
-
-    @property
     def delta_table(self) -> DeltaTable:
         """The opened Delta table.
 
         Raises:
-            SchemaNotFoundError: Storage holds no table at :attr:`location`.
+            SchemaNotFoundError: Storage held no table at :attr:`location` when it was opened.
         """
         opened = self._opened
         if opened is None:
             raise SchemaNotFoundError(f"Delta table does not exist: {self.location.uri}")
         return opened
 
-    @property
-    def schema(self) -> PolarsPhysicalSchema:
-        """The schema the stored table had when it was opened."""
-        return self._schema
+    def exists(self) -> bool:
+        """Whether storage held the table when it was opened."""
+        return self._opened is not None
 
-    @property
+    def schema(self) -> PolarsPhysicalSchema:
+        """The schema of the stored table at the commit the handle holds."""
+        schema_json = _delta_schema_to_json(self.delta_table.schema())
+        return PolarsPhysicalSchema(schema=_delta_json_to_polars_schema(schema_json))
+
     def partition_columns(self) -> tuple[str, ...]:
-        """The columns the stored table was partitioned by when it was opened, in order."""
-        return self._partition_columns
+        """The columns the stored table is partitioned by, in order."""
+        return tuple(self.delta_table.metadata().partition_columns)
 
     def refresh(self) -> None:
-        """Bring the opened table to its latest commit; an absent table has none."""
-        if self._opened is not None:
-            self._opened.update_incremental()
+        """Bring the table to its latest commit; an absent table stays absent."""
+        opened = self._opened
+        if opened is not None:
+            opened.update_incremental()
 
     def read(self) -> pl.LazyFrame:
         """The rows of the table at the commit the handle holds."""
@@ -203,15 +202,6 @@ class PolarsPhysicalTable:
             )
         except TableNotFoundError:
             return None
-
-    @cached_property
-    def _schema(self) -> PolarsPhysicalSchema:
-        schema_json = _delta_schema_to_json(self.delta_table.schema())
-        return PolarsPhysicalSchema(schema=_delta_json_to_polars_schema(schema_json))
-
-    @cached_property
-    def _partition_columns(self) -> tuple[str, ...]:
-        return tuple(self.delta_table.metadata().partition_columns)
 
 
 def _delta_schema_to_json(raw_schema: object) -> object:

@@ -13,7 +13,7 @@ from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import reduce
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, cast
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.etl.declarative.target import (
@@ -73,9 +73,10 @@ class PhysicalSchema(Protocol):
 class PhysicalTable(Protocol):
     """The physical unit of one table for one write: where it lives and what storage holds.
 
-    Each property loads the first time a write asks for it, from one handle
-    opened once, and describes the snapshot read when the handle was opened;
-    :meth:`refresh` does not change them. The object lives for one write call.
+    The table is opened once, by the first :meth:`exists`; every other fact is
+    read from that handle when it is asked for, so after :meth:`refresh` it
+    describes the refreshed commit. The object describes one write: an absent
+    table stays absent for it even after the write creates the table.
     """
 
     @property
@@ -83,23 +84,20 @@ class PhysicalTable(Protocol):
         """Where the table lives: its catalog name or its path."""
         ...
 
-    @property
     def exists(self) -> bool:
-        """Whether storage holds the table."""
+        """Whether storage held the table when it was opened."""
         ...
 
-    @property
     def schema(self) -> PhysicalSchema:
-        """The schema the stored table has, which a frame aligns to."""
+        """The schema of the stored table at the commit the handle holds."""
         ...
 
-    @property
     def partition_columns(self) -> tuple[str, ...]:
         """The columns the stored table is physically partitioned by, in order."""
         ...
 
     def refresh(self) -> None:
-        """Bring the opened table to its latest commit, so a write commits against it."""
+        """Bring the table to its latest commit; an absent table stays absent."""
         ...
 
 
@@ -108,11 +106,14 @@ PhysicalTableT = TypeVar("PhysicalTableT", bound=PhysicalTable)
 
 @dataclass(frozen=True, slots=True)
 class _PreparedWrite(Generic[FrameT, PhysicalTableT]):
-    """A write-ready frame and the stored table it is written to, at its latest commit.
+    """The rows a write sends to an existing table, and that table.
+
+    The table was refreshed once after the step plan ran, and the write
+    commits on that snapshot.
 
     Attributes:
-        frame:       Materialised frame, aligned to the table's schema.
-        table:       The table written, refreshed once after the step plan ran.
+        frame:       The rows written, aligned to the table's schema.
+        table:       The existing table written.
         schema_mode: Schema evolution strategy of the write.
     """
 
@@ -120,8 +121,8 @@ class _PreparedWrite(Generic[FrameT, PhysicalTableT]):
     table: PhysicalTableT
     schema_mode: SchemaMode
 
-    def with_frame(self, frame: FrameT) -> _PreparedWrite[FrameT, PhysicalTableT]:
-        """This write with *frame* in place of its frame, on the same table snapshot."""
+    def with_frame(self, frame: FrameT) -> Self:
+        """This write with *frame* in place of its rows, on the same table snapshot."""
         return replace(self, frame=frame)
 
 
@@ -317,7 +318,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             table was absent and has just been created from *frame*. A caller
             passing ``allow_empty=False`` must ``_release_pinned(prepared.frame)``.
         """
-        if not table.exists:
+        if not table.exists():
             self._create_missing(
                 frame,
                 table,
@@ -332,16 +333,20 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         materialized = self._materialize_checked(
             aligned, table.target, streaming, allow_empty=allow_empty
         )
-        return self._write_to(table, materialized, spec.schema_mode)
+        try:
+            return self._prepared_at_latest_commit(table, materialized, spec.schema_mode)
+        except BaseException:
+            if not allow_empty:
+                self._release_pinned(materialized)
+            raise
 
-    def _write_to(
-        self, table: PhysicalTableT, frame: FrameT, schema_mode: SchemaMode
-    ) -> _PreparedWrite[FrameT, PhysicalTableT]:
-        """The write of *frame* to *table*, with the table brought to its latest commit.
+    def _prepared_at_latest_commit(
+        self, table: PhysicalTableT, frame: WriteFrameT, schema_mode: SchemaMode
+    ) -> _PreparedWrite[WriteFrameT, PhysicalTableT]:
+        """Bring *table* to its latest commit, then pair it with the rows *frame* writes to it.
 
-        The one place a write refreshes its table, called once per write after
-        the step plan ran, so a write that follows a long step commits against
-        the table as it is now.
+        Called once per write, after the step plan ran, so a write that
+        follows a long step commits against the table as it is now.
         """
         table.refresh()
         return _PreparedWrite(frame=frame, table=table, schema_mode=schema_mode)
@@ -496,7 +501,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         """
         if not partitions:
             return
-        physical = table.partition_columns
+        physical = table.partition_columns()
         missing = [col for col in partitions if col not in physical]
         if missing:
             raise InvalidValue(
@@ -599,7 +604,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         table from the frame would insert every row — exactly what this mode
         exists to prevent.
         """
-        if not table.exists:
+        if not table.exists():
             raise SchemaNotFoundError(
                 f"Destination table does not exist: {table.target}. "
                 "update() never inserts, so it cannot create the table — "
@@ -607,7 +612,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             )
         aligned = self._align(frame, table, spec)
         materialized = self._materialize_checked(aligned, table.target, streaming=False)
-        self._merge(self._write_to(table, materialized, spec.schema_mode), spec)
+        self._merge(self._prepared_at_latest_commit(table, materialized, spec.schema_mode), spec)
 
     def _do_historify(
         self,
@@ -639,15 +644,15 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             HistorifyDateCollisionError:    Same-date ties in LOG mode.
             HistorifyTemporalConflictError: Future-open records detected.
         """
-        if not table.exists:
+        if not table.exists():
             _ensure_can_create_missing_table(
                 target=table.target,
                 schema_mode=spec.schema_mode,
                 missing_table_policy=self._missing_table_policy,
             )
         materialized = self._materialize_checked(frame, table.target, streaming=False)
-        prepared = self._write_to(table, materialized, spec.schema_mode)
-        existing = self._read_existing_data(table, materialized, spec) if table.exists else None
+        table.refresh()
+        existing = self._read_existing_data(table, materialized, spec) if table.exists() else None
         result, report = scd2_transform(
             self._historify_ops(), materialized, existing, spec, params_instance
         )
@@ -660,16 +665,21 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                     EtlKey.RERUN_DATES: [str(d) for d in report.dates_requiring_rerun],
                 },
             )
-        self._write_history(prepared.with_frame(self._align(result, table, spec)), spec)
+        self._write_history(self._align(result, table, spec), table, spec)
         return report
 
     def _write_history(
-        self, prepared: _PreparedWrite[WriteFrameT, PhysicalTableT], spec: HistorifySpec
+        self, result: WriteFrameT, table: PhysicalTableT, spec: HistorifySpec
     ) -> None:
-        """Write rebuilt history: create the absent table, or replace the existing content."""
-        if not prepared.table.exists:
-            self._create(prepared.frame, prepared.table, partitions=spec.partition_scope or ())
-        elif spec.partition_scope:
+        """Write rebuilt history: create the absent table, or replace the existing content.
+
+        An existing table is written on the snapshot its history was read from.
+        """
+        if not table.exists():
+            self._create(result, table, partitions=spec.partition_scope or ())
+            return
+        prepared = _PreparedWrite(frame=result, table=table, schema_mode=spec.schema_mode)
+        if spec.partition_scope:
             self._replace_rows_of(prepared, spec.partition_scope, mode=spec.method)
         else:
             self._replace(prepared)
@@ -739,9 +749,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             )
             schema = self._physical_of(StructType.of_columns((*model_table.schema, *stamped)))
             return cast(FrameT, schema.align(frame, spec.schema_mode))
-        if not table.exists:
+        if not table.exists():
             return frame
-        return cast(FrameT, table.schema.align(frame, spec.schema_mode))
+        return cast(FrameT, table.schema().align(frame, spec.schema_mode))
 
     @abstractmethod
     def _physical_of(self, schema: StructType) -> PhysicalSchema:

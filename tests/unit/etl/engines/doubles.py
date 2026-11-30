@@ -47,9 +47,21 @@ class PassthroughTable:
     """A physical table that is present or absent, whose schema aligns nothing."""
 
     target: PathTarget
-    exists: bool = True
-    schema: PassthroughSchema = field(default_factory=PassthroughSchema)
-    partition_columns: tuple[str, ...] = ()
+    present: bool = True
+    stored_schema: PassthroughSchema = field(default_factory=PassthroughSchema)
+    stored_partitions: tuple[str, ...] = ()
+
+    def exists(self) -> bool:
+        """Whether the table is present."""
+        return self.present
+
+    def schema(self) -> PassthroughSchema:
+        """The schema the table was built with."""
+        return self.stored_schema
+
+    def partition_columns(self) -> tuple[str, ...]:
+        """The partition columns the table was built with."""
+        return self.stored_partitions
 
     def refresh(self) -> None:
         """Nothing to refresh: the table holds no handle."""

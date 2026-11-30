@@ -53,10 +53,9 @@ class SparkPhysicalSchema:
 class SparkPhysicalTable:
     """The physical Delta table of one target, for one Spark write.
 
-    The table is opened once, the first time a write asks whether it exists;
-    its schema and partition columns load the first time a write asks for
-    them, from that handle. A Spark ``DeltaTable`` reads the latest commit on
-    each action, so a write, a MERGE and a read through it see the table as it is.
+    The table is opened once, the first time a write asks whether it exists.
+    A Spark ``DeltaTable`` reads the latest commit on each action, so its
+    schema, partition columns, rows, writes and MERGE see the table as it is.
 
     Args:
         spark:  The session the table is opened in.
@@ -67,34 +66,29 @@ class SparkPhysicalTable:
     target: ResolvedTarget
 
     @property
-    def exists(self) -> bool:
-        """Whether storage holds the table."""
-        return self._opened is not None
-
-    @property
     def delta_table(self) -> DeltaTable:
         """The opened Delta table.
 
         Raises:
-            SchemaNotFoundError: Storage holds no table for :attr:`target`.
+            SchemaNotFoundError: Storage held no table for :attr:`target` when it was opened.
         """
         opened = self._opened
         if opened is None:
             raise SchemaNotFoundError(f"Delta table does not exist: {self.target}")
         return opened
 
-    @property
+    def exists(self) -> bool:
+        """Whether storage held the table when it was opened."""
+        return self._opened is not None
+
     def schema(self) -> SparkPhysicalSchema:
-        """The schema of the stored table."""
-        return self._schema
+        """The schema of the stored table at its latest commit."""
+        return SparkPhysicalSchema(schema=self.delta_table.toDF().schema)
 
-    @property
     def partition_columns(self) -> tuple[str, ...]:
-        """The partition columns the Delta log records.
-
-        The first read runs one Delta ``detail()`` query.
-        """
-        return self._partition_columns
+        """The partition columns the Delta log records, read with one ``detail()`` query."""
+        detail = self.delta_table.detail().select("partitionColumns").first()
+        return tuple(detail["partitionColumns"]) if detail is not None else ()
 
     def refresh(self) -> None:
         """Nothing to refresh: each action on the handle reads the latest commit."""
@@ -114,15 +108,6 @@ class SparkPhysicalTable:
             return DeltaTable.forPath(self.spark, self.target.location.uri)
         except AnalysisException:
             return None
-
-    @cached_property
-    def _schema(self) -> SparkPhysicalSchema:
-        return SparkPhysicalSchema(schema=self.delta_table.toDF().schema)
-
-    @cached_property
-    def _partition_columns(self) -> tuple[str, ...]:
-        detail = self.delta_table.detail().select("partitionColumns").first()
-        return tuple(detail["partitionColumns"]) if detail is not None else ()
 
 
 def apply_schema_spark(

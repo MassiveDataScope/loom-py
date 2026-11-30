@@ -112,7 +112,7 @@ def _require_flag_not_in_target(flag: str, table: PolarsPhysicalTable) -> None:
     Raises:
         UpsertDeleteFlagError: The target table already has a column named *flag*.
     """
-    if flag in table.schema.schema:
+    if flag in table.schema().schema:
         raise UpsertDeleteFlagError(
             flag,
             "is also a column of the target table; the flag column is never written, "
@@ -286,7 +286,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         if not spec.streaming:
             super()._do_replace_by(frame, table, spec, streaming)
             return
-        if not table.exists:
+        if not table.exists():
             self._create_missing(
                 frame,
                 table,
@@ -310,7 +310,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             rows = distinct_rows_from_spool(spool.spool_path, spec.columns)
             predicate = self._rows_predicate(rows, spec.columns, table.target)
             if predicate is not None:
-                prepared = self._write_to(table, spool.reader, spec.schema_mode)
+                prepared = self._prepared_at_latest_commit(table, spool.reader, spec.schema_mode)
                 _overwrite(
                     prepared.table,
                     prepared.frame,
@@ -427,7 +427,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         stays on its row.
         """
         _require_delete_flag(frame, spec, flag)
-        if not table.exists:
+        if not table.exists():
             self._create_missing(
                 frame.filter(~pl.col(flag).fill_null(False)).drop(flag),
                 table,
@@ -443,7 +443,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         self._warn_when_empty(aligned, table.target)
         merge_source = aligned.with_columns(source.get_column(flag))
         del source, aligned
-        self._merge(self._write_to(table, merge_source, spec.schema_mode), spec)
+        self._merge(self._prepared_at_latest_commit(table, merge_source, spec.schema_mode), spec)
 
     def _merge(
         self, prepared: _PreparedWrite[pl.DataFrame, PolarsPhysicalTable], spec: MergeSpec
