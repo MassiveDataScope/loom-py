@@ -476,9 +476,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
 
         The flag column is removed before schema alignment. Rows whose flag
         is true are omitted when the table is created. A null flag is false.
-        The source is collected once and the flag is reattached to the
-        aligned columns of that same collected frame, so every flag stays on
-        its row.
+        The source is collected once and aligned as collected, so every flag
+        stays on its row.
         """
         _require_delete_flag(frame, spec, flag)
         existing = self._physical_schema(target)
@@ -493,12 +492,9 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             return
         _require_flag_not_in_target(flag, existing)
         source = frame.collect()
-        flagless = source.drop(flag).lazy()
-        aligned = self._materialize_checked(
-            self._align(flagless, existing, spec),
-            target,
-            streaming=False,
-        )
+        aligned = self._align(source.drop(flag), existing, spec)
+        _check_null_dtype_columns(aligned)
+        self._warn_when_empty(aligned, target)
         merge_source = aligned.with_columns(source.get_column(flag))
         del source, aligned
         self._upsert(merge_source, target, spec=spec, existing_schema=existing)

@@ -886,16 +886,20 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalSchem
         """
         materialized = self._materialize_for_write(frame, streaming)
         if allow_empty:
-            if self._row_count_if_cheap(materialized) == 0:
-                _log.warning(
-                    EtlEvent.WRITE_PRODUCED_NO_ROWS, extra={EtlKey.TABLE: target.logical_ref.ref}
-                )
+            self._warn_when_empty(materialized, target)
             return materialized
         pinned, empty = self._pin_rows(materialized)
         if empty:
             self._release_pinned(pinned)
             raise EmptyReplaceError(target.logical_ref.ref)
         return pinned
+
+    def _warn_when_empty(self, frame: WriteFrameT, target: ResolvedTarget) -> None:
+        """Warn that the write to *target* carries no rows, when *frame* tells cheaply."""
+        if self._row_count_if_cheap(frame) == 0:
+            _log.warning(
+                EtlEvent.WRITE_PRODUCED_NO_ROWS, extra={EtlKey.TABLE: target.logical_ref.ref}
+            )
 
     @abstractmethod
     def _materialize_for_write(self, frame: InputFrameT, streaming: bool) -> WriteFrameT:
