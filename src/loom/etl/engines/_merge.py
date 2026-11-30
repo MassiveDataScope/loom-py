@@ -1,4 +1,4 @@
-"""The Delta MERGE clauses and partition predicates the Polars and Spark writers share.
+"""The MERGE clauses and the partition predicates and filters both writers share.
 
 With partition values, the MERGE ON predicate starts with a literal partition filter::
 
@@ -9,8 +9,10 @@ With partition values, the MERGE ON predicate starts with a literal partition fi
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+import operator
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import reduce
 from typing import Any
 
 from loom.etl.declarative.target import MergeSpec
@@ -70,31 +72,64 @@ class MergePlan:
     def _predicate(spec: MergeSpec, combos: list[dict[str, Any]]) -> str:
         join = _SQL_AND.join(
             f"{TARGET_ALIAS}.{column} = {SOURCE_ALIAS}.{column}"
-            for column in (*spec.keys, *spec.partition_cols)
+            for column in (*spec.keys, *spec.partitions)
         )
-        if not combos or not spec.partition_cols:
+        if not combos or not spec.partitions:
             return join
-        return (
-            f"({partition_predicate(combos, spec.partition_cols, alias=TARGET_ALIAS)}) AND ({join})"
-        )
+        return f"({partition_predicate(combos, spec.partitions, alias=TARGET_ALIAS)}) AND ({join})"
 
 
-def warn_partitions_undeclared(table_ref: str) -> None:
-    """Warn that the MERGE into *table_ref* declares no partition columns to prune by."""
-    _log.warning(EtlEvent.MERGE_PARTITIONS_UNDECLARED, extra={EtlKey.TABLE: table_ref})
+def merge_partition_combos(
+    partitions: tuple[str, ...],
+    table_ref: str,
+    distinct_rows: Callable[[tuple[str, ...]], list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """The distinct values of *partitions* the MERGE source into *table_ref* holds.
 
+    Without partitions it warns that the MERGE cannot prune and returns ``[]``
+    without reading the source; otherwise it logs how many combinations it found.
 
-def log_partitions_found(combos: list[dict[str, Any]], table_ref: str) -> None:
-    """Log how many distinct partition combinations the MERGE into *table_ref* touches."""
+    Args:
+        partitions: The partition columns the MERGE declares.
+        table_ref: The logical reference of the target table.
+        distinct_rows: Reads the distinct rows of the given columns from the source.
+    """
+    if not partitions:
+        _log.warning(EtlEvent.MERGE_PARTITIONS_UNDECLARED, extra={EtlKey.TABLE: table_ref})
+        return []
+    combos = distinct_rows(partitions)
     _log.debug(
         EtlEvent.MERGE_PARTITIONS_FOUND,
         extra={EtlKey.TABLE: table_ref, EtlKey.PARTITIONS: len(combos)},
     )
+    return combos
+
+
+def partition_filter(
+    combos: Iterable[Mapping[str, Any]],
+    partitions: tuple[str, ...],
+    column: Callable[[str], Any],
+) -> Any:
+    """The engine filter matching exactly the partition *combos*, ``None`` without combos.
+
+    An ``OR`` of ``AND`` equalities, one per combination, so a scan opens only
+    the files of those combinations instead of a bounding hyper-rectangle.
+
+    Args:
+        combos: Distinct partition rows, each a mapping of column name to value.
+        partitions: Ordered partition column names.
+        column: Builds the engine column expression of a name, e.g. ``pl.col``.
+    """
+    matches = [
+        reduce(operator.and_, (column(name) == combo[name] for name in partitions))
+        for combo in combos
+    ]
+    return reduce(operator.or_, matches) if matches else None
 
 
 def partition_predicate(
     rows: Iterable[Mapping[str, Any]],
-    partition_cols: tuple[str, ...],
+    partitions: tuple[str, ...],
     *,
     alias: str = "",
 ) -> str:
@@ -109,7 +144,7 @@ def partition_predicate(
     Args:
         rows:           Distinct partition-column rows (each a mapping of
                         column name → value).
-        partition_cols: Ordered partition column names.
+        partitions: Ordered partition column names.
         alias:          Optional table alias prepended to column references
                         (e.g. ``"t"`` → ``t.year = 2024``).  Defaults to no
                         prefix (plain ``year = 2024``).
@@ -120,7 +155,7 @@ def partition_predicate(
     """
     prefix = f"{alias}." if alias else ""
     clauses = [
-        _SQL_AND.join(f"{prefix}{col} = {sql_literal(row[col])}" for col in partition_cols)
+        _SQL_AND.join(f"{prefix}{col} = {sql_literal(row[col])}" for col in partitions)
         for row in rows
     ]
     return " OR ".join(f"({c})" for c in clauses)

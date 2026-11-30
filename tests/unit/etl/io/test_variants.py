@@ -38,11 +38,6 @@ class TestTableVariants:
         assert spec.table_ref is _REF
         assert spec.schema_mode is SchemaMode.STRICT
 
-    def test_replace_partitions_stores_cols(self) -> None:
-        spec = ReplacePartitionsSpec(table_ref=_REF, partition_cols=("year", "month"))
-        assert spec.partition_cols == ("year", "month")
-        assert spec.schema_mode is SchemaMode.STRICT
-
     def test_replace_where_stores_predicate(self) -> None:
         spec = ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED)
         assert spec.replace_predicate is _PRED
@@ -55,7 +50,7 @@ class TestTableVariants:
         [
             AppendSpec(table_ref=_REF),
             ReplaceSpec(table_ref=_REF),
-            ReplacePartitionsSpec(table_ref=_REF, partition_cols=("year",)),
+            ReplacePartitionsSpec(table_ref=_REF, columns=("year",)),
             ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED),
             UPSERT,
             UPDATE,
@@ -70,7 +65,7 @@ class TestTableVariants:
         [
             AppendSpec(table_ref=_REF),
             ReplaceSpec(table_ref=_REF),
-            ReplacePartitionsSpec(table_ref=_REF, partition_cols=("year",)),
+            ReplacePartitionsSpec(table_ref=_REF, columns=("year",)),
             ReplaceWhereSpec(table_ref=_REF, replace_predicate=_PRED),
             UPSERT,
             UPDATE,
@@ -89,28 +84,28 @@ class TestMergeSpec:
         [
             pytest.param(UPSERT, ("id", "name", "value"), ("name", "value"), id="all-but-keys"),
             pytest.param(
-                replace(UPSERT, partition_cols=("year",)),
+                replace(UPSERT, partitions=("year",)),
                 ("id", "year", "name"),
                 ("name",),
                 id="all-but-partitions",
             ),
             pytest.param(
-                replace(UPSERT, include=("id", "name")),
+                replace(UPSERT, update_only=("id", "name")),
                 ("id", "name", "value"),
                 ("name",),
-                id="include-drops-keys",
+                id="update-only-drops-keys",
             ),
             pytest.param(
-                replace(UPSERT, exclude=("created_at",)),
+                replace(UPSERT, never_update=("created_at",)),
                 ("id", "name", "created_at"),
                 ("name",),
-                id="all-but-excluded",
+                id="all-but-never-updated",
             ),
             pytest.param(
-                replace(UPSERT, include=("value", "name")),
+                replace(UPSERT, update_only=("value", "name")),
                 ("id", "name", "value", "created_at"),
                 ("value", "name"),
-                id="included-in-their-order",
+                id="update-only-in-its-order",
             ),
             pytest.param(
                 replace(UPSERT, delete_flag="_deleted"),
@@ -125,29 +120,31 @@ class TestMergeSpec:
     ) -> None:
         assert spec.update_columns(columns) == expected
 
-    def test_excluded_keys_are_the_keys_exclude_names(self) -> None:
-        spec = replace(UPSERT, exclude=("id", "created_at"))
+    def test_never_updated_keys_are_the_keys_never_update_names(self) -> None:
+        spec = replace(UPSERT, never_update=("id", "created_at"))
 
-        assert spec.excluded_keys == {"id"}
+        assert spec.never_updated_keys == {"id"}
 
     def test_match_columns_are_the_keys_and_the_partitions(self) -> None:
-        spec = replace(UPDATE, partition_cols=("year",))
+        spec = replace(UPDATE, partitions=("year",))
 
         assert spec.match_columns == {"id", "year"}
 
     @pytest.mark.parametrize(
         ("spec", "expected"),
         [
-            pytest.param(replace(UPDATE, include=("id",)), True, id="update-include-absorbed"),
+            pytest.param(replace(UPDATE, update_only=("id",)), True, id="update-only-absorbed"),
             pytest.param(
-                replace(UPDATE, include=("id", "status")),
+                replace(UPDATE, update_only=("id", "status")),
                 False,
-                id="update-include-with-a-written-column",
+                id="update-only-with-a-written-column",
             ),
             pytest.param(
-                replace(UPSERT, include=("id",)), False, id="upsert-include-absorbed-still-inserts"
+                replace(UPSERT, update_only=("id",)),
+                False,
+                id="upsert-update-only-absorbed-still-inserts",
             ),
-            pytest.param(UPDATE, False, id="update-without-include"),
+            pytest.param(UPDATE, False, id="update-without-update-only"),
         ],
     )
     def test_is_no_op_only_when_an_update_can_write_nothing(
@@ -162,19 +159,19 @@ class TestMergeSpec:
             pytest.param(replace(UPSERT, delete_flag="_deleted"), None, id="upsert-free-flag"),
             pytest.param(replace(UPSERT, delete_flag="id"), "keys", id="upsert-flag-is-a-key"),
             pytest.param(
-                replace(UPSERT, delete_flag="_deleted", partition_cols=("_deleted",)),
-                "partition_cols",
+                replace(UPSERT, delete_flag="_deleted", partitions=("_deleted",)),
+                "partitions",
                 id="upsert-flag-is-a-partition",
             ),
             pytest.param(
-                replace(UPSERT, delete_flag="_deleted", exclude=("_deleted",)),
-                "exclude",
-                id="upsert-flag-is-excluded",
+                replace(UPSERT, delete_flag="_deleted", never_update=("_deleted",)),
+                "never_update",
+                id="upsert-flag-is-never-updated",
             ),
             pytest.param(
-                replace(UPSERT, delete_flag="_deleted", include=("_deleted",)),
-                "include",
-                id="upsert-flag-is-included",
+                replace(UPSERT, delete_flag="_deleted", update_only=("_deleted",)),
+                "update_only",
+                id="upsert-flag-is-update-only",
             ),
         ],
     )

@@ -209,7 +209,7 @@ class ParallelMixedProcess(ETLProcess[RunDateCountriesParams]):
 
 
 class CreateStep(ETLStep[RunDateCountriesParams]):
-    target = IntoTable("staging.new").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.new").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunDateCountriesParams) -> Any:  # type: ignore[override]
         return None
@@ -259,7 +259,7 @@ class NonOverwritePipeline(ETLPipeline[RunDateCountriesParams]):
 
 
 class ParallelCreate(ETLStep[RunDateCountriesParams]):
-    target = IntoTable("staging.parallel_new").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.parallel_new").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunDateCountriesParams) -> Any:  # type: ignore[override]
         return None
@@ -281,14 +281,14 @@ class PipelineParallelCreateConsume(ETLPipeline[RunDateCountriesParams]):
 
 
 class ParallelNewA(ETLStep[RunDateCountriesParams]):
-    target = IntoTable("staging.pa").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.pa").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunDateCountriesParams) -> Any:  # type: ignore[override]
         return None
 
 
 class ParallelNewB(ETLStep[RunDateCountriesParams]):
-    target = IntoTable("staging.pb").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.pb").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunDateCountriesParams) -> Any:  # type: ignore[override]
         return None

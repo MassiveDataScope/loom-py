@@ -298,9 +298,7 @@ class TestUpsertDeleteFlagFirstWrite:
                 _FLAG: [False, True, False],
             }
         )
-        writer.write(
-            frame, replace(_FLAGGED, declared_keys=("p", "id"), partition_cols=("p",)), None
-        )
+        writer.write(frame, replace(_FLAGGED, declared_keys=("p", "id"), partitions=("p",)), None)
 
         result = _sorted(_read_table(tmp_path))
         assert result["id"].to_list() == [1, 3]
@@ -333,7 +331,7 @@ class TestUpsertDeleteFlagPartitionMerge:
             }
         )
         make_polars_writer(tmp_path).write(
-            frame, replace(_FLAGGED, declared_keys=("p", "id"), partition_cols=("p",)), None
+            frame, replace(_FLAGGED, declared_keys=("p", "id"), partitions=("p",)), None
         )
 
         result = _sorted(_read_table(tmp_path))
@@ -452,18 +450,18 @@ class TestUpsertDeleteFlagGuards:
             ),
             (
                 _frame([1], ["x"], [False]),
-                replace(_FLAGGED, exclude=(_FLAG,)),
-                "conflicts with exclude",
+                replace(_FLAGGED, never_update=(_FLAG,)),
+                "conflicts with never_update",
             ),
             (
                 _frame([1], ["x"], [False]),
-                replace(_FLAGGED, include=(_FLAG, "status")),
-                "conflicts with include",
+                replace(_FLAGGED, update_only=(_FLAG, "status")),
+                "conflicts with update_only",
             ),
             (
                 _frame([1], ["x"], [True]),
-                replace(_FLAGGED, partition_cols=(_FLAG,)),
-                "conflicts with partition_cols",
+                replace(_FLAGGED, partitions=(_FLAG,)),
+                "conflicts with partitions",
             ),
         ],
     )

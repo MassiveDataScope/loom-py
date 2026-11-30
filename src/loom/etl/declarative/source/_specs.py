@@ -162,7 +162,7 @@ class FileSourceSpec:
         format:       I/O format (CSV, JSON, XLSX, Parquet).
         is_alias:     When ``True``, *path* is a logical alias resolved via
                       :class:`~loom.etl.storage.FileLocator` at runtime.
-                      Set automatically by :meth:`~loom.etl.FromFile.alias`.
+                      Set automatically by :meth:`~loom.etl.FromFile.from_alias`.
         read_options: Format-specific read options set via ``.with_options()``.
         columns:      Column names to project at scan time.  When non-empty,
                       only these columns are loaded from the file.

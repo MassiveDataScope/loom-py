@@ -73,10 +73,8 @@ def spool_lazy_to_arrow_reader(
 
 def partition_rows_from_spool(
     spool_path: Path,
-    partition_cols: tuple[str, ...],
+    partitions: tuple[str, ...],
 ) -> list[dict[str, object]]:
     """Return distinct partition combinations from the spool file."""
-    frame = (
-        pl.scan_ipc(spool_path).select(list(partition_cols)).unique().collect(engine="streaming")
-    )
+    frame = pl.scan_ipc(spool_path).select(list(partitions)).unique().collect(engine="streaming")
     return list(frame.iter_rows(named=True))

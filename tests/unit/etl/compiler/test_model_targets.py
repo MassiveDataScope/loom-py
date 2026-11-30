@@ -78,13 +78,22 @@ _MERGE_KEYS = {
 }
 _UNKNOWN_COLUMNS = {
     "unknown-key": (IntoTable(Order).upsert(keys=("order_ref",)), "order_ref", "keys"),
-    "unknown-include": (IntoTable(Order).update(include=("status",)), "status", "include"),
-    "unknown-exclude": (IntoTable(Order).upsert(exclude=("status",)), "status", "exclude"),
+    "unknown-update-only": (
+        IntoTable(Order).update(update_only=("status",)),
+        "status",
+        "update_only",
+    ),
+    "unknown-never-update": (
+        IntoTable(Order).upsert(never_update=("status",)),
+        "status",
+        "never_update",
+    ),
     "unknown-partition": (
         IntoTable(Order).replace_partitions("status"),
         "status",
-        "partition_cols",
+        "replace_partitions",
     ),
+    "unknown-replace-by": (IntoTable(Order).replace_by("status"), "status", "replace_by"),
     "unknown-track": (
         IntoHistory(Rate, keys=(Rate.c.rate_id,), track=("tier",), effective_date="d"),
         "tier",
@@ -114,7 +123,7 @@ _REFUSALS = {
         r"Clocked\.opens_at is a Time.*store it as a Text or a DateTime",
     ),
     "evolve": (
-        IntoTable(Order).append(schema=SchemaMode.EVOLVE),
+        IntoTable(Order).append(schema_mode=SchemaMode.EVOLVE),
         ETLErrorCode.MODEL_SCHEMA_MODE_UNSUPPORTED,
         "schema",
         "EVOLVE.*only allows STRICT",
@@ -192,7 +201,7 @@ _SOURCES_BEFORE_COMPILE = {
 _TARGETS_BEFORE_COMPILE = {
     "replace": IntoTable(Pending).replace(),
     "upsert": IntoTable(Pending).upsert(),
-    "update": IntoTable(Pending).update(include=(Pending.c.valid_to,)),
+    "update": IntoTable(Pending).update(update_only=(Pending.c.valid_to,)),
     "history": IntoHistory(Pending, keys=(Pending.c.pending_id,), effective_date="d"),
 }
 NotDefinedYet = Annotated[str, Text]
@@ -200,7 +209,7 @@ NotDefinedYet = Annotated[str, Text]
 
 _CONSISTENT_TARGETS = {
     "upsert-primary-key": IntoTable(Order).upsert(),
-    "update-include": IntoTable(Order).update(include=(Order.c.amount,)),
+    "update-only": IntoTable(Order).update(update_only=(Order.c.amount,)),
     "upsert-business-key": IntoTable(Booking).upsert(),
     "upsert-explicit-keys": IntoTable(Ledger).upsert(keys=(Ledger.c.memo,)),
     "replace-partitions": IntoTable(Order).replace_partitions(Order.c.customer_id),

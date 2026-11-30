@@ -28,8 +28,8 @@ class AppendSpec(ModelBoundSpec):
         schema_mode: Schema evolution strategy.  Defaults to ``STRICT``.
         streaming:   When ``True`` requests a streaming Arrow write.  In
                      this release the Polars backend honours the flag
-                     only for :class:`ReplacePartitionsSpec`; other modes
-                     accept the flag but still materialise the frame.
+                     only for :class:`ReplaceBySpec`; other modes accept
+                     the flag but still materialise the frame.
     """
 
     schema_mode: SchemaMode = SchemaMode.STRICT
@@ -59,35 +59,57 @@ class ReplaceSpec(ModelBoundSpec):
 
 
 @dataclass(frozen=True)
-class ReplacePartitionsSpec(ModelBoundSpec):
-    """Overwrite only the partitions present in the source frame.
+class ReplaceBySpec(ModelBoundSpec):
+    """Overwrite the rows whose values of ``columns`` appear in the source frame.
 
-    The writer collects distinct partition-column combinations from the
-    frame and builds the ``replaceWhere`` predicate at write time.
+    The writer collects the distinct combinations of ``columns`` from the
+    frame and builds the ``replaceWhere`` predicate at write time.  The
+    table need not be partitioned by ``columns``.
 
     Args:
-        table_ref:      Logical table reference.
-        partition_cols: Partition columns used to build the predicate.
-        schema_mode:    Schema evolution strategy.
-        streaming:      When ``True`` the Polars backend writes via an
-                        Arrow ``RecordBatchReader`` and computes the
-                        partition predicate via a cheap projection over
-                        the spool, bounding peak memory.
+        table_ref:   Logical table reference.
+        columns:     Columns whose frame values pick the replaced rows.
+        schema_mode: Schema evolution strategy.
+        streaming:   When ``True`` the Polars backend writes via an
+                     Arrow ``RecordBatchReader`` and computes the
+                     predicate via a cheap projection over the spool,
+                     bounding peak memory.
+
+    Attributes:
+        method: The ``IntoTable`` method that declares this spec.
     """
 
-    partition_cols: tuple[str, ...]
+    method: ClassVar[str] = "replace_by"
+    columns: tuple[str, ...]
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
-    require_physical: bool = False
-    """When ``True`` the writer refuses unless the table is PHYSICALLY
-    partitioned by every column in ``partition_cols`` — the true
-    partition-replace, where the predicate maps to whole-partition file
-    pruning instead of a row-level rewrite."""
+
+    @property
+    def physical_partitions(self) -> tuple[str, ...]:
+        """The columns the table must be physically partitioned by: none."""
+        return ()
 
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
         """The model columns this spec names, by the argument that names them."""
-        return {"partition_cols": self.partition_cols}
+        return {self.method: self.columns}
+
+
+@dataclass(frozen=True)
+class ReplacePartitionsSpec(ReplaceBySpec):
+    """Overwrite the physical partitions present in the source frame.
+
+    A :class:`ReplaceBySpec` whose ``columns`` are partition columns: the
+    writer refuses unless the table is physically partitioned by every one
+    of them, and creates a missing table partitioned by them.
+    """
+
+    method: ClassVar[str] = "replace_partitions"
+
+    @property
+    def physical_partitions(self) -> tuple[str, ...]:
+        """The columns the table must be physically partitioned by: ``columns``."""
+        return self.columns
 
 
 @dataclass(frozen=True)
@@ -100,15 +122,18 @@ class ReplaceWhereSpec(ModelBoundSpec):
     Args:
         table_ref:         Logical table reference.
         replace_predicate: Predicate node built with the col/params DSL.
+        partitions:        Columns the table must be physically partitioned
+                           by, and a missing table is created partitioned
+                           by; empty for a free predicate.
         schema_mode:       Schema evolution strategy.
         streaming:         When ``True`` requests a streaming Arrow write.
-                           In this release the Polars backend honours
-                           the flag only for
-                           :class:`ReplacePartitionsSpec`; other modes
-                           accept the flag but still materialise the frame.
+                           The Polars backend honours the flag only for
+                           :class:`ReplaceBySpec`; other modes accept the
+                           flag but still materialise the frame.
     """
 
     replace_predicate: PredicateNode
+    partitions: tuple[str, ...] = ()
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
 
@@ -126,12 +151,12 @@ class MergeSpec(ModelBoundSpec):
         table_ref:      Logical table reference.
         declared_keys:  Columns that uniquely identify a row (MERGE ON); ``None``
                         follows the model's conflict key, ``()`` stays empty.
-        partition_cols: Partition columns added to the MERGE ON predicate
+        partitions:     Partition columns added to the MERGE ON predicate
                         for file-level pruning.
-        exclude:        Columns excluded from ``UPDATE SET`` on match.
-                        Mutually exclusive with *include*.
-        include:        Explicit allow-list for ``UPDATE SET``.
-                        Mutually exclusive with *exclude*.
+        never_update:   Columns never updated on match.
+                        Mutually exclusive with *update_only*.
+        update_only:    The only columns updated on match.
+                        Mutually exclusive with *never_update*.
         schema_mode:    Schema evolution strategy.
 
     Attributes:
@@ -141,9 +166,9 @@ class MergeSpec(ModelBoundSpec):
 
     method: ClassVar[str]
     declared_keys: tuple[str, ...] | None = None
-    partition_cols: tuple[str, ...] = field(default_factory=tuple)
-    exclude: tuple[str, ...] = field(default_factory=tuple)
-    include: tuple[str, ...] = field(default_factory=tuple)
+    partitions: tuple[str, ...] = field(default_factory=tuple)
+    never_update: tuple[str, ...] = field(default_factory=tuple)
+    update_only: tuple[str, ...] = field(default_factory=tuple)
     schema_mode: SchemaMode = SchemaMode.STRICT
     delete_flag: str | None = field(default=None, init=False, repr=False)
 
@@ -157,28 +182,28 @@ class MergeSpec(ModelBoundSpec):
     @property
     def match_columns(self) -> frozenset[str]:
         """The keys and partition columns of the MERGE ON, never in ``UPDATE SET``."""
-        return frozenset(self.keys) | frozenset(self.partition_cols)
+        return frozenset(self.keys) | frozenset(self.partitions)
 
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
         """The model columns this spec names, by the argument that names them."""
         return {
             "keys": self.keys,
-            "partition_cols": self.partition_cols,
-            "exclude": self.exclude,
-            "include": self.include,
+            "partitions": self.partitions,
+            "never_update": self.never_update,
+            "update_only": self.update_only,
         }
 
     @property
-    def excluded_keys(self) -> frozenset[str]:
-        """The keys ``exclude`` also names."""
-        return frozenset(self.exclude) & frozenset(self.keys)
+    def never_updated_keys(self) -> frozenset[str]:
+        """The keys ``never_update`` also names."""
+        return frozenset(self.never_update) & frozenset(self.keys)
 
     @property
     def delete_flag_conflict(self) -> str | None:
         """The option ``delete_flag`` also names, ``None`` when it is unset or usable.
 
-        The option is ``keys``, ``partition_cols``, ``exclude`` or ``include``.
+        The option is ``keys``, ``partitions``, ``never_update`` or ``update_only``.
         """
         if self.delete_flag is None:
             return None
@@ -199,13 +224,14 @@ class MergeSpec(ModelBoundSpec):
     def update_columns(self, df_columns: tuple[str, ...]) -> tuple[str, ...]:
         """The columns ``UPDATE SET`` writes on match, in order.
 
-        Match columns and the delete flag are never updated; ``include`` keeps only
-        its own columns, ``exclude`` drops its columns from the written columns.
+        Match columns and the delete flag are never updated; ``update_only`` keeps
+        only its own columns, ``never_update`` drops its columns from the written
+        columns.
         """
         match_columns = self.match_columns
-        if self.include:
-            return tuple(column for column in self.include if column not in match_columns)
-        excluded = match_columns | frozenset(self.exclude)
+        if self.update_only:
+            return tuple(column for column in self.update_only if column not in match_columns)
+        excluded = match_columns | frozenset(self.never_update)
         return tuple(
             column for column in self.written_columns(df_columns) if column not in excluded
         )
@@ -236,5 +262,5 @@ class UpdateSpec(MergeSpec):
 
     @property
     def is_no_op(self) -> bool:
-        """Whether ``include`` names only match columns, so ``UPDATE SET`` writes nothing."""
-        return bool(self.include) and frozenset(self.include) <= self.match_columns
+        """Whether ``update_only`` names only match columns, so ``UPDATE SET`` writes nothing."""
+        return bool(self.update_only) and frozenset(self.update_only) <= self.match_columns

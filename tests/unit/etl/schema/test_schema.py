@@ -102,20 +102,20 @@ class TestSchemaModeAndIntoTable:
         "build,expected_type,expected_schema",
         [
             (lambda t: t.replace(), ReplaceSpec, SchemaMode.STRICT),
-            (lambda t: t.replace(schema=SchemaMode.EVOLVE), ReplaceSpec, SchemaMode.EVOLVE),
+            (lambda t: t.replace(schema_mode=SchemaMode.EVOLVE), ReplaceSpec, SchemaMode.EVOLVE),
             (
-                lambda t: t.replace(schema=SchemaMode.OVERWRITE),
+                lambda t: t.replace(schema_mode=SchemaMode.OVERWRITE),
                 ReplaceSpec,
                 SchemaMode.OVERWRITE,
             ),
-            (lambda t: t.append(schema=SchemaMode.EVOLVE), AppendSpec, SchemaMode.EVOLVE),
+            (lambda t: t.append(schema_mode=SchemaMode.EVOLVE), AppendSpec, SchemaMode.EVOLVE),
             (
-                lambda t: t.replace_partitions("year", schema=SchemaMode.EVOLVE),
+                lambda t: t.replace_partitions("year", schema_mode=SchemaMode.EVOLVE),
                 ReplacePartitionsSpec,
                 SchemaMode.EVOLVE,
             ),
             (
-                lambda t: t.upsert(keys=("order_id",), schema=SchemaMode.EVOLVE),
+                lambda t: t.upsert(keys=("order_id",), schema_mode=SchemaMode.EVOLVE),
                 UpsertSpec,
                 SchemaMode.EVOLVE,
             ),
@@ -134,7 +134,7 @@ class TestSchemaModeAndIntoTable:
     def test_into_table_mode_calls_are_immutable(self) -> None:
         base = IntoTable("staging.orders")
         strict = base.replace()
-        evolve = base.replace(schema=SchemaMode.EVOLVE)
+        evolve = base.replace(schema_mode=SchemaMode.EVOLVE)
         assert strict is not evolve
         assert strict._to_spec().schema_mode is SchemaMode.STRICT
         assert evolve._to_spec().schema_mode is SchemaMode.EVOLVE

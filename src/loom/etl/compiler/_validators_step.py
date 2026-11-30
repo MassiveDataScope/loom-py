@@ -448,17 +448,22 @@ def validate_merge_spec(step_type: type[Any], spec: TargetSpec) -> None:
     """Validate the merge constraints of an upsert or update spec; other specs pass.
 
     Raises:
-        ETLCompilationError: The keys, exclude, include or delete flag break a merge rule.
+        ETLCompilationError: The keys, never_update, update_only or delete flag break a
+            merge rule.
     """
     if not isinstance(spec, MergeSpec):
         return
     rules: tuple[tuple[bool, ETLErrorCode, dict[str, object]], ...] = (
         (not spec.keys, ETLErrorCode.UPSERT_NO_KEYS, {}),
-        (bool(spec.exclude and spec.include), ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT, {}),
         (
-            bool(spec.excluded_keys),
-            ETLErrorCode.UPSERT_KEY_IN_EXCLUDE,
-            {"overlap": str(sorted(spec.excluded_keys))},
+            bool(spec.never_update and spec.update_only),
+            ETLErrorCode.UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT,
+            {},
+        ),
+        (
+            bool(spec.never_updated_keys),
+            ETLErrorCode.UPSERT_KEY_IN_NEVER_UPDATE,
+            {"overlap": str(sorted(spec.never_updated_keys))},
         ),
         (
             spec.delete_flag_conflict is not None,
@@ -468,7 +473,7 @@ def validate_merge_spec(step_type: type[Any], spec: TargetSpec) -> None:
         (
             spec.is_no_op,
             ETLErrorCode.UPDATE_EMPTY_UPDATE_SET,
-            {"include": str(sorted(spec.include))},
+            {"update_only": str(sorted(spec.update_only))},
         ),
     )
     for broken, code, details in rules:

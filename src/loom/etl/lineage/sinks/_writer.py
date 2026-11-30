@@ -8,14 +8,14 @@ from loom.etl.lineage.sinks._protocol import RecordFrameTargetWriter
 
 
 class TargetLineageWriter:
-    """Persist lineage records using target writer ``to_frame`` + ``append``."""
+    """Persist lineage records using target writer ``build_lineage_frame`` + ``append``."""
 
     def __init__(self, writer: RecordFrameTargetWriter) -> None:
         self._writer = writer
 
     def write_record(self, record: LineageRecord, table_ref: TableRef, /) -> None:
         """Append one lineage record row into *table_ref*."""
-        frame = self._writer.to_frame([record])
+        frame = self._writer.build_lineage_frame([record])
         self._writer.append(frame, table_ref, None)
 
 

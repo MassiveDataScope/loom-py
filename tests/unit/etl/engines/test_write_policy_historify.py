@@ -34,7 +34,7 @@ from loom.etl.declarative.target._history import (
 )
 from loom.etl.declarative.target._table import (
     AppendSpec,
-    ReplacePartitionsSpec,
+    ReplaceBySpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpdateSpec,
@@ -99,7 +99,7 @@ class _StubWritePolicy(
         self.historify_calls = self.historify.calls
         self.create_calls: list[tuple[Any, ...]] = []
         self.replace_calls: list[tuple[Any, ...]] = []
-        self.replace_partitions_calls: list[tuple[Any, ...]] = []
+        self.replace_by_calls: list[tuple[Any, ...]] = []
 
     def _physical_schema(self, target: ResolvedTarget) -> PassthroughSchema | None:
         return PassthroughSchema() if self._schema_exists else None
@@ -119,9 +119,9 @@ class _StubWritePolicy(
         target: ResolvedTarget,
         *,
         schema_mode: SchemaMode,
-        partition_cols: tuple[str, ...] = (),
+        partitions: tuple[str, ...] = (),
     ) -> None:
-        self.create_calls.append((frame, schema_mode, partition_cols))
+        self.create_calls.append((frame, schema_mode, partitions))
 
     def _append(self, frame: list[int], target: ResolvedTarget, *, schema_mode: SchemaMode) -> None:
         pass  # Stub — not used in historify dispatch tests.
@@ -131,15 +131,15 @@ class _StubWritePolicy(
     ) -> None:
         self.replace_calls.append((frame, schema_mode))
 
-    def _replace_partitions(
+    def _replace_by(
         self,
         frame: list[int],
         target: ResolvedTarget,
         *,
-        partition_cols: tuple[str, ...],
+        columns: tuple[str, ...],
         schema_mode: SchemaMode,
     ) -> None:
-        self.replace_partitions_calls.append((frame, partition_cols, schema_mode))
+        self.replace_by_calls.append((frame, columns, schema_mode))
 
     def _replace_where(
         self,
@@ -377,7 +377,7 @@ class TestHistorifyResultWrite:
         )
         writer.write([1], _spec(partition_scope=("season",)), None)
         assert writer.create_calls == [([1, -1], SchemaMode.STRICT, ("season",))]
-        assert writer.replace_calls == writer.replace_partitions_calls == []
+        assert writer.replace_calls == writer.replace_by_calls == []
 
     def test_existing_table_is_replaced(self, fake_scd2_transform: None) -> None:
         writer = _StubWritePolicy(schema_exists=True)
@@ -393,12 +393,12 @@ class TestHistorifyResultWrite:
 
         assert writer.replace_calls == [([1, -1, _ALIGNED], SchemaMode.STRICT)]
 
-    def test_existing_table_with_partition_scope_replaces_partitions(
+    def test_existing_table_with_partition_scope_replaces_by_the_scope(
         self, fake_scd2_transform: None
     ) -> None:
         writer = _StubWritePolicy(schema_exists=True)
         writer.write([1], _spec(partition_scope=("season",)), None)
-        assert writer.replace_partitions_calls == [([1, -1], ("season",), SchemaMode.STRICT)]
+        assert writer.replace_by_calls == [([1, -1], ("season",), SchemaMode.STRICT)]
 
     def test_existing_frame_is_released_before_the_write(self, fake_scd2_transform: None) -> None:
         class _TrackingWriter(_StubWritePolicy):
@@ -425,7 +425,7 @@ class TestHistorifyResultWrite:
 _HOOKS = (
     "_append",
     "_replace",
-    "_replace_partitions",
+    "_replace_by",
     "_replace_where",
     "_upsert",
     "_update",
@@ -438,8 +438,8 @@ _WRITE_MODES: tuple[tuple[Any, str], ...] = (
     (AppendSpec(table_ref=_TABLE_REF), "_append"),
     (ReplaceSpec(table_ref=_TABLE_REF), "_replace"),
     (
-        ReplacePartitionsSpec(table_ref=_TABLE_REF, partition_cols=("season",)),
-        "_replace_partitions",
+        ReplaceBySpec(table_ref=_TABLE_REF, columns=("season",)),
+        "_replace_by",
     ),
     (
         ReplaceWhereSpec(

@@ -68,9 +68,13 @@ class TestResolvePathTemplate:
 
 class TestResolveFileUri:
     def test_alias_without_locator_names_the_declaration(self) -> None:
-        with pytest.raises(ConfigError, match=r"IntoFile\.alias\(\) requires"):
+        with pytest.raises(ConfigError, match=r"IntoFile\.from_alias\(\) requires"):
             resolve_file_uri(
-                "exports", is_alias=True, locator=None, params_instance=PARAMS, role="IntoFile"
+                "exports",
+                is_alias=True,
+                locator=None,
+                params_instance=PARAMS,
+                role="IntoFile.from_alias",
             )
 
     def test_literal_path_resolves_template(self) -> None:
@@ -79,7 +83,7 @@ class TestResolveFileUri:
             is_alias=False,
             locator=None,
             params_instance=PARAMS,
-            role="FromFile",
+            role="FromFile.from_alias",
         )
         assert uri == "s3://raw/2026.csv"
 

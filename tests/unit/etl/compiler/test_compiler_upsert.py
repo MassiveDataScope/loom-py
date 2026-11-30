@@ -28,27 +28,27 @@ class OrdersValidUpsert(ETLStep[EmptyIgnoredParams]):
 class _UpsertWithPartitions(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("order_id",),
-        partition_cols=("year", "month"),
+        partitions=("year", "month"),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
         return None
 
 
-class OrdersUpsertExcludingCreatedAt(ETLStep[EmptyIgnoredParams]):
+class OrdersUpsertNeverUpdatingCreatedAt(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("order_id",),
-        exclude=("created_at",),
+        never_update=("created_at",),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
         return None
 
 
-class OrdersUpsertIncludingStatus(ETLStep[EmptyIgnoredParams]):
+class OrdersUpsertUpdatingOnlyStatus(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("order_id",),
-        include=("status", "updated_at"),
+        update_only=("status", "updated_at"),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
@@ -69,21 +69,21 @@ class _NoParamsAndNoKeys(ETLStep[EmptyIgnoredParams]):
         return None
 
 
-class _ExcludeAndInclude(ETLStep[EmptyIgnoredParams]):
+class _NeverUpdateAndUpdateOnly(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("id",),
-        exclude=("created_at",),
-        include=("status",),
+        never_update=("created_at",),
+        update_only=("status",),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
         return None
 
 
-class _ExcludeOverlapsKeys(ETLStep[EmptyIgnoredParams]):
+class _NeverUpdateOverlapsKeys(ETLStep[EmptyIgnoredParams]):
     target = IntoTable("test.orders").upsert(
         keys=("order_id",),
-        exclude=("order_id", "created_at"),
+        never_update=("order_id", "created_at"),
     )
 
     def execute(self, params: EmptyIgnoredParams) -> Any:  # type: ignore[override]
@@ -96,8 +96,8 @@ class TestCompileUpsertSpecs:
         [
             pytest.param(OrdersValidUpsert, id="keys"),
             pytest.param(_UpsertWithPartitions, id="partitions"),
-            pytest.param(OrdersUpsertExcludingCreatedAt, id="exclude"),
-            pytest.param(OrdersUpsertIncludingStatus, id="include"),
+            pytest.param(OrdersUpsertNeverUpdatingCreatedAt, id="never-update"),
+            pytest.param(OrdersUpsertUpdatingOnlyStatus, id="update-only"),
         ],
     )
     def test_a_valid_upsert_passes_its_declared_spec_through(
@@ -112,11 +112,15 @@ class TestCompileUpsertSpecs:
         [
             (_EmptyKeys, "requires at least one key", ETLErrorCode.UPSERT_NO_KEYS),
             (
-                _ExcludeAndInclude,
+                _NeverUpdateAndUpdateOnly,
                 "mutually exclusive",
-                ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT,
+                ETLErrorCode.UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT,
             ),
-            (_ExcludeOverlapsKeys, "overlaps with upsert keys", ETLErrorCode.UPSERT_KEY_IN_EXCLUDE),
+            (
+                _NeverUpdateOverlapsKeys,
+                "overlaps with upsert keys",
+                ETLErrorCode.UPSERT_KEY_IN_NEVER_UPDATE,
+            ),
         ],
     )
     def test_invalid_specs_raise(

@@ -539,12 +539,12 @@ runner = ETLRunner.from_yaml("config/etl.yaml")
 runner.run(DailyPipeline, DailyParams(run_date=date.today()))
 ```
 
-Write modes — `replace`, `append`, `replace_partition`, `replace_partitions`, `replace_where`, `upsert` — are declared on the target, validated at compile time. Partition predicates use the `params` proxy so no values are hard-coded:
+Write modes — `append`, `replace`, `replace_partitions`, `replace_by`, `replace_where`, `upsert`, `update` — are declared on the target, validated at compile time. Partition predicates use the `params` proxy so no values are hard-coded:
 
 ```python
 from loom.etl import params
 
-target = IntoTable("staging.orders").replace_partition(
+target = IntoTable("staging.orders").replace_partitions(
     year=params.run_date.year,
     month=params.run_date.month,
 )
@@ -553,8 +553,8 @@ target = IntoTable("staging.orders").replace_partition(
 File aliases decouple paths from pipelines — declare once in YAML, reference by name:
 
 ```python
-events = FromFile.alias("events_raw", format=Format.CSV)
-target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+events = FromFile.from_alias("events_raw", format=Format.CSV)
+target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 ```
 
 For a full Polars + Spark + Delta Lake example see [`dummy-loom-etl`](https://github.com/the-reacher-data/dummy-loom-etl).

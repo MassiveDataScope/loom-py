@@ -23,12 +23,16 @@ class TestValidateMergeSpec:
         "spec",
         [
             pytest.param(UPSERT, id="upsert"),
-            pytest.param(replace(UPSERT, exclude=("created_at",)), id="upsert-with-exclude"),
-            pytest.param(replace(UPSERT, include=("amount",)), id="upsert-with-include"),
-            pytest.param(replace(UPSERT, include=("id",)), id="upsert-include-absorbed"),
+            pytest.param(
+                replace(UPSERT, never_update=("created_at",)), id="upsert-with-never-update"
+            ),
+            pytest.param(replace(UPSERT, update_only=("amount",)), id="upsert-with-update-only"),
+            pytest.param(replace(UPSERT, update_only=("id",)), id="upsert-update-only-absorbed"),
             pytest.param(replace(UPSERT, delete_flag="_deleted"), id="upsert-with-free-flag"),
             pytest.param(UPDATE, id="update"),
-            pytest.param(replace(UPDATE, include=("id", "status")), id="update-writing-a-column"),
+            pytest.param(
+                replace(UPDATE, update_only=("id", "status")), id="update-writing-a-column"
+            ),
         ],
     )
     def test_a_valid_merge_spec_passes(self, spec: TargetSpec) -> None:
@@ -53,22 +57,22 @@ class TestValidateMergeSpec:
                 id="update-without-keys",
             ),
             pytest.param(
-                replace(UPSERT, exclude=("x",), include=("y",)),
-                ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT,
-                r"upsert\(\) exclude= and include= are mutually exclusive",
-                id="upsert-exclude-and-include",
+                replace(UPSERT, never_update=("x",), update_only=("y",)),
+                ETLErrorCode.UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT,
+                r"upsert\(\) never_update= and update_only= are mutually exclusive",
+                id="upsert-never-update-and-update-only",
             ),
             pytest.param(
-                replace(UPDATE, exclude=("x",), include=("y",)),
-                ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT,
-                r"update\(\) exclude= and include= are mutually exclusive",
-                id="update-exclude-and-include",
+                replace(UPDATE, never_update=("x",), update_only=("y",)),
+                ETLErrorCode.UPSERT_NEVER_UPDATE_UPDATE_ONLY_CONFLICT,
+                r"update\(\) never_update= and update_only= are mutually exclusive",
+                id="update-never-update-and-update-only",
             ),
             pytest.param(
-                replace(UPSERT, exclude=("id", "amount")),
-                ETLErrorCode.UPSERT_KEY_IN_EXCLUDE,
-                r"upsert\(\) exclude=\['id'\] overlaps",
-                id="exclude-overlaps-a-key",
+                replace(UPSERT, never_update=("id", "amount")),
+                ETLErrorCode.UPSERT_KEY_IN_NEVER_UPDATE,
+                r"upsert\(\) never_update=\['id'\] overlaps",
+                id="never-update-overlaps-a-key",
             ),
             pytest.param(
                 replace(UPSERT, delete_flag="id"),
@@ -77,10 +81,10 @@ class TestValidateMergeSpec:
                 id="delete-flag-is-a-key",
             ),
             pytest.param(
-                replace(UPDATE, partition_cols=("year",), include=("id", "year")),
+                replace(UPDATE, partitions=("year",), update_only=("id", "year")),
                 ETLErrorCode.UPDATE_EMPTY_UPDATE_SET,
                 "guaranteed no-op",
-                id="update-include-only-match-columns",
+                id="update-only-names-only-match-columns",
             ),
         ],
     )

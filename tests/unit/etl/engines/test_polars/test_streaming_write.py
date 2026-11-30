@@ -13,6 +13,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import (
     AppendSpec,
     IntoTable,
+    ReplaceBySpec,
     ReplacePartitionsSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
@@ -32,7 +33,7 @@ class TestStreamingSpecField:
             (ReplaceSpec, {"table_ref": TableRef("t.a")}),
             (
                 ReplacePartitionsSpec,
-                {"table_ref": TableRef("t.a"), "partition_cols": ("year",)},
+                {"table_ref": TableRef("t.a"), "columns": ("year",)},
             ),
         ],
     )
@@ -56,7 +57,7 @@ class TestStreamingSpecField:
                 ReplacePartitionsSpec,
                 {
                     "table_ref": TableRef("t.a"),
-                    "partition_cols": ("year",),
+                    "columns": ("year",),
                     "streaming": True,
                 },
             ),
@@ -86,7 +87,7 @@ class TestStreamingBuilders:
         spec = IntoTable("t.orders").replace_partitions("year", "month", streaming=True)._to_spec()
         assert isinstance(spec, ReplacePartitionsSpec)
         assert spec.streaming is True
-        assert spec.partition_cols == ("year", "month")
+        assert spec.columns == ("year", "month")
 
     def test_replace_where_propagates_streaming(self) -> None:
         spec = (
@@ -156,9 +157,9 @@ class TestPolarsStreamingWrite:
 
         monkeypatch.setattr(writer_mod, "write_deltalake", _spy)
 
-        spec = ReplacePartitionsSpec(
+        spec = ReplaceBySpec(
             table_ref=self.TABLE_REF,
-            partition_cols=("year", "month"),
+            columns=("year", "month"),
             streaming=True,
         )
 
@@ -168,7 +169,7 @@ class TestPolarsStreamingWrite:
         assert not isinstance(data, pl.DataFrame)
         assert isinstance(data, pa.RecordBatchReader) or hasattr(data, "__arrow_c_stream__")
 
-    def test_streaming_replace_partitions_lands_rows_in_delta(
+    def test_streaming_replace_by_lands_rows_in_delta(
         self,
         writer: PolarsTargetWriter,
         delta_root: Path,
@@ -178,9 +179,9 @@ class TestPolarsStreamingWrite:
     ) -> None:
         seed_table(self.TABLE_REF, initial_frame)
 
-        spec = ReplacePartitionsSpec(
+        spec = ReplaceBySpec(
             table_ref=self.TABLE_REF,
-            partition_cols=("year", "month"),
+            columns=("year", "month"),
             streaming=True,
         )
 
@@ -210,9 +211,9 @@ class TestPolarsStreamingWrite:
 
         monkeypatch.setattr(writer_mod, "write_deltalake", _spy)
 
-        spec = ReplacePartitionsSpec(
+        spec = ReplaceBySpec(
             table_ref=self.TABLE_REF,
-            partition_cols=("year", "month"),
+            columns=("year", "month"),
             streaming=False,
         )
 
@@ -220,7 +221,7 @@ class TestPolarsStreamingWrite:
 
         assert isinstance(captured["data"], pl.DataFrame)
 
-    def test_streaming_replace_partitions_predicate_covers_partitions(
+    def test_streaming_replace_by_predicate_covers_partitions(
         self,
         writer: PolarsTargetWriter,
         seed_table,
@@ -240,9 +241,9 @@ class TestPolarsStreamingWrite:
 
         monkeypatch.setattr(writer_mod, "write_deltalake", _spy)
 
-        spec = ReplacePartitionsSpec(
+        spec = ReplaceBySpec(
             table_ref=self.TABLE_REF,
-            partition_cols=("year", "month"),
+            columns=("year", "month"),
             streaming=True,
         )
 

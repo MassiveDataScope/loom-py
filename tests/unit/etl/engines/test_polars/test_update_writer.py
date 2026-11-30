@@ -39,10 +39,10 @@ def _writer(root: Path) -> PolarsTargetWriter:
 
 class TestMatchedRowUpdate:
     # ---------------------------------------------------------------------------
-    # Matched rows are updated; only include= columns change
+    # Matched rows are updated; only update_only= columns change
     # ---------------------------------------------------------------------------
 
-    def test_update_matched_rows_include_only(self, tmp_path: Path) -> None:
+    def test_update_matched_rows_update_only(self, tmp_path: Path) -> None:
         initial = pl.DataFrame(
             {
                 "id": [1, 2],
@@ -60,7 +60,7 @@ class TestMatchedRowUpdate:
                 "notes": ["should not change", "should not change"],
             }
         )
-        spec = replace(UPDATE, table_ref=TableRef("test.orders"), include=("status",))
+        spec = replace(UPDATE, table_ref=TableRef("test.orders"), update_only=("status",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.orders").sort("id")
@@ -115,7 +115,7 @@ class TestPartitionedUpdate:
                 "value": [99, 40],
             }
         )
-        spec = replace(UPDATE, table_ref=TableRef("test.events"), partition_cols=("year",))
+        spec = replace(UPDATE, table_ref=TableRef("test.events"), partitions=("year",))
         writer.write(batch, spec, None)
 
         result = read_delta_table(tmp_path, "test.events").sort("id")

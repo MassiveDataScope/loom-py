@@ -123,7 +123,7 @@ class IntoHistory:
             string target, the type of the model's ``valid_from`` column for a model
             (``Date`` gives ``\"date\"``, ``DateTime`` gives ``\"timestamp\"``). A value that
             contradicts the model fails at compile time.
-        schema: Schema evolution strategy.
+        schema_mode: Schema evolution strategy.
             Defaults to :attr:`~SchemaMode.STRICT`.
         allow_temporal_rerun: Allow SNAPSHOT backfills with a past effective
             date. The run rewinds history: rows starting at or after the
@@ -173,7 +173,7 @@ class IntoHistory:
         valid_to: str = "valid_to",
         deleted_at: str = "deleted_at",
         date_type: Literal["date", "timestamp"] | None = None,
-        schema: SchemaMode = SchemaMode.STRICT,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         allow_temporal_rerun: bool = False,
         delete_marker: str | None = None,
     ) -> None:
@@ -213,7 +213,7 @@ class IntoHistory:
             valid_to=valid_to,
             deleted_at=deleted_at,
             declared_date_type=None if date_type is None else HistoryDateType(date_type),
-            schema_mode=schema,
+            schema_mode=schema_mode,
             allow_temporal_rerun=allow_temporal_rerun,
             delete_marker=delete_marker,
         )

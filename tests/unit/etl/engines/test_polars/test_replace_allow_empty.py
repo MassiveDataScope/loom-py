@@ -99,7 +99,9 @@ class TestReplaceAllowEmpty:
     def test_an_empty_frame_does_not_overwrite_the_schema(self, tmp_path: Path) -> None:
         path = _seed(tmp_path)
         version = DeltaTable(str(path)).version()
-        spec = IntoTable(_REF).replace(schema=SchemaMode.OVERWRITE, allow_empty=False)._to_spec()
+        spec = (
+            IntoTable(_REF).replace(schema_mode=SchemaMode.OVERWRITE, allow_empty=False)._to_spec()
+        )
         reshaped = pl.DataFrame({"code": []}, schema={"code": pl.String}).lazy()
 
         with pytest.raises(EmptyReplaceError):

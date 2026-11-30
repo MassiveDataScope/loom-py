@@ -1,4 +1,4 @@
-"""Tests for SparkTargetWriter.to_frame execution-record conversion."""
+"""Tests for SparkTargetWriter.build_lineage_frame execution-record conversion."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class _FakeSpark:
 
 
 class TestSparkWriterToFrame:
-    def test_to_frame_uses_spark_create_dataframe(self, tmp_path: Path) -> None:
+    def test_build_lineage_frame_uses_spark_create_dataframe(self, tmp_path: Path) -> None:
         spark = _FakeSpark()
         writer = SparkTargetWriter(cast(Any, spark), str(tmp_path))
         record = StepRunRecord(
@@ -44,7 +44,7 @@ class TestSparkWriterToFrame:
             duration_ms=17,
         )
 
-        frame = writer.to_frame([record])
+        frame = writer.build_lineage_frame([record])
         assert isinstance(frame, dict)
         assert "rows" in frame
         assert "schema" in frame
@@ -66,12 +66,12 @@ class TestSparkWriterToFrame:
             "error_code",
         ]
 
-    def test_to_frame_rejects_empty_batch(self, tmp_path: Path) -> None:
+    def test_build_lineage_frame_rejects_empty_batch(self, tmp_path: Path) -> None:
         writer = SparkTargetWriter(cast(Any, _FakeSpark()), str(tmp_path))
         with pytest.raises(ValueError, match="at least one record"):
-            writer.to_frame([])
+            writer.build_lineage_frame([])
 
-    def test_to_frame_rejects_heterogeneous_batch(self, tmp_path: Path) -> None:
+    def test_build_lineage_frame_rejects_heterogeneous_batch(self, tmp_path: Path) -> None:
         writer = SparkTargetWriter(cast(Any, _FakeSpark()), str(tmp_path))
         step = StepRunRecord(
             event=EventName.STEP_END,
@@ -95,4 +95,4 @@ class TestSparkWriterToFrame:
             duration_ms=23,
         )
         with pytest.raises(TypeError, match="homogeneous record types"):
-            writer.to_frame([step, pipeline])
+            writer.build_lineage_frame([step, pipeline])

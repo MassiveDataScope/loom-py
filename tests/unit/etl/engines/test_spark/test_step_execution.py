@@ -97,7 +97,7 @@ class TestSparkWriterFirstWrite:
     ) -> None:
         spec = ReplacePartitionsSpec(
             table_ref=TableRef("staging.partitioned"),
-            partition_cols=("year",),
+            columns=("year",),
             schema_mode=SchemaMode.OVERWRITE,
         )
         frame = spark.createDataFrame([(2024, 99.0)], ["year", "v"])
@@ -106,6 +106,19 @@ class TestSparkWriterFirstWrite:
         path = table_path(spark_root, TableRef("staging.partitioned"))
         detail = spark.sql(f"DESCRIBE DETAIL delta.`{path}`").collect()[0].asDict()
         assert detail["partitionColumns"] == ["year"]
+
+    def test_writer_replace_partitions_refuses_an_unpartitioned_table(
+        self,
+        spark: SparkSession,
+        spark_writer: SparkTargetWriter,
+        spark_root: Path,
+    ) -> None:
+        frame = spark.createDataFrame([(2024, 99.0)], ["year", "v"])
+        frame.write.format("delta").save(str(table_path(spark_root, TableRef("staging.flat"))))
+        spec = ReplacePartitionsSpec(table_ref=TableRef("staging.flat"), columns=("year",))
+
+        with pytest.raises(ValueError, match="partitioned by nothing but the write asked"):
+            spark_writer.write(frame, spec, None)
 
     def test_writer_append_creates_table_on_first_write(
         self,
@@ -287,7 +300,7 @@ class TestRunStepContracts:
 
         class OverwriteStep(ETLStep[NoParams]):
             orders: FromTable = FromTable("raw.orders")  # type: ignore[assignment]
-            target = IntoTable("staging.new").replace(schema=SchemaMode.OVERWRITE)
+            target = IntoTable("staging.new").replace(schema_mode=SchemaMode.OVERWRITE)
 
             def execute(self, params: NoParams, *, orders: DataFrame) -> DataFrame:  # type: ignore[override]
                 return orders
