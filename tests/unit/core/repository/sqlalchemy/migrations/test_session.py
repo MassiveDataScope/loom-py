@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import suppress
 
 import pytest
 from sqlalchemy import Connection, create_engine, event, text
@@ -38,46 +39,51 @@ def sqlite_connection(settings: list[str]) -> Connection:
 
 
 class TestSchemaLock:
-    def test_a_live_connection_rolls_back_unlocks_and_commits_on_release(
-        self, session: MigrationSession, connection: StatementRecorder
+    @pytest.mark.parametrize(
+        ("invalidated", "raises", "released"),
+        [
+            (False, False, [ROLLBACK, SESSION_UNLOCK, COMMIT]),
+            (False, True, [ROLLBACK, SESSION_UNLOCK, COMMIT]),
+            (True, False, []),
+            (True, True, []),
+        ],
+        ids=["live-clean", "live-raises", "invalidated-clean", "invalidated-raises"],
+    )
+    def test_the_release_touches_only_a_live_connection(
+        self,
+        session: MigrationSession,
+        connection: StatementRecorder,
+        invalidated: bool,
+        raises: bool,
+        released: list[str],
     ) -> None:
-        with session.schema_lock():
-            pass
+        with suppress(RuntimeError), session.schema_lock():
+            connection.invalidated = invalidated
+            if raises:
+                raise RuntimeError
 
-        assert connection.statements == [
-            LOCK_TIMEOUT,
-            SESSION_LOCK,
-            ROLLBACK,
-            SESSION_UNLOCK,
-            COMMIT,
-        ]
+        assert connection.statements == [LOCK_TIMEOUT, SESSION_LOCK, *released]
 
-    def test_an_invalidated_connection_is_left_untouched_on_release(
-        self, session: MigrationSession, connection: StatementRecorder
+
+class TestOwnTransaction:
+    @pytest.mark.parametrize(
+        ("invalidated", "committed"),
+        [(False, [COMMIT]), (True, [])],
+        ids=["live-commits-before-only", "invalidated-never-commits"],
+    )
+    def test_a_raising_block_is_never_committed(
+        self,
+        session: MigrationSession,
+        connection: StatementRecorder,
+        invalidated: bool,
+        committed: list[str],
     ) -> None:
-        with session.schema_lock():
-            connection.invalidated = True
+        connection.invalidated = invalidated
 
-        assert connection.statements == [LOCK_TIMEOUT, SESSION_LOCK]
-
-
-class TestCommits:
-    def test_an_invalidated_connection_is_never_committed(
-        self, session: MigrationSession, connection: StatementRecorder
-    ) -> None:
-        connection.invalidated = True
-
-        session.commit()
-
-        assert connection.statements == []
-
-    def test_an_own_transaction_that_raises_is_not_committed(
-        self, session: MigrationSession, connection: StatementRecorder
-    ) -> None:
         with pytest.raises(RuntimeError), session.own_transaction():
             raise RuntimeError
 
-        assert connection.statements == [COMMIT]
+        assert connection.statements == committed
 
 
 class TestTimeouts:

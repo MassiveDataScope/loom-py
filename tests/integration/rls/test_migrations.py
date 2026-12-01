@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from typing import Any
 import msgspec
 import pytest
 from alembic import command
-from sqlalchemy import text
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
@@ -105,6 +106,38 @@ def upgrade() -> None:
 def downgrade() -> None:
     pass
 '''
+
+
+_LABELS = (
+    ("SELECT current_user, current_schema()", "landing"),
+    ("pg_advisory_unlock", "unlock"),
+    ("pg_advisory_lock", "lock"),
+    ("statement_timeout", "timeouts"),
+    ("set_config('lock_timeout'", "lock_timeout"),
+    ("pg_catalog, pg_temp", "guard_first"),
+    ("prepare_version_tables", "prepare"),
+    ("assert_scoped_schema", "assert"),
+)
+
+
+@pytest.fixture
+def loom_statements() -> Iterator[list[str]]:
+    """The labelled loom statements, commits and rollbacks every engine runs meanwhile."""
+    log: list[str] = []
+
+    def executed(_conn: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
+        log.extend(next(([label] for fragment, label in _LABELS if fragment in statement), []))
+
+    listeners = {
+        "before_cursor_execute": executed,
+        "commit": lambda _conn: log.append("commit"),
+        "rollback": lambda _conn: log.append("rollback"),
+    }
+    for name, listener in listeners.items():
+        event.listen(Engine, name, listener)
+    yield log
+    for name, listener in listeners.items():
+        event.remove(Engine, name, listener)
 
 
 async def _upgrade_in_subprocess(location: Path, url: str, config_path: Path) -> None:
@@ -412,6 +445,24 @@ class TestMigrations:
 
         tables = "SELECT count(*) FROM pg_tables WHERE schemaname = 'notes_readonly'"
         assert await scalar(database.superuser, tables) == 0
+
+    async def test_a_structural_run_keeps_its_statement_order(
+        self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
+    ) -> None:
+        database = await scoped_database("notes_order")
+        application = application_for(notes, database, tmp_path, schema="notes_order")
+        trees = Trees(tmp_path, application)
+        config = trees.config(trees.structural, database.migrator)
+        loom_statements.clear()
+
+        await asyncio.to_thread(command.upgrade, config, "head")
+
+        assert loom_statements == [
+            *("landing", "lock_timeout", "lock", "guard_first", "prepare", "commit"),
+            *("timeouts", "commit"),
+            *("timeouts", "guard_first", "assert", "commit"),
+            *("timeouts", "unlock", "commit"),
+        ]
 
     async def test_a_shadowing_assertion_in_the_application_schema_never_closes_a_revision(
         self, scoped_database: BootstrapFactory, tmp_path: Path

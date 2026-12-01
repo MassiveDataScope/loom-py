@@ -79,11 +79,7 @@ class MigrationSession:
             event.remove(self.connection, "begin", on_begin)
 
     def commit(self) -> None:
-        """Commit; Alembic's ``context.configure`` must come next, with no statement before it.
-
-        Alembic records at configure time whether a transaction is open, and
-        a run that finds one does not commit each revision on its own.
-        """
+        """Commit the work done since the last commit."""
         if self._is_live:
             self.connection.commit()
 

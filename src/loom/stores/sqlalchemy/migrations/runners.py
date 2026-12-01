@@ -91,6 +91,13 @@ def run_migrations(
 
     Afterwards the audited tables are reconciled with the guard in one more
     transaction (``reconcile_audited``), closed by the guard's assertion.
+    The session commits right before ``context.configure``, with no statement
+    between them, because Alembic records at configure time whether a
+    transaction is open and a run that finds one does not commit each
+    revision on its own. The timeouts are registered while the landing
+    transaction is still open, so the lock and the version-table preparation
+    run in it untouched, and every later transaction, the unlock's included,
+    gets them.
     """
     from alembic import context
 
@@ -127,6 +134,7 @@ def run_data_migrations(
 
     No closing assertion: the bypass user has no access to the guard and no
     ``CREATE`` on the schema, so a data revision cannot change the schema.
+    Commits and timeouts follow :func:`run_migrations`.
     """
     from alembic import context
 

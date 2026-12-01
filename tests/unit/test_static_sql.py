@@ -283,6 +283,7 @@ run_sql = text
 KEY: Final = "1"
 JOINED: Final = "SELECT " + KEY
 JOINED_AT_RUNTIME: Final = "SELECT " + NOT_FINAL
+JOINED_TO_A_CLAUSE: Final = "SELECT " + CLAUSE
 FORMATTED: Final = f"SELECT {KEY}"
 """
 
@@ -342,6 +343,7 @@ class TestStaticSql:
             "conn.execute(NOT_FINAL)",
             "conn.execute(REASSIGNED)",
             "conn.execute(JOINED_AT_RUNTIME)",
+            "conn.execute(JOINED_TO_A_CLAUSE)",
             "conn.execute(FORMATTED)",
             "conn.execute(text(text(QUERY)))",
             "driver.executemany(query, parts)",
