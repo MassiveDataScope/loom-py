@@ -138,7 +138,18 @@ def predicate_to_sql(node: PredicateNode, params_instance: Any) -> str:
 
 
 def predicate_to_polars(node: PredicateNode, params_instance: Any) -> pl.Expr:
-    """Convert *node* to ``polars.Expr`` for ``LazyFrame.filter``."""
+    """Convert *node* to ``polars.Expr`` for ``LazyFrame.filter``.
+
+    Args:
+        node: Root predicate node from the column / param DSL.
+        params_instance: Concrete params that resolve the ``ParamExpr`` leaves.
+
+    Returns:
+        A Polars expression; scans push it down for partition and row-group pruning.
+
+    Raises:
+        InvalidType: When the tree holds an unsupported node type.
+    """
     return fold_predicate(node, params_instance, _POLARS_PREDICATE_DIALECT)
 
 
