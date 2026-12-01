@@ -33,7 +33,12 @@ from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.config import POSTGRES_SCRAM_ITERATIONS, BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import pending_revisions, preflight_sql
 from loom.stores.sqlalchemy.rls.integrity import guard_problems
-from loom.stores.sqlalchemy.scoped_ddl import LOCK_TIMEOUT, SCHEMA_LOCK, validate_timeout
+from loom.stores.sqlalchemy.scoped_ddl import (
+    DEFAULT_LOCK_TIMEOUT,
+    LOCK_TIMEOUT,
+    SCHEMA_LOCK,
+    validate_timeout,
+)
 
 MIN_SERVER_VERSION_NUM: Final = 140000
 
@@ -79,7 +84,7 @@ async def apply_bootstrap(
     passwords: Mapping[str, str],
     *,
     salt_factory: Callable[[], bytes] = lambda: os.urandom(16),
-    lock_timeout: str = "5s",
+    lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
     path: str = DEFAULT_STORE_PATH,
 ) -> None:
     """Install or upgrade the guard of ``config.schema`` and configure it, in one transaction.

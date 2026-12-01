@@ -21,7 +21,7 @@ from loom.core.model.redaction import Dsn
 from loom.core.schema_names import SchemaNames
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.migrations.runners import LOCK, UNLOCK
+from loom.stores.sqlalchemy.migrations.session import LOCK, UNLOCK
 from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,

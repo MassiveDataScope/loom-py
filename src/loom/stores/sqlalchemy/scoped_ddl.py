@@ -67,6 +67,8 @@ APP_FIRST: Final = (
 )
 SCHEMA_LOCK: Final = "SELECT pg_advisory_xact_lock(hashtextextended('loom.schema:' || :schema, 0))"
 LOCK_TIMEOUT: Final = "SELECT set_config('lock_timeout', :lock, true)"
+DEFAULT_LOCK_TIMEOUT: Final = "5s"
+DEFAULT_STATEMENT_TIMEOUT: Final = "60s"
 MISSING_EVENT_TRIGGERS: Final = (
     "SELECT t.name FROM (VALUES (:guard || '_ddl', 'ddl_command_end', 'on_ddl_end'), "
     "(:guard || '_drop', 'sql_drop', 'on_sql_drop')) AS t(name, event, handler) "

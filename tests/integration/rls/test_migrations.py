@@ -23,10 +23,8 @@ from sqlalchemy.exc import DBAPIError
 from loom.core.config import ConfigError
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.core.model.redaction import RedactedMap
-from loom.stores.sqlalchemy.migrations import (
-    check,
-    runners,
-)
+from loom.stores.sqlalchemy.migrations import check
+from loom.stores.sqlalchemy.migrations.guard import SchemaGuard
 from loom.stores.sqlalchemy.rls import integrity
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from tests.integration.agnosticism import bookkeeping, notes, sites
@@ -514,7 +512,7 @@ class TestMigrations:
         trees = Trees(tmp_path, application)
         config = trees.config(trees.structural, database.migrator)
         await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
-        monkeypatch.setattr(runners, "_reconcile_audit", fail)
+        monkeypatch.setattr(SchemaGuard, "_reconcile_audit", fail)
 
         with pytest.raises(RuntimeError, match="closing reconciliation failed"):
             await asyncio.to_thread(command.upgrade, config, "head")

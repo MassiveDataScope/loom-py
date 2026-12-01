@@ -33,6 +33,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     APP_FIRST,
     ASSERT_SCHEMA,
     CREATE_RANGE_PARTITION,
+    DEFAULT_LOCK_TIMEOUT,
     DETACH_PARTITION,
     GUARD_FIRST,
     LANDING,
@@ -64,7 +65,7 @@ async def ensure_range_partitions(
     end: dt.date,
     *,
     interval: Interval = "month",
-    lock_timeout: str = "5s",
+    lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
 ) -> tuple[str, ...]:
     """Create the partitions of ``model`` covering ``[start, end)`` that do not exist yet.
 
@@ -102,7 +103,7 @@ async def detach_range_partitions(
     *,
     interval: Interval = "month",
     drop: bool = False,
-    lock_timeout: str = "5s",
+    lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
 ) -> tuple[str, ...]:
     """Detach, and with ``drop`` drop, the partitions of ``model`` covering ``[start, end)``.
 
