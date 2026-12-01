@@ -303,7 +303,7 @@ class TestMigrations:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("notes_options")
-        trees = await _upgraded_trees(database, notes, tmp_path, schema="notes_options")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_options")
         server_settings = {"server_settings": {"application_name": _MIGRATION_APPLICATION_NAME}}
         trees.application = replace(
             trees.application,
