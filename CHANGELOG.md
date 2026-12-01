@@ -2,6 +2,17 @@
 
 ## 💥 Breaking
 
+- **stores (sqlalchemy):** the released guard revisions are one object, `GuardRevisions` (`loom.stores.sqlalchemy.rls.guard_manifest`), and `GUARD_REVISIONS` is one of them, not a tuple: iterate `GUARD_REVISIONS.released`, take `GUARD_REVISIONS.latest` instead of `GUARD_REVISIONS[-1]`. The revision check has one synchronous owner, `GuardRevisions.require_installed(connection, guard, *, minimum=None)`; async callers enter through `AsyncConnection.run_sync`. Same statements, messages and error types. Removed, with no alias:
+  - `MIN_COMPATIBLE_GUARD_REVISION` is `GUARD_REVISIONS.minimum_compatible`.
+  - `pending_revisions(applied)` is `GUARD_REVISIONS.pending(applied)`.
+  - `required_guard_revision(audited)` is `GUARD_REVISIONS.required_for(audited)`.
+  - `revision_of(functions_digest)` (`rls.integrity`) is `GUARD_REVISIONS.identify(functions_digest)`.
+  - `require_revision(number, guard, *, minimum)` is `GUARD_REVISIONS.require(number, guard, minimum=minimum)`.
+  - `require_guard_revision` (async) and `require_guard_revision_sync` are `GUARD_REVISIONS.require_installed`.
+  - `SyncExecutor` leaves `rls.integrity` for `rls.guard_manifest`, and the catalogue query `_CATALOG_SQL` is `guard_manifest.CATALOG`.
+
+  New: `apply_bootstrap(..., revisions=GUARD_REVISIONS)` installs only the revisions given (`GUARD_REVISIONS.through(n)` installs an older guard), and `catalog_problems(lines, guard, revisions=GUARD_REVISIONS)` judges against them.
+
 - **stores:** `build_page_result` is no longer exported from `loom.core.stores.repository` (nor `loom.core.stores.repository.query`), with no alias left behind. Build a page with the named constructor `PageResult.from_page(items, total_count, page_params)`.
 
 - **identity:** `encode_identity` and `decode_identity` (`loom.core.identity.wire`) are gone, with no alias: use `Delegation(identity, None).encoded()` and `Delegation.decoded(payload).caller`.

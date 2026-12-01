@@ -34,6 +34,7 @@ from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
 from loom.stores.sqlalchemy.rls import create_schema, register_scope_source
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
 from tests.integration.agnosticism import rosters
 
@@ -197,7 +198,9 @@ def bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> Boot
     importable while the mechanism is still red.
     """
 
-    async def factory(schema: str, **options: Any) -> ScopedDatabase:
+    async def factory(
+        schema: str, *, revisions: GuardRevisions = GUARD_REVISIONS, **options: Any
+    ) -> ScopedDatabase:
         from loom.stores.sqlalchemy.rls import (
             BootstrapConfig,
             DatabaseRoles,
@@ -235,7 +238,9 @@ def bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> Boot
                 *passwords,
             }
         )
-        await apply_bootstrap(DatabaseConfig(url=Dsn(module_database_uri)), config, passwords)
+        await apply_bootstrap(
+            DatabaseConfig(url=Dsn(module_database_uri)), config, passwords, revisions=revisions
+        )
         base = ScopedDatabase(
             schema=schema,
             superuser=module_database_uri,

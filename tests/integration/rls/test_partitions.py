@@ -30,9 +30,9 @@ from loom.stores.sqlalchemy.rls import (
     create_schema,
     detach_range_partitions,
     ensure_range_partitions,
-    guard_manifest,
     verify,
 )
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -53,10 +53,12 @@ MONTHS = ("note_events_p202601", "note_events_p202602", "note_events_p202603")
 
 
 async def _installed(
-    scoped_database: BootstrapFactory, tmp_path: Path
+    scoped_database: BootstrapFactory,
+    tmp_path: Path,
+    revisions: GuardRevisions = GUARD_REVISIONS,
 ) -> tuple[str, ScopedDatabase, StoreSchema]:
     schema = f"np{secrets.token_hex(3)}"
-    database = await scoped_database(schema)
+    database = await scoped_database(schema, revisions=revisions)
     application = application_for(notes, database, tmp_path, schema=schema)
     await create_schema(database.migrator, application)
     return schema, database, application
@@ -284,23 +286,22 @@ class TestPartitions:
         assert report.ok, report.findings
 
     async def test_a_guard_without_partition_support_is_reported_as_pending(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        first = guard_manifest.GUARD_REVISIONS[:1]
-        monkeypatch.setattr(guard_manifest, "GUARD_REVISIONS", first)
-        schema, database, application = await _installed(scoped_database, tmp_path)
+        schema, database, application = await _installed(
+            scoped_database, tmp_path, GUARD_REVISIONS.through(1)
+        )
 
         with pytest.raises(ConfigError, match="guard revision pending"):
             await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
 
-        monkeypatch.undo()
         database = await scoped_database(schema)
         created = await ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
         assert created == MONTHS
         revisions = f"SELECT string_agg(n::text, ',' ORDER BY n) FROM loom_guard_{schema}.revision"
-        expected = ",".join(str(revision.number) for revision in guard_manifest.GUARD_REVISIONS)
+        expected = ",".join(str(revision.number) for revision in GUARD_REVISIONS.released)
         assert await scalar(database.superuser, revisions) == expected
 
     async def test_verify_reports_a_partition_registered_unlike_its_parent(

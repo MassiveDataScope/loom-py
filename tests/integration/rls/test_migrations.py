@@ -28,7 +28,6 @@ from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.core.model.redaction import RedactedMap
 from loom.stores.sqlalchemy.alembic import AlembicAttribute
 from loom.stores.sqlalchemy.migrations import alembic_config, check
-from loom.stores.sqlalchemy.rls import integrity
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from tests.integration.agnosticism import bookkeeping, notes, sites
 from tests.integration.rls.conftest import (
@@ -42,8 +41,6 @@ from tests.integration.rls.conftest import (
 )
 
 pytestmark = pytest.mark.integration
-
-_UNRELEASED = GUARD_REVISIONS[-1].number + 1
 
 _DATA_REVISION = '''"""Review every note, whatever its boundary."""
 
@@ -572,14 +569,13 @@ class TestMigrations:
             )
 
     async def test_a_guard_below_the_minimum_revision_stops_the_runner(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        database = await scoped_database("notes_pending")
-        application = application_for(notes, database, tmp_path, schema="notes_pending")
+        database = await scoped_database("books_pending", revisions=GUARD_REVISIONS.through(2))
+        application = application_for(bookkeeping, database, tmp_path, schema="books_pending")
         trees = Trees(tmp_path, application)
         config = trees.config(trees.structural, database.migrator)
         await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
-        monkeypatch.setattr(integrity, "MIN_COMPATIBLE_GUARD_REVISION", _UNRELEASED)
 
         with pytest.raises(ConfigError, match="guard revision pending"):
             await asyncio.to_thread(command.upgrade, config, "head")

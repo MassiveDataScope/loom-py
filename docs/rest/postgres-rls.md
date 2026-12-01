@@ -1085,7 +1085,7 @@ re-apply the bootstrap of each schema with it. The bootstrap applies only the gu
 revisions that schema lacks, each checked against its released digest, and never touches
 the guard of another schema, so two products on different loom versions can share a
 database. A release of loom accepts every released guard revision at or above its
-{data}`~loom.stores.sqlalchemy.rls.guard_manifest.MIN_COMPATIBLE_GUARD_REVISION`;
+{attr}`~loom.stores.sqlalchemy.rls.guard_manifest.GuardRevisions.minimum_compatible`;
 below it, the revision lines and `create_schema` raise `ConfigError` (`guard revision pending`)
 and startup refuses to serve until the bootstrap has run. A guard holding a revision the
 release does not know is refused everywhere. A released revision is never edited; a

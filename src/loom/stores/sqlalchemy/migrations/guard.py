@@ -17,8 +17,7 @@ from sqlalchemy import Connection, text
 from loom.core.config import ConfigError
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
 from loom.stores.sqlalchemy.rls.audit import present_audited, reconcile_audited
-from loom.stores.sqlalchemy.rls.guard_manifest import required_guard_revision
-from loom.stores.sqlalchemy.rls.integrity import require_guard_revision_sync
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.scoped_ddl import ASSERT_SCHEMA, GUARD_FIRST, LANDING
 
@@ -87,8 +86,9 @@ class SchemaGuard:
                 f"the migrator must act as {owner!r} inside schema {self.schema!r}, "
                 f"found {user!r} in {schema!r}: run apply_bootstrap"
             )
-        minimum = required_guard_revision(bool(self.store.audited))
-        require_guard_revision_sync(connection, self.name, minimum=minimum)
+        GUARD_REVISIONS.require_installed(
+            connection, self.name, minimum=GUARD_REVISIONS.required_for(bool(self.store.audited))
+        )
 
     def require_bypass(self, connection: Connection) -> None:
         """Refuse a data run whose user is not a declared bypass user.

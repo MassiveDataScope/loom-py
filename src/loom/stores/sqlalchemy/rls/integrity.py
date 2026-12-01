@@ -14,28 +14,28 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Protocol
+from typing import Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from loom.core.config import ConfigError
 from loom.core.model.privilege import Privilege
 from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.stores.sqlalchemy.rls.guard_manifest import (
     AUDIT_GUARD_REVISION,
     AUDIT_LOG_SHAPE,
+    CATALOG,
+    FUNCTIONS,
     GUARD_REVISIONS,
-    MIN_COMPATIBLE_GUARD_REVISION,
     OWNER_FUNCTIONS,
     OWNER_TABLES,
     PINNED_SETTINGS,
-    GuardRevision,
+    GuardRevisions,
     catalog_digest,
+    catalog_parameters,
 )
 from loom.stores.sqlalchemy.scoped_ddl import MISSING_EVENT_TRIGGERS
 
-FUNCTIONS: Final = "functions"
 AUDIT_SHAPE: Final = (
     "WITH log AS (SELECT to_regclass(quote_ident(:schema) || '.audit_log') AS rel) "
     "SELECT line FROM ("
@@ -65,58 +65,6 @@ _AUDIT_SHAPE_CHECK: Final = "audit.shape"
 _MISSING: Final = "missing"
 OWNER_TRIGGER: Final = "loom_deny_owner_dml"
 
-_CATALOG_SQL: Final = (
-    "WITH g AS (SELECT oid FROM pg_namespace WHERE nspname = :guard) "
-    "SELECT kind, line FROM ("
-    "SELECT 'functions' AS kind, replace(concat_ws(chr(31), p.proname, "
-    "pg_get_function_identity_arguments(p.oid), pg_get_function_arguments(p.oid), "
-    "pg_get_function_result(p.oid)), quote_ident(:guard) || '.', '') || chr(31) "
-    "|| concat_ws(chr(31), l.lanname, p.prosecdef, p.provolatile, p.proisstrict, "
-    "p.proleakproof, p.proparallel, p.prokind, p.prosrc) AS line "
-    "FROM pg_proc p JOIN g ON g.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang "
-    "UNION ALL SELECT 'relations', c.relname || ':' || c.relkind::text "
-    "FROM pg_class c JOIN g ON g.oid = c.relnamespace "
-    "UNION ALL SELECT 'columns', c.relname || '.' || a.attname || ' ' "
-    "|| format_type(a.atttypid, a.atttypmod) || CASE WHEN a.attnotnull THEN ' NOT NULL' "
-    "ELSE '' END || coalesce(' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid), '') "
-    "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN g ON g.oid = c.relnamespace "
-    "LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum "
-    "WHERE a.attnum > 0 AND NOT a.attisdropped "
-    "UNION ALL SELECT 'constraints', c.relname || '.' || con.conname || ' ' "
-    "|| pg_get_constraintdef(con.oid) "
-    "FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid "
-    "JOIN g ON g.oid = c.relnamespace "
-    "UNION ALL SELECT 'triggers', c.relname || '.' || t.tgname || ' ' || t.tgenabled::text || ' ' "
-    "|| t.tgtype || ' ' || f.proname || ' ' || (f.pronamespace = g.oid) "
-    "FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN g ON g.oid = c.relnamespace "
-    "JOIN pg_proc f ON f.oid = t.tgfoid "
-    "UNION ALL SELECT 'triggers', c.relname || ' rule ' || r.rulename "
-    "FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class JOIN g ON g.oid = c.relnamespace "
-    "UNION ALL SELECT 'objects', 'operator ' || o.oprname "
-    "FROM pg_operator o JOIN g ON g.oid = o.oprnamespace "
-    "UNION ALL SELECT 'objects', 'type ' || t.typname FROM pg_type t "
-    "JOIN g ON g.oid = t.typnamespace LEFT JOIN pg_type e ON e.oid = t.typelem "
-    "WHERE t.typrelid = 0 AND coalesce(e.typrelid, 0) = 0 "
-    "UNION ALL SELECT 'objects', 'operator class ' || opcname "
-    "FROM pg_opclass JOIN g ON g.oid = opcnamespace "
-    "UNION ALL SELECT 'objects', 'operator family ' || opfname "
-    "FROM pg_opfamily JOIN g ON g.oid = opfnamespace "
-    "UNION ALL SELECT 'objects', 'collation ' || collname "
-    "FROM pg_collation JOIN g ON g.oid = collnamespace "
-    "UNION ALL SELECT 'objects', 'conversion ' || conname "
-    "FROM pg_conversion JOIN g ON g.oid = connamespace "
-    "UNION ALL SELECT 'objects', 'text search configuration ' || cfgname "
-    "FROM pg_ts_config JOIN g ON g.oid = cfgnamespace "
-    "UNION ALL SELECT 'objects', 'text search dictionary ' || dictname "
-    "FROM pg_ts_dict JOIN g ON g.oid = dictnamespace "
-    "UNION ALL SELECT 'objects', 'text search parser ' || prsname "
-    "FROM pg_ts_parser JOIN g ON g.oid = prsnamespace "
-    "UNION ALL SELECT 'objects', 'text search template ' || tmplname "
-    "FROM pg_ts_template JOIN g ON g.oid = tmplnamespace "
-    "UNION ALL SELECT 'objects', 'statistics ' || stxname "
-    "FROM pg_statistic_ext JOIN g ON g.oid = stxnamespace"
-    ") AS catalog WHERE kind = ANY (CAST(:kinds AS text[]))"
-)
 _ACCESS_SQL: Final = (
     "WITH g AS (SELECT oid FROM pg_namespace WHERE nspname = :guard) "
     "SELECT o.kind, o.name, o.subject, r.rolname AS owner, o.config, "
@@ -179,7 +127,6 @@ AUDIT_MONTHS_COVERED: Final = (
 )
 AUDIT_HORIZON_WARNING_MONTHS: Final = 3
 _AUDIT_MONTHS_COVERED: Final = text(AUDIT_MONTHS_COVERED)
-_CATALOG: Final = text(_CATALOG_SQL)
 _ACCESS: Final = text(_ACCESS_SQL)
 _LANDING: Final = text(_LANDING_SQL)
 _SCOPED_TABLES: Final = text(_SCOPED_TABLES_SQL)
@@ -210,7 +157,7 @@ async def guard_problems(
     ``owner`` is the application schema's owner role, the only grantee the
     guard knows. With ``installer`` the guard's owner must be that role.
     """
-    rows = await connection.execute(_CATALOG, _catalog_parameters(guard, CATALOG_CHECKS))
+    rows = await connection.execute(CATALOG, catalog_parameters(guard, CATALOG_CHECKS))
     lines = _lines(rows)
     if not lines[FUNCTIONS]:
         return [Problem("guard.functions", guard, "installed", _MISSING)]
@@ -374,81 +321,20 @@ def _protection_problems(row: Any, table: ScopedTable) -> list[Problem]:
     ]
 
 
-def revision_of(functions_digest: str) -> int | None:
-    """The released revision whose functions digest is ``functions_digest``, if any."""
-    known = {revision.catalog[FUNCTIONS]: revision.number for revision in GUARD_REVISIONS}
-    return known.get(functions_digest)
-
-
-def require_revision(number: int | None, guard: str, *, minimum: int) -> None:
-    """Refuse a guard this release does not know or one below ``minimum``.
-
-    Raises:
-        ConfigError: Naming the guard and what to run.
-    """
-    if number is None:
-        raise ConfigError(
-            f"the guard {guard} is not one this release of loom ships: run apply_bootstrap"
-        )
-    if number < minimum:
-        raise ConfigError(
-            f"guard revision pending: {guard} is at revision {number} and this release of loom "
-            f"needs {minimum}; upgrade the application, then run apply_bootstrap"
-        )
-
-
-async def require_guard_revision(
-    connection: AsyncConnection, guard: str, *, minimum: int | None = None
-) -> None:
-    """Refuse to call a guard below ``minimum``, by default the minimum compatible revision.
-
-    Raises:
-        ConfigError: When the guard is unknown or its revision is pending.
-    """
-    rows = await connection.execute(_CATALOG, _catalog_parameters(guard, (FUNCTIONS,)))
-    number = revision_of(catalog_digest(str(row.line) for row in rows))
-    require_revision(number, guard, minimum=_minimum(minimum))
-
-
-class SyncExecutor(Protocol):
-    """A synchronous connection, or the bind Alembic hands an operation."""
-
-    def execute(self, statement: Any, parameters: Any = ..., /) -> Any: ...
-
-
-def require_guard_revision_sync(
-    connection: SyncExecutor, guard: str, *, minimum: int | None = None
-) -> None:
-    """The synchronous :func:`require_guard_revision`, for the revision lines.
-
-    Raises:
-        ConfigError: When the guard is unknown or its revision is pending.
-    """
-    rows = connection.execute(_CATALOG, _catalog_parameters(guard, (FUNCTIONS,)))
-    number = revision_of(catalog_digest(str(row.line) for row in rows))
-    require_revision(number, guard, minimum=_minimum(minimum))
-
-
-def _minimum(minimum: int | None) -> int:
-    return (
-        MIN_COMPATIBLE_GUARD_REVISION
-        if minimum is None
-        else max(minimum, MIN_COMPATIBLE_GUARD_REVISION)
-    )
-
-
-def catalog_problems(lines: Mapping[str, Sequence[str]], guard: str) -> list[Problem]:
+def catalog_problems(
+    lines: Mapping[str, Sequence[str]], guard: str, revisions: GuardRevisions = GUARD_REVISIONS
+) -> list[Problem]:
     """Compare each catalogue category with the revision its functions identify."""
-    number = revision_of(catalog_digest(lines.get(FUNCTIONS, ())))
-    revision = _revision(number)
+    number = revisions.identify(catalog_digest(lines.get(FUNCTIONS, ())))
+    revision = revisions.revision(number)
     problems = [
         Problem(f"guard.{check}", guard, revision.catalog[check], actual)
         for check in CATALOG_CHECKS
         if (actual := catalog_digest(lines.get(check, ()))) != revision.catalog[check]
     ]
-    if number is not None and number < MIN_COMPATIBLE_GUARD_REVISION:
+    if number is not None and number < revisions.minimum_compatible:
         problems.append(
-            Problem("guard.revision", guard, f">= {MIN_COMPATIBLE_GUARD_REVISION}", str(number))
+            Problem("guard.revision", guard, f">= {revisions.minimum_compatible}", str(number))
         )
     return problems
 
@@ -493,17 +379,8 @@ def _guard_parameters(guard: str) -> dict[str, Any]:
     return {"guard": guard}
 
 
-def _catalog_parameters(guard: str, kinds: Iterable[str]) -> dict[str, Any]:
-    return {**_guard_parameters(guard), "kinds": list(kinds)}
-
-
 def _lines(rows: Iterable[Any]) -> dict[str, list[str]]:
     lines: dict[str, list[str]] = {check: [] for check in CATALOG_CHECKS}
     for row in rows:
         lines[str(row.kind)].append(str(row.line))
     return lines
-
-
-def _revision(number: int | None) -> GuardRevision:
-    known = {revision.number: revision for revision in GUARD_REVISIONS}
-    return known.get(number or GUARD_REVISIONS[-1].number, GUARD_REVISIONS[-1])

@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.model.scoped import ScopedTables
-from loom.stores.sqlalchemy.rls import create_schema, guard_manifest
+from loom.stores.sqlalchemy.rls import create_schema
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import startup_problems
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
@@ -78,10 +79,8 @@ class TestStartupAudit:
             await _drift(database, "ALTER TABLE books_shape.audit_log DROP COLUMN note")
 
     async def test_an_audited_application_on_revision_two_does_not_start(
-        self, scoped_database: BootstrapFactory, monkeypatch: pytest.MonkeyPatch
+        self, scoped_database: BootstrapFactory
     ) -> None:
-        monkeypatch.setattr(guard_manifest, "GUARD_REVISIONS", guard_manifest.GUARD_REVISIONS[:2])
-        database = await scoped_database("books_old")
-        monkeypatch.undo()
+        database = await scoped_database("books_old", revisions=GUARD_REVISIONS.through(2))
 
         assert await _problems(database, audited=True) == {"audit.guard_revision"}

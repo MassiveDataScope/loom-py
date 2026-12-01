@@ -12,8 +12,7 @@ from loom.core.config import ConfigError
 from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.audit import reconcile_audited
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
-from loom.stores.sqlalchemy.rls.guard_manifest import required_guard_revision
-from loom.stores.sqlalchemy.rls.integrity import require_guard_revision
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.scoped_ddl import (
     ASSERT_SCHEMA,
     DEFAULT_LOCK_TIMEOUT,
@@ -95,8 +94,11 @@ async def _create_protected(
     await connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
     await connection.execute(_SCHEMA_LOCK, {"schema": schema_name})
     await _require_guard(connection, schema_name, guard)
-    minimum = required_guard_revision(bool(schema.audited))
-    await require_guard_revision(connection, guard, minimum=minimum)
+    await connection.run_sync(
+        GUARD_REVISIONS.require_installed,
+        guard,
+        minimum=GUARD_REVISIONS.required_for(bool(schema.audited)),
+    )
     path = {"schema": schema_name, "guard": guard}
     info = (await connection.get_raw_connection()).info
     info[GUARD_PATH] = path

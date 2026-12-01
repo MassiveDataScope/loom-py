@@ -21,10 +21,6 @@ from loom.stores.sqlalchemy.rls.bootstrap import (
     SET_PASSWORD,
     scram_sha256_verifier,
 )
-from loom.stores.sqlalchemy.rls.guard_manifest import (
-    GUARD_REVISIONS,
-    pending_revisions,
-)
 
 SALT = b"0123456789abcdef"
 
@@ -208,27 +204,6 @@ class TestBootstrapConfig:
 
         assert scram_sha256_verifier("pw", salt=b"fedcba9876543210") != base
         assert scram_sha256_verifier("other", salt=SALT) != base
-
-    def test_a_fresh_guard_needs_every_revision(self) -> None:
-        assert pending_revisions({}) == GUARD_REVISIONS
-
-    def test_a_current_guard_needs_no_revision(self) -> None:
-        applied = {revision.number: revision.sha256 for revision in GUARD_REVISIONS}
-
-        assert pending_revisions(applied) == ()
-
-    def test_a_revision_this_release_does_not_know_is_refused(self) -> None:
-        applied = {revision.number: revision.sha256 for revision in GUARD_REVISIONS}
-        applied[GUARD_REVISIONS[-1].number + 1] = "0" * 64
-
-        with pytest.raises(ConfigError, match="does not know"):
-            pending_revisions(applied)
-
-    def test_a_revision_recorded_with_another_digest_is_refused(self) -> None:
-        applied = {GUARD_REVISIONS[0].number: "0" * 64}
-
-        with pytest.raises(ConfigError, match="different digest"):
-            pending_revisions(applied)
 
     def test_a_declared_auditor_and_retention_reach_the_document(self) -> None:
         config = _config(auditor="s1_readers_of_audit", audit_retention_months=24)

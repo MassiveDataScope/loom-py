@@ -20,8 +20,7 @@ from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.model.partition import Interval, as_date, range_partitions, validate_interval
-from loom.stores.sqlalchemy.rls.guard_manifest import PARTITION_GUARD_REVISION
-from loom.stores.sqlalchemy.rls.integrity import require_guard_revision_sync
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, PARTITION_GUARD_REVISION
 from loom.stores.sqlalchemy.scoped_ddl import (
     APP_FIRST,
     CREATE_RANGE_PARTITION,
@@ -285,7 +284,7 @@ def run_guard_operation(operations: GuardOperations, op: MigrateOperation) -> No
     path = {"schema": str(schema), "guard": str(guard)}
     bind = operations.get_bind()
     if isinstance(op, _PARTITION_OPS):
-        require_guard_revision_sync(bind, str(guard), minimum=PARTITION_GUARD_REVISION)
+        GUARD_REVISIONS.require_installed(bind, str(guard), minimum=PARTITION_GUARD_REVISION)
     bind.execute(_GUARD_FIRST, path)
     aborted = False
     try:

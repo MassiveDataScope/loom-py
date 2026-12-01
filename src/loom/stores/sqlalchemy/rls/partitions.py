@@ -25,8 +25,7 @@ from loom.core.config import ConfigError
 from loom.core.model.partition import Interval, range_partitions
 from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
-from loom.stores.sqlalchemy.rls.guard_manifest import PARTITION_GUARD_REVISION
-from loom.stores.sqlalchemy.rls.integrity import require_guard_revision
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, PARTITION_GUARD_REVISION
 from loom.stores.sqlalchemy.scoped_ddl import (
     APP_FIRST,
     ASSERT_SCHEMA,
@@ -170,7 +169,9 @@ async def _prepared(
             f"partitions are managed by the migrator acting as {owner!r} inside schema "
             f"{schema!r}, found {user!r} in {landed!r}"
         )
-    await require_guard_revision(connection, guard, minimum=PARTITION_GUARD_REVISION)
+    await connection.run_sync(
+        GUARD_REVISIONS.require_installed, guard, minimum=PARTITION_GUARD_REVISION
+    )
     await connection.execute(_GUARD_FIRST, _path(bootstrap))
     return connection
 
