@@ -30,19 +30,21 @@ if TYPE_CHECKING:
     from loom.stores.sqlalchemy.migrations.session import MigrationSession
     from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 
-BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
-PREPARE_VERSION_TABLES: Final = "SELECT prepare_version_tables()"
-REGISTERED_TABLES: Final = "SELECT registered_tables()"
-PARTITION_PARENTS: Final = (
+_BYPASS_SELF_SQL: Final = (
+    "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+)
+_PREPARE_VERSION_TABLES_SQL: Final = "SELECT prepare_version_tables()"
+_REGISTERED_TABLES_SQL: Final = "SELECT registered_tables()"
+_PARTITION_PARENTS_SQL: Final = (
     "SELECT c.relname, p.relname AS parent FROM pg_inherits i "
     "JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent "
     "JOIN pg_namespace n ON n.oid = p.relnamespace WHERE n.nspname = :schema"
 )
+_BYPASS_SELF: Final = text(_BYPASS_SELF_SQL)
+_PREPARE_VERSION_TABLES: Final = text(_PREPARE_VERSION_TABLES_SQL)
+_REGISTERED_TABLES: Final = text(_REGISTERED_TABLES_SQL)
+_PARTITION_PARENTS: Final = text(_PARTITION_PARENTS_SQL)
 _LANDING: Final = text(LANDING)
-_BYPASS_SELF: Final = text(BYPASS_SELF)
-_PREPARE_VERSION_TABLES: Final = text(PREPARE_VERSION_TABLES)
-_REGISTERED_TABLES: Final = text(REGISTERED_TABLES)
-_PARTITION_PARENTS: Final = text(PARTITION_PARENTS)
 _ASSERT_SCHEMA: Final = text(ASSERT_SCHEMA)
 _GUARD_FIRST: Final = text(GUARD_FIRST)
 
@@ -118,9 +120,9 @@ class SchemaGuard:
     def around(self, session: MigrationSession) -> Iterator[Mapping[str, Any]]:
         """Prepare the version tables, yield the guard's Alembic options, reconcile on a clean exit.
 
-        The closing reconciliation runs in a transaction of its own, which
-        ``session`` commits, and only when the block raised nothing and the run
-        is not read-only; a failed run leaves it out.
+        The closing reconciliation runs in a transaction of its own, and only
+        when the block raised nothing and the run is not read-only; a failed
+        run leaves it out.
         """
         connection = session.connection
         if not self.read_only:
@@ -132,9 +134,9 @@ class SchemaGuard:
             "loom_guard": self.name,
         }
         if not self.read_only:
-            session.commit()
-            self._reconcile_audit(connection)
-            session.commit()
+            with session.own_transaction():
+                self._reconcile_present(connection)
+                connection.execute(_ASSERT_SCHEMA)
 
     def close_revision(
         self,
@@ -181,10 +183,6 @@ class SchemaGuard:
             raise ConfigError(
                 f"registry drift in {self.name}: missing {missing}, unexpected {extra}"
             )
-
-    def _reconcile_audit(self, connection: Connection) -> None:
-        self._reconcile_present(connection)
-        connection.execute(_ASSERT_SCHEMA)
 
     def _reconcile_present(self, connection: Connection) -> None:
         """Reconcile the declared audited tables that exist now, in the caller's transaction.

@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -102,20 +101,19 @@ def run_migrations(
     guard.require_migrator(connection)
     session = MigrationSession(connection, guard.schema, lock_timeout, statement_timeout)
     lock = nullcontext() if read_only else session.schema_lock()
-    with lock, guard.around(session) as guard_options:
-        session.commit_and_run(
-            partial(
-                _configure_and_run,
-                connection=connection,
-                target_metadata=schema.metadata,
-                transaction_per_migration=True,
-                compare_type=True,
-                version_table=names.version_table,
-                version_table_schema=guard.schema,
-                include_object=include_object_for(names),
-                **guard_options,
-            )
+    with session.timeouts(), lock, guard.around(session) as guard_options:
+        session.commit()
+        context.configure(
+            connection=connection,
+            target_metadata=schema.metadata,
+            transaction_per_migration=True,
+            compare_type=True,
+            version_table=names.version_table,
+            version_table_schema=guard.schema,
+            include_object=include_object_for(names),
+            **guard_options,
         )
+        context.run_migrations()
 
 
 def run_data_migrations(
@@ -137,24 +135,16 @@ def run_data_migrations(
     _reject_revisions(context.config, data_tree=True)
     guard.require_bypass(connection)
     session = MigrationSession(connection, guard.schema, lock_timeout, statement_timeout)
-    with session.schema_lock():
+    with session.timeouts(), session.schema_lock():
         _require_structural_head(connection, context.config, guard.schema, names)
-        session.commit_and_run(
-            partial(
-                _configure_and_run,
-                connection=connection,
-                transaction_per_migration=True,
-                version_table=names.data_version_table,
-                version_table_schema=guard.schema,
-            )
+        session.commit()
+        context.configure(
+            connection=connection,
+            transaction_per_migration=True,
+            version_table=names.data_version_table,
+            version_table_schema=guard.schema,
         )
-
-
-def _configure_and_run(**options: Any) -> None:
-    from alembic import context
-
-    context.configure(**options)
-    context.run_migrations()
+        context.run_migrations()
 
 
 def check(config: Config, schema: StoreSchema) -> None:
@@ -170,6 +160,7 @@ def check(config: Config, schema: StoreSchema) -> None:
     Raises:
         ConfigError: Naming the first drift found.
     """
+    guard = SchemaGuard.from_store(schema, read_only=True)
     config.attributes[READ_ONLY] = True
     try:
         command.check(config)
@@ -179,7 +170,7 @@ def check(config: Config, schema: StoreSchema) -> None:
         if _sqlstate(exc) != GUARD_SQLSTATE:
             raise
         raise ConfigError(f"guard assertion failed: {exc.orig}") from exc
-    asyncio.run(_registry_drift(config, schema))
+    asyncio.run(_registry_drift(config, schema, guard))
 
 
 def _sqlstate(exc: DBAPIError) -> str | None:
@@ -187,8 +178,7 @@ def _sqlstate(exc: DBAPIError) -> str | None:
     return getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
 
 
-async def _registry_drift(config: Config, schema: StoreSchema) -> None:
-    guard = SchemaGuard.from_store(schema, read_only=True)
+async def _registry_drift(config: Config, schema: StoreSchema, guard: SchemaGuard) -> None:
     engine = create_store_engine(migration_database(config, schema), poolclass=NullPool)
     try:
         async with engine.connect() as connection:

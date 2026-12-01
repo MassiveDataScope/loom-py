@@ -24,7 +24,6 @@ from loom.core.config import ConfigError
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.core.model.redaction import RedactedMap
 from loom.stores.sqlalchemy.migrations import check
-from loom.stores.sqlalchemy.migrations.guard import SchemaGuard
 from loom.stores.sqlalchemy.rls import integrity
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from tests.integration.agnosticism import bookkeeping, notes, sites
@@ -500,21 +499,20 @@ class TestMigrations:
         assert await scalar(database.superuser, registered) == 0
 
     async def test_a_revision_audits_the_tables_it_creates_before_it_commits(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        """The run's closing reconciliation failing leaves no audited table without its trigger."""
+        """A later revision failing, so the run never reconciles, leaves no audited table bare."""
         database = await scoped_database("books_revision")
-
-        def fail(*_args: Any) -> None:
-            raise RuntimeError("closing reconciliation failed")
-
         application = application_for(bookkeeping, database, tmp_path, schema="books_revision")
         trees = Trees(tmp_path, application)
         config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
-        monkeypatch.setattr(SchemaGuard, "_reconcile_audit", fail)
+        initial = await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
+        failing = _FAILING_REVISION.replace(
+            "down_revision = None", f"down_revision = {initial.revision!r}"
+        )
+        trees.write_revision(trees.structural, "f0001_fails", failing)
 
-        with pytest.raises(RuntimeError, match="closing reconciliation failed"):
+        with pytest.raises(DBAPIError, match="division by zero"):
             await asyncio.to_thread(command.upgrade, config, "head")
 
         audited = (

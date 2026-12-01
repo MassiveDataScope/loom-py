@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from loom.core.model.audited import AuditedTables
 from loom.core.schema_names import schema_identifier, sql_identifier
 from loom.stores.sqlalchemy.rls.integrity import AUDIT_SUPPORTED
+from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, LOCK_TIMEOUT
 
 AUDIT_LOG: Final = "audit_log"
 AUDIT_HORIZON_MONTHS: Final = 12
@@ -41,7 +42,6 @@ PRESENT_TABLES: Final = (
 )
 AUDIT_LOG_EXISTS: Final = "SELECT to_regclass(quote_ident(:schema) || '.audit_log') IS NOT NULL"
 ENSURE_AUDIT_PARTITIONS: Final = "SELECT ensure_audit_partitions(CAST(:months AS int))"
-SCHEDULED_LOCK_TIMEOUT: Final = "SET LOCAL lock_timeout = '5s'"
 EXPIRED_AUDIT_PARTITIONS: Final = (
     "SELECT c.relname FROM audit_partition p JOIN pg_class c ON c.oid = p.rel "
     "CROSS JOIN config cfg WHERE cfg.retention_months IS NOT NULL "
@@ -69,7 +69,7 @@ _AUDIT_SUPPORTED: Final = text(AUDIT_SUPPORTED)
 _PRESENT_TABLES: Final = text(PRESENT_TABLES)
 _AUDIT_LOG_EXISTS: Final = text(AUDIT_LOG_EXISTS)
 _ENSURE_AUDIT_PARTITIONS: Final = text(ENSURE_AUDIT_PARTITIONS)
-_SCHEDULED_LOCK_TIMEOUT: Final = text(SCHEDULED_LOCK_TIMEOUT)
+_LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
 _OLDEST_EXPIRED_AUDIT_PARTITION: Final = text(OLDEST_EXPIRED_AUDIT_PARTITION)
 _DROP_EXPIRED_AUDIT_PARTITION: Final = text(DROP_EXPIRED_AUDIT_PARTITION)
 
@@ -144,7 +144,7 @@ async def ensure_audit_partitions(connection: AsyncConnection) -> int:
         connection: The migrator's connection with the guard first on its path,
             inside the caller's transaction.
     """
-    await connection.execute(_SCHEDULED_LOCK_TIMEOUT)
+    await connection.execute(_LOCK_TIMEOUT, {"lock": DEFAULT_LOCK_TIMEOUT})
     created = await connection.execute(_ENSURE_AUDIT_PARTITIONS, {"months": AUDIT_HORIZON_MONTHS})
     return int(created.scalar_one())
 

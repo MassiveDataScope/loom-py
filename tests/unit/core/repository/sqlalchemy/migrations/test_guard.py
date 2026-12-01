@@ -3,33 +3,15 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import MetaData
 
 from loom.core.config import ConfigError
-from loom.core.model.redaction import Dsn
-from loom.core.stores.database import DatabaseConfig
-from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations.guard import SchemaGuard
-from loom.stores.sqlalchemy.rls import BootstrapConfig, DatabaseRoles, SchemaNames
 from loom.stores.sqlalchemy.scoped_ddl import ASSERT_SCHEMA, GUARD_FIRST
 
 
 @pytest.fixture
-def guard() -> SchemaGuard:
-    store = StoreSchema(
-        models=(),
-        metadata=MetaData(),
-        database=DatabaseConfig(url=Dsn("postgresql+asyncpg://u:p@localhost/db")),
-        bootstrap=BootstrapConfig(
-            schema="app",
-            roles=DatabaseRoles(owner="owner", migrator="migrator"),
-            database_users={},
-            names=SchemaNames.derived("app"),
-        ),
-        scoped={},
-        scope_sources={},
-    )
-    return SchemaGuard.from_store(store, read_only=False)
+def guard(build_store) -> SchemaGuard:
+    return SchemaGuard.from_store(build_store(), read_only=False)
 
 
 class TestSchemaGuard:
