@@ -1,19 +1,18 @@
-"""The read side of the guard's catalogue: what it is digested from and how it is read.
+"""The read side of the guard's catalogue: the query and its parameters.
 
 The pinned catalogue digests of each released revision are over the lines this
-module reads from ``pg_catalog``, which any role can read.
+query reads from ``pg_catalog``, which any role can read.
 """
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterable
 from typing import Any, Final
 
 from sqlalchemy import text
 
-FUNCTIONS: Final = "functions"
-CATALOG_CHECKS: Final = (FUNCTIONS, "relations", "columns", "constraints", "triggers", "objects")
+from loom.stores.sqlalchemy.rls.guard_manifest import CATALOG_CHECKS
+
 _CATALOG_SQL: Final = (
     "WITH g AS (SELECT oid FROM pg_namespace WHERE nspname = :guard) "
     "SELECT kind, line FROM ("
@@ -67,16 +66,6 @@ _CATALOG_SQL: Final = (
     ") AS catalog WHERE kind = ANY (CAST(:kinds AS text[]))"
 )
 CATALOG: Final = text(_CATALOG_SQL)
-
-
-def digest(text: str) -> str:
-    """Return the hexadecimal SHA-256 of ``text`` encoded as UTF-8."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def catalog_digest(lines: Iterable[str]) -> str:
-    """Digest catalogue lines independently of their order."""
-    return digest("\x1e".join(sorted(lines)))
 
 
 def guard_parameters(guard: str) -> dict[str, Any]:

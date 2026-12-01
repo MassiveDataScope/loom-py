@@ -10,17 +10,30 @@ bootstrap.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from typing import Final
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.rls.catalog import FUNCTIONS, catalog_digest, digest
+from loom.core.errors import InvalidValue
 
 _GUARD: Final = files("loom.stores.sqlalchemy.rls") / "guard"
 PREFLIGHT_FILE: Final = "preflight.sql"
 PREFLIGHT_SHA256: Final = "46b1fd415bdc8d9c359d9dc73962eef0f5bbe8bc3f6f1fe77669d101aeb875ba"
+FUNCTIONS: Final = "functions"
+CATALOG_CHECKS: Final = (FUNCTIONS, "relations", "columns", "constraints", "triggers", "objects")
+
+
+def digest(text: str) -> str:
+    """Return the hexadecimal SHA-256 of ``text`` encoded as UTF-8."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def catalog_digest(lines: Iterable[str]) -> str:
+    """Digest catalogue lines independently of their order."""
+    return digest("\x1e".join(sorted(lines)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,7 +141,12 @@ class GuardRevisions:
         """These revisions up to ``number``, for installing an older guard.
 
         ``minimum_compatible`` is lowered to ``number`` when it was above it.
+
+        Raises:
+            InvalidValue: When ``number`` is below 1, which would leave no revision.
         """
+        if number < 1:
+            raise InvalidValue(f"through({number}) would leave no guard revision")
         return replace(
             self,
             released=tuple(r for r in self.released if r.number <= number),

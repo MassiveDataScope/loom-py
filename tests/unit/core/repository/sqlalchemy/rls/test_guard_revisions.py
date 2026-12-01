@@ -1,13 +1,23 @@
 from __future__ import annotations
 
+import ast
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import loom.stores.sqlalchemy.rls.guard_manifest as manifest
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.rls.catalog import CATALOG_CHECKS, FUNCTIONS, catalog_digest
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevision, GuardRevisions
+from loom.core.errors import InvalidValue
+from loom.stores.sqlalchemy.rls.guard_manifest import (
+    CATALOG_CHECKS,
+    FUNCTIONS,
+    GUARD_REVISIONS,
+    GuardRevision,
+    GuardRevisions,
+    catalog_digest,
+)
 from loom.stores.sqlalchemy.rls.integrity import catalog_problems, require_installed_revision
 from loom.testing import make
 
@@ -195,6 +205,13 @@ class TestThrough:
     ) -> None:
         assert revisions.through(number).minimum_compatible == expected
 
+    @pytest.mark.parametrize("number", [0, -1], ids=["zero", "negative"])
+    def test_a_number_that_leaves_no_revision_is_refused(
+        self, revisions: GuardRevisions, number: int
+    ) -> None:
+        with pytest.raises(InvalidValue, match="no guard revision"):
+            revisions.through(number)
+
 
 class TestCatalogProblemsMinimum:
     @pytest.mark.parametrize(
@@ -212,3 +229,21 @@ class TestCatalogProblemsMinimum:
         problems = catalog_problems({FUNCTIONS: function_lines[installed]}, GUARD, revisions)
 
         assert [(problem.check, problem.actual) for problem in problems] == findings
+
+
+class TestGuardManifestDependencies:
+    def test_the_manifest_imports_neither_sqlalchemy_nor_a_store_module(self) -> None:
+        tree = ast.parse(Path(manifest.__file__).read_text(encoding="utf-8"))
+        imported = {
+            name
+            for node in ast.walk(tree)
+            for name in (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+                if isinstance(node, ast.ImportFrom)
+                else []
+            )
+        }
+
+        assert not {name for name in imported if name.startswith(("sqlalchemy", "loom.stores"))}

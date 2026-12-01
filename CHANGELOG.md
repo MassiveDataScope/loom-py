@@ -8,9 +8,9 @@
   - `required_guard_revision(audited)` is `GUARD_REVISIONS.required_for(audited)`.
   - `revision_of(functions_digest)` (`rls.integrity`) is `GUARD_REVISIONS.identify(functions_digest)`.
   - `require_revision`, `require_guard_revision` (async) and `require_guard_revision_sync` are `require_installed_revision`; the decision on the catalogue lines is `GuardRevisions.require_functions(lines, guard, *, minimum=None)`.
-  - `digest`, `catalog_digest` (`rls.guard_manifest`) and `FUNCTIONS`, `CATALOG_CHECKS` (`rls.integrity`) move to `rls.catalog`; `SyncExecutor` stays in `rls.integrity`.
+  - `FUNCTIONS` and `CATALOG_CHECKS` move from `rls.integrity` to `rls.guard_manifest`, with `digest` and `catalog_digest`; the catalogue query `_CATALOG_SQL` is `rls.catalog.CATALOG`, with `catalog_parameters`, `guard_parameters` and `catalog_lines`. `SyncExecutor` stays in `rls.integrity`.
 
-  New: `apply_bootstrap(..., revisions=GUARD_REVISIONS)` installs only the revisions given (`GUARD_REVISIONS.through(n)` installs an older guard and lowers `minimum_compatible` to `n` when it was above), and `catalog_problems(lines, guard, revisions=GUARD_REVISIONS)` judges against them.
+  New: `apply_bootstrap(..., revisions=GUARD_REVISIONS)` installs only the revisions given (`GUARD_REVISIONS.through(n)` installs an older guard, lowers `minimum_compatible` to `n` when it was above, and raises `InvalidValue` for `n` below 1), and `startup_problems` and `guard_problems` take `revisions=`, and `catalog_problems(lines, guard, revisions=GUARD_REVISIONS)` judges against them.
 
 - **stores:** `build_page_result` is no longer exported from `loom.core.stores.repository` (nor `loom.core.stores.repository.query`), with no alias left behind. Build a page with the named constructor `PageResult.from_page(items, total_count, page_params)`.
 

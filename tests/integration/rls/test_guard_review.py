@@ -6,6 +6,7 @@ import asyncio
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ from loom.stores.sqlalchemy.rls import (
     verify,
 )
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.scoped_ddl import SESSION_LOCK, SESSION_UNLOCK
 from tests.integration.agnosticism import bookkeeping, notes
 from tests.integration.rls.conftest import (
@@ -133,14 +134,16 @@ async def _installed(
     return database, application
 
 
-async def _startup_checks(url: str, schema: StoreSchema) -> set[str]:
+async def _startup_checks(
+    url: str, schema: StoreSchema, revisions: GuardRevisions = GUARD_REVISIONS
+) -> set[str]:
     bootstrap = schema.bootstrap
     assert bootstrap is not None
     engine = create_async_engine(url, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             problems = await integrity.startup_problems(
-                connection, bootstrap.names.guard, schema.scoped
+                connection, bootstrap.names.guard, schema.scoped, revisions=revisions
             )
     finally:
         await engine.dispose()
@@ -385,6 +388,18 @@ class TestGuardReview:
 
         with pytest.raises(ConfigError, match="guard revision pending"):
             await create_schema(database.migrator, application)
+
+    async def test_arch1_startup_reports_a_guard_below_the_minimum_revision(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        database, application = await _installed(scoped_database, tmp_path)
+        newer_release = replace(
+            GUARD_REVISIONS, minimum_compatible=GUARD_REVISIONS.latest.number + 1
+        )
+
+        started = await _startup_checks(database.write, application, newer_release)
+
+        assert "guard.revision" in started
 
     async def test_n7_scram_iterations_reach_the_stored_verifier(
         self, module_database_uri: str, created_roles: set[str]

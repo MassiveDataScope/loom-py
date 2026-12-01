@@ -23,20 +23,20 @@ from loom.core.model.privilege import Privilege
 from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.stores.sqlalchemy.rls.catalog import (
     CATALOG,
-    CATALOG_CHECKS,
-    FUNCTIONS,
-    catalog_digest,
     catalog_lines,
     catalog_parameters,
     guard_parameters,
 )
 from loom.stores.sqlalchemy.rls.guard_manifest import (
     AUDIT_LOG_SHAPE,
+    CATALOG_CHECKS,
+    FUNCTIONS,
     GUARD_REVISIONS,
     OWNER_FUNCTIONS,
     OWNER_TABLES,
     PINNED_SETTINGS,
     GuardRevisions,
+    catalog_digest,
 )
 from loom.stores.sqlalchemy.scoped_ddl import MISSING_EVENT_TRIGGERS
 
@@ -153,7 +153,11 @@ class Problem:
 
 
 async def guard_problems(
-    connection: AsyncConnection, guard: str, owner: str, installer: str | None = None
+    connection: AsyncConnection,
+    guard: str,
+    owner: str,
+    installer: str | None = None,
+    revisions: GuardRevisions = GUARD_REVISIONS,
 ) -> list[Problem]:
     """Return how the guard ``guard`` differs from a released one; empty when it matches.
 
@@ -164,7 +168,7 @@ async def guard_problems(
     lines = catalog_lines(rows)
     if not lines[FUNCTIONS]:
         return [Problem("guard.functions", guard, "installed", _MISSING)]
-    problems = catalog_problems(lines, guard)
+    problems = catalog_problems(lines, guard, revisions)
     access = list(await connection.execute(_ACCESS, guard_parameters(guard)))
     problems += owner_problems(access, installer)
     problems += access_problems(access, guard, owner)
@@ -183,18 +187,20 @@ async def startup_problems(
     *,
     audited: bool = False,
     recording: Sequence[str] = (),
+    revisions: GuardRevisions = GUARD_REVISIONS,
 ) -> list[Problem]:
     """Everything the application user can check at startup: guard, scoped tables, audit log.
 
     The audit log is checked whenever it exists, marked tables or not,
     and an application with audited tables needs revision 3 and the log.
     *recording* names the tables that must carry their audit trigger, so a
-    model marked but never migrated does not write unrecorded rows.
+    model marked but never migrated does not write unrecorded rows. *revisions* are the
+    guard revisions the catalogue is judged against.
     """
     landing = (await connection.execute(_LANDING)).one_or_none()
     if landing is None:
         return [Problem("schema.landing", "current_schema()", "an existing schema", "none")]
-    problems = await guard_problems(connection, guard, str(landing.owner))
+    problems = await guard_problems(connection, guard, str(landing.owner), revisions=revisions)
     problems += await table_problems(connection, guard, str(landing.schema), scoped)
     problems += await audit_problems(connection, guard, str(landing.schema), audited=audited)
     if not problems:

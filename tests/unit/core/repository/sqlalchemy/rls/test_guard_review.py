@@ -12,8 +12,7 @@ import pytest
 from loom.core.schema_names import SchemaNames
 from loom.stores.sqlalchemy.rls import BootstrapConfig, DatabaseRoles, DatabaseUser
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS, scram_sha256_verifier
-from loom.stores.sqlalchemy.rls.catalog import CATALOG_CHECKS
-from loom.stores.sqlalchemy.rls.guard_manifest import preflight_sql
+from loom.stores.sqlalchemy.rls.guard_manifest import CATALOG_CHECKS, preflight_sql
 from loom.stores.sqlalchemy.rls.integrity import access_problems, catalog_problems
 
 GUARD = files("loom.stores.sqlalchemy.rls") / "guard"
