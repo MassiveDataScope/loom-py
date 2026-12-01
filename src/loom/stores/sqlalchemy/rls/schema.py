@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.config import ConfigError
@@ -70,7 +69,7 @@ async def create_schema(
         raise ConfigError(f"create_schema: {exc}") from exc
     database = schema.database_at(migrator_url, source="migrator_url")
     check_dialect(
-        make_url(database.url.reveal()).get_backend_name(),
+        database.backend_name,
         schema.scoped,
         allow_unprotected=schema.database.schema.allow_unprotected_dialect,
         path=schema.path,

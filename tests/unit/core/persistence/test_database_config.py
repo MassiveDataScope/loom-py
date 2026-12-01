@@ -77,6 +77,20 @@ class TestDatabaseConfig:
         with pytest.raises(InvalidValue, match="connect_timeout applies"):
             config.with_url("sqlite+aiosqlite:///:memory:")
 
+    @pytest.mark.parametrize(
+        ("url", "backend"),
+        [
+            ("postgresql+asyncpg://app@db/app", "postgresql"),
+            ("sqlite+aiosqlite:///:memory:", "sqlite"),
+            ("postgresql://app@db/app", "postgresql"),
+        ],
+        ids=["postgresql+asyncpg", "sqlite+aiosqlite", "no-driver"],
+    )
+    def test_the_backend_name_is_the_url_scheme_without_its_driver(
+        self, url: str, backend: str
+    ) -> None:
+        assert DatabaseConfig(url=Dsn(url)).backend_name == backend
+
     def test_an_absent_pool_declares_nothing(self) -> None:
         config = decode_database_config({"url": _URL}, path="database")
 
