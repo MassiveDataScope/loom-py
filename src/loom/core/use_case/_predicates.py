@@ -7,20 +7,11 @@ to avoid duplicating the field-resolution and presence-check logic.
 
 from __future__ import annotations
 
-from typing import Any
-
 from loom.core.command.base import Command
 from loom.core.command.introspection import get_patch_fields
 from loom.core.errors import InvalidValue
+from loom.core.expr.eval import resolve_path
 from loom.core.use_case.field_ref import FieldExpr, FieldRef, PredicateOp
-
-
-def resolve_from_command(command: Command, ref: FieldRef) -> Any:
-    """Resolve a field value by traversing a :class:`FieldRef` path."""
-    current: Any = command
-    for item in ref.path:
-        current = getattr(current, item)
-    return current
 
 
 def is_present(command: Command, fields_set: frozenset[str], ref: FieldRef) -> bool:
@@ -36,7 +27,7 @@ def is_present(command: Command, fields_set: frozenset[str], ref: FieldRef) -> b
         and ref.leaf in get_patch_fields(ref.root)
     ):
         return ref.leaf in fields_set
-    return resolve_from_command(command, ref) is not None
+    return resolve_path(command, ref.path) is not None
 
 
 def predicate_is_present(

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from loom.core.expr import EqExpr, RootRef, evaluate_expr
 from loom.core.model import LoomFrozenStruct
 
@@ -53,3 +55,19 @@ class TestExpressions:
         expr = ~((msg.payload.country == "ES") | (msg.payload.amount > 1000))
 
         assert evaluate_expr(expr, {"message": message}) is True
+
+    @pytest.mark.parametrize(
+        ("build", "amount", "expected"),
+        [
+            pytest.param(lambda ref: ref == 5, 5, True, id="eq"),
+            pytest.param(lambda ref: ref != 5, 5, False, id="ne"),
+            pytest.param(lambda ref: ref > 5, 6, True, id="gt"),
+            pytest.param(lambda ref: ref >= 5, 4, False, id="ge"),
+            pytest.param(lambda ref: ref < 5, 4, True, id="lt"),
+            pytest.param(lambda ref: ref <= 5, 6, False, id="le"),
+        ],
+    )
+    def test_comparison_evaluates_through_operator_table(self, build, amount, expected) -> None:
+        roots = {"message": {"amount": amount}}
+
+        assert evaluate_expr(build(RootRef("message")["amount"]), roots) is expected
