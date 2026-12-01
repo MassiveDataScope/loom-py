@@ -419,7 +419,7 @@ class SyncExecutor(Protocol):
 def require_guard_revision_sync(
     connection: SyncExecutor, guard: str, *, minimum: int | None = None
 ) -> None:
-    """The synchronous :func:`require_guard_revision`, for the migration runners.
+    """The synchronous :func:`require_guard_revision`, for the revision lines.
 
     Raises:
         ConfigError: When the guard is unknown or its revision is pending.

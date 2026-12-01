@@ -1,46 +1,10 @@
-"""Alembic environment for row-scoped schemas; copy it as ``env.py`` into each tree.
+"""Alembic environment of a store's structure revisions; copy it as ``env.py``.
 
-The same file serves ``alembic/`` (structural tree) and ``alembic/data`` (data
-tree): ``alembic_config`` records which tree a script location is. The
-application comes from ``config.attributes["application"]`` or, failing that,
-from the default config directory (``LOOM_CONFIG_DIR`` or ``./config``) through
-``StoreSchema.from_config``. The
-engine connects to the URL ``alembic_config`` recorded with the store section's
-driver arguments (``migration_database``, ``create_store_engine``), as the
-runtime engine does. Offline mode is refused because the guard needs a connection.
+Copy it into the data script directory too, passing ``kind=RevisionKind.DATA``.
+``run_alembic_env`` documents where the store and the URL come from.
 """
 
-from __future__ import annotations
+from loom.core.stores.migrations import RevisionKind
+from loom.stores.sqlalchemy.migrations import run_alembic_env
 
-import asyncio
-
-from alembic import context
-from sqlalchemy.pool import NullPool
-
-from loom.stores.sqlalchemy import create_store_engine
-from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.migrations import (
-    DATA_TREE,
-    migration_database,
-    run_data_migrations,
-    run_migrations,
-)
-
-config = context.config
-application = config.attributes.get("application") or StoreSchema.from_config()
-runner = run_data_migrations if config.attributes.get("tree") == DATA_TREE else run_migrations
-
-
-async def _run() -> None:
-    engine = create_store_engine(migration_database(config, application), poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            await connection.run_sync(runner, application)
-    finally:
-        await engine.dispose()
-
-
-if context.is_offline_mode():
-    raise SystemExit("offline mode is not supported: the guard needs a live connection")
-
-asyncio.run(_run())
+run_alembic_env(kind=RevisionKind.STRUCTURE)

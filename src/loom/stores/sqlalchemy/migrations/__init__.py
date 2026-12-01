@@ -1,33 +1,25 @@
-"""Alembic support for row-scoped schemas: the hook, the environment and the runners.
+"""Alembic support for a store's schema: the environment, its revision lines and the hook.
 
-``ENV_TEMPLATE_PATH`` points at the environment a product copies as ``env.py``
-into each tree; it is a data file, not a module, because it is not importable outside an
-Alembic run.
+``ENV_TEMPLATE_PATH`` points at the ``env.py`` a product copies into each
+script directory; it is a data file, not a module, because it is not
+importable outside an Alembic run.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from loom.stores.sqlalchemy.migrations.alembic_env import alembic_config, check, run_alembic_env
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
-from loom.stores.sqlalchemy.migrations.runners import (
-    DATA_TREE,
-    alembic_config,
-    check,
-    migration_database,
-    run_data_migrations,
-    run_migrations,
-)
+from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine
 
 ENV_TEMPLATE_PATH = Path(__file__).with_name("env_template.py.txt")
 
 __all__ = [
-    "DATA_TREE",
     "ENV_TEMPLATE_PATH",
+    "RevisionLine",
     "alembic_config",
     "check",
-    "migration_database",
-    "run_data_migrations",
-    "run_migrations",
+    "run_alembic_env",
     "scope_protection_hook",
 ]

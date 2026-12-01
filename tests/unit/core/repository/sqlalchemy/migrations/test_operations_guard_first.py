@@ -81,7 +81,7 @@ class TestGuardFirstOperations:
 
     def test_a_guard_operation_without_the_guard_option_is_refused(self) -> None:
         operation = OpenHatchOp()
-        with pytest.raises(ConfigError, match="run_migrations"):
+        with pytest.raises(ConfigError, match="run_alembic_env"):
             _run(operation, {"version_table_schema": "notes"})
 
     def test_a_partition_operation_checks_the_guard_revision_before_calling_the_guard(self) -> None:

@@ -453,14 +453,34 @@ class TestMigrations:
         application = application_for(notes, database, tmp_path, schema="notes_order")
         trees = Trees(tmp_path, application)
         config = trees.config(trees.structural, database.migrator)
+        await asyncio.to_thread(command.revision, config, "noop")
         loom_statements.clear()
 
         await asyncio.to_thread(command.upgrade, config, "head")
 
         assert loom_statements == [
             *("landing", "lock_timeout", "lock", "guard_first", "prepare", "commit"),
-            *("timeouts", "commit"),
             *("timeouts", "guard_first", "assert", "commit"),
+            *("timeouts", "guard_first", "assert", "commit"),
+            *("timeouts", "unlock", "commit"),
+        ]
+
+    async def test_a_data_run_keeps_its_statement_order_without_structure_guard_calls(
+        self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
+    ) -> None:
+        database = await scoped_database("notes_data_order")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_data_order")
+        trees.write_revision(
+            trees.data, "d0001_review", _DATA_REVISION.format(schema="notes_data_order")
+        )
+        config = trees.config(trees.data, database.bypass)
+        loom_statements.clear()
+
+        await asyncio.to_thread(command.upgrade, config, "head")
+
+        assert loom_statements == [
+            *("lock_timeout", "lock", "commit"),
+            *("timeouts", "commit"),
             *("timeouts", "unlock", "commit"),
         ]
 
