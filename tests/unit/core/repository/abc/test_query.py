@@ -9,10 +9,10 @@ from loom.core.stores.repository import (
     FilterParams,
     FilterSpec,
     PageParams,
+    PageResult,
     PaginationMode,
     QuerySpec,
     SortSpec,
-    build_page_result,
 )
 from loom.testing import make
 
@@ -38,18 +38,31 @@ class TestPageParams:
             make(PageParams, page=page, limit=limit)
 
 
-class TestBuildPageResult:
-    def test_build_page_result_calculates_has_next(self, page_params: PageParams) -> None:
-        result = build_page_result(
-            items=[AcmeQueryOutput(id=1)],
-            total_count=25,
-            page_params=page_params,
-        )
+class TestPageResult:
+    @pytest.mark.parametrize(
+        ("count", "total", "page", "limit", "has_next"),
+        [
+            pytest.param(0, 0, 1, 10, False, id="empty_page"),
+            pytest.param(10, 20, 2, 10, False, id="last_page_exact_fit"),
+            pytest.param(10, 25, 1, 10, True, id="page_with_more_following"),
+            pytest.param(0, 5, 3, 10, False, id="offset_past_total"),
+        ],
+    )
+    def test_from_page_knows_whether_another_page_follows(
+        self, count: int, total: int, page: int, limit: int, has_next: bool
+    ) -> None:
+        items = [AcmeQueryOutput(id=index) for index in range(count)]
+        params = make(PageParams, page=page, limit=limit)
 
-        assert result.page == 2
-        assert result.limit == 10
-        assert result.has_next is True
-        assert result.items[0].id == 1
+        result = PageResult.from_page(items, total, params)
+
+        assert result == PageResult(
+            items=tuple(items),
+            total_count=total,
+            page=page,
+            limit=limit,
+            has_next=has_next,
+        )
 
 
 class TestFilterParams:

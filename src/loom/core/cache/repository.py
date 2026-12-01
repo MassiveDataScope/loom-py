@@ -397,13 +397,7 @@ class CachedRepository(
             items = await self._load_items_from_index(entity_ids, profile=profile, scope=scope)
             if len(items) == len(entity_ids):
                 self._log.debug(CacheEvent.ENTRY_HIT, extra={CacheKey.KEY: index_key})
-                return PageResult(
-                    items=tuple(items),
-                    total_count=total_count,
-                    page=page_params.page,
-                    limit=page_params.limit,
-                    has_next=(page_params.offset + len(items)) < total_count,
-                )
+                return PageResult.from_page(items, total_count, page_params)
 
         self._log.debug(CacheEvent.ENTRY_MISSED, extra={CacheKey.KEY: index_key})
         page = await self._repository.list_paginated(

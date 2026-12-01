@@ -38,7 +38,6 @@ from loom.core.stores.repository.query import (
     FilterOp,
     PaginationMode,
     QuerySpec,
-    build_page_result,
 )
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, invocation
@@ -296,7 +295,7 @@ class CountingRepository(Repository[RowT, WidgetCreate, WidgetUpdate, Any], Gene
         self.list_paginated_calls += 1
         values = list(self.storage.values())
         window = values[page_params.offset : page_params.offset + page_params.limit]
-        return build_page_result(window, len(values), page_params)
+        return PageResult.from_page(window, len(values), page_params)
 
     async def list_with_query(
         self,
@@ -310,7 +309,7 @@ class CountingRepository(Repository[RowT, WidgetCreate, WidgetUpdate, Any], Gene
         if query.pagination is PaginationMode.CURSOR:
             return CursorResult(items=tuple(matched), next_cursor=None, has_next=False)
         page_params = make(PageParams, page=query.page, limit=query.limit)
-        return build_page_result(matched, len(matched), page_params)
+        return PageResult.from_page(matched, len(matched), page_params)
 
     def _matching_rows(self, query: QuerySpec) -> list[RowT]:
         rows = list(reversed(list(self.storage.values())))

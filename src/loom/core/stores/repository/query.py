@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Any, Generic, Literal, TypeVar
+from typing import Annotated, Any, Generic, Literal, Self, TypeVar
 
 import msgspec
 
@@ -224,26 +224,22 @@ class PageResult(LoomFrozenStruct, Generic[OutputT], frozen=True, kw_only=True, 
     limit: int
     has_next: bool
 
+    @classmethod
+    def from_page(
+        cls,
+        items: list[OutputT],
+        total_count: int,
+        page_params: PageParams,
+    ) -> Self:
+        """Build the page ``page_params`` requested.
 
-def build_page_result(
-    items: list[OutputT],
-    total_count: int,
-    page_params: PageParams,
-) -> PageResult[OutputT]:
-    """Construct a ``PageResult`` from a list of items and pagination metadata.
-
-    Args:
-        items: Entity output structs for the current page.
-        total_count: Total number of matching entities across all pages.
-        page_params: The pagination parameters used for this query.
-
-    Returns:
-        A populated ``PageResult`` instance.
-    """
-    return PageResult(
-        items=tuple(items),
-        total_count=total_count,
-        page=page_params.page,
-        limit=page_params.limit,
-        has_next=(page_params.offset + len(items)) < total_count,
-    )
+        ``has_next`` is true when ``page_params.offset`` plus ``len(items)``
+        is still below ``total_count``.
+        """
+        return cls(
+            items=tuple(items),
+            total_count=total_count,
+            page=page_params.page,
+            limit=page_params.limit,
+            has_next=(page_params.offset + len(items)) < total_count,
+        )

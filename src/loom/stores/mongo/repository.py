@@ -66,7 +66,6 @@ from loom.core.stores.repository import (
     Readable,
     SortSpec,
     Updatable,
-    build_page_result,
 )
 from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
@@ -544,7 +543,7 @@ class MongoRepository(
         )
         total = await self._collection.count_documents(mongo_filter, session=session)
         items = [self._to_output(document) for document in documents]
-        return build_page_result(items, total, page_params)
+        return PageResult.from_page(items, total, page_params)
 
     async def _list_cursor(self, query: QuerySpec) -> CursorResult[OutputT]:
         self._cursor_codec.require_enabled()
