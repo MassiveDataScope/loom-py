@@ -152,9 +152,7 @@ def path_param_annotation(name: str, execute_param_types: Mapping[str, Any]) -> 
             ``execute`` parameters.
     """
     base = Annotation(execute_param_types.get(name, str)).column_base.annotation
-    if base is Any or base is inspect.Parameter.empty:
-        return str
-    return base if isinstance(base, type) else str
+    return base if isinstance(base, type) and base not in (Any, inspect.Parameter.empty) else str
 
 
 _RESERVED_QUERY_KEYS = frozenset((*QUERY_SPEC_PARAMETER_NAMES, QueryParam.PROFILE))

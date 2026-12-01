@@ -7,8 +7,7 @@ hook a dump of a secret, an address or a redacted mapping fails closed.
 
 from __future__ import annotations
 
-import types
-from typing import Any, TypeVar, Union, cast, get_args, get_origin
+from typing import Any, TypeVar, cast, get_args, get_origin
 
 import msgspec
 
@@ -18,7 +17,6 @@ from loom.core.model.inference import Annotation
 from loom.core.model.redaction import MASK, Dsn, RedactedMap, Secret, mask_structure
 
 T = TypeVar("T")
-_UNION = (Union, types.UnionType)
 
 
 class _Decoder:
@@ -116,7 +114,7 @@ def _blank_optional(data: object, target: Any) -> object:
     if _is_blank_optional(target, data):
         return None
     origin = get_origin(target)
-    if origin in _UNION:
+    if Annotation(target).members is not None:
         return _blank_union(data, target)
     if origin in (list, tuple):
         return _blank_sequence(data, target)
@@ -128,10 +126,10 @@ def _blank_optional(data: object, target: Any) -> object:
 
 
 def _blank_union(data: object, target: Any) -> object:
-    member = next((arg for arg in get_args(target) if arg is not type(None)), None)
-    if member is None:
+    members = Annotation(target).inner_args or ()
+    if not members:
         return data
-    return _blank_optional(data, member)
+    return _blank_optional(data, members[0])
 
 
 def _blank_sequence(data: object, target: Any) -> object:

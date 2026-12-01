@@ -37,6 +37,10 @@ class _Optional(msgspec.Struct):
     count: int | msgspec.UnsetType = 3
 
 
+class _Listed(msgspec.Struct):
+    counts: list[int | msgspec.UnsetType]
+
+
 class _Tagged(msgspec.Struct, tag="tagged", tag_field="kind"):
     size: int = 1
 
@@ -119,6 +123,11 @@ class TestRecordLayout:
 
         assert layout.to_values(_Optional(count=msgspec.UNSET)) == {}
         assert layout.to_values(_Optional()) == {"count": 3}
+
+    def test_an_unset_inside_a_list_does_not_make_the_field_unset_capable(self) -> None:
+        values = RecordLayout.from_struct(_Listed).to_values(_Listed(counts=msgspec.UNSET))
+
+        assert values == {"counts": msgspec.UNSET}
 
     def test_a_tagged_struct_keeps_its_tag_field(self) -> None:
         assert RecordLayout.from_struct(_Tagged).to_values(_Tagged()) == {

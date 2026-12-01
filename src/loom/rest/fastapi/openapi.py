@@ -314,7 +314,7 @@ def _build_public_command_struct(command_type: type[Any]) -> type[Any]:
 
         annotation = Annotation(sf.type).without(msgspec.UnsetType)
         if name in patch_fields:
-            definitions.append((name, Annotation(annotation).with_none, None))
+            definitions.append((name, annotation | None, None))
             continue
 
         if sf.default is msgspec.NODEFAULT:

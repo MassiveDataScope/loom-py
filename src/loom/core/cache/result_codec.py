@@ -30,13 +30,12 @@ import sys
 from collections.abc import Callable, Mapping
 from datetime import date, datetime, time
 from decimal import Decimal
-from types import GenericAlias, NoneType, UnionType
+from types import GenericAlias, NoneType
 from typing import (
     Any,
     NamedTuple,
     Protocol,
     TypeVar,
-    Union,
     get_args,
     get_origin,
     is_typeddict,
@@ -46,12 +45,12 @@ from uuid import UUID
 import msgspec
 
 from loom.core.model import LoomType, is_pydantic_model, loom_type_of, pydantic_type
+from loom.core.model.inference import Annotation
 from loom.core.model.introspection import resolve_type_hints
 
 _SCALAR_TYPES: frozenset[type] = frozenset(
     {bool, int, float, str, bytes, UUID, datetime, date, time, Decimal}
 )
-_UNION_ORIGINS: frozenset[Any] = frozenset({Union, UnionType})
 
 
 def to_payload(value: Any) -> Any:
@@ -169,31 +168,12 @@ def build_call_codec(func: Callable[..., Any]) -> ResultCodec | None:
     annotation = resolve_type_hints(func).get("return")
     if annotation is None or annotation is NoneType or annotation is Any:
         return None
-    if _mentions_mapping(annotation):
+    if Annotation(annotation).mentions(_is_mapping):
         return None
     return_type = _resolve_return_type(annotation, None)
     if return_type is not None:
         return _LoomTypeResultCodec(loom_type_of(return_type))
     return _pydantic_codec(annotation)
-
-
-def _mentions_mapping(annotation: Any) -> bool:
-    """Return whether *annotation* declares a mapping at any level.
-
-    Only the outermost check is not enough: ``dict[str, Any] | None`` and
-    ``list[dict[str, Any]]`` have a union and a list at the top, fall through
-    the msgspec grammar, and a ``TypeAdapter`` builds for them. The walk
-    descends through every type argument.
-
-    Args:
-        annotation: Resolved return annotation, or one of its arguments.
-
-    Returns:
-        Whether a mapping appears anywhere in the annotation.
-    """
-    if _is_mapping(annotation):
-        return True
-    return any(_mentions_mapping(argument) for argument in get_args(annotation))
 
 
 def _is_mapping(annotation: Any) -> bool:
@@ -270,10 +250,8 @@ def _resolve_return_type(annotation: Any, model: object | None) -> Any | None:
 
 
 def _resolve_optional(annotation: Any, model: object | None) -> Any | None:
-    if get_origin(annotation) not in _UNION_ORIGINS:
-        return None
-    members = get_args(annotation)
-    if len(members) != 2 or NoneType not in members:
+    members = Annotation(annotation).members
+    if members is None or len(members) != 2 or NoneType not in members:
         return None
     declared = next(member for member in members if member is not NoneType)
     inner = _resolve_concrete(declared, model)

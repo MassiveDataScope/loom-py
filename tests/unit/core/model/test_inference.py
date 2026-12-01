@@ -184,6 +184,10 @@ class TestAnnotationUnions:
             pytest.param(str, str, True, id="itself"),
             pytest.param(str | None, str, True, id="union-member"),
             pytest.param(Union[str, None], type(None), True, id="typing-union"),  # noqa: UP007
+            pytest.param(Annotated[str | None, Float], str, True, id="annotated"),
+            pytest.param(Required[Annotated[int, Float]], int, True, id="qualifier"),
+            pytest.param(Literal["a", None], type(None), True, id="literal-none"),
+            pytest.param(Literal["a"], type(None), False, id="literal-without-none"),
             pytest.param(list[str | None], str, False, id="inside-generic"),
         ],
     )
@@ -207,14 +211,15 @@ class TestAnnotationUnions:
         assert Annotation(hint).without(msgspec.UnsetType) == left
 
     @pytest.mark.parametrize(
-        ("hint", "widened"),
+        ("hint", "found"),
         [
-            pytest.param(int, int | None, id="plain"),
-            pytest.param(int | None, int | None, id="already-optional"),
+            pytest.param(int, True, id="itself"),
+            pytest.param(dict[str, list[int]], True, id="deep-argument"),
+            pytest.param(dict[str, list[str]], False, id="absent"),
         ],
     )
-    def test_widening_adds_none_once(self, hint: object, widened: object) -> None:
-        assert Annotation(hint).with_none == widened
+    def test_an_annotation_mentions_a_type_at_any_depth(self, hint: object, found: bool) -> None:
+        assert Annotation(hint).mentions(lambda candidate: candidate is int) is found
 
 
 class TestFieldReaders:
