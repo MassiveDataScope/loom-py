@@ -8,8 +8,21 @@ where any pillar can reach it without depending on another one.
 from __future__ import annotations
 
 from importlib import import_module
+from typing import Any
 
 from loom.core.errors import InvalidValue
+
+
+def qualified_name(obj: Any) -> str:
+    """Return the ``module.qualname`` that names a class or function.
+
+    Args:
+        obj: Any object carrying ``__module__`` and ``__qualname__``.
+
+    Returns:
+        The dotted name, identical for the same definition on every run.
+    """
+    return f"{obj.__module__}.{obj.__qualname__}"
 
 
 def import_symbol(ref: str) -> object:

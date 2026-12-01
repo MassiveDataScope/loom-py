@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import importlib
 from typing import Any, cast
 
+from loom.core.errors import InvalidValue
 from loom.core.introspection.base import (
     AppIntrospection,
     ContributorRef,
     DescribeContributor,
     IntrospectionError,
 )
+from loom.core.symbols import import_symbol
 
 _IDENTITY_SECTION = "app"
 
@@ -57,23 +58,11 @@ def _reject_reserved_or_duplicate_section(section: str, document: dict[str, Any]
 
 
 def _resolve(ref: ContributorRef) -> DescribeContributor:
-    module_name, separator, attribute = ref.contributor.partition(":")
-    if not separator or not module_name or not attribute:
-        raise IntrospectionError(
-            f"contributor {ref.contributor!r} of section {ref.section!r} is not a "
-            "'module:callable' reference."
-        )
     try:
-        module = importlib.import_module(module_name)
-    except ImportError as exc:
+        candidate = import_symbol(ref.contributor)
+    except (InvalidValue, ImportError, AttributeError) as exc:
         raise IntrospectionError(
-            f"contributor module {module_name!r} of section {ref.section!r} cannot be imported."
-        ) from exc
-    try:
-        candidate = getattr(module, attribute)
-    except AttributeError as exc:
-        raise IntrospectionError(
-            f"module {module_name!r} exposes no {attribute!r} for section {ref.section!r}."
+            f"contributor {ref.contributor!r} of section {ref.section!r} cannot be resolved: {exc}"
         ) from exc
     if not callable(candidate):
         raise IntrospectionError(

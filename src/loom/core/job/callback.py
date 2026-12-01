@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from loom.core.errors import InvalidValue
 from loom.core.execution import ExecutionScope
 from loom.core.identity import current_caller
+from loom.core.symbols import qualified_name
 
 if TYPE_CHECKING:
     from loom.core.use_case.factory import UseCaseFactory
@@ -128,7 +129,7 @@ class DispatchableCallbacks:
         for callback_type in attached:
             if callback_type not in self._discovered:
                 raise InvalidValue(
-                    f"Job callback {callback_type.__module__}.{callback_type.__qualname__} was "
+                    f"Job callback {qualified_name(callback_type)} was "
                     "not discovered: inherit from JobCallback in a package listed in app.packages"
                 )
 

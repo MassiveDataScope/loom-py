@@ -38,6 +38,7 @@ from loom.core.cache.keys import call_key
 from loom.core.cache.result_codec import ResultCodec, build_call_codec
 from loom.core.di.container import LoomContainer
 from loom.core.model.introspection import resolve_type_hints
+from loom.core.symbols import qualified_name
 
 AsyncCallable = Callable[..., Awaitable[Any]]
 
@@ -97,7 +98,7 @@ def _discriminated(value: Any, rendered: Any) -> list[Any]:
         The two-element list ``[type_name, rendered]``.
     """
     cls = type(value)
-    return [f"{cls.__module__}.{cls.__qualname__}", rendered]
+    return [qualified_name(cls), rendered]
 
 
 def _render(value: Any) -> list[Any]:
@@ -293,11 +294,6 @@ class _CallSpec:
             raise _Unrenderable(f"cannot encode the rendered arguments: {error}") from error
 
 
-def _function_name(func: AsyncCallable) -> str:
-    """Dotted ``module.qualname`` of *func*."""
-    return f"{func.__module__}.{func.__qualname__}"
-
-
 def _publishes_coroutine(attribute: object) -> bool:
     """Whether a class-dictionary entry publishes a coroutine.
 
@@ -399,7 +395,7 @@ class _WarnOnce:
             fields: Extra structured fields.
             failure: The exception the event reports, written as the record's exception.
         """
-        self.emit(event, _function_name(func), fields, failure=failure)
+        self.emit(event, qualified_name(func), fields, failure=failure)
 
     def emit(
         self,

@@ -29,13 +29,10 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.identity import Identity
+from loom.core.symbols import qualified_name
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.use_case import UseCase
 from loom.testing.runner import AgentHandleDouble, McpHandleDouble, _AgentDoubles, _McpDoubles
-
-
-def _qname(obj: Any) -> str:
-    return f"{obj.__module__}.{obj.__qualname__}"
 
 
 def serialize_plan(plan: ExecutionPlan) -> dict[str, Any]:
@@ -58,11 +55,11 @@ def serialize_plan(plan: ExecutionPlan) -> dict[str, Any]:
         assert snapshot["use_case"] == "my_app.use_cases.MyUseCase"
     """
     param_bindings = [
-        {"annotation": _qname(pb.annotation), "name": pb.name} for pb in plan.param_bindings
+        {"annotation": qualified_name(pb.annotation), "name": pb.name} for pb in plan.param_bindings
     ]
     input_binding = (
         {
-            "command_type": _qname(plan.input_binding.command_type),
+            "command_type": qualified_name(plan.input_binding.command_type),
             "name": plan.input_binding.name,
         }
         if plan.input_binding is not None
@@ -71,7 +68,7 @@ def serialize_plan(plan: ExecutionPlan) -> dict[str, Any]:
     load_steps = [
         {
             "against": ls.against,
-            "entity_type": _qname(ls.entity_type),
+            "entity_type": qualified_name(ls.entity_type),
             "lookup_kind": ls.lookup_kind.value,
             "name": ls.name,
             "on_missing": ls.on_missing.value,
@@ -84,7 +81,7 @@ def serialize_plan(plan: ExecutionPlan) -> dict[str, Any]:
     exists_steps = [
         {
             "against": es.against,
-            "entity_type": _qname(es.entity_type),
+            "entity_type": qualified_name(es.entity_type),
             "name": es.name,
             "on_missing": es.on_missing.value,
             "source_kind": es.source_kind.value,
@@ -92,8 +89,8 @@ def serialize_plan(plan: ExecutionPlan) -> dict[str, Any]:
         }
         for es in plan.exists_steps
     ]
-    compute_steps = [{"fn": _qname(cs.fn)} for cs in plan.compute_steps]
-    rule_steps = [{"fn": _qname(rs.fn)} for rs in plan.rule_steps]
+    compute_steps = [{"fn": qualified_name(cs.fn)} for cs in plan.compute_steps]
+    rule_steps = [{"fn": qualified_name(rs.fn)} for rs in plan.rule_steps]
     caller_binding = {"name": plan.caller_binding.name} if plan.caller_binding is not None else None
 
     return {
@@ -104,7 +101,7 @@ def serialize_plan(plan: ExecutionPlan) -> dict[str, Any]:
         "load_steps": load_steps,
         "param_bindings": param_bindings,
         "rule_steps": rule_steps,
-        "use_case": _qname(plan.use_case_type),
+        "use_case": qualified_name(plan.use_case_type),
     }
 
 

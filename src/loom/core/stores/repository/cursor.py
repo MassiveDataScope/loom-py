@@ -51,6 +51,7 @@ from loom.core.errors import InvalidType, InvalidValue, UnsupportedQuery
 from loom.core.model.struct import LoomFrozenStruct
 from loom.core.stores.event import StoresEvent, StoresKey
 from loom.core.stores.repository.query import FilterSpec, QuerySpec
+from loom.core.symbols import qualified_name
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
@@ -674,7 +675,7 @@ def _model_names(model: type | str) -> tuple[str, str]:
     """
     if isinstance(model, str):
         return model, model
-    return f"{model.__module__}.{model.__qualname__}", model.__qualname__
+    return qualified_name(model), model.__qualname__
 
 
 def cursor_carries(annotation: Any) -> bool:

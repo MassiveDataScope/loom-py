@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from loom.core.identity import ANONYMOUS, NO_DELEGATION, Delegation, Identity
-from loom.core.identity.wire import EXPIRED, decode_identity, encode_identity
+from loom.core.identity.wire import EXPIRED
 
 _SUBJECT = "user-1"
 _ROLES = ("role_a", "role_b")
@@ -32,7 +32,7 @@ def _identity() -> Identity:
 
 
 def _roundtrip(identity: Identity) -> Identity | None:
-    return decode_identity(encode_identity(identity))
+    return Delegation.decoded(Delegation(identity, None).encoded()).caller
 
 
 # ---------------------------------------------------------------------------
@@ -47,7 +47,7 @@ class TestIdentityOnTheWire:
 
     def test_the_encoded_form_is_plain_json_types(self) -> None:
         """The envelope travels through a JSON broker serializer, not pickle."""
-        encoded = encode_identity(_identity())
+        encoded = Delegation(_identity(), None).encoded()
         assert encoded == {
             "subject": _SUBJECT,
             "roles": list(_ROLES),
@@ -57,11 +57,11 @@ class TestIdentityOnTheWire:
 
     def test_an_anonymous_identity_encodes_to_none(self) -> None:
         """Anonymity is the absence of a caller: nothing to put on the wire."""
-        assert encode_identity(Identity(subject="")) is None
+        assert Delegation(Identity(subject=""), None).encoded() is None
 
     def test_no_identity_encodes_to_none(self) -> None:
         """A dispatch without a caller must not invent an envelope field."""
-        assert encode_identity(None) is None
+        assert Delegation(None, None).encoded() is None
 
     # ---------------------------------------------------------------------------
     # Decoding untrusted input
@@ -69,7 +69,7 @@ class TestIdentityOnTheWire:
 
     def test_an_absent_envelope_decodes_to_no_identity(self) -> None:
         """An envelope predating the contract carries no identity, and says so."""
-        assert decode_identity(None) is None
+        assert Delegation.decoded(None).caller is None
 
     @pytest.mark.parametrize(
         "payload",
@@ -85,23 +85,25 @@ class TestIdentityOnTheWire:
     )
     def test_an_unreadable_envelope_decodes_to_no_identity(self, payload: Any) -> None:
         """Fail-closed: a half-understood envelope is not a caller."""
-        assert decode_identity(payload) is None
+        assert Delegation.decoded(payload).caller is None
 
     def test_non_string_roles_are_dropped(self) -> None:
         """A tampered envelope cannot smuggle a non-string role into an allowlist check."""
-        identity = decode_identity({"subject": _SUBJECT, "roles": ["role_a", 7, None]})
+        identity = Delegation.decoded({"subject": _SUBJECT, "roles": ["role_a", 7, None]}).caller
         assert identity is not None
         assert identity.roles == ("role_a",)
 
     def test_non_string_attributes_are_dropped(self) -> None:
         """Attributes are string-valued by contract, on the wire as much as in memory."""
-        identity = decode_identity({"subject": _SUBJECT, "attributes": {"a": "1", "b": 2}})
+        identity = Delegation.decoded(
+            {"subject": _SUBJECT, "attributes": {"a": "1", "b": 2}}
+        ).caller
         assert identity is not None
         assert dict(identity.attributes) == {"a": "1"}
 
     def test_a_missing_mechanism_decodes_to_an_empty_label(self) -> None:
         """The mechanism is an audit label, not an authorization input: never mandatory."""
-        identity = decode_identity({"subject": _SUBJECT})
+        identity = Delegation.decoded({"subject": _SUBJECT}).caller
         assert identity is not None
         assert identity.mechanism == ""
 
@@ -115,7 +117,9 @@ class TestDelegation:
         assert Delegation.decoded(encoded) == Delegation(_identity(), 1234.5)
 
     def test_a_caller_without_one_decodes_with_none_for_the_worker_to_start(self) -> None:
-        assert Delegation.decoded(encode_identity(_identity())) == Delegation(_identity(), None)
+        assert Delegation.decoded(Delegation(_identity(), None).encoded()) == Delegation(
+            _identity(), None
+        )
 
     @pytest.mark.parametrize("payload", [None, {}, "acme"], ids=["absent", "empty", "string"])
     def test_no_readable_caller_decodes_to_no_caller_and_no_deadline(self, payload: Any) -> None:
@@ -137,7 +141,7 @@ class TestDelegation:
     )
     def test_an_unreadable_deadline_has_expired(self, until: Any) -> None:
         """``null`` included: msgspec writes ``inf`` as ``null``, never a fresh window."""
-        payload = {**(encode_identity(_identity()) or {}), "until": until}
+        payload = {**(Delegation(_identity(), None).encoded() or {}), "until": until}
 
         assert Delegation.decoded(payload) == Delegation(_identity(), EXPIRED)
 

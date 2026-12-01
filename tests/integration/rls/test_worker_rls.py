@@ -25,7 +25,7 @@ from loom.celery.constants import TASK_JOB_PREFIX
 from loom.composition import Project
 from loom.core.environment import Environment
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.core.identity.wire import encode_identity
+from loom.core.identity.wire import Delegation
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.stores.sqlalchemy.rls import create_schema, register_scope_source
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
@@ -96,7 +96,7 @@ def _through_the_worker(config: str, subjects: tuple[str, ...]) -> dict[str, lis
     try:
         return {
             subject: task.apply(
-                kwargs={"identity": encode_identity(Identity(subject=subject))}
+                kwargs={"identity": Delegation(Identity(subject=subject), None).encoded()}
             ).get()
             for subject in subjects
         }

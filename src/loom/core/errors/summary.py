@@ -6,6 +6,7 @@ import msgspec
 
 from loom.core.errors.base import CodedError
 from loom.core.log_names import LogField
+from loom.core.symbols import qualified_name
 
 
 class ErrorSummary(msgspec.Struct, frozen=True, kw_only=True):
@@ -22,11 +23,7 @@ class ErrorSummary(msgspec.Struct, frozen=True, kw_only=True):
         named bare, ``ValueError``, as the semantic conventions show it.
         """
         kind = type(exc)
-        name = (
-            kind.__qualname__
-            if kind.__module__ == "builtins"
-            else f"{kind.__module__}.{kind.__qualname__}"
-        )
+        name = kind.__qualname__ if kind.__module__ == "builtins" else qualified_name(kind)
         return cls(type=name, code=_code_of(exc))
 
     @classmethod

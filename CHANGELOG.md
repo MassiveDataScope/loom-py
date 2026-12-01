@@ -2,6 +2,8 @@
 
 ## 💥 Breaking
 
+- **identity:** `encode_identity` and `decode_identity` (`loom.core.identity.wire`) are gone, with no alias: use `Delegation(identity, None).encoded()` and `Delegation.decoded(payload).caller`.
+
 - **config:** loom loads an application's configuration in one place, `LoadedConfig.from_sources(*sources, environment=None, resolvers=(), keyed_collections=())`, which `AppConfig` joins in `loom.core.config.application` (both leave `loom.composition.project`; `loom.composition` still exports `AppConfig`). Each source is a file, a cloud URI or a directory standing for its `base.yaml` and the `LOOM_ENV` overlay; sources merge left to right, and no source loads the default config directory. Resolvers are registered as given, so the core imports no AWS code; `create_app`, `bootstrap_worker`, `Project.load`, `loom check`, `ETLRunner`, `StreamingRunner`, `load_kafka_settings` and `StoreSchema.from_config` pass the built-in ones. Renamed or removed, with no alias:
   - `LoadedConfig.from_paths` is gone.
   - `select_config_paths(config_paths, config_dir, environment, caller=...)` is now `select_config_sources(config_paths, config_dir, caller=...)`, which keeps the factories' "config files or config_dir, not both" refusal and returns the sources.
