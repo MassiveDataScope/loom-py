@@ -75,12 +75,11 @@ async def create_schema(
             allow_unprotected=schema.database.schema.allow_unprotected_dialect,
             path=schema.path,
         )
-        bootstrap = schema.bootstrap if schema.is_guarded else None
         async with engine.begin() as connection:
-            if bootstrap is None:
+            if schema.bootstrap is None:
                 await connection.run_sync(schema.metadata.create_all)
             else:
-                await _create_protected(connection, schema, bootstrap, lock_timeout)
+                await _create_protected(connection, schema, schema.bootstrap, lock_timeout)
     finally:
         await engine.dispose()
 

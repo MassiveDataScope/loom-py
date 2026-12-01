@@ -1017,7 +1017,7 @@ again in `billing.yaml` fails at load with both file names in the message.
 
 ### Which entry points check duplicates
 
-The by-key merge and its duplicate check are driven by the `keyed=` parameter of
+The by-key merge and its duplicate check are driven by the `keyed_collections=` parameter of
 `load_config` and `ConfigContext.from_yaml`. `ETLRunner.from_yaml()` passes
 `loom.etl.storage.STORAGE_KEYED_COLLECTIONS`
 (`"storage.tables"`, `"storage.files"`, `"storage.profiles"`). Other consumers that
@@ -1027,10 +1027,10 @@ want the same guarantees must pass it themselves:
 from loom.core.config import ConfigContext
 from loom.etl.storage import STORAGE_KEYED_COLLECTIONS
 
-ctx = ConfigContext.from_yaml("config/storage.yaml", keyed=STORAGE_KEYED_COLLECTIONS)
+ctx = ConfigContext.from_yaml("config/storage.yaml", keyed_collections=STORAGE_KEYED_COLLECTIONS)
 ```
 
-An entry point that loads the same file **without** `keyed=` (today, a REST or
+An entry point that loads the same file **without** `keyed_collections=` (today, a REST or
 Celery app built with `create_app`) merges `storage.tables` and friends with
 OmegaConf's default deep merge: the last included file wins silently and no
 duplicate is reported. Keep this in mind when one YAML tree is shared between an

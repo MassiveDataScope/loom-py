@@ -66,6 +66,8 @@ class StoreSchema:
     """One store schema: its models compiled into their own metadata and its declarations.
 
     Attributes:
+        bootstrap: The guard's declaration; set when the store declares scoped
+            or audited tables, which need the guard, else ``None``.
         store: The store whose models and declarations these are.
     """
 
@@ -127,11 +129,6 @@ class StoreSchema:
             store=store,
             audited=audited,
         )
-
-    @property
-    def is_guarded(self) -> bool:
-        """Whether the store needs the guard: it declares scoped or audited tables."""
-        return bool(self.scoped or self.audited)
 
     @property
     def recording_audit_tables(self) -> AuditedTables:

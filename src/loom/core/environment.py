@@ -214,45 +214,25 @@ def override_variables() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name.startswith(OVERRIDE_PREFIX)}
 
 
-def environment_config_paths(
-    config_dir: str | os.PathLike[str], environment: Environment
+def config_source_paths(
+    source: str | os.PathLike[str], environment: Environment
 ) -> tuple[str, ...]:
-    """Return ``base.yaml`` of *config_dir*, then the overlay of *environment* if present.
+    """Return the files a configuration *source* stands for, in merge order.
 
-    Later files override earlier ones, so the overlay wins over the base.
-
-    Args:
-        config_dir: Local directory holding ``base.yaml`` and the overlays.
-        environment: Environment whose ``<environment>.yaml`` is the overlay.
-
-    Returns:
-        The paths to load, in merge order.
+    A file or a cloud URI loads alone. A local directory loads its ``base.yaml``,
+    then the overlay ``<environment>.yaml`` when present, so the overlay wins.
 
     Raises:
-        ConfigError: When *config_dir* has no ``base.yaml``.
+        ConfigError: When a directory has no ``base.yaml``.
     """
-    directory = Path(config_dir)
+    directory = Path(source)
+    if not directory.is_dir():
+        return (str(source),)
     base = directory / _BASE_CONFIG_FILE
     if not base.is_file():
         raise ConfigError(f"config directory {str(directory)!r} has no {_BASE_CONFIG_FILE}")
     overlay = directory / f"{environment.value}.yaml"
     return (str(base), str(overlay)) if overlay.is_file() else (str(base),)
-
-
-def config_source_paths(
-    source: str | os.PathLike[str], environment: Environment
-) -> tuple[str, ...]:
-    """Return the files a configuration *source* stands for.
-
-    A local directory loads through :func:`environment_config_paths` with
-    *environment*; a file or a cloud URI loads alone.
-
-    Raises:
-        ConfigError: When a directory has no ``base.yaml``.
-    """
-    if Path(source).is_dir():
-        return environment_config_paths(source, environment)
-    return (str(source),)
 
 
 def resolve_config_dir() -> Path:
@@ -316,7 +296,6 @@ __all__ = [
     "config_source_paths",
     "configured_variable",
     "confirm_environment",
-    "environment_config_paths",
     "loom_variable",
     "override_variables",
     "parse_environment",

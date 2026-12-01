@@ -137,7 +137,10 @@ class LoadedConfig:
         ]
         return cls(
             config=load_application_config(
-                *files, resolvers=resolvers, keyed=keyed_collections, environment=resolved
+                *files,
+                resolvers=resolvers,
+                keyed_collections=keyed_collections,
+                environment=resolved,
             ),
             environment=resolved,
             config_root=Path(files[0]).resolve().parent,
