@@ -570,6 +570,18 @@ class TestPartialIndexMigration:
             "unique=True, postgresql_where=sa.text('is_owner'))",
         ]
 
+    async def test_the_upgrade_creates_the_constraints_under_their_convention_names(
+        self, rosters_database: ScopedDatabase
+    ) -> None:
+        constraints = (
+            "SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint "
+            "WHERE conrelid IN ('rosters_auto.rosters'::regclass, 'rosters_auto.seats'::regclass)"
+        )
+
+        assert await scalar(rosters_database.superuser, constraints) == (
+            "ck_seats_status_code,fk_seats_tenant_id_roster_id,pk_rosters,pk_seats,uq_rosters_tenant_id_code"
+        )
+
     async def test_the_upgrade_creates_the_partial_indexes(
         self, rosters_database: ScopedDatabase
     ) -> None:
