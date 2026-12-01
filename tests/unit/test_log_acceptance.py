@@ -25,7 +25,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from loom.core.config.observability import OtelConfig
-from loom.core.environment import LAMBDA_LOG_FORMAT_VARIABLE, Environment
+from loom.core.environment import Environment
+from loom.core.environment_variables import LAMBDA_LOG_FORMAT_VARIABLE
 from loom.core.errors.base import DomainError
 from loom.core.errors.codes import ErrorCode
 from loom.core.log_names import LogField

@@ -2,10 +2,11 @@
 
 Marked ``live`` and skipped whenever the environment carries no usable
 credentials, so the default suite spends no token and needs no vendor account.
-Run it deliberately::
+The ``loom_isolation`` plugin replaces the host's AWS setup with fake keys,
+which never count as credentials, so a Bedrock run needs the plugin off::
 
     export AWS_PROFILE=…            # or OPENAI_API_KEY, or ANTHROPIC_API_KEY
-    uv run pytest tests/integration/ai/test_live_provider.py -v -m live
+    uv run pytest tests/integration/ai/test_live_provider.py -v -m live -p no:loom_isolation
 
 What it proves is exactly what a scripted model cannot: a real provider
 honours the declared output shape, the answer decodes through the plan's
@@ -28,6 +29,7 @@ from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.inference import InferenceTarget
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
+from loom.pytest_isolation import FAKE_AWS_SETUP
 from tests.helpers.pydantic_ai_engine import NullDeps, compiled_output
 
 pytestmark = pytest.mark.live
@@ -52,7 +54,10 @@ def _live_target() -> InferenceTarget | None:
         return InferenceTarget(
             provider="anthropic", model=os.environ.get("LOOM_LIVE_MODEL", "claude-sonnet-4-5")
         )
-    if os.environ.get("AWS_PROFILE") or os.environ.get("AWS_ACCESS_KEY_ID"):
+    aws_key = os.environ.get("AWS_ACCESS_KEY_ID")
+    if os.environ.get("AWS_PROFILE") or (
+        bool(aws_key) and aws_key != FAKE_AWS_SETUP["AWS_ACCESS_KEY_ID"]
+    ):
         return InferenceTarget(
             provider="bedrock",
             model=os.environ.get("LOOM_LIVE_MODEL", "anthropic.claude-sonnet-4-5-20250929-v1:0"),

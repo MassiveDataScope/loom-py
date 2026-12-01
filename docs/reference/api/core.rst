@@ -91,6 +91,7 @@ Environment and deploy checks
    :toctree: generated
 
    loom.core.environment
+   loom.core.environment_variables
    loom.core.checks
 
 SQL

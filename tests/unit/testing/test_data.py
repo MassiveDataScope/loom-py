@@ -69,8 +69,10 @@ class TestMake:
 
         assert (customer.name, customer.address.city) == ("Ada", "Lyon")
 
-    def test_same_call_builds_the_same_values(self):
-        assert make(Customer) == make(Customer)
+    def test_same_call_builds_the_same_values(self) -> None:
+        first, second = make(Customer), make(Customer)
+
+        assert first == second
 
     def test_registered_factory_builds_a_nested_type(self):
         report = make(Report)

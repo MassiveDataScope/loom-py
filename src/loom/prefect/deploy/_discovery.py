@@ -17,12 +17,8 @@ from prefect.events import DeploymentEventTrigger
 from prefect.exceptions import ScriptError
 from prefect.utilities.importtools import load_script_as_module
 
-from loom.core.environment import (
-    ETL_CONFIG_VARIABLE,
-    Environment,
-    resolve_environment,
-    scoped_loom_variable,
-)
+from loom.core.environment import Environment, resolve_environment, scoped_loom_variable
+from loom.core.environment_variables import ETL_CONFIG_VARIABLE
 from loom.core.errors import InvalidType, InvalidValue
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowTrigger
 from loom.prefect.deploy import entrypoint

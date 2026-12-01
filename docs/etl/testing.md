@@ -3,6 +3,9 @@
 `loom.etl.testing` provides in-memory harnesses for testing `ETLStep`
 subclasses without spinning up a real catalog or writing to Delta Lake.
 
+Test runs are isolated from the host's AWS setup and loom overrides; see
+[Host isolation](../rest/testing.md#host-isolation).
+
 ## Test a single step with Polars
 
 `PolarsStepRunner` seeds source tables as plain Python tuples, runs one step,
