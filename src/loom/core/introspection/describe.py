@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
-from loom.core.errors import InvalidValue
 from loom.core.introspection.base import (
     AppIntrospection,
-    ContributorRef,
-    DescribeContributor,
     IntrospectionError,
 )
-from loom.core.symbols import import_symbol
 
 _IDENTITY_SECTION = "app"
 
@@ -46,7 +42,7 @@ def describe_app(introspection: AppIntrospection) -> dict[str, Any]:
     }
     for ref in introspection.contributors:
         _reject_reserved_or_duplicate_section(ref.section, document)
-        document[ref.section] = _resolve(ref)(ref.subject)
+        document[ref.section] = ref.contributor_callable()(ref.subject)
     return document
 
 
@@ -55,17 +51,3 @@ def _reject_reserved_or_duplicate_section(section: str, document: dict[str, Any]
         raise IntrospectionError(f"section {section!r} is reserved for the application identity.")
     if section in document:
         raise IntrospectionError(f"section {section!r} is declared by more than one contributor.")
-
-
-def _resolve(ref: ContributorRef) -> DescribeContributor:
-    try:
-        candidate = import_symbol(ref.contributor)
-    except (InvalidValue, ImportError, AttributeError) as exc:
-        raise IntrospectionError(
-            f"contributor {ref.contributor!r} of section {ref.section!r} cannot be resolved: {exc}"
-        ) from exc
-    if not callable(candidate):
-        raise IntrospectionError(
-            f"contributor {ref.contributor!r} of section {ref.section!r} is not callable."
-        )
-    return cast("DescribeContributor", candidate)

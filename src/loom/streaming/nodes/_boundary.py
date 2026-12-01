@@ -46,7 +46,7 @@ class FromMultiTypeTopic(LoomFrozenStruct, Generic[MultiPayloadT], frozen=True):
 
     Each type in ``payloads`` uses ``__loom_message_type__`` when present and
     otherwise falls back to the fully qualified Python name
-    ``f"{type.__module__}.{type.__qualname__}"`` so the compiler can build the
+    ``qualified_name(type)`` so the compiler can build the
     dispatch table at compile time without requiring extra boilerplate.
     ``DecodeError`` is a special-case wire payload with its own explicit
     message type.

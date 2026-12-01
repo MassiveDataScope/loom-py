@@ -7,17 +7,18 @@ where any pillar can reach it without depending on another one.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from importlib import import_module
-from typing import Any
 
 from loom.core.errors import InvalidValue
 
 
-def qualified_name(obj: Any) -> str:
+def qualified_name(obj: type | Callable[..., object]) -> str:
     """Return the ``module.qualname`` that names a class or function.
 
     Args:
-        obj: Any object carrying ``__module__`` and ``__qualname__``.
+        obj: A class or function. A generic alias such as ``list[int]`` is
+            named by the class it subscripts, ``builtins.list``.
 
     Returns:
         The dotted name, identical for the same definition on every run.
