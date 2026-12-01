@@ -73,7 +73,7 @@ from loom.core.model.introspection import (
 )
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.relation import Relation
-from loom.core.model.scoped import ScopeColumn, ScopedTable
+from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
@@ -170,9 +170,9 @@ def _compilation_for(metadata: MetaData | None) -> _Compilation:
     return existing
 
 
-def scoped_tables(metadata: MetaData | None = None) -> Mapping[tuple[str | None, str], ScopedTable]:
+def scoped_tables(metadata: MetaData | None = None) -> ScopedTables:
     """Row-scoped tables compiled into ``metadata``, keyed by ``(schema, name)``."""
-    return dict(_compilation_for(metadata).scoped)
+    return ScopedTables(tuple(_compilation_for(metadata).scoped.values()))
 
 
 def audited_tables(metadata: MetaData | None = None) -> AuditedTables:

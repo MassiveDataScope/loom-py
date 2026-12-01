@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final
@@ -16,7 +16,7 @@ from sqlalchemy.pool import QueuePool
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel
-from loom.core.model.scoped import ScopedTable
+from loom.core.model.scoped import ScopedTables
 from loom.core.stores.catalog import (
     SQLALCHEMY_BACKEND,
     StoreCapabilities,
@@ -245,7 +245,7 @@ async def _readiness(session_manager: SessionManager) -> bool:
 def startup_checks(
     config: SchemaConfig,
     dialect: str,
-    scoped: Mapping[tuple[str | None, str], ScopedTable],
+    scoped: ScopedTables,
     *,
     has_session_settings: bool,
     path: str,
@@ -274,27 +274,21 @@ def startup_checks(
         )
     unprotected = check_dialect(dialect, scoped, allow_unprotected=allow, path=path)
     if dialect == POSTGRES_DIALECT:
-        _refuse_unprotected_scoped(scoped, path)
+        _refuse_unprotected(scoped.names, path)
     return unprotected
 
 
-def _refuse_unprotected_scoped(
-    scoped: Mapping[tuple[str | None, str], ScopedTable], path: str
-) -> None:
-    """Refuse scoped tables on Postgres outside an external schema: nothing protects them."""
-    _refuse_unprotected(sorted(table.name for table in scoped.values()), path)
-
-
-def _refuse_unprotected(names: Sequence[str], path: str) -> None:
+def _refuse_unprotected(names: Iterable[str], path: str) -> None:
     """Refuse the scoped tables *names* outside ``schema.mode: external``, if any.
 
     Raises:
-        ConfigError: Naming the tables and the setting that protects them.
+        ConfigError: Naming the tables, sorted, and the setting that protects them.
     """
-    if not names:
+    ordered = sorted(names)
+    if not ordered:
         return
     raise ConfigError(
-        f"create_all cannot protect scoped tables {', '.join(names)}; run "
+        f"create_all cannot protect scoped tables {', '.join(ordered)}; run "
         f"create_schema(migrator_url, schema) and set {path}.schema.mode: external"
     )
 
@@ -386,7 +380,7 @@ async def _probe_connection(store: _Store) -> None:
     postgres = session_manager.engine.dialect.name == POSTGRES_DIALECT
     guarded = postgres and store.schema.mode != EXTERNAL
     if guarded:
-        _refuse_unprotected_scoped(scoped_tables(store.session_manager.metadata), store.path)
+        _refuse_unprotected(scoped_tables(store.session_manager.metadata).names, store.path)
     try:
         async with session_manager.engine.connect() as connection:
             await connection.execute(_PROBE)
@@ -420,7 +414,7 @@ async def _lifespan(session_manager: SessionManager) -> AsyncIterator[None]:
 async def _check_external(
     connection: AsyncConnection,
     store: _Store,
-    scoped: Mapping[tuple[str | None, str], ScopedTable],
+    scoped: ScopedTables,
 ) -> None:
     await _require_tables(connection, store)
     marked = audited_tables(store.session_manager.metadata)
@@ -442,7 +436,7 @@ async def _require_tables(connection: AsyncConnection, store: _Store) -> None:
 
 async def _check_guard(
     connection: AsyncConnection,
-    scoped: Mapping[tuple[str | None, str], ScopedTable],
+    scoped: ScopedTables,
     store: _Store,
     *,
     audited: bool = False,
@@ -493,7 +487,7 @@ async def _refuse_scoped_in_database(connection: AsyncConnection, path: str) -> 
         ConfigError: As :func:`_refuse_unprotected`.
     """
     found = await connection.execute(_SCOPED_ON_SEARCH_PATH, {"owner_trigger": OWNER_TRIGGER})
-    _refuse_unprotected(sorted(found.scalars()), path)
+    _refuse_unprotected(found.scalars(), path)
 
 
 async def _reject_privileged_connection(connection: AsyncConnection, path: str) -> None:

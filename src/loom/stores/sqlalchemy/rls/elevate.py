@@ -13,7 +13,7 @@ from loom.core.authz.elevation import elevate_scope, in_execution_frame
 from loom.core.authz.product import load_authz_product
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidUse
-from loom.core.stores.elevation import ScopedTables
+from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.rls.provider import elevation_setting
 from loom.stores.sqlalchemy.schema import scoped_tables
 from loom.stores.sqlalchemy.session_manager import SessionManager

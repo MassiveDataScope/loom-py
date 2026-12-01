@@ -13,6 +13,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, ColumnType, RowScoped, ScopedField
+from loom.core.model.scoped import ScopedTables
 from loom.core.model.types import Integer, Text
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
 from loom.core.stores.profile import SERVER_PROFILE
@@ -52,10 +53,10 @@ def _zoned() -> MetaData:
     return metadata
 
 
-def _scoped() -> dict:
+def _scoped() -> ScopedTables:
     metadata = MetaData()
     compile_all(Scoped, metadata=metadata)
-    return dict(scoped_tables(metadata))
+    return scoped_tables(metadata)
 
 
 def _wiring(url: str, *models: type, **schema: object):
@@ -151,7 +152,9 @@ class TestSchemaMode:
             )
 
         assert (
-            startup_checks(external, "sqlite", {}, has_session_settings=True, path="stores.default")
+            startup_checks(
+                external, "sqlite", ScopedTables(), has_session_settings=True, path="stores.default"
+            )
             == ()
         )
 

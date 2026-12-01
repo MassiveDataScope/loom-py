@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from loom.core.model.audited import AuditedTable
 from loom.core.model.redaction import Dsn
+from loom.core.model.scoped import ScopedTables
 from loom.core.stores.database import AuditSchemaConfig, DatabaseConfig, SchemaConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.rls.guard_manifest import (
@@ -23,7 +24,7 @@ def _application(*, enabled: bool) -> StoreSchema:
         metadata=MetaData(),
         database=DatabaseConfig(url=Dsn("postgresql+asyncpg://u:p@localhost/db"), schema=schema),
         bootstrap=None,
-        scoped={},
+        scoped=ScopedTables(),
         scope_sources={},
         audited={(None, "ledger"): _LEDGER},
     )

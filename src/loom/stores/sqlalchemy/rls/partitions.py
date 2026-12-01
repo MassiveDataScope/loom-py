@@ -22,9 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
-from loom.core.model.introspection import get_table_name
 from loom.core.model.partition import Interval, range_partitions
-from loom.core.model.scoped import ScopedTable
 from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import PARTITION_GUARD_REVISION
@@ -83,7 +81,7 @@ async def ensure_range_partitions(
             inside it, or the guard predates partition support.
         ValueError: When ``interval`` is unknown or a partition name is too long.
     """
-    scoped = _partitioned(schema, model)
+    scoped = schema.require_partitioned(model)
     partitions = range_partitions(scoped.name, start, end, interval)
     async with _guarded(target, schema, lock_timeout) as (connection, schema_name):
         calls = create_partition_calls(schema_name, scoped.name, partitions)
@@ -119,7 +117,7 @@ async def detach_range_partitions(
         ConfigError: As :func:`ensure_range_partitions`.
         ValueError: As :func:`ensure_range_partitions`.
     """
-    scoped = _partitioned(schema, model)
+    scoped = schema.require_partitioned(model)
     names = [p.name for p in range_partitions(scoped.name, start, end, interval)]
     async with _guarded(target, schema, lock_timeout) as (connection, schema_name):
         calls = detach_partition_calls(schema_name, scoped.name, names, drop=drop)
@@ -128,14 +126,6 @@ async def detach_range_partitions(
             if (await connection.execute(_DETACH_PARTITION, parameters)).scalar():
                 changed.append(name)
         return tuple(changed)
-
-
-def _partitioned(schema: StoreSchema, model: type | str) -> ScopedTable:
-    name = model if isinstance(model, str) else get_table_name(model)
-    scoped = next((t for t in schema.scoped.values() if t.name == name), None)
-    if scoped is None or scoped.partition_by is None:
-        raise ConfigError(f"{name!r} is not a range-partitioned scoped table of this application")
-    return scoped
 
 
 @asynccontextmanager
