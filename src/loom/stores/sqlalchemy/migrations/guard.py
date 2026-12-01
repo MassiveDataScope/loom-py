@@ -30,23 +30,14 @@ if TYPE_CHECKING:
     from loom.stores.sqlalchemy.migrations.session import MigrationSession
     from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 
-_BYPASS_SELF_SQL: Final = (
-    "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
-)
-_PREPARE_VERSION_TABLES_SQL: Final = "SELECT prepare_version_tables()"
-_REGISTERED_TABLES_SQL: Final = "SELECT registered_tables()"
-_PARTITION_PARENTS_SQL: Final = (
+_BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+_PREPARE_VERSION_TABLES: Final = "SELECT prepare_version_tables()"
+_REGISTERED_TABLES: Final = "SELECT registered_tables()"
+_PARTITION_PARENTS: Final = (
     "SELECT c.relname, p.relname AS parent FROM pg_inherits i "
     "JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent "
     "JOIN pg_namespace n ON n.oid = p.relnamespace WHERE n.nspname = :schema"
 )
-_BYPASS_SELF: Final = text(_BYPASS_SELF_SQL)
-_PREPARE_VERSION_TABLES: Final = text(_PREPARE_VERSION_TABLES_SQL)
-_REGISTERED_TABLES: Final = text(_REGISTERED_TABLES_SQL)
-_PARTITION_PARENTS: Final = text(_PARTITION_PARENTS_SQL)
-_LANDING: Final = text(LANDING)
-_ASSERT_SCHEMA: Final = text(ASSERT_SCHEMA)
-_GUARD_FIRST: Final = text(GUARD_FIRST)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +45,9 @@ class SchemaGuard:
     """The guard serving ``store``'s schema during one migration run.
 
     A ``read_only`` run (``check``) prepares nothing, reconciles nothing and
-    still asserts every revision.
+    still asserts every revision. The checks before the lock take the raw
+    connection, because no session exists yet; the work inside the lock takes
+    the session.
     """
 
     store: StoreSchema
@@ -93,7 +86,7 @@ class SchemaGuard:
                 or the guard revision that is pending.
         """
         owner = self.bootstrap.roles.owner
-        user, schema = connection.execute(_LANDING).one()
+        user, schema = connection.execute(text(LANDING)).one()
         if user != owner or schema != self.schema:
             raise ConfigError(
                 f"the migrator must act as {owner!r} inside schema {self.schema!r}, "
@@ -108,7 +101,7 @@ class SchemaGuard:
         Raises:
             ConfigError: Naming the user and the declaration it needs.
         """
-        user, bypass = connection.execute(_BYPASS_SELF).one()
+        user, bypass = connection.execute(text(_BYPASS_SELF)).one()
         declared = self.bootstrap.database_users.get(str(user))
         if not bypass or declared is None or declared.access != "bypass":
             raise ConfigError(
@@ -116,27 +109,33 @@ class SchemaGuard:
                 'connect with the URL of a database user declared with access="bypass"'
             )
 
-    @contextmanager
-    def around(self, session: MigrationSession) -> Iterator[Mapping[str, Any]]:
-        """Prepare the version tables, yield the guard's Alembic options, reconcile on a clean exit.
-
-        The closing reconciliation runs in a transaction of its own, and only
-        when the block raised nothing and the run is not read-only; a failed
-        run leaves it out.
-        """
-        connection = session.connection
-        if not self.read_only:
-            connection.execute(_GUARD_FIRST, {"guard": self.name})
-            connection.execute(_PREPARE_VERSION_TABLES)
-        yield {
+    @property
+    def alembic_options(self) -> Mapping[str, Any]:
+        """The options the guard adds to ``context.configure``."""
+        return {
             "process_revision_directives": scope_protection_hook(self.store),
             "on_version_apply": self.close_revision,
             "loom_guard": self.name,
         }
-        if not self.read_only:
-            with session.own_transaction():
-                self._reconcile_present(connection)
-                connection.execute(_ASSERT_SCHEMA)
+
+    @contextmanager
+    def guarded_run(self, session: MigrationSession) -> Iterator[None]:
+        """Prepare the version tables, run the block, then reconcile the audited tables.
+
+        The closing reconciliation, closed by the guard's assertion, runs in a
+        transaction of its own, and only when the block raised nothing. A
+        read-only run does neither.
+        """
+        if self.read_only:
+            yield
+            return
+        connection = session.connection
+        self._put_guard_first(connection)
+        connection.execute(text(_PREPARE_VERSION_TABLES))
+        yield
+        with session.own_transaction():
+            self._reconcile_present(connection)
+            connection.execute(text(ASSERT_SCHEMA))
 
     def close_revision(
         self,
@@ -159,8 +158,8 @@ class SchemaGuard:
             return
         if self.store.recording_audit_tables and not self.read_only:
             self._reconcile_present(connection)
-        connection.execute(_GUARD_FIRST, {"guard": self.name})
-        connection.execute(_ASSERT_SCHEMA)
+        self._put_guard_first(connection)
+        connection.execute(text(ASSERT_SCHEMA))
 
     async def require_matching_registry(self, connection: AsyncConnection) -> None:
         """Refuse a guard registry that differs from the application's scoped tables.
@@ -170,9 +169,9 @@ class SchemaGuard:
         Raises:
             ConfigError: Naming the missing and the unexpected tables.
         """
-        await connection.execute(_GUARD_FIRST, {"guard": self.name})
-        names = [str(row[0]) for row in await connection.execute(_REGISTERED_TABLES)]
-        parents = await connection.execute(_PARTITION_PARENTS, {"schema": self.schema})
+        await connection.execute(text(GUARD_FIRST), {"guard": self.name})
+        names = [str(row[0]) for row in await connection.execute(text(_REGISTERED_TABLES))]
+        parents = await connection.execute(text(_PARTITION_PARENTS), {"schema": self.schema})
         partitions = {str(row.relname): str(row.parent) for row in parents}
         scoped = self.store.scoped.values()
         expected = {table.name for table in scoped}
@@ -191,6 +190,9 @@ class SchemaGuard:
         empty schema, or an earlier revision) waits for the revision that does.
         """
         audited = self.store.recording_audit_tables
-        connection.execute(_GUARD_FIRST, {"guard": self.name})
+        self._put_guard_first(connection)
         present = present_audited(connection, self.schema, audited)
         reconcile_audited(connection, schema=self.schema, guard=self.name, declared=present)
+
+    def _put_guard_first(self, connection: Connection) -> None:
+        connection.execute(text(GUARD_FIRST), {"guard": self.name})

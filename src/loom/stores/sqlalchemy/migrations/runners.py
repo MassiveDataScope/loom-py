@@ -101,7 +101,7 @@ def run_migrations(
     guard.require_migrator(connection)
     session = MigrationSession(connection, guard.schema, lock_timeout, statement_timeout)
     lock = nullcontext() if read_only else session.schema_lock()
-    with session.timeouts(), lock, guard.around(session) as guard_options:
+    with session.timeouts(), lock, guard.guarded_run(session):
         session.commit()
         context.configure(
             connection=connection,
@@ -111,7 +111,7 @@ def run_migrations(
             version_table=names.version_table,
             version_table_schema=guard.schema,
             include_object=include_object_for(names),
-            **guard_options,
+            **guard.alembic_options,
         )
         context.run_migrations()
 

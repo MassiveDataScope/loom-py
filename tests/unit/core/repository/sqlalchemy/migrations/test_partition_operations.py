@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable
 
 import pytest
 from alembic.autogenerate import render_python_code
@@ -20,8 +19,7 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
-
-SCHEMA = "s1"
+from tests.unit.core.repository.sqlalchemy.migrations.conftest import StoreBuilder
 
 
 class Event(BaseModel, RowScoped):
@@ -34,7 +32,7 @@ class Event(BaseModel, RowScoped):
 
 
 @pytest.fixture
-def application(build_store: Callable[..., StoreSchema]) -> StoreSchema:
+def application(build_store: StoreBuilder) -> StoreSchema:
     return build_store(Event, scope_sources={"owner": "identity.subject"})
 
 

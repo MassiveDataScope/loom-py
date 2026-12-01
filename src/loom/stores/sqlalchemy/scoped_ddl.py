@@ -65,9 +65,10 @@ GUARD_FIRST: Final = (
 APP_FIRST: Final = (
     "SELECT set_config('search_path', quote_ident(:schema) || ', ' || quote_ident(:guard), true)"
 )
-SCHEMA_LOCK: Final = "SELECT pg_advisory_xact_lock(hashtextextended('loom.schema:' || :schema, 0))"
-SESSION_LOCK: Final = "SELECT pg_advisory_lock(hashtextextended('loom.schema:' || :schema, 0))"
-SESSION_UNLOCK: Final = "SELECT pg_advisory_unlock(hashtextextended('loom.schema:' || :schema, 0))"
+_SCHEMA_LOCK_KEY: Final = "hashtextextended('loom.schema:' || :schema, 0)"
+SCHEMA_LOCK: Final = "SELECT pg_advisory_xact_lock(" + _SCHEMA_LOCK_KEY + ")"
+SESSION_LOCK: Final = "SELECT pg_advisory_lock(" + _SCHEMA_LOCK_KEY + ")"
+SESSION_UNLOCK: Final = "SELECT pg_advisory_unlock(" + _SCHEMA_LOCK_KEY + ")"
 LOCK_TIMEOUT: Final = "SELECT set_config('lock_timeout', :lock, true)"
 DEFAULT_LOCK_TIMEOUT: Final = "5s"
 DEFAULT_STATEMENT_TIMEOUT: Final = "60s"

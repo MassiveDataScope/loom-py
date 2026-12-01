@@ -23,8 +23,7 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
-
-SCHEMA = "s1"
+from tests.unit.core.repository.sqlalchemy.migrations.conftest import StoreBuilder
 
 
 class Note(BaseModel, RowScoped):
@@ -43,7 +42,7 @@ class Kind(BaseModel):
 
 
 @pytest.fixture
-def application(build_store: Callable[..., StoreSchema]) -> StoreSchema:
+def application(build_store: StoreBuilder) -> StoreSchema:
     return build_store(
         Note, Kind, scope_sources={"holder": "identity.subject", "editor": "request.editor"}
     )

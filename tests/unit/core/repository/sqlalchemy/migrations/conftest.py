@@ -8,17 +8,29 @@ from sqlalchemy import MetaData
 from loom.core.model.redaction import Dsn
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.migrations.session import MigrationSession
 from loom.stores.sqlalchemy.rls import BootstrapConfig, DatabaseRoles, DatabaseUser, SchemaNames
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
-from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY
+from loom.stores.sqlalchemy.scoped_ddl import (
+    DEFAULT_LOCK_TIMEOUT,
+    DEFAULT_STATEMENT_TIMEOUT,
+    SCHEMA_KEY,
+)
 
 SCHEMA = "s1"
 
 StoreBuilder = Callable[..., StoreSchema]
 
 
+ROLLBACK = "ROLLBACK"
+COMMIT = "COMMIT"
+
+
 class StatementRecorder:
-    """A connection that records each statement's text and answers every query with ``row``."""
+    """A connection that records each statement's text, rollback and commit in order.
+
+    Every query answers with ``row``.
+    """
 
     def __init__(self) -> None:
         self.statements: list[str] = []
@@ -34,15 +46,20 @@ class StatementRecorder:
         return self.row
 
     def rollback(self) -> None:
-        pass
+        self.statements.append(ROLLBACK)
 
     def commit(self) -> None:
-        pass
+        self.statements.append(COMMIT)
 
 
 @pytest.fixture
 def connection() -> StatementRecorder:
     return StatementRecorder()
+
+
+@pytest.fixture
+def session(connection: StatementRecorder) -> MigrationSession:
+    return MigrationSession(connection, SCHEMA, DEFAULT_LOCK_TIMEOUT, DEFAULT_STATEMENT_TIMEOUT)
 
 
 @pytest.fixture

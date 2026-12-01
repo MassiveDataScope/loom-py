@@ -144,6 +144,7 @@ class _Module:
     def __init__(self, tree: ast.Module, root: Path, cache: dict[Path, frozenset[str]]) -> None:
         self.aliases = _sink_aliases(tree)
         self.finals: set[str] = set(_imported_finals(tree, root, cache))
+        self.literals: set[str] = set()
         bindings = _module_bindings(tree)
         for node in tree.body:
             if self._is_final_sql(node, bindings):
@@ -181,9 +182,23 @@ class _Module:
         ):
             return False
         value = node.value
-        if isinstance(value, ast.Constant):
-            return isinstance(value.value, str)
+        if self._is_literal(value):
+            self.literals.add(node.target.id)
+            return True
         return isinstance(value, ast.Call) and self.accepts(value)
+
+    def _is_literal(self, node: ast.expr) -> bool:
+        """A string constant, or a ``+`` of them and of this module's literal finals."""
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str)
+        if isinstance(node, ast.Name):
+            return node.id in self.literals
+        return (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Add)
+            and self._is_literal(node.left)
+            and self._is_literal(node.right)
+        )
 
 
 def _imported_finals(
@@ -265,6 +280,10 @@ NOT_FINAL = "SELECT 1"
 REASSIGNED: Final = "SELECT 1"
 REASSIGNED = "SELECT 2"
 run_sql = text
+KEY: Final = "1"
+JOINED: Final = "SELECT " + KEY
+JOINED_AT_RUNTIME: Final = "SELECT " + NOT_FINAL
+FORMATTED: Final = f"SELECT {KEY}"
 """
 
 
@@ -322,6 +341,8 @@ class TestStaticSql:
             "conn.execute()",
             "conn.execute(NOT_FINAL)",
             "conn.execute(REASSIGNED)",
+            "conn.execute(JOINED_AT_RUNTIME)",
+            "conn.execute(FORMATTED)",
             "conn.execute(text(text(QUERY)))",
             "driver.executemany(query, parts)",
             "driver.fetch(query)",
@@ -344,6 +365,7 @@ class TestStaticSql:
             "conn.execute(QUERY, {'a': x})",
             "conn.execute(statement=QUERY, parameters=x)",
             "conn.execute(CLAUSE)",
+            "conn.execute(JOINED)",
             "conn.execute(text(QUERY))",
             "conn.execute(raw_text(QUERY))",
             "op.execute(sa.DDL(QUERY))",
