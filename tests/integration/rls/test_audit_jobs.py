@@ -22,7 +22,7 @@ from loom.celery.bootstrap import bootstrap_worker
 from loom.celery.constants import TASK_JOB_PREFIX
 from loom.core.environment import Environment
 from loom.core.identity import Identity
-from loom.core.identity.wire import encode_identity
+from loom.core.identity.wire import Delegation
 from loom.serverless.aws.lambda_.functions import S3Trigger, TriggerIdentity
 from loom.serverless.aws.lambda_.handler import _identity
 from loom.stores.sqlalchemy.rls import create_schema
@@ -72,7 +72,7 @@ class TestAuditJobs:
         config = _config(tmp_path)
         trigger = S3Trigger(job="AddMemoJob", identity=TriggerIdentity(subject="svc:importer"))
 
-        _run(config, encode_identity(Identity(subject="ana", mechanism="jwt")))
+        _run(config, Delegation(Identity(subject="ana", mechanism="jwt"), None).encoded())
         _run(config, _identity("importer", "s3", trigger, None))
         _run(config, _identity("importer", "s3", trigger, "arn:aws:iam::1:user/ana"))
 

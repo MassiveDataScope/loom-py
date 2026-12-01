@@ -60,7 +60,7 @@ from loom.ai.engines.pydantic_ai._transport import EvictableTransport  # noqa: E
 from loom.ai.errors import AgentRunErrorCode  # noqa: E402
 from loom.composition import create_app  # noqa: E402
 from loom.core.identity import Identity  # noqa: E402
-from loom.core.identity.wire import encode_identity  # noqa: E402
+from loom.core.identity.wire import Delegation  # noqa: E402
 from loom.core.job.envelope import JobEnvelope  # noqa: E402
 from loom.core.job.job import Job  # noqa: E402
 from loom.core.plugins import entrypoints as entrypoints_module  # noqa: E402
@@ -109,7 +109,7 @@ _BEARER = {
         algorithm="HS256",
     )
 }
-_CALLER = encode_identity(Identity(subject="tester"))
+_CALLER = Delegation(Identity(subject="tester"), None).encoded()
 _SETTLE_S = 5.0
 _POST_CONNECTS: dict[str, Callable[[int], int]] = {
     "modern": lambda posts: 0,

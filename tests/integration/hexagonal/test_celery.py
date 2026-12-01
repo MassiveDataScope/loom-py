@@ -18,7 +18,7 @@ from celery.signals import worker_init, worker_shutdown
 from loom.celery.constants import TASK_JOB_PREFIX
 from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.identity import Identity
-from loom.core.identity.wire import encode_identity
+from loom.core.identity.wire import Delegation
 from tests.helpers.celery import WorkerDouble, isolated_signals
 from tests.integration.hexagonal.conftest import (
     ANA,
@@ -55,7 +55,7 @@ class TestTrackShipmentJobOnCelery:
     def test_runs_through_adapters_acting_as_the_enqueuer(
         self, task: Any, seen: Seen, caller: Identity
     ) -> None:
-        result = task.apply(kwargs=_enqueued_with(encode_identity(caller)))
+        result = task.apply(kwargs=_enqueued_with(Delegation(caller, None).encoded()))
 
         assert result.get() == notice_for(caller)
         assert seen.calls == acted_as(caller)
@@ -95,7 +95,7 @@ class TestTasksAppliedFromTwoThreads:
 
         def apply_as(caller: Identity) -> None:
             start.wait()
-            result = task.apply(kwargs=_enqueued_with(encode_identity(caller)))
+            result = task.apply(kwargs=_enqueued_with(Delegation(caller, None).encoded()))
             notices[caller.subject] = result.get()
 
         threads = [threading.Thread(target=apply_as, args=(caller,)) for caller in (ANA, BO)]
