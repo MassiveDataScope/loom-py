@@ -5,13 +5,10 @@ import datetime as dt
 import pytest
 from alembic.autogenerate import render_python_code
 from alembic.operations import ops
-from sqlalchemy import MetaData
 
 from loom.core.config import ConfigError
 from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
-from loom.core.model.redaction import Dsn
 from loom.core.model.types import DateTime, String, Text
-from loom.core.stores.database import DatabaseConfig, SchemaConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
 from loom.stores.sqlalchemy.migrations.operations import (
@@ -22,16 +19,7 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
-from loom.stores.sqlalchemy.rls import (
-    BootstrapConfig,
-    DatabaseRoles,
-    DatabaseUser,
-    SchemaNames,
-)
-from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
-from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY
-
-SCHEMA = "s1"
+from tests.unit.core.repository.sqlalchemy.migrations.conftest import StoreBuilder
 
 
 class Event(BaseModel, RowScoped):
@@ -43,35 +31,20 @@ class Event(BaseModel, RowScoped):
     kind: str = ColumnField(Text)
 
 
-def _application() -> StoreSchema:
-    metadata = MetaData()
-    metadata.info[SCHEMA_KEY] = SCHEMA
-    compile_all(Event, metadata=metadata)
-    return StoreSchema(
-        models=(Event,),
-        metadata=metadata,
-        database=DatabaseConfig(
-            url=Dsn("postgresql+asyncpg://u:p@localhost/db"),
-            schema=SchemaConfig(mode="external", name=SCHEMA),
-        ),
-        bootstrap=BootstrapConfig(
-            schema=SCHEMA,
-            roles=DatabaseRoles(owner="s1_owner", migrator="s1_migrator"),
-            database_users={"s1_rw": DatabaseUser(login=True, access="write")},
-            names=SchemaNames.derived(SCHEMA),
-        ),
-        scoped=scoped_tables(metadata),
-        scope_sources={"owner": "identity.subject"},
-    )
+@pytest.fixture
+def application(build_store: StoreBuilder) -> StoreSchema:
+    return build_store(Event, scope_sources={"owner": "identity.subject"})
 
 
 def _rewritten(
-    upgrade: list[ops.MigrateOperation], downgrade: list[ops.MigrateOperation]
+    application: StoreSchema,
+    upgrade: list[ops.MigrateOperation],
+    downgrade: list[ops.MigrateOperation],
 ) -> ops.MigrationScript:
     script = ops.MigrationScript(
         "abc123", ops.UpgradeOps(upgrade), ops.DowngradeOps(downgrade), message="t"
     )
-    scope_protection_hook(_application())(None, ("head",), [script])
+    scope_protection_hook(application)(None, ("head",), [script])
     return script
 
 
@@ -80,11 +53,13 @@ def _kinds(operations: list[ops.MigrateOperation]) -> list[type]:
 
 
 class TestPartitionOperations:
-    def test_creating_a_partitioned_table_renders_its_partitioning_under_the_hatch(self) -> None:
-        table = _application().metadata.tables["events"]
+    def test_creating_a_partitioned_table_renders_its_partitioning_under_the_hatch(
+        self, application: StoreSchema
+    ) -> None:
+        table = application.metadata.tables["events"]
 
         script = _rewritten(
-            [ops.CreateTableOp.from_table(table)], [ops.DropTableOp.from_table(table)]
+            application, [ops.CreateTableOp.from_table(table)], [ops.DropTableOp.from_table(table)]
         )
 
         assert _kinds(script.upgrade_ops.ops) == [
@@ -95,12 +70,12 @@ class TestPartitionOperations:
         assert "postgresql_partition_by='RANGE (at)'" in render_python_code(script.upgrade_ops)
 
     def test_dropping_a_partitioned_table_drops_its_partitions_through_the_guard_first(
-        self,
+        self, application: StoreSchema
     ) -> None:
-        table = _application().metadata.tables["events"]
+        table = application.metadata.tables["events"]
 
         script = _rewritten(
-            [ops.CreateTableOp.from_table(table)], [ops.DropTableOp.from_table(table)]
+            application, [ops.CreateTableOp.from_table(table)], [ops.DropTableOp.from_table(table)]
         )
 
         assert _kinds(script.downgrade_ops.ops) == [

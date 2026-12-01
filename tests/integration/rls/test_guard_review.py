@@ -21,7 +21,6 @@ from loom.core.model.redaction import Dsn
 from loom.core.schema_names import SchemaNames
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.migrations.runners import LOCK, UNLOCK
 from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
@@ -33,6 +32,7 @@ from loom.stores.sqlalchemy.rls import (
 )
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
+from loom.stores.sqlalchemy.scoped_ddl import SESSION_LOCK, SESSION_UNLOCK
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -318,13 +318,13 @@ class TestGuardReview:
         self, scoped_database: BootstrapFactory, admin_connection: Any
     ) -> None:
         database = await scoped_database(_name())
-        await admin_connection.execute(text(LOCK), {"schema": database.schema})
+        await admin_connection.execute(text(SESSION_LOCK), {"schema": database.schema})
         rerun = asyncio.create_task(scoped_database(database.schema))
         try:
             await asyncio.sleep(0.5)
             waited = not rerun.done()
         finally:
-            await admin_connection.execute(text(UNLOCK), {"schema": database.schema})
+            await admin_connection.execute(text(SESSION_UNLOCK), {"schema": database.schema})
         await asyncio.wait_for(rerun, timeout=10)
 
         assert waited

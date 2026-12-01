@@ -16,6 +16,7 @@ from loom.stores.sqlalchemy.rls.guard_manifest import required_guard_revision
 from loom.stores.sqlalchemy.rls.integrity import require_guard_revision
 from loom.stores.sqlalchemy.scoped_ddl import (
     ASSERT_SCHEMA,
+    DEFAULT_LOCK_TIMEOUT,
     GUARD_FIRST,
     GUARD_PATH,
     LOCK_TIMEOUT,
@@ -44,7 +45,7 @@ _MISSING_EVENT_TRIGGERS: Final = text(MISSING_EVENT_TRIGGERS)
 
 
 async def create_schema(
-    migrator_url: str, schema: StoreSchema, *, lock_timeout: str = "5s"
+    migrator_url: str, schema: StoreSchema, *, lock_timeout: str = DEFAULT_LOCK_TIMEOUT
 ) -> None:
     """Run ``create_all`` on the application's metadata through the migrator.
 

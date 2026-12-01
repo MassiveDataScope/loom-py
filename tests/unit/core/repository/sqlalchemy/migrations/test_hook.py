@@ -9,11 +9,9 @@ from alembic.operations import ops
 from sqlalchemy import Column, Integer, MetaData, Table, Text
 
 from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
-from loom.core.model.redaction import Dsn
 from loom.core.model.types import Integer as LoomInteger
 from loom.core.model.types import String
 from loom.core.model.types import Text as LoomText
-from loom.core.stores.database import DatabaseConfig, SchemaConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations.hook import (
     scope_protection_hook,
@@ -25,16 +23,7 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
-from loom.stores.sqlalchemy.rls import (
-    BootstrapConfig,
-    DatabaseRoles,
-    DatabaseUser,
-    SchemaNames,
-)
-from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
-from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY
-
-SCHEMA = "s1"
+from tests.unit.core.repository.sqlalchemy.migrations.conftest import StoreBuilder
 
 
 class Note(BaseModel, RowScoped):
@@ -52,25 +41,10 @@ class Kind(BaseModel):
     name: str = ColumnField(LoomText)
 
 
-def _application() -> StoreSchema:
-    metadata = MetaData()
-    metadata.info[SCHEMA_KEY] = SCHEMA
-    compile_all(Note, Kind, metadata=metadata)
-    return StoreSchema(
-        models=(Note, Kind),
-        metadata=metadata,
-        database=DatabaseConfig(
-            url=Dsn("postgresql+asyncpg://u:p@localhost/db"),
-            schema=SchemaConfig(mode="external", name=SCHEMA),
-        ),
-        bootstrap=BootstrapConfig(
-            schema=SCHEMA,
-            roles=DatabaseRoles(owner="s1_owner", migrator="s1_migrator"),
-            database_users={"s1_rw": DatabaseUser(login=True, access="write")},
-            names=SchemaNames.derived(SCHEMA),
-        ),
-        scoped=scoped_tables(metadata),
-        scope_sources={"holder": "identity.subject", "editor": "request.editor"},
+@pytest.fixture
+def application(build_store: StoreBuilder) -> StoreSchema:
+    return build_store(
+        Note, Kind, scope_sources={"holder": "identity.subject", "editor": "request.editor"}
     )
 
 
@@ -125,8 +99,9 @@ def _scope_change() -> ops.MigrationScript:
 
 
 class TestMigrationHook:
-    def test_creating_a_scoped_table_runs_under_the_hatch_and_protects_it(self) -> None:
-        application = _application()
+    def test_creating_a_scoped_table_runs_under_the_hatch_and_protects_it(
+        self, application: StoreSchema
+    ) -> None:
         table = application.metadata.tables["notes"]
         script = _script([ops.CreateTableOp.from_table(table)], [ops.DropTableOp.from_table(table)])
 
@@ -135,8 +110,9 @@ class TestMigrationHook:
         assert _sql(script.upgrade_ops.ops) == [HATCH, "CreateTableOp", PROTECT]
         assert _sql(script.downgrade_ops.ops) == [HATCH, UNPROTECT, "DropTableOp"]
 
-    def test_creating_a_global_table_with_privileges_emits_its_grants(self) -> None:
-        application = _application()
+    def test_creating_a_global_table_with_privileges_emits_its_grants(
+        self, application: StoreSchema
+    ) -> None:
         table = application.metadata.tables["kinds"]
         script = _script([ops.CreateTableOp.from_table(table)])
 
@@ -147,22 +123,23 @@ class TestMigrationHook:
             ("grant_table", "kinds", ["SELECT"], []),
         ]
 
-    def test_changing_a_scope_column_reprotects_the_table_with_the_head_scopes(self) -> None:
-        script = _rewrite(_application(), _scope_change())
+    def test_changing_a_scope_column_reprotects_the_table_with_the_head_scopes(
+        self, application: StoreSchema
+    ) -> None:
+        script = _rewrite(application, _scope_change())
 
         assert _sql(script.upgrade_ops.ops) == [HATCH, UNPROTECT, "ModifyTableOps", PROTECT]
 
     def test_a_downgrade_changing_a_scope_column_never_reprotects_with_the_head_scopes(
-        self,
+        self, application: StoreSchema
     ) -> None:
-        script = _rewrite(_application(), _scope_change())
+        script = _rewrite(application, _scope_change())
 
         assert _sql(script.downgrade_ops.ops) == [HATCH, UNPROTECT, "ModifyTableOps", HAND_WRITTEN]
 
     def test_a_downgrade_recreating_a_scoped_table_never_protects_it_with_the_head_scopes(
-        self,
+        self, application: StoreSchema
     ) -> None:
-        application = _application()
         table = application.metadata.tables["notes"]
         script = _script([ops.DropTableOp.from_table(table)], [ops.CreateTableOp.from_table(table)])
 
@@ -170,8 +147,10 @@ class TestMigrationHook:
 
         assert _sql(script.downgrade_ops.ops) == [HATCH, "CreateTableOp", HAND_WRITTEN]
 
-    def test_the_downgrade_renders_a_not_implemented_error_asking_for_the_protect(self) -> None:
-        script = _rewrite(_application(), _scope_change())
+    def test_the_downgrade_renders_a_not_implemented_error_asking_for_the_protect(
+        self, application: StoreSchema
+    ) -> None:
+        script = _rewrite(application, _scope_change())
 
         code = render_python_code(script.downgrade_ops)
 
@@ -181,9 +160,9 @@ class TestMigrationHook:
         assert "protect_scoped_table('notes', [" not in code
 
     def test_running_the_rendered_downgrade_unprotects_then_stops_for_the_hand_written_protect(
-        self,
+        self, application: StoreSchema
     ) -> None:
-        script = _rewrite(_application(), _scope_change())
+        script = _rewrite(application, _scope_change())
         calls: list[str] = []
 
         class Recorder:
@@ -199,8 +178,9 @@ class TestMigrationHook:
             downgrade()
         assert calls == ["open_hatch", "unprotect_scoped_table", "drop_column"]
 
-    def test_changing_an_ordinary_column_of_a_scoped_table_is_left_alone(self) -> None:
-        application = _application()
+    def test_changing_an_ordinary_column_of_a_scoped_table_is_left_alone(
+        self, application: StoreSchema
+    ) -> None:
         modify = ops.ModifyTableOps("notes", [ops.AddColumnOp("notes", Column("extra", Integer()))])
         script = _script([modify])
 
@@ -208,16 +188,16 @@ class TestMigrationHook:
 
         assert _sql(script.upgrade_ops.ops) == ["ModifyTableOps"]
 
-    def test_dropping_a_scoped_table_unprotects_it_first(self) -> None:
-        application = _application()
+    def test_dropping_a_scoped_table_unprotects_it_first(self, application: StoreSchema) -> None:
         script = _script([ops.DropTableOp.from_table(application.metadata.tables["notes"])])
 
         _rewrite(application, script)
 
         assert _sql(script.upgrade_ops.ops) == [HATCH, UNPROTECT, "DropTableOp"]
 
-    def test_an_unscoped_table_without_privileges_is_untouched(self) -> None:
-        application = _application()
+    def test_an_unscoped_table_without_privileges_is_untouched(
+        self, application: StoreSchema
+    ) -> None:
         plain = Table("plain", MetaData(), Column("id", Integer(), primary_key=True))
         script = _script([ops.CreateTableOp.from_table(plain)])
 
@@ -225,8 +205,7 @@ class TestMigrationHook:
 
         assert _sql(script.upgrade_ops.ops) == ["CreateTableOp"]
 
-    def test_the_hook_never_opens_a_database_connection(self) -> None:
-        application = _application()
+    def test_the_hook_never_opens_a_database_connection(self, application: StoreSchema) -> None:
         script = _script([ops.CreateTableOp.from_table(application.metadata.tables["notes"])])
 
         class Context:
@@ -236,8 +215,9 @@ class TestMigrationHook:
 
         scope_protection_hook(application)(Context(), ("head",), [script])
 
-    def test_the_generated_revision_carries_loom_operations_and_no_sql(self) -> None:
-        application = _application()
+    def test_the_generated_revision_carries_loom_operations_and_no_sql(
+        self, application: StoreSchema
+    ) -> None:
         notes = application.metadata.tables["notes"]
         kinds = application.metadata.tables["kinds"]
         script = _script([ops.CreateTableOp.from_table(notes), ops.CreateTableOp.from_table(kinds)])
@@ -251,8 +231,7 @@ class TestMigrationHook:
         assert "op.execute" not in code
         assert "SELECT " not in code
 
-    def test_unprotect_renders_as_a_loom_operation(self) -> None:
-        application = _application()
+    def test_unprotect_renders_as_a_loom_operation(self, application: StoreSchema) -> None:
         script = _script([ops.DropTableOp.from_table(application.metadata.tables["notes"])])
         _rewrite(application, script)
 

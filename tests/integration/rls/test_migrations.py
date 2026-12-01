@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -17,16 +18,13 @@ from typing import Any
 import msgspec
 import pytest
 from alembic import command
-from sqlalchemy import text
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.core.model.redaction import RedactedMap
-from loom.stores.sqlalchemy.migrations import (
-    check,
-    runners,
-)
+from loom.stores.sqlalchemy.migrations import check
 from loom.stores.sqlalchemy.rls import integrity
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from tests.integration.agnosticism import bookkeeping, notes, sites
@@ -108,6 +106,38 @@ def upgrade() -> None:
 def downgrade() -> None:
     pass
 '''
+
+
+_LABELS = (
+    ("SELECT current_user, current_schema()", "landing"),
+    ("pg_advisory_unlock", "unlock"),
+    ("pg_advisory_lock", "lock"),
+    ("statement_timeout", "timeouts"),
+    ("set_config('lock_timeout'", "lock_timeout"),
+    ("pg_catalog, pg_temp", "guard_first"),
+    ("prepare_version_tables", "prepare"),
+    ("assert_scoped_schema", "assert"),
+)
+
+
+@pytest.fixture
+def loom_statements() -> Iterator[list[str]]:
+    """The labelled loom statements, commits and rollbacks every engine runs meanwhile."""
+    log: list[str] = []
+
+    def executed(_conn: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
+        log.extend(next(([label] for fragment, label in _LABELS if fragment in statement), []))
+
+    listeners = {
+        "before_cursor_execute": executed,
+        "commit": lambda _conn: log.append("commit"),
+        "rollback": lambda _conn: log.append("rollback"),
+    }
+    for name, listener in listeners.items():
+        event.listen(Engine, name, listener)
+    yield log
+    for name, listener in listeners.items():
+        event.remove(Engine, name, listener)
 
 
 async def _upgrade_in_subprocess(location: Path, url: str, config_path: Path) -> None:
@@ -416,6 +446,24 @@ class TestMigrations:
         tables = "SELECT count(*) FROM pg_tables WHERE schemaname = 'notes_readonly'"
         assert await scalar(database.superuser, tables) == 0
 
+    async def test_a_structural_run_keeps_its_statement_order(
+        self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
+    ) -> None:
+        database = await scoped_database("notes_order")
+        application = application_for(notes, database, tmp_path, schema="notes_order")
+        trees = Trees(tmp_path, application)
+        config = trees.config(trees.structural, database.migrator)
+        loom_statements.clear()
+
+        await asyncio.to_thread(command.upgrade, config, "head")
+
+        assert loom_statements == [
+            *("landing", "lock_timeout", "lock", "guard_first", "prepare", "commit"),
+            *("timeouts", "commit"),
+            *("timeouts", "guard_first", "assert", "commit"),
+            *("timeouts", "unlock", "commit"),
+        ]
+
     async def test_a_shadowing_assertion_in_the_application_schema_never_closes_a_revision(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
@@ -502,21 +550,20 @@ class TestMigrations:
         assert await scalar(database.superuser, registered) == 0
 
     async def test_a_revision_audits_the_tables_it_creates_before_it_commits(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        """The run's closing reconciliation failing leaves no audited table without its trigger."""
+        """A later revision failing, so the run never reconciles, leaves no audited table bare."""
         database = await scoped_database("books_revision")
-
-        def fail(*_args: Any) -> None:
-            raise RuntimeError("closing reconciliation failed")
-
         application = application_for(bookkeeping, database, tmp_path, schema="books_revision")
         trees = Trees(tmp_path, application)
         config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
-        monkeypatch.setattr(runners, "_reconcile_audit", fail)
+        initial = await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
+        failing = _FAILING_REVISION.replace(
+            "down_revision = None", f"down_revision = {initial.revision!r}"
+        )
+        trees.write_revision(trees.structural, "f0001_fails", failing)
 
-        with pytest.raises(RuntimeError, match="closing reconciliation failed"):
+        with pytest.raises(DBAPIError, match="division by zero"):
             await asyncio.to_thread(command.upgrade, config, "head")
 
         audited = (
