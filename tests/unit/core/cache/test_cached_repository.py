@@ -30,7 +30,6 @@ from loom.core.stores.repository.query import (
     CursorResult,
     PaginationMode,
     QuerySpec,
-    build_page_result,
 )
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
@@ -252,7 +251,7 @@ class _FakeRepository(Repository[_EntityOut, _Create, _Update, int]):
         start = page_params.offset
         end = start + page_params.limit
         items = values[start:end]
-        return build_page_result(items, len(values), page_params)
+        return PageResult.from_page(items, len(values), page_params)
 
     async def list_with_query(
         self,

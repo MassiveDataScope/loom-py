@@ -35,7 +35,6 @@ from loom.core.stores.repository.query import (
     PaginationMode,
     QuerySpec,
     SortSpec,
-    build_page_result,
 )
 from loom.core.stores.repository.query_compiler import QueryCompiler
 from loom.core.stores.repository.registration import (
@@ -112,7 +111,6 @@ __all__ = [
     "SupportsCacheScope",
     "SupportsCallerScopedSession",
     "UpdateT",
-    "build_page_result",
     "register_cursor_codec",
     "require_cursor_sort",
 ]
