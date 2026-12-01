@@ -15,10 +15,10 @@ from loom.core.config import (
     ConfigResolver,
     ConfigSection,
 )
+from loom.core.config.application import LoadedConfig
 from loom.core.config.convert import convert_config
-from loom.core.config.overrides import load_application_config
 from loom.core.connections.aws import AwsClientConfig
-from loom.core.environment import Environment, config_source_paths, resolve_environment
+from loom.core.environment import Environment
 from loom.etl._uri import is_cloud_path
 from loom.etl.lineage._config import ETLObservabilityConfig
 from loom.etl.storage._config import (
@@ -93,13 +93,12 @@ def _load_context(
             or a keyed collection holds a duplicate key or mixes list and
             mapping forms.
     """
-    resolved = resolve_environment(environment)
-    return load_application_config(
-        *config_source_paths(path, resolved),
+    return LoadedConfig.from_sources(
+        path,
+        environment=environment,
         resolvers=with_built_in_resolvers(resolvers),
         keyed=STORAGE_KEYED_COLLECTIONS,
-        environment=resolved,
-    )
+    ).config
 
 
 def config_dir(path: str) -> Path:

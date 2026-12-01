@@ -3,8 +3,9 @@
 The same file serves ``alembic/`` (structural tree) and ``alembic/data`` (data
 tree): ``alembic_config`` records which tree a script location is. The
 application comes from ``config.attributes["application"]`` or, failing that,
-from ``config.attributes["config_path"]`` or the default config directory
-(``LOOM_CONFIG_DIR`` or ``./config``) through ``StoreSchema.from_config``. The
+from the files or directories ``config.attributes["config_paths"]`` lists, else
+the default config directory (``LOOM_CONFIG_DIR`` or ``./config``), through
+``StoreSchema.from_config``. The
 engine connects to the URL ``alembic_config`` recorded with the store section's
 driver arguments (``migration_database``, ``create_store_engine``), as the
 runtime engine does. Offline mode is refused because the guard needs a connection.
@@ -27,9 +28,8 @@ from loom.stores.sqlalchemy.migrations import (
 )
 
 config = context.config
-config_path = config.attributes.get("config_path")
 application = config.attributes.get("application") or StoreSchema.from_config(
-    *(() if config_path is None else (config_path,))
+    *config.attributes.get("config_paths", ())
 )
 runner = run_data_migrations if config.attributes.get("tree") == DATA_TREE else run_migrations
 

@@ -20,8 +20,9 @@ from loom.composition.errors import (
     ReservedBindingError,
 )
 from loom.composition.host import ApplicationHost, LoopHost
-from loom.composition.project import AppConfig, Project
+from loom.composition.project import Project
 from loom.composition.recipe import Recipe, Runtime
+from loom.core.config.application import AppConfig
 
 __all__ = [
     "Runtime",

@@ -32,8 +32,8 @@ from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
 ConfigArgument = Annotated[
     list[Path] | None,
     typer.Argument(
-        help="A config directory (base.yaml plus overlays) or YAML files; "
-        "defaults to LOOM_CONFIG_DIR, else ./config."
+        help="Config files or directories (base.yaml plus the overlay), merged left to "
+        "right; defaults to LOOM_CONFIG_DIR, else ./config."
     ),
 ]
 
@@ -69,26 +69,16 @@ def check(
 
 
 def check_config(config: list[Path], env: str | None, skip: tuple[str, ...]) -> CheckedProject:
-    """Run the deploy checks on *config*: one directory, or YAML files.
+    """Run the deploy checks on *config*: files or directories, merged left to right.
 
     An empty *config* checks the default config directory.
 
     Raises:
-        ConfigError: When the configuration does not load, or directories and
-            files are mixed.
+        ConfigError: When the configuration does not load.
         typer.BadParameter: When a *skip* path matches no check set and no
             declared configuration key.
     """
-    if not config:
-        checked = CheckedProject.load(environment=env, excluded=skip)
-    elif len(config) == 1 and config[0].is_dir():
-        checked = CheckedProject.load(config_dir=str(config[0]), environment=env, excluded=skip)
-    elif any(path.is_dir() for path in config):
-        raise ConfigError("pass one config directory or YAML files, not both")
-    else:
-        checked = CheckedProject.load(
-            *(str(path) for path in config), environment=env, excluded=skip
-        )
+    checked = CheckedProject.load(*(str(path) for path in config), environment=env, excluded=skip)
     unknown = checked.unknown_paths(skip)
     if unknown:
         raise typer.BadParameter(

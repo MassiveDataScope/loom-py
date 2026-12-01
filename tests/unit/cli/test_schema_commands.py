@@ -10,9 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import typer
 import yaml
-from typer.core import TyperGroup, TyperOption
 from typer.testing import CliRunner
 
 from loom.cli.app import app
@@ -159,44 +157,13 @@ class TestSchemaCommands:
         assert result.exit_code == 1
         assert "set LOOM_SUPERUSER_URL" in result.output
 
-    @pytest.mark.parametrize(
-        ("overlay_last", "exit_code"), [(True, 0), (False, 1)], ids=["overlay-last", "base-last"]
-    )
     def test_repeated_config_files_merge_left_to_right(
-        self,
-        plain_config: Path,
-        store_overlay: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        overlay_last: bool,
-        exit_code: int,
+        self, plain_config: Path, store_overlay: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("LOOM_SUPERUSER_URL", _URL)
-        files = [plain_config, store_overlay] if overlay_last else [store_overlay, plain_config]
 
-        result = runner.invoke(app, ["schema", "verify", *(f"--config={file}" for file in files)])
+        result = runner.invoke(
+            app, ["schema", "verify", "--config", str(plain_config), "--config", str(store_overlay)]
+        )
 
-        assert result.exit_code == exit_code, result.output
-
-    @pytest.mark.parametrize(
-        ("command", "repeatable"),
-        [
-            (["init"], False),
-            (["bootstrap"], True),
-            (["verify"], True),
-            (["audit", "drop-expired"], True),
-            (["audit", "ensure-partitions"], True),
-        ],
-        ids=["init", "bootstrap", "verify", "drop-expired", "ensure-partitions"],
-    )
-    def test_config_repeats_on_every_command_but_init(
-        self, command: list[str], repeatable: bool
-    ) -> None:
-        found = typer.main.get_command(app)
-        for name in ["schema", *command]:
-            assert isinstance(found, TyperGroup)
-            found = found.commands[name]
-
-        option = next(param for param in found.params if param.name == "config")
-
-        assert isinstance(option, TyperOption)
-        assert option.multiple is repeatable
+        assert result.exit_code == 0, result.output

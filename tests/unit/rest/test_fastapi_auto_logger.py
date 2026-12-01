@@ -90,9 +90,9 @@ class TestRequestObservabilityStack:
         runtime = Observability.noop()
 
         def _fake_load(
-            *config_paths: str, resolvers: Any = (), environment: Any = None
+            *config_paths: str, resolvers: Any = (), keyed: Any = (), environment: Any = None
         ) -> ConfigContext:
-            del config_paths, resolvers, environment
+            del config_paths, resolvers, keyed, environment
             return ConfigContext.from_dict(cast(dict[str, Any], OmegaConf.to_container(raw)))
 
         def _fake_from_config(
@@ -122,7 +122,7 @@ class TestRequestObservabilityStack:
             captured["runtime"] = observability
             return FastAPI()
 
-        monkeypatch.setattr("loom.composition.project.load_application_config", _fake_load)
+        monkeypatch.setattr("loom.core.config.application.load_application_config", _fake_load)
         monkeypatch.setattr(Observability, "from_config", classmethod(_fake_from_config))
         # The config names no interface module. An empty result lets recipe()
         # continue so create_app still mounts the middlewares under test.

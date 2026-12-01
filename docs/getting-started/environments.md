@@ -202,6 +202,9 @@ loom check --deploy            # ./config
 loom check --deploy config/base.yaml config/eu.yaml
 ```
 
+Every entry point loads its sources the same way: files and directories merge
+left to right, a later one winning, and a directory stands for its `base.yaml`
+then the overlay of the environment (`loom check --deploy config/ deploy/eu.yaml`).
 An explicit path or `config_dir=` always wins over both. loom does not read
 the project's `pyproject.toml`: it is absent at runtime, so the CLI and the
 running application could disagree silently. A missing directory is a

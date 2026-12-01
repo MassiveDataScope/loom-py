@@ -10,24 +10,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
-import msgspec
-
 from loom.composition import phases
 from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.cache.wiring import CacheGateways
-from loom.core.config import (
-    ConfigContext,
-    ConfigError,
-    ConfigResolver,
-    ConfigSection,
-)
-from loom.core.config.entry_points import EntryPointGroup
-from loom.core.config.overrides import load_application_config
+from loom.core.config import ConfigContext, ConfigResolver, ConfigSection
+from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.discovery.scanner import PackageScanner
-from loom.core.environment import Environment, resolve_environment, select_config_paths
-from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
+from loom.core.environment import Environment, select_config_sources
+from loom.core.locator import add_code_path
 from loom.core.log_names import LogField
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
@@ -44,108 +36,6 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 T = TypeVar("T")
-
-
-class AppConfig(msgspec.Struct, kw_only=True):
-    """The keys of ``app`` every entry point reads; a transport reads its own.
-
-    ``packages`` and ``entry_points`` are what discovery scans, so what
-    ``loom check`` sees: declare there every module holding installers, models
-    and use cases. ``entry_points`` lists entry-point groups: the module of every
-    installed entry point in each group is scanned like an ``app.packages``
-    entry. Each item is a group name (required) or ``{group: <name>, optional: true}``.
-    A required group no distribution provides is valid but the deploy checks and
-    ``loom check`` warn with ``loom.discovery.W001``, so a typo in a group name stays
-    visible; an optional one stays silent.
-    """
-
-    name: str
-    version: str | None = None
-    entry: str | None = None
-    job_service: str | None = None
-    code_path: str = DEFAULT_CODE_PATH
-    packages: list[str] = msgspec.field(default_factory=list)
-    entry_points: list[EntryPointGroup] = msgspec.field(default_factory=list)
-    agents: list[str] = msgspec.field(default_factory=list)
-
-    @classmethod
-    def reject_misdeclared(cls, ctx: ConfigContext) -> None:
-        """Fail on the ``app`` rules that hold before any key is resolved.
-
-        Args:
-            ctx: The application configuration.
-
-        Raises:
-            ConfigError: When ``app.name`` is missing (a ``${...}`` placeholder
-                counts as written, none is resolved) or the removed ``app.discovery`` is
-                declared.
-        """
-        if ctx.raw(f"{ConfigSection.APP}.name") is None:
-            raise ConfigError(
-                f"{ConfigSection.APP}.name is required: name the application once in the YAML; "
-                "it labels the API, the worker and their metrics"
-            )
-        if ctx.raw("app.discovery") is not None:
-            raise ConfigError("app.discovery is removed; declare app.packages and app.agents")
-
-    @classmethod
-    def from_config(cls, ctx: ConfigContext) -> AppConfig:
-        """Read the ``app`` section of *ctx*, resolving its placeholders.
-
-        Args:
-            ctx: The application configuration.
-
-        Returns:
-            The validated keys.
-
-        Raises:
-            ConfigError: As :meth:`reject_misdeclared`, or when the section
-                does not resolve or fails validation.
-        """
-        cls.reject_misdeclared(ctx)
-        return ctx.section(ConfigSection.APP, cls)
-
-
-@dataclass(frozen=True, kw_only=True)
-class LoadedConfig:
-    """The configuration of an application as the files and the environment give it.
-
-    Args:
-        config: Loaded configuration, overrides applied.
-        environment: Environment resolved once for the whole application.
-        config_root: Directory of the first configuration file.
-    """
-
-    config: ConfigContext
-    environment: Environment
-    config_root: Path
-
-    @classmethod
-    def from_paths(
-        cls,
-        config_paths: Sequence[str],
-        *,
-        config_dir: str | None,
-        environment: Environment | str | None,
-        resolvers: Sequence[ConfigResolver],
-        caller: str,
-    ) -> LoadedConfig:
-        """Pick the files for the environment and load them, overrides applied.
-
-        Raises:
-            ConfigError: When the paths are invalid or the configuration is invalid.
-        """
-        resolved_environment = resolve_environment(environment)
-        paths = select_config_paths(config_paths, config_dir, resolved_environment, caller=caller)
-        return cls(
-            config=load_application_config(
-                *paths,
-                resolvers=with_built_in_resolvers(resolvers),
-                environment=resolved_environment,
-            ),
-            environment=resolved_environment,
-            config_root=Path(paths[0]).resolve().parent,
-        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -199,12 +89,10 @@ class Project:
         Raises:
             ConfigError: When the configuration is incomplete or invalid.
         """
-        loaded = LoadedConfig.from_paths(
-            config_paths,
-            config_dir=config_dir,
+        loaded = LoadedConfig.from_sources(
+            *select_config_sources(config_paths, config_dir, caller=caller),
             environment=environment,
-            resolvers=resolvers,
-            caller=caller,
+            resolvers=with_built_in_resolvers(resolvers),
         )
         observability_config = loaded.config.section_or_default(
             ConfigSection.OBSERVABILITY, ObservabilityConfig, ObservabilityConfig()

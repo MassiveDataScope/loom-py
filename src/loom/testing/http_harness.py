@@ -28,10 +28,11 @@ from fastapi.testclient import TestClient
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from loom.composition.application import Application
-from loom.composition.project import AppConfig, Project
+from loom.composition.project import Project
 from loom.composition.recipe import Recipe
 from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext
+from loom.core.config.application import AppConfig
 from loom.core.di.container import LoomContainer
 from loom.core.environment import resolve_environment
 from loom.core.errors import InvalidUse

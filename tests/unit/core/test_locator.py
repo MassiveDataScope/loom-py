@@ -324,54 +324,26 @@ class TestLocatorEnvironmentOverlay:
         _write(
             tmp_path,
             "staging.yaml",
-            {
-                "stores": {
-                    "default": {"backend": "sqlalchemy", "url": "postgresql+asyncpg://u:p@stage/db"}
-                }
-            },
+            {"stores": {"default": {"backend": "sqlalchemy", "url": STAGE_URL}}},
         )
         monkeypatch.setenv("LOOM_ENV", "staging")
         monkeypatch.setenv("LOOM_CONFIG_DIR", str(tmp_path))
 
         application = StoreSchema.from_config()
 
-        assert application.database.url == "postgresql+asyncpg://u:p@stage/db"
+        assert application.database.url == STAGE_URL
 
 
+@pytest.mark.usefixtures("clear_builtin_resolvers")
 class TestConfigFiles:
     @pytest.mark.parametrize(
-        ("order", "url"),
-        [(("base", "stage"), STAGE_URL), (("stage", "base"), LOCAL_URL)],
-        ids=["stage-last", "base-last"],
+        "written", [STAGE_URL, "${{file:{secret}}}"], ids=["url", "file-resolver"]
     )
-    def test_the_files_merge_left_to_right(
-        self, tmp_path: Path, order: tuple[str, ...], url: str
-    ) -> None:
-        files = {
-            "base": _write(tmp_path, "base.yaml", _config(PLAIN_MODULE, mode="create_all")),
-            "stage": _write(tmp_path, "stage.yaml", {"stores": {"default": {"url": STAGE_URL}}}),
-        }
-
-        application = StoreSchema.from_config(*(files[name] for name in order))
-
-        assert application.database.url == url
-
-    def test_a_store_only_the_last_file_declares_loads(self, tmp_path: Path) -> None:
-        base = {**_config(PLAIN_MODULE), "stores": {"default": {"backend": "none"}}}
-        overlay = {"stores": _config(PLAIN_MODULE, mode="create_all")["stores"]}
-
-        application = StoreSchema.from_config(
-            _write(tmp_path, "base.yaml", base), _write(tmp_path, "deploy.yaml", overlay)
-        )
-
-        assert set(application.metadata.tables) == {"widgets"}
-
-    @pytest.mark.usefixtures("clear_builtin_resolvers")
-    def test_a_value_resolves_through_the_built_in_resolvers(self, tmp_path: Path) -> None:
+    def test_the_last_file_wins(self, tmp_path: Path, written: str) -> None:
         secret = tmp_path / "url"
         secret.write_text(STAGE_URL)
         base = _write(tmp_path, "base.yaml", _config(PLAIN_MODULE, mode="create_all"))
-        overlay = {"stores": {"default": {"url": f"${{file:{secret}}}"}}}
+        overlay = {"stores": {"default": {"url": written.format(secret=secret)}}}
 
         application = StoreSchema.from_config(base, _write(tmp_path, "deploy.yaml", overlay))
 

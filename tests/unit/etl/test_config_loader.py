@@ -256,7 +256,7 @@ class TestLoadYamlMappingForm:
         resolver.name = "stub"
 
         with patch(
-            "loom.etl.runner.config_loader.load_application_config",
+            "loom.core.config.application.load_application_config",
             wraps=load_application_config,
         ) as load:
             _load_yaml(str(path), resolvers=[resolver])

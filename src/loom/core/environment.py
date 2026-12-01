@@ -281,37 +281,26 @@ def resolve_config_dir() -> Path:
     )
 
 
-def select_config_paths(
-    config_paths: Sequence[str],
-    config_dir: str | os.PathLike[str] | None,
-    environment: Environment,
-    *,
-    caller: str,
+def select_config_sources(
+    config_paths: Sequence[str], config_dir: str | None, *, caller: str
 ) -> tuple[str, ...]:
-    """Return the files an application factory loads: explicit files or a directory.
-
-    With neither, the directory comes from :func:`resolve_config_dir`.
+    """Return the sources an application factory loads: its files, else its directory.
 
     Args:
         config_paths: Explicit files, merged left to right as given.
-        config_dir: Directory loaded through :func:`environment_config_paths`.
-        environment: Resolved environment picking the overlay of *config_dir*.
+        config_dir: A config directory, given instead of *config_paths*.
         caller: Name of the factory, used in the error message.
 
     Returns:
-        The paths to load, in merge order.
+        The sources in merge order; empty when neither is given, so the
+        default directory loads.
 
     Raises:
-        ConfigError: When both *config_paths* and *config_dir* are given, the
-            default directory is missing, or the directory has no ``base.yaml``.
+        ConfigError: When both *config_paths* and *config_dir* are given.
     """
     if config_paths and config_dir is not None:
         raise ConfigError(f"{caller} takes config files or config_dir, not both.")
-    if config_paths:
-        return tuple(config_paths)
-    return environment_config_paths(
-        resolve_config_dir() if config_dir is None else config_dir, environment
-    )
+    return tuple(config_paths) if config_dir is None else (config_dir,)
 
 
 __all__ = [
@@ -326,5 +315,5 @@ __all__ = [
     "resolve_config_dir",
     "resolve_environment",
     "scoped_loom_variable",
-    "select_config_paths",
+    "select_config_sources",
 ]

@@ -15,24 +15,16 @@ import logging
 import os
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from pathlib import Path
+from dataclasses import dataclass, field
 from typing import get_args
 
-import msgspec
 from sqlalchemy import MetaData
 
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigError, ConfigSection
-from loom.core.config.entry_points import EntryPointGroup
-from loom.core.config.overrides import load_application_config
+from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.discovery.scanner import PackageScanner
-from loom.core.environment import (
-    config_source_paths,
-    resolve_config_dir,
-    resolve_environment,
-)
-from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
+from loom.core.locator import add_code_path
 from loom.core.model.audited import AuditedTables
 from loom.core.model.scoped import ScopedTables, declared_scopes
 from loom.core.schema_names import SchemaNames, schema_identifier
@@ -69,13 +61,6 @@ _log = logging.getLogger(__name__)
 _SCOPE_SOURCE = re.compile(r"^(identity|request)\.[A-Za-z_]\w*$")
 
 
-class _AppSection(msgspec.Struct, kw_only=True):
-    name: str
-    code_path: str = DEFAULT_CODE_PATH
-    packages: list[str] = msgspec.field(default_factory=list)
-    entry_points: list[EntryPointGroup] = msgspec.field(default_factory=list)
-
-
 @dataclass(frozen=True, slots=True)
 class StoreSchema:
     """One store schema: its models compiled into their own metadata and its declarations.
@@ -99,34 +84,25 @@ class StoreSchema:
     ) -> StoreSchema:
         """Load, discover and compile the models of one store, as the application's runtime does.
 
-        *paths* merge left to right, so a later file wins. A file loads alone;
-        a directory loads ``base.yaml`` then the overlay of the environment
-        ``LOOM_ENV`` selects. With no path, the directory
-        :func:`~loom.core.environment.resolve_config_dir` returns is read.
-        ``${name:key}`` values resolve through the built-in resolvers and the
-        ``LOOM__*`` variables merge last. The models of other stores are left
-        out, and a log line names those stores.
+        *paths* load through :meth:`~loom.core.config.application.LoadedConfig.from_sources`
+        with the built-in resolvers: merged left to right, a later one winning,
+        a directory standing for ``base.yaml`` and the ``LOOM_ENV`` overlay, and
+        the default config directory when none is given. The ``app`` section
+        follows :meth:`~loom.core.config.application.AppConfig.from_config`. The
+        models of other stores are left out, and a log line names those stores.
 
         Raises:
             ConfigError: When a path is missing, a required key is absent or a
                 value has the wrong shape; the message names the key.
         """
-        environment = resolve_environment()
-        files = [
-            file
-            for source in paths or (resolve_config_dir(),)
-            for file in config_source_paths(source, environment)
-        ]
-        context = load_application_config(
-            *files, resolvers=with_built_in_resolvers(), environment=environment
-        )
-        app = context.section(ConfigSection.APP, _AppSection)
-        catalog = load_catalog(context)
+        loaded = LoadedConfig.from_sources(*paths, resolvers=with_built_in_resolvers())
+        app = AppConfig.from_config(loaded.config)
+        catalog = load_catalog(loaded.config)
         spec = catalog.require(
             store, backend=SQLALCHEMY_BACKEND, purpose="the application's schema"
         )
         database = spec.decode(DatabaseConfig)
-        add_code_path(app.code_path, Path(files[0]).resolve().parent)
+        add_code_path(app.code_path, loaded.config_root)
         stores = catalog.models_by_store(
             PackageScanner(app.packages, entry_points=app.entry_points).discover().models
         )
@@ -140,26 +116,26 @@ class StoreSchema:
         schema = database.schema
         metadata = _compiled_metadata(models, schema, spec.path)
         scoped = scoped_tables(metadata)
-        loaded = cls(
+        audited = audited_tables(metadata)
+        return cls(
             models=tuple(models),
             metadata=metadata,
             database=database,
-            bootstrap=None,
+            bootstrap=_bootstrap(schema, spec.path) if cls._needs_guard(scoped, audited) else None,
             scoped=scoped,
-            scope_sources={},
+            scope_sources=_scope_sources(schema, scoped, spec.path) if scoped else {},
             store=store,
-            audited=audited_tables(metadata),
+            audited=audited,
         )
-        if not loaded.is_guarded:
-            return loaded
-        bootstrap = _bootstrap(schema, spec.path)
-        scope_sources = _scope_sources(schema, scoped, spec.path) if scoped else {}
-        return replace(loaded, bootstrap=bootstrap, scope_sources=scope_sources)
+
+    @staticmethod
+    def _needs_guard(scoped: ScopedTables, audited: AuditedTables) -> bool:
+        return bool(scoped or audited)
 
     @property
     def is_guarded(self) -> bool:
         """Whether the store needs the guard: it declares scoped or audited tables."""
-        return bool(self.scoped or self.audited)
+        return self._needs_guard(self.scoped, self.audited)
 
     @property
     def recording_audit_tables(self) -> AuditedTables:

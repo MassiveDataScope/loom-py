@@ -8,14 +8,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loom.composition import phases
-from loom.composition.project import AppConfig, LoadedConfig, Project
+from loom.composition.project import Project
+from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.checks import CheckScope, DeployReport, run_deploy_checks
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
+from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import convert_section
 from loom.core.discovery.base import DiscoveryResult
 from loom.core.engine.declared_observers import check_written_execution_observers
-from loom.core.environment import Environment
+from loom.core.environment import Environment, select_config_sources
 from loom.core.job.config import JobShutdown
 from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
 from loom.core.observability.config import ObservabilityConfig
@@ -79,12 +81,10 @@ class CheckedProject:
                 section of a discovered ``ConfiguredInstaller`` is missing or invalid, as at
                 start-up.
         """
-        loaded = LoadedConfig.from_paths(
-            config_paths,
-            config_dir=config_dir,
+        loaded = LoadedConfig.from_sources(
+            *select_config_sources(config_paths, config_dir, caller="loom check"),
             environment=environment,
-            resolvers=(),
-            caller="loom check",
+            resolvers=with_built_in_resolvers(),
         )
         ctx = loaded.config
         AppConfig.reject_misdeclared(ctx)

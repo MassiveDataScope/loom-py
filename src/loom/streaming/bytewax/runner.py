@@ -21,8 +21,8 @@ from loom.core.config import (
     ConfigResolver,
     ConfigSection,
 )
-from loom.core.config.overrides import load_application_config
-from loom.core.environment import Environment, config_source_paths, resolve_environment
+from loom.core.config.application import LoadedConfig
+from loom.core.environment import Environment, resolve_environment
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.types import PositiveInt
@@ -448,11 +448,9 @@ def _load_yaml(
     path: str, resolvers: Sequence[ConfigResolver], environment: Environment
 ) -> ConfigContext:
     """Load *path*, a file or a config directory, with *resolvers* ahead of the defaults."""
-    return load_application_config(
-        *config_source_paths(path, environment),
-        resolvers=with_built_in_resolvers(resolvers),
-        environment=environment,
-    )
+    return LoadedConfig.from_sources(
+        path, environment=environment, resolvers=with_built_in_resolvers(resolvers)
+    ).config
 
 
 def _recovery_config(recovery: BytewaxRecoverySettings | None) -> RecoveryConfig | None:
