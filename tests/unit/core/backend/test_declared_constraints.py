@@ -204,7 +204,7 @@ class TestDeclaredConstraints:
             long_column: int = ColumnField(Integer)
 
         metadata = MetaData()
-        with pytest.raises(ValueError, match=r"Indexed: __indexes__ \(long_column\).*63 bytes"):
+        with pytest.raises(ValueError, match=r"Indexed: __indexes__ rule 'long_column'.*63 bytes"):
             compile_all(Indexed, metadata=metadata)
 
 
@@ -223,8 +223,8 @@ class TestConstraintNameCollisions:
 
         with pytest.raises(
             ValueError,
-            match=r"'fk_shifts_tenant_id', from foreign key \(tenant_id, cover_id\) and "
-            r"foreign key \(tenant_id, roster_id\); name them apart, for FKs with fk_",
+            match=r"Shift: table shifts has two constraints or indexes named "
+            r"'fk_shifts_tenant_id'; name them apart, for FKs with fk_",
         ):
             compile_all(Roster, Shift, metadata=metadata)
 

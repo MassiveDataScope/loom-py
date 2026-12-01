@@ -63,7 +63,7 @@ DECLARED_DDL_FRAGMENTS = frozenset(
         (
             "loom/stores/sqlalchemy/schema.py",
             "_check_constraint",
-            "CheckConstraint(expression, name=rule, info={_RULE_KEY: f'__checks__ rule {rule!r}'})",
+            "CheckConstraint(expression, name=rule, info={_RULE_KEY: ('__checks__', rule)})",
         ),
     }
 )

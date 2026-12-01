@@ -25,7 +25,6 @@ from sqlalchemy import (
     LargeBinary,
     MetaData,
     Numeric,
-    PrimaryKeyConstraint,
     SmallInteger,
     String,
     Table,
@@ -44,7 +43,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, mapped_column, relationship
 from sqlalchemy.orm import registry as sa_registry
 from sqlalchemy.sql.naming import conv
-from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION, ColumnCollectionMixin
+from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
@@ -404,7 +403,7 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
         Index(
             conv(f"ix_{table_name}_{'_'.join(columns)}"),
             *columns,
-            info={_RULE_KEY: f"__indexes__ ({', '.join(columns)})"},
+            info={_RULE_KEY: ("__indexes__", ", ".join(columns))},
         )
         for columns in declared_indexes(struct_cls)
     ]
@@ -425,10 +424,10 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
 def _check_distinct_names(struct_cls: type, table: Table) -> None:
     """Refuse a table where two constraints or indexes resolve to the same name.
 
-    Postgres would reject the second one at DDL time. The message names the
-    two declarations; when a foreign key is one of them it recommends
-    ``fk_%(table_name)s_%(column_0_N_name)s``, since every composite FK of a
-    scoped table starts with the boundary column.
+    Postgres would reject the second one at DDL time. When both come from a
+    model declaration the message names the two; when a foreign key is one of
+    them it recommends ``fk_%(table_name)s_%(column_0_N_name)s``, since every
+    composite FK of a scoped table starts with the boundary column.
     """
     seen: dict[str, Constraint | Index] = {}
     items: list[Constraint | Index] = [*table.constraints, *table.indexes]
@@ -439,45 +438,22 @@ def _check_distinct_names(struct_cls: type, table: Table) -> None:
         first = seen.setdefault(name, item)
         if first is item:
             continue
-        raise _name_clash(struct_cls, table, name, (first, item))
-
-
-def _name_clash(
-    struct_cls: type, table: Table, name: str, clash: tuple[Constraint | Index, ...]
-) -> InvalidValue:
-    """The error naming the two declarations of *table* that both resolve to *name*."""
-    hint = ""
-    if any(isinstance(item, ForeignKeyConstraint) for item in clash):
-        hint = ", for FKs with fk_%(table_name)s_%(column_0_N_name)s"
-    declarations = " and ".join(sorted(_declaration_of(item) for item in clash))
-    return InvalidValue(
-        f"{struct_cls.__name__}: table {table.name} has two constraints or indexes named "
-        f"{name!r}, from {declarations}; name them apart{hint}"
-    )
-
-
-_UNDECLARED_KINDS: Final[Mapping[type, str]] = {
-    PrimaryKeyConstraint: "primary key",
-    ForeignKeyConstraint: "foreign key",
-    UniqueConstraint: "unique constraint",
-    CheckConstraint: "check",
-    Index: "index",
-}
-
-
-def _declared_rule(item: Constraint | Index) -> str | None:
-    """The model declaration that produced *item*, or ``None`` when loom derived it."""
-    return item.info.get(_RULE_KEY)
-
-
-def _declaration_of(item: Constraint | Index) -> str:
-    """*item* as error messages name it: its declaration, else its kind and columns."""
-    declared = _declared_rule(item)
-    if declared is not None:
-        return declared
-    kind = _UNDECLARED_KINDS.get(type(item), "constraint")
-    columns = item.columns if isinstance(item, ColumnCollectionMixin) else ()
-    return f"{kind} ({', '.join(column.name for column in columns)})"
+        clash = (first, item)
+        rules = [rule for side in clash if (rule := side.info.get(_RULE_KEY)) is not None]
+        sides = ""
+        if len(rules) == len(clash):
+            declarations = sorted(
+                f"{attr} ({label})" if attr == "__indexes__" else f"{attr} rule {label!r}"
+                for attr, label in rules
+            )
+            sides = f", from {' and '.join(declarations)}"
+        hint = ""
+        if any(isinstance(side, ForeignKeyConstraint) for side in clash):
+            hint = ", for FKs with fk_%(table_name)s_%(column_0_N_name)s"
+        raise InvalidValue(
+            f"{struct_cls.__name__}: table {table.name} has two constraints or indexes named "
+            f"{name!r}{sides}; name them apart{hint}"
+        )
 
 
 def _partial_index_of(table_name: str, partial: PartialIndex) -> Index:
@@ -493,7 +469,7 @@ def _partial_index_of(table_name: str, partial: PartialIndex) -> Index:
         *partial.columns,
         unique=partial.kind.is_unique,
         postgresql_where=text(partial.where),
-        info={_RULE_KEY: f"{partial.kind} rule {partial.rule!r}"},
+        info={_RULE_KEY: (partial.kind, partial.rule)},
     )
 
 
@@ -504,7 +480,7 @@ def _check_constraint(rule: str, expression: str) -> CheckConstraint:
     be a static literal with no runtime input; loom checks only that it is a
     non-empty string.
     """
-    return CheckConstraint(expression, name=rule, info={_RULE_KEY: f"__checks__ rule {rule!r}"})
+    return CheckConstraint(expression, name=rule, info={_RULE_KEY: ("__checks__", rule)})
 
 
 def _check_declared_name_lengths(struct_cls: type, constraints: list[Constraint | Index]) -> None:
@@ -514,13 +490,14 @@ def _check_declared_name_lengths(struct_cls: type, constraints: list[Constraint 
     shorten a final (``conv``) name with a hash; both are refused here instead.
     """
     for constraint in constraints:
-        declared = _declared_rule(constraint)
+        declared = constraint.info.get(_RULE_KEY)
         if declared is None:
             continue
+        attr, rule = declared
         name = str(constraint.name)
         if len(name.encode()) > MAX_IDENTIFIER_LENGTH:
             raise InvalidValue(
-                f"{struct_cls.__name__}: {declared} is named {name!r}, longer than "
+                f"{struct_cls.__name__}: {attr} rule {rule!r} is named {name!r}, longer than "
                 f"the {MAX_IDENTIFIER_LENGTH} bytes Postgres keeps; shorten it"
             )
 

@@ -16,54 +16,31 @@ from typing import Any
 
 import pytest
 from alembic import command
-from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.environment import CONFIG_DIR_VARIABLE
-from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations import (
-    ENV_TEMPLATE_PATH,
-    alembic_config,
     check,
     runners,
 )
 from loom.stores.sqlalchemy.rls import integrity
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from tests.integration.agnosticism import bookkeeping, notes, rosters, sites
+from tests.integration.agnosticism import bookkeeping, notes, sites
 from tests.integration.rls.conftest import (
     BootstrapFactory,
-    ScopedDatabase,
+    Trees,
+    UpgradedProduct,
     application_for,
-    bootstrap_factory,
     execute,
     scalar,
+    upgraded_trees,
 )
 
 pytestmark = pytest.mark.integration
 
 _UNRELEASED = GUARD_REVISIONS[-1].number + 1
-
-_SCRIPT_TEMPLATE = '''"""${message}"""
-
-from alembic import op
-import sqlalchemy as sa
-${imports if imports else ""}
-
-revision = ${repr(up_revision)}
-down_revision = ${repr(down_revision)}
-branch_labels = ${repr(branch_labels)}
-depends_on = ${repr(depends_on)}
-
-
-def upgrade() -> None:
-    ${upgrades if upgrades else "pass"}
-
-
-def downgrade() -> None:
-    ${downgrades if downgrades else "pass"}
-'''
 
 _DATA_REVISION = '''"""Review every note, whatever its boundary."""
 
@@ -132,39 +109,6 @@ async def _upgrade_in_subprocess(location: Path, url: str, config_path: Path) ->
     assert process.returncode == 0, err.decode()
 
 
-class Trees:
-    """One structural and one data script location sharing loom's environment."""
-
-    def __init__(self, root: Path, schema: StoreSchema) -> None:
-        self.structural = root / "alembic"
-        self.data = self.structural / "data"
-        self.application = schema
-        env_source = ENV_TEMPLATE_PATH.read_text()
-        for location in (self.structural, self.data):
-            (location / "versions").mkdir(parents=True)
-            (location / "env.py").write_text(env_source)
-            (location / "script.py.mako").write_text(_SCRIPT_TEMPLATE)
-
-    def config(self, location: Path, url: str) -> Config:
-        config = alembic_config(str(location), url)
-        config.attributes["application"] = self.application
-        return config
-
-    def write_revision(self, location: Path, name: str, source: str) -> None:
-        (location / "versions" / f"{name}.py").write_text(source)
-
-
-async def _upgraded_trees(
-    database: ScopedDatabase, product: Any, tmp_path: Path, *, schema: str | None = None
-) -> Trees:
-    application = application_for(product, database, tmp_path, schema=schema)
-    trees = Trees(tmp_path, application)
-    config = trees.config(trees.structural, database.migrator)
-    await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
-    await asyncio.to_thread(command.upgrade, config, "head")
-    return trees
-
-
 _FAILING_REVISION = '''"""A first revision that fails after Alembic created its version table."""
 
 from alembic import op
@@ -207,7 +151,7 @@ class TestMigrations:
     ) -> None:
         database = await scoped_database("notes_auto")
 
-        trees = await _upgraded_trees(database, notes, tmp_path, schema="notes_auto")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_auto")
 
         (revision,) = (trees.structural / "versions").glob("*.py")
         source = revision.read_text()
@@ -267,7 +211,7 @@ class TestMigrations:
             text("SELECT pg_advisory_lock(hashtextextended('loom.schema:notes_locked', 0))")
         )
 
-        trees = await asyncio.wait_for(_upgraded_trees(sites_database, sites, tmp_path), timeout=60)
+        trees = await asyncio.wait_for(upgraded_trees(sites_database, sites, tmp_path), timeout=60)
 
         registered = "SELECT count(*) FROM loom_guard_sites.scoped_table"
         assert await scalar(sites_database.superuser, registered) == len(trees.application.scoped)
@@ -292,7 +236,7 @@ class TestMigrations:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("notes_bypass")
-        trees = await _upgraded_trees(database, notes, tmp_path, schema="notes_bypass")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_bypass")
         trees.write_revision(
             trees.data, "d0001_review", _DATA_REVISION.format(schema="notes_bypass")
         )
@@ -319,7 +263,7 @@ class TestMigrations:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("notes_data")
-        trees = await _upgraded_trees(database, notes, tmp_path, schema="notes_data")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_data")
         await execute(
             database.bypass,
             "INSERT INTO notes_data.notes (owner_id, editor, body) "
@@ -339,7 +283,7 @@ class TestMigrations:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("notes_struct")
-        trees = await _upgraded_trees(database, notes, tmp_path, schema="notes_struct")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_struct")
         trees.write_revision(trees.data, "d9999_structural", _STRUCTURAL_IN_DATA_TREE)
         config = trees.config(trees.data, database.bypass)
 
@@ -350,7 +294,7 @@ class TestMigrations:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("notes_check")
-        trees = await _upgraded_trees(database, notes, tmp_path, schema="notes_check")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_check")
         config = trees.config(trees.structural, database.migrator)
 
         await asyncio.to_thread(check, config, trees.application)
@@ -384,7 +328,7 @@ class TestMigrations:
         from loom.stores.sqlalchemy.rls import verify
 
         database = await scoped_database("notes_verified")
-        trees = await _upgraded_trees(database, notes, tmp_path, schema="notes_verified")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_verified")
 
         report = await verify(database.superuser, trees.application)
 
@@ -429,7 +373,7 @@ class TestMigrations:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("notes_shadow")
-        trees = await _upgraded_trees(database, notes, tmp_path, schema="notes_shadow")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_shadow")
         await execute(
             database.superuser,
             "ALTER EVENT TRIGGER loom_guard_notes_shadow_ddl DISABLE",
@@ -471,7 +415,7 @@ class TestMigrations:
         from loom.stores.sqlalchemy.rls import verify
 
         database = await scoped_database("notes_parts")
-        trees = await _upgraded_trees(database, notes, tmp_path, schema="notes_parts")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_parts")
         (initial,) = (trees.structural / "versions").glob("*.py")
         source = initial.read_text()
         assert "postgresql_partition_by='RANGE (at)'" in source
@@ -541,27 +485,16 @@ class TestMigrations:
         assert await scalar(database.superuser, triggers) == 2
 
 
-@pytest.fixture(scope="module")
-def rosters_database(module_database_uri: str, created_roles: set[str]) -> ScopedDatabase:
-    return asyncio.run(bootstrap_factory(module_database_uri, created_roles)("rosters_auto"))
-
-
-@pytest.fixture(scope="module")
-def rosters_trees(
-    rosters_database: ScopedDatabase, tmp_path_factory: pytest.TempPathFactory
-) -> Trees:
-    tmp_path = tmp_path_factory.mktemp("rosters_auto")
-    return asyncio.run(_upgraded_trees(rosters_database, rosters, tmp_path, schema="rosters_auto"))
-
-
-@pytest.mark.usefixtures("rosters_trees")
 class TestPartialIndexMigration:
-    def test_the_revision_renders_each_partial_index_with_its_predicate(
-        self, rosters_trees: Trees
-    ) -> None:
-        (revision,) = (rosters_trees.structural / "versions").glob("*.py")
+    def test_the_revision_protects_both_tables(self, rosters_upgraded: UpgradedProduct) -> None:
+        assert rosters_upgraded.revision().count("op.protect_scoped_table(") == 2
 
-        partials = re.findall(r"^ *(op\.create_index\(.*_where=.*)$", revision.read_text(), re.M)
+    def test_the_revision_renders_each_partial_index_with_its_predicate(
+        self, rosters_upgraded: UpgradedProduct
+    ) -> None:
+        revision = rosters_upgraded.revision()
+
+        partials = re.findall(r"^ *(op\.create_index\(.*_where=.*)$", revision, re.M)
 
         assert sorted(partials) == [
             "op.create_index(op.f('ix_seats_active'), 'seats', ['tenant_id', 'roster_id'], "
@@ -570,35 +503,43 @@ class TestPartialIndexMigration:
             "unique=True, postgresql_where=sa.text('is_owner'))",
         ]
 
+    async def test_the_upgrade_registers_both_tables_with_the_guard(
+        self, rosters_upgraded: UpgradedProduct
+    ) -> None:
+        registered = "SELECT count(*) FROM loom_guard_rosters_auto.scoped_table"
+
+        assert await scalar(rosters_upgraded.database.superuser, registered) == 2
+
     async def test_the_upgrade_creates_the_constraints_under_their_convention_names(
-        self, rosters_database: ScopedDatabase
+        self, rosters_upgraded: UpgradedProduct
     ) -> None:
         constraints = (
             "SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint "
             "WHERE conrelid IN ('rosters_auto.rosters'::regclass, 'rosters_auto.seats'::regclass)"
         )
 
-        assert await scalar(rosters_database.superuser, constraints) == (
+        assert await scalar(rosters_upgraded.database.superuser, constraints) == (
             "ck_seats_status_code,fk_seats_tenant_id_roster_id,pk_rosters,pk_seats,uq_rosters_tenant_id_code"
         )
 
     async def test_the_upgrade_creates_the_partial_indexes(
-        self, rosters_database: ScopedDatabase
+        self, rosters_upgraded: UpgradedProduct
     ) -> None:
         partials = (
             "SELECT string_agg(concat_ws(' ', indexrelid::regclass, indisunique, "
-            "pg_get_expr(indpred, indrelid)), ',' ORDER BY 1) FROM pg_index "
-            "WHERE indrelid = 'rosters_auto.seats'::regclass AND indpred IS NOT NULL"
+            "pg_get_expr(indpred, indrelid)), ',' ORDER BY indexrelid::regclass::text) "
+            "FROM pg_index WHERE indrelid = 'rosters_auto.seats'::regclass AND indpred IS NOT NULL"
         )
 
-        assert await scalar(rosters_database.superuser, partials) == (
+        assert await scalar(rosters_upgraded.database.superuser, partials) == (
             "rosters_auto.ix_seats_active f (status_code = 'active'::text),"
             "rosters_auto.uq_seats_owner t is_owner"
         )
 
     async def test_check_is_clean_after_the_upgrade(
-        self, rosters_database: ScopedDatabase, rosters_trees: Trees
+        self, rosters_upgraded: UpgradedProduct
     ) -> None:
-        config = rosters_trees.config(rosters_trees.structural, rosters_database.migrator)
+        trees = rosters_upgraded.trees
+        config = trees.config(trees.structural, rosters_upgraded.database.migrator)
 
-        await asyncio.to_thread(check, config, rosters_trees.application)
+        await asyncio.to_thread(check, config, trees.application)

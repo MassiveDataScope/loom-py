@@ -168,6 +168,8 @@ class TestDeclaredChecks:
         with pytest.raises(InvalidType, match=r"Numbered: __checks__ rule 1 must be a string"):
             declared_checks(Numbered)
 
+
+class TestDeclaredPartialIndexes:
     @each_partial_kind
     def test_partial_indexes_are_read_from_the_model(
         self, kind: PartialKind, reader: PartialReader

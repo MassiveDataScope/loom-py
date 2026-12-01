@@ -346,8 +346,8 @@ Names are final where loom builds them (`ix_...`, `uq_<table>_<rule>`) and follo
 `stores.default.schema.naming_convention` otherwise; see [Configuration](#configuration). A
 check, `__indexes__`, `__partial_unique__` or `__partial_indexes__` name longer than the
 63 bytes Postgres keeps raises `ValueError` at compile time instead of being truncated,
-and so do two constraints or indexes of one table that resolve to the same name; the
-message names the two declarations. `__indexes__` and `__partial_indexes__` share the
+and so do two constraints or indexes of one table that resolve to the same name; when
+both come from model declarations, the message names the two. `__indexes__` and `__partial_indexes__` share the
 `ix_<table>_` names, so a rule named like the columns of an `__indexes__` entry
 (`"active"` and `("active",)`) is refused this way.
 
