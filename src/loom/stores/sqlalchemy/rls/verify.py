@@ -210,17 +210,17 @@ async def _registry(
     partitioned scoped table of the model, and must carry its parent's scopes
     and privileges.
     """
-    registry = await GuardRegistry.read(
-        connection, guard=bootstrap.names.guard, schema=bootstrap.schema
-    )
-    registered = scoped.registered_model_tables(registry.parents)
+    registry = await GuardRegistry.read(connection, schema=bootstrap.schema)
+    drift = registry.drift(scoped)
     findings = [
         Finding(table.name, "partition.registration", f"scopes of {table.parent}", "different")
         for table in registry.tables
-        if table.name not in registered and not table.as_parent
+        if table.name not in drift.registered and not table.as_parent
     ]
-    if scoped.registry_drift(registry.parents):
-        findings.append(_diff(None, "registry", "registered tables", scoped.names, registered))
+    if drift:
+        findings.append(
+            _diff(None, "registry", "registered tables", drift.expected, drift.registered)
+        )
     return findings
 
 
@@ -245,7 +245,7 @@ async def _assertion(connection: AsyncConnection) -> list[Finding]:
 async def _acl(connection: AsyncConnection, schema: str) -> tuple[Acl, frozenset[str]]:
     acl: Acl = defaultdict(lambda: defaultdict(set))
     sequences: set[str] = set()
-    rows = await connection.execute(_RELATION_ACL, _in_schema(schema))
+    rows = await connection.execute(_RELATION_ACL, {"schema": schema})
     for row in rows:
         acl[str(row.relname)][str(row.grantee)].add(str(row.privilege_type))
         if row.relkind == "S":
@@ -277,7 +277,7 @@ async def _sequence_usage(
     inserting = scoped.names_granting(Privilege.INSERT)
     writers = bootstrap.names.writers
     findings: list[Finding] = []
-    for row in await connection.execute(_SERIALS, _in_schema(bootstrap.schema)):
+    for row in await connection.execute(_SERIALS, {"schema": bootstrap.schema}):
         table_name, sequence = str(row.table_name), str(row.sequence_name)
         if table_name not in inserting:
             continue
@@ -345,7 +345,7 @@ async def _global_parent_findings(
     scoped_names = scoped.names
     groups = (bootstrap.names.readers, bootstrap.names.writers)
     findings: list[Finding] = []
-    for row in await connection.execute(_FOREIGN_KEYS, _in_schema(bootstrap.schema)):
+    for row in await connection.execute(_FOREIGN_KEYS, {"schema": bootstrap.schema}):
         child, parent = str(row.child), str(row.parent)
         if child in scoped_names and parent not in scoped_names:
             findings.extend(_action_findings(child, (str(row.on_delete), str(row.on_update))))
@@ -445,7 +445,3 @@ def _undeclared_members(rows: list[Any], bootstrap: BootstrapConfig) -> list[Fin
     if undeclared:
         return [_diff(None, "membership.undeclared", "group members", set(), undeclared)]
     return []
-
-
-def _in_schema(schema: str) -> dict[str, str]:
-    return {"schema": schema}

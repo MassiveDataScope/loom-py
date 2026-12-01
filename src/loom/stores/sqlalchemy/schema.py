@@ -135,7 +135,7 @@ class _Compilation:
     tables: dict[str, Any]
     core: dict[type, CoreModel]
     pending: dict[type, dict[str, Relation]]
-    scoped: dict[tuple[str | None, str], ScopedTable] = field(default_factory=dict)
+    scoped: ScopedTables = field(default_factory=ScopedTables)
     audited: dict[tuple[str | None, str], AuditedTable] = field(default_factory=dict)
 
 
@@ -172,7 +172,7 @@ def _compilation_for(metadata: MetaData | None) -> _Compilation:
 
 def scoped_tables(metadata: MetaData | None = None) -> ScopedTables:
     """Row-scoped tables compiled into ``metadata``, keyed by ``(schema, name)``."""
-    return ScopedTables(tuple(_compilation_for(metadata).scoped.values()))
+    return _compilation_for(metadata).scoped
 
 
 def audited_tables(metadata: MetaData | None = None) -> AuditedTables:
@@ -306,7 +306,7 @@ def _register_protection(
             privileges=frozenset(getattr(struct_cls, "__scope_privileges__", READ_WRITE)),
             partition_by=None if partition is None else partition.column,
         )
-        comp.scoped[(table.schema, table.name)] = scoped
+        comp.scoped = comp.scoped.with_table(scoped)
     if is_audited(struct_cls):
         comp.audited[(table.schema, table.name)] = _audited(struct_cls, table)
     schema = comp.metadata.info.get(SCHEMA_KEY)
@@ -977,7 +977,7 @@ def reset_registry(
     _table_registry.clear()
     _core_registry.clear()
     _pending_relations.clear()
-    _shared().scoped.clear()
+    _shared().scoped = ScopedTables()
     SABase.metadata.clear()
     SABase.registry.dispose()
     if naming_convention is _KEEP_CONVENTION:

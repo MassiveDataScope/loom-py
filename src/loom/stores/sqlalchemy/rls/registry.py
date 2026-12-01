@@ -1,8 +1,8 @@
-"""The tables a guard registered, read from its catalogue in one statement.
+"""The tables a guard registered, and how they differ from a store's scoped tables.
 
-``verify`` reports how the registry differs from the model and
+``verify`` reports the drift and
 :class:`~loom.stores.sqlalchemy.migrations.guard.SchemaGuard` refuses it;
-both read it here.
+both read the registry here, in one statement.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from loom.stores.sqlalchemy.scoped_ddl import GUARD_FIRST
+from loom.core.model.scoped import ScopedTables
 
 REGISTERED: Final = (
     "SELECT c.relname, p.relname AS parent, "
@@ -25,7 +25,30 @@ REGISTERED: Final = (
     "LEFT JOIN scoped_table pt ON pt.rel = p.oid"
 )
 _REGISTERED: Final = text(REGISTERED)
-_GUARD_FIRST: Final = text(GUARD_FIRST)
+
+
+@dataclass(frozen=True, slots=True)
+class RegistryDrift:
+    """The scoped tables a registry should hold, and the model tables it holds.
+
+    Falsy when the two agree.
+    """
+
+    expected: frozenset[str]
+    registered: frozenset[str]
+
+    @property
+    def missing(self) -> frozenset[str]:
+        """The scoped tables the registry lacks."""
+        return self.expected - self.registered
+
+    @property
+    def extra(self) -> frozenset[str]:
+        """The registered tables that stand for no scoped table."""
+        return self.registered - self.expected
+
+    def __bool__(self) -> bool:
+        return self.expected != self.registered
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,13 +72,11 @@ class GuardRegistry:
     tables: tuple[RegisteredTable, ...]
 
     @classmethod
-    async def read(cls, connection: AsyncConnection, *, guard: str, schema: str) -> GuardRegistry:
-        """Read the registry of the guard ``guard``, which protects ``schema``.
+    async def read(cls, connection: AsyncConnection, *, schema: str) -> GuardRegistry:
+        """Read the registry of the guard that protects ``schema``.
 
-        Puts the guard's schema first on the search path, for the rest of the
-        caller's transaction.
+        The caller has put the guard's schema first on the search path.
         """
-        await connection.execute(_GUARD_FIRST, {"guard": guard})
         rows = await connection.execute(_REGISTERED, {"schema": schema})
         return cls(
             tuple(
@@ -68,7 +89,16 @@ class GuardRegistry:
             )
         )
 
-    @property
-    def parents(self) -> dict[str, str | None]:
-        """Each registered table, mapped to the table it is a partition of or ``None``."""
-        return {table.name: table.parent for table in self.tables}
+    def drift(self, scoped: ScopedTables) -> RegistryDrift:
+        """How this registry differs from ``scoped``.
+
+        A registered partition of a partitioned table of ``scoped`` is not in
+        the model and stands for its parent, so it is left out; every other
+        registered table counts as itself.
+        """
+        registered = frozenset(
+            table.name
+            for table in self.tables
+            if table.parent is None or scoped.partitioned(table.parent) is None
+        )
+        return RegistryDrift(expected=scoped.names, registered=registered)

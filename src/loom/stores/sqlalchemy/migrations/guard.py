@@ -164,8 +164,9 @@ class SchemaGuard:
         Raises:
             ConfigError: Naming the missing and the unexpected tables.
         """
-        registry = await GuardRegistry.read(connection, guard=self.name, schema=self.schema)
-        drift = self.store.scoped.registry_drift(registry.parents)
+        await connection.execute(text(GUARD_FIRST), {"guard": self.name})
+        registry = await GuardRegistry.read(connection, schema=self.schema)
+        drift = registry.drift(self.store.scoped)
         if drift:
             raise ConfigError(
                 f"registry drift in {self.name}: "
