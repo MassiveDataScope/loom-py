@@ -23,6 +23,10 @@ class TestFieldRef:
         assert ref.path == ("profile", "name")
         assert ref.leaf == "name"
 
+    def test_resolve_is_reserved_after_a_segment_but_open_at_the_root(self) -> None:
+        assert F("user").resolve.path == ("resolve",)
+        assert callable(F("user").profile.resolve)
+
     def test_supports_or_expression(self) -> None:
         expr = F(AcmeEmailPatch).email | F(AcmeEmailPatch).email
         assert expr.op is PredicateOp.OR

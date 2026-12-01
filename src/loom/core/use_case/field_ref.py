@@ -18,6 +18,9 @@ class PredicateOp(StrEnum):
     AND = "and"
 
 
+_COMBINE = {PredicateOp.OR: any, PredicateOp.AND: all}
+
+
 @dataclass(frozen=True, slots=True)
 class FieldRef:
     """Declarative reference to a field path on a command (or loaded alias)."""
@@ -78,15 +81,8 @@ class FieldExpr:
 
     def is_present(self, command: Command, fields_set: frozenset[str]) -> bool:
         """Evaluate the ``|`` / ``&`` combination of its references for presence."""
-        if self.op is PredicateOp.OR:
-            return self.left.is_present(command, fields_set) or self.right.is_present(
-                command, fields_set
-            )
-        if self.op is PredicateOp.AND:
-            return self.left.is_present(command, fields_set) and self.right.is_present(
-                command, fields_set
-            )
-        raise InvalidValue("Unsupported predicate op")
+        combine = _COMBINE[self.op]
+        return combine(side.is_present(command, fields_set) for side in (self.left, self.right))
 
 
 class _FieldRefFactory:
