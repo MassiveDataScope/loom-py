@@ -17,8 +17,8 @@ def describe_app(introspection: AppIntrospection) -> dict[str, Any]:
 
     The identity always appears under ``"app"``; every contributor adds its
     projection under its own section, in declaration order.  References are
-    imported here and nowhere else, which is what keeps ``loom.core`` free of
-    pillar imports.
+    imported when described, by :meth:`ContributorRef.contributor_callable`,
+    which is what keeps ``loom.core`` free of pillar imports.
 
     Args:
         introspection: Application identity plus its contributor references.
@@ -27,10 +27,9 @@ def describe_app(introspection: AppIntrospection) -> dict[str, Any]:
         Mapping of section name to contribution, starting with ``"app"``.
 
     Raises:
-        IntrospectionError: When a reference is not ``"module:callable"``, its
-            module or attribute cannot be resolved, the attribute is not
-            callable, a section is declared twice, or a section is the
-            reserved ``"app"``.
+        IntrospectionError: When a reference cannot be resolved (malformed, or
+            its module or attribute is missing), its target is not callable, a
+            section is declared twice, or a section is the reserved ``"app"``.
 
     Example::
 

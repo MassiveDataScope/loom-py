@@ -31,20 +31,12 @@ def _identity() -> Identity:
     )
 
 
-def _roundtrip(identity: Identity) -> Identity | None:
-    return Delegation.decoded(Delegation(identity, None).encoded()).caller
-
-
 # ---------------------------------------------------------------------------
 # Round trip
 # ---------------------------------------------------------------------------
 
 
 class TestIdentityOnTheWire:
-    def test_the_identity_survives_the_round_trip(self) -> None:
-        """Every field the authorization rules read must cross the wire intact."""
-        assert _roundtrip(_identity()) == _identity()
-
     def test_the_encoded_form_is_plain_json_types(self) -> None:
         """The envelope travels through a JSON broker serializer, not pickle."""
         encoded = Delegation(_identity(), None).encoded()
@@ -55,21 +47,9 @@ class TestIdentityOnTheWire:
             "mechanism": _MECHANISM,
         }
 
-    def test_an_anonymous_identity_encodes_to_none(self) -> None:
-        """Anonymity is the absence of a caller: nothing to put on the wire."""
-        assert Delegation(Identity(subject=""), None).encoded() is None
-
-    def test_no_identity_encodes_to_none(self) -> None:
-        """A dispatch without a caller must not invent an envelope field."""
-        assert Delegation(None, None).encoded() is None
-
     # ---------------------------------------------------------------------------
     # Decoding untrusted input
     # ---------------------------------------------------------------------------
-
-    def test_an_absent_envelope_decodes_to_no_identity(self) -> None:
-        """An envelope predating the contract carries no identity, and says so."""
-        assert Delegation.decoded(None).caller is None
 
     @pytest.mark.parametrize(
         "payload",

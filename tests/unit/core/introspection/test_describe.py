@@ -100,53 +100,26 @@ class TestContributorResolution:
 class TestInvalidContributors:
     """Every unusable reference is reported as an ``IntrospectionError``."""
 
-    def test_fails_when_the_ref_lacks_the_module_colon_callable_shape(self) -> None:
-        """A reference without ``:`` names no callable at all."""
-        ref = ContributorRef(section="agents", contributor="loom.core.introspection", subject=())
-
-        app = _introspection(ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
-
-    def test_fails_when_the_module_does_not_exist(self) -> None:
-        """An unimportable module is a wiring error, reported as such."""
+    @pytest.mark.parametrize(
+        ("contributor", "message"),
+        [
+            pytest.param("loom.core.introspection", "cannot be resolved", id="malformed"),
+            pytest.param(
+                "loom.core.introspection_absent_module:describe", "cannot be resolved", id="module"
+            ),
+            pytest.param("{module}:absent", "cannot be resolved", id="attribute"),
+            pytest.param("{module}:not_callable", "is not callable", id="not-callable"),
+        ],
+    )
+    def test_an_unusable_reference_is_refused_with_its_reason(
+        self, contributor_module: str, contributor: str, message: str
+    ) -> None:
         ref = ContributorRef(
-            section="agents",
-            contributor="loom.core.introspection_absent_module:describe",
-            subject=(),
+            section="agents", contributor=contributor.format(module=contributor_module), subject=()
         )
 
-        app = _introspection(ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
-
-    def test_fails_when_the_attribute_does_not_exist(self, contributor_module: str) -> None:
-        """A module that does not expose the named attribute is a wiring error."""
-        ref = ContributorRef(
-            section="agents",
-            contributor=f"{contributor_module}:absent",
-            subject=(),
-        )
-
-        app = _introspection(ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
-
-    def test_fails_when_the_attribute_is_not_callable(self, contributor_module: str) -> None:
-        """A contributor must be callable; a plain value cannot project anything."""
-        ref = ContributorRef(
-            section="agents",
-            contributor=f"{contributor_module}:not_callable",
-            subject=(),
-        )
-
-        app = _introspection(ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
+        with pytest.raises(IntrospectionError, match=message):
+            describe_app(_introspection(ref))
 
     def test_fails_when_two_contributors_declare_the_same_section(
         self, contributor_module: str
