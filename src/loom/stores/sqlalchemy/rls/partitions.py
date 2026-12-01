@@ -25,7 +25,8 @@ from loom.core.config import ConfigError
 from loom.core.model.partition import Interval, range_partitions
 from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, PARTITION_GUARD_REVISION
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
+from loom.stores.sqlalchemy.rls.integrity import require_installed_revision
 from loom.stores.sqlalchemy.scoped_ddl import (
     APP_FIRST,
     ASSERT_SCHEMA,
@@ -170,7 +171,7 @@ async def _prepared(
             f"{schema!r}, found {user!r} in {landed!r}"
         )
     await connection.run_sync(
-        GUARD_REVISIONS.require_installed, guard, minimum=PARTITION_GUARD_REVISION
+        require_installed_revision, guard, minimum=GUARD_REVISIONS.partition_revision
     )
     await connection.execute(_GUARD_FIRST, _path(bootstrap))
     return connection

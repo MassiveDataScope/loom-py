@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from importlib.resources import files
 
+from loom.stores.sqlalchemy.rls.catalog import digest
 from loom.stores.sqlalchemy.rls.guard_manifest import (
     GUARD_REVISIONS,
     PREFLIGHT_FILE,
     PREFLIGHT_SHA256,
-    digest,
     preflight_sql,
 )
 

@@ -6,15 +6,9 @@ from typing import Any
 import pytest
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.rls.guard_manifest import (
-    CATALOG,
-    FUNCTIONS,
-    GUARD_REVISIONS,
-    GuardRevision,
-    GuardRevisions,
-    catalog_digest,
-)
-from loom.stores.sqlalchemy.rls.integrity import CATALOG_CHECKS, catalog_problems
+from loom.stores.sqlalchemy.rls.catalog import CATALOG_CHECKS, FUNCTIONS, catalog_digest
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevision, GuardRevisions
+from loom.stores.sqlalchemy.rls.integrity import catalog_problems, require_installed_revision
 from loom.testing import make
 
 GUARD = "loom_guard_s1"
@@ -42,15 +36,13 @@ def revisions(function_lines: dict[int, list[str]]) -> GuardRevisions:
     return GuardRevisions(released=released, minimum_compatible=2, audit_revision=3)
 
 
-class RecordingExecutor:
-    """A `SyncExecutor` that records its statements and answers the lines it was given."""
+class ScriptedExecutor:
+    """A `SyncExecutor` that answers every statement with the catalogue lines it was given."""
 
     def __init__(self, lines: list[str]) -> None:
-        self.calls: list[tuple[Any, Any]] = []
         self._rows = [SimpleNamespace(line=line) for line in lines]
 
     def execute(self, statement: Any, parameters: Any = None, /) -> Any:
-        self.calls.append((statement, parameters))
         return self._rows
 
 
@@ -86,18 +78,6 @@ class TestRevision:
         assert revisions.revision(number) is revisions.latest
 
 
-class TestAtLeast:
-    @pytest.mark.parametrize(
-        ("minimum", "expected"),
-        [(None, 2), (1, 2), (2, 2), (3, 3)],
-        ids=["default", "below", "equal", "above"],
-    )
-    def test_a_minimum_is_raised_to_the_minimum_compatible(
-        self, revisions: GuardRevisions, minimum: int | None, expected: int
-    ) -> None:
-        assert revisions.at_least(minimum) == expected
-
-
 class TestRequiredFor:
     @pytest.mark.parametrize(
         ("audited", "expected"), [(True, 3), (False, None)], ids=["audited", "not-audited"]
@@ -113,20 +93,11 @@ class TestRequiredFor:
         assert revisions.through(2).required_for(True) == 3
 
 
-class TestRequireInstalled:
-    def test_the_installed_guard_is_read_by_its_functions_only(
-        self, revisions: GuardRevisions, function_lines: dict[int, list[str]]
-    ) -> None:
-        executor = RecordingExecutor(function_lines[2])
-
-        revisions.require_installed(executor, GUARD)
-
-        assert executor.calls == [(CATALOG, {"guard": GUARD, "kinds": [FUNCTIONS]})]
-
+class TestRequireFunctions:
     @pytest.mark.parametrize(
         ("installed", "minimum"),
-        [(2, None), (2, 2), (3, 3)],
-        ids=["default-minimum", "explicit-minimum", "above-minimum"],
+        [(2, None), (2, 2), (3, 3), (2, 1)],
+        ids=["default-minimum", "explicit-minimum", "above-minimum", "explicit-below-compatible"],
     )
     def test_a_guard_at_or_above_the_minimum_is_accepted(
         self,
@@ -135,9 +106,9 @@ class TestRequireInstalled:
         installed: int,
         minimum: int | None,
     ) -> None:
-        executor = RecordingExecutor(function_lines[installed])
+        accepted = revisions.require_functions(function_lines[installed], GUARD, minimum=minimum)
 
-        assert revisions.require_installed(executor, GUARD, minimum=minimum) is None
+        assert accepted is None
 
     @pytest.mark.parametrize(
         ("installed", "minimum", "needs"),
@@ -152,16 +123,39 @@ class TestRequireInstalled:
         minimum: int | None,
         needs: int,
     ) -> None:
-        executor = RecordingExecutor(function_lines[installed])
-
         with pytest.raises(ConfigError, match=f"guard revision pending.*needs {needs}"):
-            revisions.require_installed(executor, GUARD, minimum=minimum)
+            revisions.require_functions(function_lines[installed], GUARD, minimum=minimum)
 
     def test_a_guard_this_release_does_not_ship_is_refused(self, revisions: GuardRevisions) -> None:
-        executor = RecordingExecutor(["a function nobody released"])
+        with pytest.raises(ConfigError, match="not one this release"):
+            revisions.require_functions(["a function nobody released"], GUARD)
+
+
+class TestRequireInstalledRevision:
+    def test_a_guard_whose_catalogue_matches_a_released_revision_is_accepted(
+        self, revisions: GuardRevisions, function_lines: dict[int, list[str]]
+    ) -> None:
+        executor = ScriptedExecutor(function_lines[2])
+
+        accepted = require_installed_revision(executor, GUARD, revisions=revisions)
+
+        assert accepted is None
+
+    def test_a_guard_whose_catalogue_matches_no_released_revision_is_refused(
+        self, revisions: GuardRevisions
+    ) -> None:
+        executor = ScriptedExecutor(["a function nobody released"])
 
         with pytest.raises(ConfigError, match="not one this release"):
-            revisions.require_installed(executor, GUARD)
+            require_installed_revision(executor, GUARD, revisions=revisions)
+
+    def test_a_guard_below_the_minimum_is_pending(
+        self, revisions: GuardRevisions, function_lines: dict[int, list[str]]
+    ) -> None:
+        executor = ScriptedExecutor(function_lines[1])
+
+        with pytest.raises(ConfigError, match="guard revision pending"):
+            require_installed_revision(executor, GUARD, revisions=revisions)
 
 
 class TestPending:
@@ -193,8 +187,13 @@ class TestThrough:
 
         assert [revision.number for revision in older.released] == [1, 2]
 
-    def test_it_keeps_the_minimum_compatible_revision(self, revisions: GuardRevisions) -> None:
-        assert revisions.through(2).minimum_compatible == revisions.minimum_compatible
+    @pytest.mark.parametrize(
+        ("number", "expected"), [(2, 2), (1, 1)], ids=["kept", "lowered-to-the-number"]
+    )
+    def test_the_minimum_compatible_revision_is_one_of_the_kept(
+        self, revisions: GuardRevisions, number: int, expected: int
+    ) -> None:
+        assert revisions.through(number).minimum_compatible == expected
 
 
 class TestCatalogProblemsMinimum:

@@ -10,15 +10,13 @@ bootstrap.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from importlib.resources import files
-from typing import Any, Final, Protocol
-
-from sqlalchemy import text
+from typing import Final
 
 from loom.core.config import ConfigError
+from loom.stores.sqlalchemy.rls.catalog import FUNCTIONS, catalog_digest, digest
 
 _GUARD: Final = files("loom.stores.sqlalchemy.rls") / "guard"
 PREFLIGHT_FILE: Final = "preflight.sql"
@@ -43,23 +41,18 @@ class GuardRevision:
         return _verified(self.filename, self.sha256)
 
 
-PARTITION_GUARD_REVISION: Final = 2
-AUDIT_GUARD_REVISION: Final = 3
-
-
-class SyncExecutor(Protocol):
-    """A synchronous connection, or the bind Alembic hands an operation."""
-
-    def execute(self, statement: Any, parameters: Any = ..., /) -> Any: ...
-
-
 @dataclass(frozen=True, slots=True)
 class GuardRevisions:
-    """The guard revisions a release ships, the lowest it calls and the one adding the audit."""
+    """The guard revisions a release ships and the revision each of its rules asks of a guard.
+
+    ``minimum_compatible`` is the lowest revision startup accepts; ``partition_revision`` and
+    ``audit_revision`` are the ones that add partition management and the audit log.
+    """
 
     released: tuple[GuardRevision, ...]
     minimum_compatible: int = 1
-    audit_revision: int = AUDIT_GUARD_REVISION
+    partition_revision: int = 2
+    audit_revision: int = 3
 
     @property
     def latest(self) -> GuardRevision:
@@ -83,46 +76,34 @@ class GuardRevisions:
             (revision for revision in self.released if revision.number == number), self.latest
         )
 
-    def at_least(self, minimum: int | None) -> int:
-        """``minimum`` raised to the minimum compatible revision, which is the default."""
-        if minimum is None:
-            return self.minimum_compatible
-        return max(minimum, self.minimum_compatible)
-
     def required_for(self, audited: bool) -> int | None:
         """The lowest guard revision a store needs: the audit log's when it audits, else any."""
         return self.audit_revision if audited else None
 
-    def require(self, number: int | None, guard: str, *, minimum: int) -> None:
-        """Refuse a guard this release does not know or one below ``minimum``.
+    def require_functions(
+        self, functions_lines: Iterable[str], guard: str, *, minimum: int | None = None
+    ) -> None:
+        """Refuse a guard whose functions are no released revision, or one below ``minimum``.
+
+        ``functions_lines`` are the catalogue lines of the guard's functions;
+        ``minimum`` is raised to the minimum compatible revision, which is also its default.
 
         Raises:
             ConfigError: Naming the guard and what to run.
         """
+        number = self.identify(catalog_digest(functions_lines))
+        needed = (
+            self.minimum_compatible if minimum is None else max(minimum, self.minimum_compatible)
+        )
         if number is None:
             raise ConfigError(
                 f"the guard {guard} is not one this release of loom ships: run apply_bootstrap"
             )
-        if number < minimum:
+        if number < needed:
             raise ConfigError(
                 f"guard revision pending: {guard} is at revision {number} and this release of "
-                f"loom needs {minimum}; upgrade the application, then run apply_bootstrap"
+                f"loom needs {needed}; upgrade the application, then run apply_bootstrap"
             )
-
-    def require_installed(
-        self, connection: SyncExecutor, guard: str, *, minimum: int | None = None
-    ) -> None:
-        """Read the functions of ``guard`` and refuse a revision below ``minimum``.
-
-        ``minimum`` defaults to the minimum compatible revision. Async callers enter
-        through ``AsyncConnection.run_sync``.
-
-        Raises:
-            ConfigError: When the guard is unknown or its revision is pending.
-        """
-        rows = connection.execute(CATALOG, catalog_parameters(guard, (FUNCTIONS,)))
-        number = self.identify(catalog_digest(str(row.line) for row in rows))
-        self.require(number, guard, minimum=self.at_least(minimum))
 
     def pending(self, applied: Mapping[int, str]) -> tuple[GuardRevision, ...]:
         """The revisions still to apply after checking the ones already applied.
@@ -144,79 +125,15 @@ class GuardRevisions:
         return tuple(revision for revision in self.released if revision.number not in applied)
 
     def through(self, number: int) -> GuardRevisions:
-        """These revisions up to ``number``, for installing an older guard."""
-        return replace(self, released=tuple(r for r in self.released if r.number <= number))
+        """These revisions up to ``number``, for installing an older guard.
 
-
-def digest(text: str) -> str:
-    """Return the hexadecimal SHA-256 of ``text`` encoded as UTF-8."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def catalog_digest(lines: Iterable[str]) -> str:
-    """Digest catalogue lines independently of their order."""
-    return digest("\x1e".join(sorted(lines)))
-
-
-FUNCTIONS: Final = "functions"
-_CATALOG_SQL: Final = (
-    "WITH g AS (SELECT oid FROM pg_namespace WHERE nspname = :guard) "
-    "SELECT kind, line FROM ("
-    "SELECT 'functions' AS kind, replace(concat_ws(chr(31), p.proname, "
-    "pg_get_function_identity_arguments(p.oid), pg_get_function_arguments(p.oid), "
-    "pg_get_function_result(p.oid)), quote_ident(:guard) || '.', '') || chr(31) "
-    "|| concat_ws(chr(31), l.lanname, p.prosecdef, p.provolatile, p.proisstrict, "
-    "p.proleakproof, p.proparallel, p.prokind, p.prosrc) AS line "
-    "FROM pg_proc p JOIN g ON g.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang "
-    "UNION ALL SELECT 'relations', c.relname || ':' || c.relkind::text "
-    "FROM pg_class c JOIN g ON g.oid = c.relnamespace "
-    "UNION ALL SELECT 'columns', c.relname || '.' || a.attname || ' ' "
-    "|| format_type(a.atttypid, a.atttypmod) || CASE WHEN a.attnotnull THEN ' NOT NULL' "
-    "ELSE '' END || coalesce(' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid), '') "
-    "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN g ON g.oid = c.relnamespace "
-    "LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum "
-    "WHERE a.attnum > 0 AND NOT a.attisdropped "
-    "UNION ALL SELECT 'constraints', c.relname || '.' || con.conname || ' ' "
-    "|| pg_get_constraintdef(con.oid) "
-    "FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid "
-    "JOIN g ON g.oid = c.relnamespace "
-    "UNION ALL SELECT 'triggers', c.relname || '.' || t.tgname || ' ' || t.tgenabled::text || ' ' "
-    "|| t.tgtype || ' ' || f.proname || ' ' || (f.pronamespace = g.oid) "
-    "FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN g ON g.oid = c.relnamespace "
-    "JOIN pg_proc f ON f.oid = t.tgfoid "
-    "UNION ALL SELECT 'triggers', c.relname || ' rule ' || r.rulename "
-    "FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class JOIN g ON g.oid = c.relnamespace "
-    "UNION ALL SELECT 'objects', 'operator ' || o.oprname "
-    "FROM pg_operator o JOIN g ON g.oid = o.oprnamespace "
-    "UNION ALL SELECT 'objects', 'type ' || t.typname FROM pg_type t "
-    "JOIN g ON g.oid = t.typnamespace LEFT JOIN pg_type e ON e.oid = t.typelem "
-    "WHERE t.typrelid = 0 AND coalesce(e.typrelid, 0) = 0 "
-    "UNION ALL SELECT 'objects', 'operator class ' || opcname "
-    "FROM pg_opclass JOIN g ON g.oid = opcnamespace "
-    "UNION ALL SELECT 'objects', 'operator family ' || opfname "
-    "FROM pg_opfamily JOIN g ON g.oid = opfnamespace "
-    "UNION ALL SELECT 'objects', 'collation ' || collname "
-    "FROM pg_collation JOIN g ON g.oid = collnamespace "
-    "UNION ALL SELECT 'objects', 'conversion ' || conname "
-    "FROM pg_conversion JOIN g ON g.oid = connamespace "
-    "UNION ALL SELECT 'objects', 'text search configuration ' || cfgname "
-    "FROM pg_ts_config JOIN g ON g.oid = cfgnamespace "
-    "UNION ALL SELECT 'objects', 'text search dictionary ' || dictname "
-    "FROM pg_ts_dict JOIN g ON g.oid = dictnamespace "
-    "UNION ALL SELECT 'objects', 'text search parser ' || prsname "
-    "FROM pg_ts_parser JOIN g ON g.oid = prsnamespace "
-    "UNION ALL SELECT 'objects', 'text search template ' || tmplname "
-    "FROM pg_ts_template JOIN g ON g.oid = tmplnamespace "
-    "UNION ALL SELECT 'objects', 'statistics ' || stxname "
-    "FROM pg_statistic_ext JOIN g ON g.oid = stxnamespace"
-    ") AS catalog WHERE kind = ANY (CAST(:kinds AS text[]))"
-)
-CATALOG: Final = text(_CATALOG_SQL)
-
-
-def catalog_parameters(guard: str, kinds: Iterable[str]) -> dict[str, Any]:
-    """The bind parameters of :data:`CATALOG` for ``guard`` and the catalogue ``kinds``."""
-    return {"guard": guard, "kinds": list(kinds)}
+        ``minimum_compatible`` is lowered to ``number`` when it was above it.
+        """
+        return replace(
+            self,
+            released=tuple(r for r in self.released if r.number <= number),
+            minimum_compatible=min(self.minimum_compatible, number),
+        )
 
 
 def preflight_sql() -> str:
@@ -289,7 +206,6 @@ GUARD_REVISIONS: Final = GuardRevisions(
             ),
         ),
     ),
-    minimum_compatible=1,
 )
 
 AUDIT_LOG_COLUMNS: Final = (

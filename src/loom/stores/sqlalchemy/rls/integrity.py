@@ -14,25 +14,29 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.model.privilege import Privilege
 from loom.core.model.scoped import ScopedTable, ScopedTables
-from loom.stores.sqlalchemy.rls.guard_manifest import (
-    AUDIT_GUARD_REVISION,
-    AUDIT_LOG_SHAPE,
+from loom.stores.sqlalchemy.rls.catalog import (
     CATALOG,
+    CATALOG_CHECKS,
     FUNCTIONS,
+    catalog_digest,
+    catalog_lines,
+    catalog_parameters,
+    guard_parameters,
+)
+from loom.stores.sqlalchemy.rls.guard_manifest import (
+    AUDIT_LOG_SHAPE,
     GUARD_REVISIONS,
     OWNER_FUNCTIONS,
     OWNER_TABLES,
     PINNED_SETTINGS,
     GuardRevisions,
-    catalog_digest,
-    catalog_parameters,
 )
 from loom.stores.sqlalchemy.scoped_ddl import MISSING_EVENT_TRIGGERS
 
@@ -57,7 +61,6 @@ AUDIT_SUPPORTED: Final = (
 AUDIT_READABLE: Final = (
     "SELECT has_table_privilege(to_regclass(quote_ident(:schema) || '.audit_log'), 'SELECT')"
 )
-CATALOG_CHECKS: Final = (FUNCTIONS, "relations", "columns", "constraints", "triggers", "objects")
 SCHEMA_KIND: Final = "schema"
 _SCHEMA_PARAM: Final = SCHEMA_KIND
 _AUDIT_LOG: Final = "audit_log"
@@ -158,14 +161,14 @@ async def guard_problems(
     guard knows. With ``installer`` the guard's owner must be that role.
     """
     rows = await connection.execute(CATALOG, catalog_parameters(guard, CATALOG_CHECKS))
-    lines = _lines(rows)
+    lines = catalog_lines(rows)
     if not lines[FUNCTIONS]:
         return [Problem("guard.functions", guard, "installed", _MISSING)]
     problems = catalog_problems(lines, guard)
-    access = list(await connection.execute(_ACCESS, _guard_parameters(guard)))
+    access = list(await connection.execute(_ACCESS, guard_parameters(guard)))
     problems += owner_problems(access, installer)
     problems += access_problems(access, guard, owner)
-    triggers = await connection.execute(_MISSING_EVENT_TRIGGERS, _guard_parameters(guard))
+    triggers = await connection.execute(_MISSING_EVENT_TRIGGERS, guard_parameters(guard))
     problems += [
         Problem("guard.event_triggers", str(row[0]), "enabled always", "missing or changed")
         for row in triggers
@@ -249,9 +252,11 @@ async def audit_months_covered(
 
 async def _older_than_audit(connection: AsyncConnection, guard: str) -> Problem | None:
     """A problem when the installed guard predates the audit log's revision."""
-    if (await connection.execute(_AUDIT_SUPPORTED, _guard_parameters(guard))).scalar():
+    if (await connection.execute(_AUDIT_SUPPORTED, guard_parameters(guard))).scalar():
         return None
-    return Problem("audit.guard_revision", guard, f"revision {AUDIT_GUARD_REVISION}", "older")
+    return Problem(
+        "audit.guard_revision", guard, f"revision {GUARD_REVISIONS.audit_revision}", "older"
+    )
 
 
 def audit_shape_problems(lines: Sequence[str]) -> list[Problem]:
@@ -283,7 +288,7 @@ async def table_problems(
 ) -> list[Problem]:
     """Compare every scoped model table with its canonical protection in the catalogue."""
     parameters = {
-        **_guard_parameters(guard),
+        **guard_parameters(guard),
         _SCHEMA_PARAM: schema,
         "trigger": OWNER_TRIGGER,
         "names": sorted(scoped.names),
@@ -319,6 +324,30 @@ def _protection_problems(row: Any, table: ScopedTable) -> list[Problem]:
         for check, passed, wanted, got in checks
         if not passed
     ]
+
+
+class SyncExecutor(Protocol):
+    """A synchronous connection, or the bind Alembic hands an operation."""
+
+    def execute(self, statement: Any, parameters: Any = ..., /) -> Any: ...
+
+
+def require_installed_revision(
+    connection: SyncExecutor,
+    guard: str,
+    *,
+    minimum: int | None = None,
+    revisions: GuardRevisions = GUARD_REVISIONS,
+) -> None:
+    """Read the functions of ``guard`` and refuse a revision below ``minimum``.
+
+    The one revision check: async callers enter through ``AsyncConnection.run_sync``.
+
+    Raises:
+        ConfigError: When the guard is unknown or its revision is pending.
+    """
+    rows = connection.execute(CATALOG, catalog_parameters(guard, (FUNCTIONS,)))
+    revisions.require_functions((str(row.line) for row in rows), guard, minimum=minimum)
 
 
 def catalog_problems(
@@ -373,14 +402,3 @@ def access_problems(rows: Sequence[Any], guard: str, owner: str) -> list[Problem
                 Problem("guard.function_config", str(row.subject), str(settings), str(row.config))
             )
     return problems
-
-
-def _guard_parameters(guard: str) -> dict[str, Any]:
-    return {"guard": guard}
-
-
-def _lines(rows: Iterable[Any]) -> dict[str, list[str]]:
-    lines: dict[str, list[str]] = {check: [] for check in CATALOG_CHECKS}
-    for row in rows:
-        lines[str(row.kind)].append(str(row.line))
-    return lines

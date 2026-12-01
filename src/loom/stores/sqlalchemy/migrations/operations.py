@@ -20,7 +20,8 @@ from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.model.partition import Interval, as_date, range_partitions, validate_interval
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, PARTITION_GUARD_REVISION
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
+from loom.stores.sqlalchemy.rls.integrity import SyncExecutor, require_installed_revision
 from loom.stores.sqlalchemy.scoped_ddl import (
     APP_FIRST,
     CREATE_RANGE_PARTITION,
@@ -254,10 +255,6 @@ class HandWrittenProtectOp(MigrateOperation):
 _PartitionOp: TypeAlias = "EnsureRangePartitionsOp | DetachRangePartitionsOp | DropPartitionsOp"
 
 
-class _Bind(Protocol):
-    def execute(self, clause: Any, parameters: Any = ..., /) -> Any: ...
-
-
 class _Context(Protocol):
     opts: dict[str, Any]
 
@@ -265,7 +262,7 @@ class _Context(Protocol):
 class GuardOperations(Protocol):
     """The part of Alembic's ``Operations`` a guard operation needs."""
 
-    def get_bind(self) -> _Bind: ...
+    def get_bind(self) -> SyncExecutor: ...
 
     def get_context(self) -> _Context: ...
 
@@ -284,7 +281,7 @@ def run_guard_operation(operations: GuardOperations, op: MigrateOperation) -> No
     path = {"schema": str(schema), "guard": str(guard)}
     bind = operations.get_bind()
     if isinstance(op, _PARTITION_OPS):
-        GUARD_REVISIONS.require_installed(bind, str(guard), minimum=PARTITION_GUARD_REVISION)
+        require_installed_revision(bind, str(guard), minimum=GUARD_REVISIONS.partition_revision)
     bind.execute(_GUARD_FIRST, path)
     aborted = False
     try:
@@ -297,7 +294,7 @@ def run_guard_operation(operations: GuardOperations, op: MigrateOperation) -> No
             bind.execute(_APP_FIRST, path)
 
 
-def _call_guard(bind: _Bind, schema: str, op: MigrateOperation) -> None:
+def _call_guard(bind: SyncExecutor, schema: str, op: MigrateOperation) -> None:
     if isinstance(op, _PARTITION_OPS):
         _call_partitions(bind, schema, op)
     elif isinstance(op, ProtectScopedTableOp):
@@ -312,7 +309,7 @@ def _call_guard(bind: _Bind, schema: str, op: MigrateOperation) -> None:
         bind.execute(_OPEN_HATCH)
 
 
-def _call_partitions(bind: _Bind, schema: str, op: _PartitionOp) -> None:
+def _call_partitions(bind: SyncExecutor, schema: str, op: _PartitionOp) -> None:
     if isinstance(op, EnsureRangePartitionsOp):
         partitions = range_partitions(op.table, op.start, op.end, op.interval)
         for _name, parameters in create_partition_calls(schema, op.table, partitions):
@@ -324,7 +321,7 @@ def _call_partitions(bind: _Bind, schema: str, op: _PartitionOp) -> None:
 
 
 def _detached(
-    bind: _Bind, schema: str, op: DetachRangePartitionsOp | DropPartitionsOp
+    bind: SyncExecutor, schema: str, op: DetachRangePartitionsOp | DropPartitionsOp
 ) -> tuple[list[str], bool]:
     if isinstance(op, DetachRangePartitionsOp):
         partitions = range_partitions(op.table, op.start, op.end, op.interval)
