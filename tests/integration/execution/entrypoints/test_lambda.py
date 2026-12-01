@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
-from loom.core.identity.wire import encode_identity
+from loom.core.identity.wire import Delegation
 from loom.core.job.config import JobSettings
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.policy import Redelivery
@@ -67,7 +67,7 @@ class TestLambdaJobsEnvelope:
         application = SimpleNamespace(
             kernel=kernel, observability=Observability.noop(), job_settings=JobSettings()
         )
-        envelope = make(JobEnvelope, job="AcmeProbeJob", identity=encode_identity(ALICE))
+        envelope = make(JobEnvelope, job="AcmeProbeJob", identity=Delegation(ALICE, None).encoded())
 
         await JobConsumer(
             application.job_settings, job_runner(cast(Any, application), Redelivery.SAME)

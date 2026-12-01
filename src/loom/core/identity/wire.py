@@ -28,36 +28,6 @@ _MECHANISM = "mechanism"
 _UNTIL = "until"
 
 
-def encode_identity(identity: Identity | None) -> dict[str, Any] | None:
-    """Encode *identity* for transport inside a job envelope.
-
-    Args:
-        identity: Caller to propagate, or ``None``.
-
-    Returns:
-        A JSON-serialisable mapping, or ``None`` when there is no
-        authenticated caller to propagate.
-
-    Example::
-
-        envelope = {"payload": payload, "identity": encode_identity(caller)}
-    """
-    return Delegation(identity, None).encoded()
-
-
-def decode_identity(payload: Any) -> Identity | None:
-    """Rebuild the caller from a job envelope, refusing anything unreadable.
-
-    Args:
-        payload: Value found under the envelope's identity key.
-
-    Returns:
-        The decoded identity, or ``None`` when the envelope carries none or
-        carries something that is not one.
-    """
-    return Delegation.decoded(payload).caller
-
-
 class Delegation(NamedTuple):
     """A caller and the deadline of its delegation, as dispatched work carries them.
 

@@ -6,15 +6,6 @@ from typing import Any, Protocol, Self, TypeVar
 
 from loom.core.command.base import Command
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue, RuleViolationError, UnknownKey
-from loom.core.use_case._predicates import (
-    is_present as _is_present,
-)
-from loom.core.use_case._predicates import (
-    predicate_is_present as _predicate_is_present,
-)
-from loom.core.use_case._predicates import (
-    resolve_from_command as _resolve_from_command,
-)
 from loom.core.use_case.field_ref import FieldExpr, FieldRef
 
 __all__ = [
@@ -105,7 +96,7 @@ class Rule:
         absent = message or f"{target.leaf} is required"
 
         def _violation(command: Command, fields_set: frozenset[str], *_: Any) -> str | None:
-            return None if _is_present(command, fields_set, target) else absent
+            return None if target.is_present(command, fields_set) else absent
 
         return cls(
             evaluator=_violation,
@@ -154,9 +145,7 @@ class Rule:
             InvalidUse: When the rule reads runtime context and none is given.
             UnknownKey: When a runtime context key the rule reads is missing.
         """
-        if self.predicate is not None and not _predicate_is_present(
-            command, fields_set, self.predicate
-        ):
+        if self.predicate is not None and not self.predicate.is_present(command, fields_set):
             return
 
         args: list[Any] = []
@@ -165,7 +154,7 @@ class Rule:
         if self.include_fields_set:
             args.append(fields_set)
         for source in self.command_sources:
-            args.append(_resolve_from_command(command, source))
+            args.append(source.resolve(command))
 
         if self.param_names:
             if context is None:

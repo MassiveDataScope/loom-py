@@ -13,8 +13,8 @@ from loom.etl import col
 from loom.etl.declarative.expr._params import params as p
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
-from loom.etl.engines._predicate import predicate_to_polars
 from loom.etl.engines.polars import PolarsSourceReader
+from loom.etl.engines.polars._predicate import predicate_to_polars
 from tests.unit.etl.doubles import RunDateETLParams, lake
 from tests.unit.etl.engines.doubles import table_path
 

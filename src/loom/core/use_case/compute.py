@@ -8,12 +8,6 @@ import msgspec
 
 from loom.core.command.base import Command
 from loom.core.errors import InvalidUse, InvalidValue, UnknownKey
-from loom.core.use_case._predicates import (
-    predicate_is_present as _predicate_is_present,
-)
-from loom.core.use_case._predicates import (
-    resolve_from_command as _resolve_from_command,
-)
 from loom.core.use_case.field_ref import FieldExpr, FieldRef
 
 CommandT = TypeVar("CommandT", bound=Command)
@@ -45,16 +39,14 @@ class _ComputeSpec:
         fields_set: frozenset[str],
         context: dict[str, object] | None = None,
     ) -> Command:
-        if self.predicate is not None and not _predicate_is_present(
-            command, fields_set, self.predicate
-        ):
+        if self.predicate is not None and not self.predicate.is_present(command, fields_set):
             return command
 
         args: list[Any] = []
         if self.include_command:
             args.append(command)
         for source in self.command_sources:
-            args.append(_resolve_from_command(command, source))
+            args.append(source.resolve(command))
 
         if self.param_names:
             if context is None:

@@ -41,6 +41,7 @@ from loom.core.stores.registry import (
     PLUGIN_ENTRY_POINT_GROUP,
     resolve_store_plugin,
 )
+from loom.core.symbols import qualified_name
 
 if TYPE_CHECKING:
     from loom.core.stores.plugin import StorePlugin
@@ -336,8 +337,7 @@ def refuse_duplicate_tables(store: StoreKey, models: Sequence[type[BaseModel]]) 
         if previous is not model:
             raise ConfigError(
                 f"Store {store!r} serves table {table!r} twice: "
-                f"{previous.__module__}.{previous.__qualname__} and "
-                f"{model.__module__}.{model.__qualname__}"
+                f"{qualified_name(previous)} and {qualified_name(model)}"
             )
 
 

@@ -15,6 +15,10 @@ class AcmeRuledUser(Command, frozen=True):
     name: str
 
 
+class AcmeRuledMeta(Command, frozen=True):
+    meta: dict[str, str]
+
+
 class AcmeRuledPatch(Command, frozen=True):
     email: Patch[str | None]
     name: Patch[str | None]
@@ -129,6 +133,12 @@ class TestRuleDsl:
 
         assert exc_info.value.field == "email"
         assert exc_info.value.message == "Invalid email format"
+
+    def test_check_reads_a_dict_field_by_key(self) -> None:
+        rule = Rule.check(F(AcmeRuledMeta).meta.level, via=lambda level: f"level {level}")
+
+        with pytest.raises(RuleViolationError, match="level high"):
+            rule(AcmeRuledMeta(meta={"level": "high"}), frozenset({"meta"}))
 
     def test_check_passes_when_evaluator_returns_none(self) -> None:
         rule = Rule.check(F(AcmeRuledUser).email, via=email_format_error_or_none)

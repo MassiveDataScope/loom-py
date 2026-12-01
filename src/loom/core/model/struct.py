@@ -16,6 +16,7 @@ import msgspec
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.redaction import ensure_redacted
+from loom.core.symbols import qualified_name
 
 
 class _PostInit:
@@ -98,7 +99,7 @@ class LoomStruct(msgspec.Struct):
         override = getattr(cls, "__loom_message_type__", None)
         if override is not None:
             return str(override)
-        return f"{cls.__module__}.{cls.__qualname__}"
+        return qualified_name(cls)
 
 
 @dataclass_transform(frozen_default=True, field_specifiers=(msgspec.field,))
@@ -120,7 +121,7 @@ class LoomFrozenStruct(msgspec.Struct, frozen=True, metaclass=_RedactingStructMe
         override = getattr(cls, "__loom_message_type__", None)
         if override is not None:
             return str(override)
-        return f"{cls.__module__}.{cls.__qualname__}"
+        return qualified_name(cls)
 
 
 class _StrictStructMeta(_RedactingStructMeta):

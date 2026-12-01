@@ -2,6 +2,10 @@
 
 ## 💥 Breaking
 
+- **identity:** `encode_identity` and `decode_identity` (`loom.core.identity.wire`) are gone, with no alias: use `Delegation(identity, None).encoded()` and `Delegation.decoded(payload).caller`.
+
+- **introspection:** a `describe` contributor reference that is malformed, names a module that does not import, or names a missing attribute is refused with one message, `contributor '<ref>' of section '<section>' cannot be resolved: <cause>`; each had its own message. An `AttributeError` raised while the contributor's module imports is now reported the same way, with the cause chained, where it escaped unwrapped. A reference whose target is not callable keeps its own message. The reference is imported by the new `ContributorRef.contributor_callable()`.
+
 - **config:** loom loads an application's configuration in one place, `LoadedConfig.from_sources(*sources, environment=None, resolvers=(), keyed_collections=())`, which `AppConfig` joins in `loom.core.config.application` (both leave `loom.composition.project`; `loom.composition` still exports `AppConfig`). Each source is a file, a cloud URI or a directory standing for its `base.yaml` and the `LOOM_ENV` overlay; sources merge left to right, and no source loads the default config directory. Resolvers are registered as given, so the core imports no AWS code; `create_app`, `bootstrap_worker`, `Project.load`, `loom check`, `ETLRunner`, `StreamingRunner`, `load_kafka_settings` and `StoreSchema.from_config` pass the built-in ones. Renamed or removed, with no alias:
   - `LoadedConfig.from_paths` is gone.
   - `select_config_paths(config_paths, config_dir, environment, caller=...)` is now `select_config_sources(config_paths, config_dir, caller=...)`, which keeps the factories' "config files or config_dir, not both" refusal and returns the sources.
@@ -39,6 +43,10 @@
 - **rest, prefect (type hints):** `names_query_spec` (`loom.rest.compiler`) and `is_datetime_annotation` (`loom.prefect.flow._signature`) are gone, with no alias: ask the annotation, `Annotation(hint).admits(QuerySpec)` and `Annotation(hint).admits(datetime)` (`loom.core.model.inference`), which also gains `alternatives`, `without(absent)` and `mentions(predicate)`; `admits` looks through `Annotated`, qualifiers and unions, as `admits_none` does.
 
   What changes: a path parameter whose `execute` annotation is `int | UnsetType` validates as `int`; it validated as `str`. A field typed `AwsClientConfig` inherits from `aws:` now also when its annotation carries `UnsetType` or a `Required`, `NotRequired`, `ReadOnly` or `Final` qualifier (only `None` and `Annotated` were looked through before). A config field typed `UnsetType | list[Dsn | None] | None` now blanks an empty address inside its list; the union's first member that is neither `None` nor `UnsetType` is the one read, where `UnsetType` used to be read and hid the list.
+
+- **use cases (field references):** `FieldRef.resolve(command)` and `FieldRef.is_present(command, fields_set)` replace the private `_predicates` helpers, and a command field is read by `loom.core.expr.eval.resolve_path`, the walk the expression evaluator uses; one operator table evaluates the six comparisons. What changes:
+  - A dict-valued command field is read by key, where it raised `AttributeError`: `F(Cmd).meta.items` reads the key `"items"`, and a missing key raises `KeyError`.
+  - `resolve` and `is_present` are reserved after a path segment: `F(Cmd).addr.resolve` is the method, while `F(Cmd).resolve` still reaches a top-level field.
 
 ## ✨ Features
 

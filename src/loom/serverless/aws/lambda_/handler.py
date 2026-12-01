@@ -17,7 +17,7 @@ from loom.composition import CompositionErrorCode, CompositionStateError, LoopHo
 from loom.core.config import ConfigError
 from loom.core.errors import MalformedJobMessage
 from loom.core.identity import ON_BEHALF_OF_ATTRIBUTE, Identity
-from loom.core.identity.wire import encode_identity
+from loom.core.identity.wire import Delegation
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.outcome import Abandoned, Failed, failure_log_fields
 from loom.core.job.policy import Redelivery
@@ -294,14 +294,13 @@ def _identity(
     attributes = dict(declared.attributes)
     if requester is not None:
         attributes[ON_BEHALF_OF_ATTRIBUTE] = requester
-    return encode_identity(
-        Identity(
-            subject=declared.subject,
-            roles=declared.roles,
-            attributes=attributes,
-            mechanism=f"lambda:{name}:{source}",
-        )
+    identity = Identity(
+        subject=declared.subject,
+        roles=declared.roles,
+        attributes=attributes,
+        mechanism=f"lambda:{name}:{source}",
     )
+    return Delegation(identity, None).encoded()
 
 
 class _DirectEvents:
