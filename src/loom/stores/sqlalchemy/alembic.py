@@ -30,7 +30,8 @@ from loom.core.discovery.scanner import PackageScanner
 from loom.core.errors import InvalidValue
 from loom.core.locator import add_code_path
 from loom.core.model.audited import AuditedTables
-from loom.core.model.scoped import ScopedTables, declared_scopes
+from loom.core.model.introspection import get_table_name
+from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.core.schema_names import SchemaNames, schema_identifier
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
@@ -214,6 +215,21 @@ class StoreSchema:
             raise ConfigError(f"{purpose} need scoped or audited tables; {self.path} declares none")
         return self.bootstrap
 
+    def require_partitioned(self, model: type | str) -> ScopedTable:
+        """The range-partitioned scoped table of ``model``, a model class or its table name.
+
+        Raises:
+            ConfigError: When ``model`` is not a range-partitioned scoped table
+                of this store.
+        """
+        name = model if isinstance(model, str) else get_table_name(model)
+        table = self.scoped.partitioned(name)
+        if table is None:
+            raise ConfigError(
+                f"{name!r} is not a range-partitioned scoped table of this application"
+            )
+        return table
+
 
 def _compiled_metadata(models: Sequence[type], schema: SchemaConfig, path: str) -> MetaData:
     """A metadata holding *models* compiled under the store's naming convention and schema."""
@@ -280,7 +296,7 @@ def _scope_sources(schema: SchemaConfig, scoped: ScopedTables, path: str) -> dic
                 f"{path}.schema.scopes.{scope} {binding!r} must be "
                 "identity.<attribute> or request.<name>"
             )
-    declared = sorted(declared_scopes(scoped))
+    declared = sorted(scoped.declared_scopes)
     for scope in declared:
         if scope not in sources:
             raise ConfigError(f"{path}.schema.scopes.{scope} is missing")

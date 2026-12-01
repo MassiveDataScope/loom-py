@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Protocol
 from loom.core.authz.product import AuthzProduct, load_authz_product
 from loom.core.config import ConfigError
 from loom.core.errors.codes import CompileIssue, IssueCode, Template
-from loom.core.model.scoped import ScopedTables, declared_scopes
+from loom.core.model.scoped import ScopedTables
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.scope import current_scope
 
@@ -98,7 +98,7 @@ class ScopedElevationSink:
         scoped = {key: store.scoped_tables() for key, store in stores.items()}
         validate_elevations(load_authz_product(), scoped)
         self._stores = stores
-        self._elevable = {key: elevable_scopes(tables) for key, tables in scoped.items()}
+        self._elevable = {key: tables.elevable_scopes for key, tables in scoped.items()}
 
     @classmethod
     def from_wirings(cls, wirings: Mapping[StoreKey, StoreWiring]) -> ScopedElevationSink | None:
@@ -180,11 +180,6 @@ def _close(steps: Iterable[Awaitable[object]]) -> None:
             step.close()
 
 
-def elevable_scopes(scoped: ScopedTables) -> frozenset[str]:
-    """The scopes ``scoped`` declares elevable."""
-    return frozenset(scope for scope, elevable in declared_scopes(scoped).items() if elevable)
-
-
 def validate_elevations(
     product: AuthzProduct | None, scoped: Mapping[StoreKey, ScopedTables]
 ) -> None:
@@ -206,8 +201,8 @@ def validate_elevations(
         ElevableScopeInSeveralStores: When an elevated scope is declared by
             two or more stores.
     """
-    declared = {key: declared_scopes(tables).keys() for key, tables in scoped.items()}
-    elevable = frozenset().union(*(elevable_scopes(tables) for tables in scoped.values()))
+    declared = {key: tables.declared_scopes.keys() for key, tables in scoped.items()}
+    elevable = frozenset().union(*(tables.elevable_scopes for tables in scoped.values()))
     elevations = {} if product is None else product.elevations
     for scope in elevations:
         if not any(scope in scopes for scopes in declared.values()):
@@ -229,8 +224,6 @@ __all__ = [
     "ElevableScopeInSeveralStores",
     "ElevationErrorCode",
     "ScopedElevationSink",
-    "ScopedTables",
     "StoreElevation",
-    "elevable_scopes",
     "validate_elevations",
 ]

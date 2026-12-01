@@ -26,7 +26,7 @@ from loom.core.config import ConfigError
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.identity.context import current_identity
 from loom.core.identity.identity import ON_BEHALF_OF_ATTRIBUTE
-from loom.core.model.scoped import ScopedTables, declared_scopes
+from loom.core.model.scoped import ScopedTables
 from loom.core.tracing.context import get_trace_id
 from loom.stores.sqlalchemy.rls.sources import ScopeSource, bind_sources
 from loom.stores.sqlalchemy.session_settings import SessionSettings
@@ -84,7 +84,7 @@ def scoped_session_settings(
         ConfigError: When a declared scope has no binding, or any binding is
             malformed or unregistered.
     """
-    scopes = declared_scopes(scoped)
+    scopes = scoped.declared_scopes
     missing = sorted(scope for scope in scopes if scope not in scope_sources)
     if missing:
         raise ConfigError(f"{path}.schema.scopes is missing bindings for {missing}")

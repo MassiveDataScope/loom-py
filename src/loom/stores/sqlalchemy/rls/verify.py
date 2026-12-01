@@ -31,7 +31,7 @@ from sqlalchemy.pool import NullPool
 
 from loom.core.model.introspection import declared_privileges, get_table_name, is_row_scoped
 from loom.core.model.privilege import READ_WRITE, Privilege
-from loom.core.model.scoped import ScopedTable, registered_model_tables
+from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.audit_verify import (
     audit_findings,
@@ -47,6 +47,7 @@ from loom.stores.sqlalchemy.rls.integrity import (
     guard_problems,
     table_problems,
 )
+from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.scoped_ddl import ASSERT_SCHEMA, GUARD_FIRST
 
 if TYPE_CHECKING:
@@ -83,13 +84,6 @@ GUARD_CONFIG: Final = (
     "to_jsonb(config) -> 'auditor_role' AS auditor_role, "
     "to_jsonb(config) -> 'retention_months' AS retention_months FROM config"
 )
-REGISTERED: Final = (
-    "SELECT c.relname, p.relname AS parent, "
-    "t.scopes = pt.scopes AND t.privileges = pt.privileges AS as_parent "
-    "FROM scoped_table t JOIN pg_class c ON c.oid = t.rel "
-    "LEFT JOIN pg_inherits i ON i.inhrelid = c.oid LEFT JOIN pg_class p ON p.oid = i.inhparent "
-    "LEFT JOIN scoped_table pt ON pt.rel = p.oid"
-)
 MEMBERS: Final = (
     "SELECT m.rolname AS member, r.rolname AS role, r.rolbypassrls, m.rolsuper, "
     "COALESCE((to_jsonb(am) ->> 'inherit_option')::boolean, m.rolinherit) AS inherits "
@@ -100,7 +94,6 @@ _RELATION_ACL: Final = text(RELATION_ACL)
 _SERIALS: Final = text(SERIALS)
 _FOREIGN_KEYS: Final = text(FOREIGN_KEYS)
 _GUARD_CONFIG: Final = text(GUARD_CONFIG)
-_REGISTERED: Final = text(REGISTERED)
 _MEMBERS: Final = text(MEMBERS)
 _GUARD_FIRST: Final = text(GUARD_FIRST)
 _ASSERT_SCHEMA: Final = text(ASSERT_SCHEMA)
@@ -137,7 +130,7 @@ async def verify(url: str, schema: StoreSchema) -> Report:
             findings += audit_findings(audit, schema.recording_audit_tables)
             if audit.relations or schema.audited:
                 findings += await audit_shape_findings(connection, bootstrap.schema)
-            findings += await _registry(connection, schema.scoped)
+            findings += await _registry(connection, schema.scoped, bootstrap)
             findings += await _protection(connection, schema.scoped, bootstrap)
             findings += await _assertion(connection)
             await connection.execute(_GUARD_FIRST, guard)
@@ -209,7 +202,7 @@ def _users(users: Any) -> list[tuple[str, bool, str]]:
 
 
 async def _registry(
-    connection: AsyncConnection, scoped: Mapping[tuple[str | None, str], ScopedTable]
+    connection: AsyncConnection, scoped: ScopedTables, bootstrap: BootstrapConfig
 ) -> list[Finding]:
     """Every scoped model table is registered, and nothing else but their partitions.
 
@@ -217,23 +210,23 @@ async def _registry(
     partitioned scoped table of the model, and must carry its parent's scopes
     and privileges.
     """
-    rows = list(await connection.execute(_REGISTERED))
-    parents = {str(row.relname): None if row.parent is None else str(row.parent) for row in rows}
-    registered = registered_model_tables(parents, scoped.values())
+    registry = await GuardRegistry.read(connection, schema=bootstrap.schema)
+    drift = registry.drift(scoped)
     findings = [
-        Finding(str(row.relname), "partition.registration", f"scopes of {row.parent}", "different")
-        for row in rows
-        if str(row.relname) not in registered and not row.as_parent
+        Finding(table.name, "partition.registration", f"scopes of {table.parent}", "different")
+        for table in registry.tables
+        if table.name not in drift.registered and not table.as_parent
     ]
-    expected = {table.name for table in scoped.values()}
-    if registered != expected:
-        findings.append(_diff(None, "registry", "registered tables", expected, registered))
+    if drift:
+        findings.append(
+            _diff(None, "registry", "registered tables", drift.expected, drift.registered)
+        )
     return findings
 
 
 async def _protection(
     connection: AsyncConnection,
-    scoped: Mapping[tuple[str | None, str], ScopedTable],
+    scoped: ScopedTables,
     bootstrap: BootstrapConfig,
 ) -> list[Finding]:
     problems = await table_problems(connection, bootstrap.names.guard, bootstrap.schema, scoped)
@@ -252,7 +245,7 @@ async def _assertion(connection: AsyncConnection) -> list[Finding]:
 async def _acl(connection: AsyncConnection, schema: str) -> tuple[Acl, frozenset[str]]:
     acl: Acl = defaultdict(lambda: defaultdict(set))
     sequences: set[str] = set()
-    rows = await connection.execute(_RELATION_ACL, _in_schema(schema))
+    rows = await connection.execute(_RELATION_ACL, {"schema": schema})
     for row in rows:
         acl[str(row.relname)][str(row.grantee)].add(str(row.privilege_type))
         if row.relkind == "S":
@@ -260,9 +253,7 @@ async def _acl(connection: AsyncConnection, schema: str) -> tuple[Acl, frozenset
     return acl, frozenset(sequences)
 
 
-def _group_privileges(
-    acl: Acl, scoped: Mapping[tuple[str | None, str], ScopedTable], bootstrap: BootstrapConfig
-) -> list[Finding]:
+def _group_privileges(acl: Acl, scoped: ScopedTables, bootstrap: BootstrapConfig) -> list[Finding]:
     names = bootstrap.names
     findings: list[Finding] = []
     for table in scoped.values():
@@ -280,13 +271,13 @@ def _group_privileges(
 async def _sequence_usage(
     connection: AsyncConnection,
     acl: Acl,
-    scoped: Mapping[tuple[str | None, str], ScopedTable],
+    scoped: ScopedTables,
     bootstrap: BootstrapConfig,
 ) -> list[Finding]:
-    inserting = {t.name for t in scoped.values() if Privilege.INSERT in t.privileges}
+    inserting = scoped.names_granting(Privilege.INSERT)
     writers = bootstrap.names.writers
     findings: list[Finding] = []
-    for row in await connection.execute(_SERIALS, _in_schema(bootstrap.schema)):
+    for row in await connection.execute(_SERIALS, {"schema": bootstrap.schema}):
         table_name, sequence = str(row.table_name), str(row.sequence_name)
         if table_name not in inserting:
             continue
@@ -348,13 +339,13 @@ def _global_privileges(acl: Acl, schema: StoreSchema, bootstrap: BootstrapConfig
 async def _global_parent_findings(
     connection: AsyncConnection,
     acl: Acl,
-    scoped: Mapping[tuple[str | None, str], ScopedTable],
+    scoped: ScopedTables,
     bootstrap: BootstrapConfig,
 ) -> list[Finding]:
-    scoped_names = {t.name for t in scoped.values()}
+    scoped_names = scoped.names
     groups = (bootstrap.names.readers, bootstrap.names.writers)
     findings: list[Finding] = []
-    for row in await connection.execute(_FOREIGN_KEYS, _in_schema(bootstrap.schema)):
+    for row in await connection.execute(_FOREIGN_KEYS, {"schema": bootstrap.schema}):
         child, parent = str(row.child), str(row.parent)
         if child in scoped_names and parent not in scoped_names:
             findings.extend(_action_findings(child, (str(row.on_delete), str(row.on_update))))
@@ -454,7 +445,3 @@ def _undeclared_members(rows: list[Any], bootstrap: BootstrapConfig) -> list[Fin
     if undeclared:
         return [_diff(None, "membership.undeclared", "group members", set(), undeclared)]
     return []
-
-
-def _in_schema(schema: str) -> dict[str, str]:
-    return {"schema": schema}

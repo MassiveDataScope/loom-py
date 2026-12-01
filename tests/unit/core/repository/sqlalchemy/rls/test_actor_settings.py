@@ -6,6 +6,7 @@ import pytest
 
 from loom.core.identity import ON_BEHALF_OF_ATTRIBUTE, Identity
 from loom.core.identity.context import reset_identity, set_identity
+from loom.core.model.scoped import ScopedTables
 from loom.core.tracing.context import active_trace_id
 from loom.stores.sqlalchemy.rls.provider import (
     ACTOR_MECHANISM,
@@ -19,7 +20,7 @@ _ACTOR_KEYS = (ACTOR_SUBJECT, ACTOR_MECHANISM, ACTOR_ON_BEHALF_OF, TRACE_ID)
 
 
 def _provider(product=None):
-    return scoped_session_settings({}, {}, product, path="stores.default")
+    return scoped_session_settings({}, ScopedTables(), product, path="stores.default")
 
 
 class TestActorSettings:

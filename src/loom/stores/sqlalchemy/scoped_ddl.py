@@ -21,7 +21,7 @@ from loom.core.errors import InvalidValue
 from loom.core.model.field import Reach
 from loom.core.model.partition import PartitionRange
 from loom.core.model.privilege import Privilege
-from loom.core.model.scoped import ScopedTable
+from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.core.schema_names import schema_identifier, sql_identifier
 
 SCHEMA_KEY: Final = "loom.schema"
@@ -184,7 +184,7 @@ def validate_timeout(value: str) -> str:
 
 def check_dialect(
     dialect: str,
-    scoped: Mapping[tuple[str | None, str], ScopedTable],
+    scoped: ScopedTables,
     *,
     allow_unprotected: bool,
     path: str,
@@ -203,7 +203,7 @@ def check_dialect(
     """
     if dialect == POSTGRES_DIALECT or not scoped:
         return ()
-    names = tuple(sorted(table.name for table in scoped.values()))
+    names = tuple(sorted(scoped.names))
     if not allow_unprotected:
         raise ConfigError(
             f"dialect {dialect!r} cannot protect scoped tables {', '.join(names)}; "
