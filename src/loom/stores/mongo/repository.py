@@ -567,9 +567,10 @@ class MongoRepository(
             .to_list()
         )
         return CursorResult.from_probe(
-            [self._to_output(document) for document in documents],
+            documents,
             query.limit,
-            partial(self._encode, query=query),
+            item_of=self._to_output,
+            position_of=partial(self._encode, query=query),
         )
 
     def _query_filter(self, query: QuerySpec) -> MongoFilter:

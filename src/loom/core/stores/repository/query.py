@@ -10,6 +10,7 @@ from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 
 OutputT = TypeVar("OutputT", bound=msgspec.Struct, covariant=True)
+RowT = TypeVar("RowT")
 
 FIRST_PAGE = 1
 MIN_PAGE_LIMIT = 1
@@ -175,20 +176,23 @@ class CursorResult(LoomFrozenStruct, Generic[OutputT], frozen=True, kw_only=True
     @classmethod
     def from_probe(
         cls,
-        rows: Sequence[OutputT],
+        rows: Sequence[RowT],
         limit: int,
-        encode_last: Callable[[OutputT], str],
-    ) -> Self:
+        *,
+        item_of: Callable[[RowT], OutputT],
+        position_of: Callable[[OutputT], str],
+    ) -> CursorResult[OutputT]:
         """Build a cursor page from a probe of up to ``limit + 1`` rows.
 
         ``has_next`` is true when ``rows`` is longer than ``limit``.
-        ``items`` keeps the first ``limit`` rows. When a next page exists,
-        ``next_cursor`` is ``encode_last`` of the last kept row; otherwise
-        it is ``None`` and ``encode_last`` is not called.
+        ``items`` are ``item_of`` of the first ``limit`` rows, so the probe
+        row is never mapped. When a next page exists, ``next_cursor`` is
+        ``position_of`` of the last kept item; otherwise it is ``None`` and
+        ``position_of`` is not called.
         """
         has_next = len(rows) > limit
-        items = tuple(rows[:limit])
-        next_cursor = encode_last(items[-1]) if has_next else None
+        items = tuple(item_of(row) for row in rows[:limit])
+        next_cursor = position_of(items[-1]) if has_next else None
         return cls(items=items, next_cursor=next_cursor, has_next=has_next)
 
 

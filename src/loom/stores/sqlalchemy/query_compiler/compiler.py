@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.stores.repository.cursor import CursorCodec, require_cursor_sort
+from loom.core.stores.repository.cursor import Cursor, CursorCodec, require_cursor_sort
 from loom.core.stores.repository.query import (
     CursorResult,
     FilterGroup,
@@ -16,10 +16,7 @@ from loom.core.stores.repository.query import (
     QuerySpec,
     SortSpec,
 )
-from loom.stores.sqlalchemy.query_compiler.cursor import (
-    compile_cursor_predicate,
-    cursor_position,
-)
+from loom.stores.sqlalchemy.query_compiler.cursor import _read_path, compile_cursor_predicate
 from loom.stores.sqlalchemy.query_compiler.filters import compile_filter_group
 from loom.stores.sqlalchemy.query_compiler.ordering import compile_order_by
 
@@ -193,15 +190,24 @@ class QuerySpecCompiler:
 
     def paginate_cursor(self, items: list[Any], query: QuerySpec) -> CursorResult[Any]:
         """Turn a probe of ``limit + 1`` rows into a cursor page."""
-        return CursorResult.from_probe(items, query.limit, lambda row: self._token_for(row, query))
+        return CursorResult.from_probe(
+            items,
+            query.limit,
+            item_of=lambda row: row,
+            position_of=lambda item: self._token_for(item, query),
+        )
 
     def _token_for(self, row: Any, query: QuerySpec) -> str:
-        position = cursor_position(
-            row,
-            query.sort,
-            [column.key for column in self._id_columns],
-            self._backend,
-        )
+        """The cursor token for the page after ``row``.
+
+        Sort keys are the dotted fields of ``query.sort``. The tie-breaker is
+        each primary-key attribute in key order: one value stays a scalar,
+        and more than one becomes a tuple.
+        """
+        keys = tuple(_read_path(row, spec.field) for spec in query.sort)
+        ties = tuple(getattr(row, column.key) for column in self._id_columns)
+        tie_breaker = ties[0] if len(ties) == 1 else ties
+        position = Cursor(backend=self._backend, keys=keys, tie_breaker=tie_breaker)
         return self._cursor_codec.encode(
             position, model=self._model, query=query, scope=self._scope
         )

@@ -1,4 +1,4 @@
-"""Keyset predicate compilation and one-row cursor positions for SQLAlchemy.
+"""Keyset predicate compilation for SQLAlchemy.
 
 Positions follow :mod:`loom.core.stores.repository.cursor`: every sort key plus
 the primary key as the final tie-breaker.
@@ -67,24 +67,6 @@ def compile_cursor_predicate(
         equal_prefix = [columns[j] == values[j] for j in range(index)]
         branches.append(and_(*equal_prefix, step))
     return or_(*branches)
-
-
-def cursor_position(
-    row: Any,
-    sort: tuple[SortSpec, ...],
-    id_attributes: Sequence[str],
-    backend: str,
-) -> Cursor:
-    """The cursor position of one row.
-
-    Sort keys are the dotted fields of ``sort``, and ``backend`` is stamped
-    on the position. The tie-breaker is the values of ``id_attributes`` in
-    key order: one value stays a scalar, and more than one becomes a tuple.
-    """
-    keys = tuple(_read_path(row, spec.field) for spec in sort)
-    ties = tuple(getattr(row, name) for name in id_attributes)
-    tie_breaker = ties[0] if len(ties) == 1 else ties
-    return Cursor(backend=backend, keys=keys, tie_breaker=tie_breaker)
 
 
 def _column_value(column: Any, value: object) -> object:

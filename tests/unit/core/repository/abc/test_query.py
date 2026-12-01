@@ -68,37 +68,44 @@ class TestPageResult:
 
 class TestCursorResult:
     @pytest.mark.parametrize(
-        ("row_count", "limit", "kept", "has_next", "next_cursor", "encoded_ids"),
+        ("row_count", "limit", "has_next", "next_cursor", "encoded_ids"),
         [
-            pytest.param(1, 2, 1, False, None, (), id="short_page"),
-            pytest.param(2, 2, 2, False, None, (), id="exact_limit"),
-            pytest.param(3, 2, 2, True, "cursor-1", (1,), id="probe_row"),
+            pytest.param(1, 2, False, None, (), id="short_page"),
+            pytest.param(2, 2, False, None, (), id="exact_limit"),
+            pytest.param(3, 2, True, "cursor-1", (1,), id="probe_row"),
         ],
     )
-    def test_from_probe_keeps_limit_rows_and_encodes_the_last_only_when_one_remains(
+    def test_from_probe_maps_only_the_kept_rows(
         self,
         row_count: int,
         limit: int,
-        kept: int,
         has_next: bool,
         next_cursor: str | None,
         encoded_ids: tuple[int, ...],
     ) -> None:
-        rows = [AcmeQueryOutput(id=index) for index in range(row_count)]
+        mapped: list[int] = []
         encoded: list[int] = []
 
-        def encode_last(item: AcmeQueryOutput) -> str:
+        def item_of(row: int) -> AcmeQueryOutput:
+            mapped.append(row)
+            return AcmeQueryOutput(id=row)
+
+        def position_of(item: AcmeQueryOutput) -> str:
             encoded.append(item.id)
             return f"cursor-{item.id}"
 
-        result = CursorResult.from_probe(rows, limit, encode_last)
+        result = CursorResult.from_probe(
+            range(row_count), limit, item_of=item_of, position_of=position_of
+        )
 
+        kept = min(row_count, limit)
+        assert mapped == list(range(kept))
+        assert tuple(encoded) == encoded_ids
         assert result == CursorResult(
-            items=tuple(rows[:kept]),
+            items=tuple(AcmeQueryOutput(id=row) for row in range(kept)),
             next_cursor=next_cursor,
             has_next=has_next,
         )
-        assert tuple(encoded) == encoded_ids
 
 
 class TestFilterParams:
