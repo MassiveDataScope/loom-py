@@ -8,9 +8,10 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import AddConstraint, CreateIndex
 
 from loom.core.config import ConfigError
-from loom.core.model import BaseModel, ColumnField, OnDelete, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnField, OnDelete, PartialKind, RowScoped, ScopedField
 from loom.core.model.types import Boolean, Integer, String, Text
 from loom.stores.sqlalchemy.schema import compile_all, configured_naming_convention
+from tests.unit.core.doubles import partial_index_model
 
 CONVENTION = {
     "pk": "pk_%(table_name)s",
@@ -33,6 +34,7 @@ class AcmeConstraintSeat(BaseModel, RowScoped):
     __tablename__ = "seats"
     __checks__ = {"status_code": "status_code IN ('active', 'removed')"}
     __partial_unique__ = {"owner": (("tenant_id", "roster_id"), "is_owner")}
+    __partial_indexes__ = {"active": (("tenant_id", "roster_id"), "status_code = 'active'")}
     __indexes__ = (("tenant_id", "status_code"),)
     tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
     id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
@@ -71,16 +73,27 @@ class TestDeclaredConstraints:
             "CONSTRAINT status_code CHECK (status_code IN ('active', 'removed'))"
         )
 
-    def test_a_partial_unique_compiles_to_a_named_unique_index_with_its_predicate(self) -> None:
-        metadata = _compiled()
+    @pytest.mark.parametrize(
+        ("name", "ddl"),
+        [
+            (
+                "uq_seats_owner",
+                "CREATE UNIQUE INDEX uq_seats_owner ON seats (tenant_id, roster_id) WHERE is_owner",
+            ),
+            (
+                "ix_seats_active",
+                "CREATE INDEX ix_seats_active ON seats (tenant_id, roster_id) "
+                "WHERE status_code = 'active'",
+            ),
+        ],
+        ids=["partial-unique", "partial-indexes"],
+    )
+    def test_a_partial_index_compiles_to_a_named_index_with_its_predicate(
+        self, name: str, ddl: str
+    ) -> None:
+        index = _index(_compiled(), "seats", name)
 
-        index = _index(metadata, "seats", "uq_seats_owner")
-
-        assert index.unique
-        assert [column.name for column in index.columns] == ["tenant_id", "roster_id"]
-        assert _ddl(CreateIndex(index)) == (
-            "CREATE UNIQUE INDEX uq_seats_owner ON seats (tenant_id, roster_id) WHERE is_owner"
-        )
+        assert _ddl(CreateIndex(index)) == ddl
 
     def test_a_scoped_partial_unique_without_the_boundary_fails_at_compile_time(self) -> None:
         class LooseSeat(BaseModel, RowScoped):
@@ -95,6 +108,19 @@ class TestDeclaredConstraints:
         with pytest.raises(ValueError, match=r"C5: LooseSeat partial unique owner"):
             compile_all(LooseSeat, metadata=metadata)
 
+    def test_a_scoped_partial_index_without_the_boundary_compiles(self) -> None:
+        class OpenSeat(BaseModel, RowScoped):
+            __tablename__ = "open_seats"
+            __partial_indexes__ = {"open": (("roster_id",), "roster_id > 0")}
+            tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
+            roster_id: int = ColumnField(Integer)
+
+        metadata = MetaData()
+
+        compile_all(OpenSeat, metadata=metadata)
+
+        assert _index(metadata, "open_seats", "ix_open_seats_open").columns.keys() == ["roster_id"]
+
     def test_without_a_naming_convention_names_are_unchanged(self) -> None:
         metadata = _compiled()
         seats = metadata.tables["seats"]
@@ -107,6 +133,7 @@ class TestDeclaredConstraints:
         assert seats.primary_key.name is None
         assert {index.name for index in seats.indexes} == {
             "uq_seats_owner",
+            "ix_seats_active",
             "ix_seats_tenant_id_status_code",
         }
 
@@ -142,6 +169,7 @@ class TestDeclaredConstraints:
             seats = _compiled(convention).tables["seats"]
             assert {index.name for index in seats.indexes} == {
                 "uq_seats_owner",
+                "ix_seats_active",
                 "ix_seats_tenant_id_status_code",
             }
 
@@ -158,18 +186,15 @@ class TestDeclaredConstraints:
         with pytest.raises(ValueError, match=rf"Verbose: __checks__ rule '{rule}'.*63 bytes"):
             compile_all(Verbose, metadata=metadata)
 
-    def test_a_partial_unique_name_longer_than_postgres_allows_fails_at_compile_time(self) -> None:
+    @pytest.mark.parametrize("kind", list(PartialKind), ids=["partial-unique", "partial-indexes"])
+    def test_a_partial_index_name_longer_than_postgres_allows_fails_at_compile_time(
+        self, kind: PartialKind
+    ) -> None:
         rule = "r" * 55
+        model = partial_index_model(kind, {rule: (("id",), "is_owner")})
 
-        class Wordy(BaseModel):
-            __tablename__ = "wordy"
-            __partial_unique__ = {rule: (("id",), "flag")}
-            id: int = ColumnField(Integer, primary_key=True)
-            flag: bool = ColumnField(Boolean)
-
-        metadata = MetaData()
-        with pytest.raises(ValueError, match=rf"Wordy: __partial_unique__ rule '{rule}'.*63 bytes"):
-            compile_all(Wordy, metadata=metadata)
+        with pytest.raises(ValueError, match=rf"Partial: {kind} rule '{rule}'.*63 bytes"):
+            compile_all(model, metadata=MetaData())
 
     def test_an_index_name_longer_than_postgres_allows_fails_at_compile_time(self) -> None:
         class Indexed(BaseModel):
@@ -179,7 +204,7 @@ class TestDeclaredConstraints:
             long_column: int = ColumnField(Integer)
 
         metadata = MetaData()
-        with pytest.raises(ValueError, match=r"Indexed: __indexes__ rule 'long_column'.*63 bytes"):
+        with pytest.raises(ValueError, match=r"Indexed: __indexes__ \(long_column\).*63 bytes"):
             compile_all(Indexed, metadata=metadata)
 
 
@@ -197,7 +222,9 @@ class TestConstraintNameCollisions:
         metadata = MetaData(naming_convention=by_first_column)
 
         with pytest.raises(
-            ValueError, match=r"Shift: table shifts has two constraints named 'fk_shifts_tenant_id'"
+            ValueError,
+            match=r"Shift: table shifts has two constraints or indexes named "
+            r"'fk_shifts_tenant_id'; name them apart, for FKs with fk_",
         ):
             compile_all(Roster, Shift, metadata=metadata)
 
@@ -219,5 +246,16 @@ class TestConstraintNameCollisions:
             id: int = ColumnField(Integer, primary_key=True)
 
         metadata = MetaData()
-        with pytest.raises(ValueError, match=r"Clash: table clash has two constraints named"):
+        with pytest.raises(ValueError, match=r"Clash: table clash has two constraints or indexes"):
             compile_all(Clash, metadata=metadata)
+
+    def test_a_partial_index_sharing_an_index_name_names_both_declarations(self) -> None:
+        rule = {"is_owner": (("id",), "is_owner")}
+        model = partial_index_model(PartialKind.NON_UNIQUE, rule, __indexes__=(("is_owner",),))
+
+        with pytest.raises(
+            ValueError,
+            match=r"'ix_partial_is_owner', from __indexes__ \(is_owner\) and "
+            r"__partial_indexes__ rule 'is_owner'; name them apart$",
+        ):
+            compile_all(model, metadata=MetaData())

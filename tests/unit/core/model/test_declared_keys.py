@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import BaseModel, ColumnField, ScopedField
 from loom.core.model.introspection import (
-    PartialUnique,
+    PartialIndex,
+    PartialKind,
     declared_checks,
     declared_indexes,
+    declared_partial_indexes,
     declared_partial_unique,
     declared_privileges,
     declared_unique,
@@ -16,7 +20,7 @@ from loom.core.model.introspection import (
 from loom.core.model.privilege import Privilege
 from loom.core.model.scoped import RowScoped
 from loom.core.model.types import Boolean, Integer, Text
-from tests.unit.core.doubles import Catalog
+from tests.unit.core.doubles import Catalog, partial_index_model
 
 
 class AcmeDeclaredEntry(BaseModel, RowScoped):
@@ -103,6 +107,17 @@ class AcmeDeclaredSeat(BaseModel, RowScoped):
     is_owner: bool = ColumnField(Boolean)
 
 
+PartialReader = Callable[[type], tuple[PartialIndex, ...]]
+each_partial_kind = pytest.mark.parametrize(
+    ("kind", "reader"),
+    [
+        (PartialKind.UNIQUE, declared_partial_unique),
+        (PartialKind.NON_UNIQUE, declared_partial_indexes),
+    ],
+    ids=["partial-unique", "partial-indexes"],
+)
+
+
 class TestDeclaredChecks:
     def test_named_checks_are_read_from_the_model(self) -> None:
         assert declared_checks(AcmeDeclaredSeat) == {
@@ -153,63 +168,58 @@ class TestDeclaredChecks:
         with pytest.raises(InvalidType, match=r"Numbered: __checks__ rule 1 must be a string"):
             declared_checks(Numbered)
 
-    def test_partial_unique_that_is_not_a_mapping_is_rejected(self) -> None:
-        class Listed(BaseModel):
-            __tablename__ = "listed"
-            __partial_unique__ = [("owner", (("id",), "is_owner"))]
-            id: int = ColumnField(Integer, primary_key=True)
-            is_owner: bool = ColumnField(Boolean)
 
-        with pytest.raises(InvalidType, match=r"Listed: __partial_unique__ must be a mapping"):
-            declared_partial_unique(Listed)
+class TestDeclaredPartialIndexes:
+    @each_partial_kind
+    def test_partial_indexes_are_read_from_the_model(
+        self, kind: PartialKind, reader: PartialReader
+    ) -> None:
+        model = partial_index_model(kind, {"owner": (("id",), "is_owner")})
 
-    def test_partial_unique_indexes_are_read_from_the_model(self) -> None:
-        assert declared_partial_unique(AcmeDeclaredSeat) == (
-            PartialUnique(rule="owner", columns=("holder",), where="is_owner"),
-        )
-        assert declared_partial_unique(Bare) == ()
+        assert reader(model) == (PartialIndex("owner", ("id",), "is_owner", kind),)
 
-    def test_a_partial_unique_naming_an_unknown_column_is_rejected(self) -> None:
-        class Typo(BaseModel):
-            __tablename__ = "typo"
-            __partial_unique__ = {"owner": (("id", "is_ownr"), "is_owner")}
-            id: int = ColumnField(Integer, primary_key=True)
-            is_owner: bool = ColumnField(Boolean)
+    @each_partial_kind
+    def test_a_model_without_partial_rules_declares_none(
+        self, kind: PartialKind, reader: PartialReader
+    ) -> None:
+        assert reader(Bare) == ()
 
-        with pytest.raises(ValueError, match=r"Typo: __partial_unique__ rule 'owner'.*'is_ownr'"):
-            declared_partial_unique(Typo)
-
+    @each_partial_kind
     @pytest.mark.parametrize(
-        ("entry", "error"),
+        ("declared", "error", "detail"),
         [
-            (((), "is_owner"), InvalidValue),
-            ((("id",), ""), InvalidValue),
-            ((("id",), None), InvalidType),
-            (("id", "is_owner"), InvalidType),
-            ((("id",),), InvalidValue),
+            ([("owner", (("id",), "is_owner"))], InvalidType, "must be a mapping"),
+            ({"owner": (("id", "is_ownr"), "is_owner")}, InvalidValue, "rule 'owner'.*'is_ownr'"),
+            ({"Owner": (("id",), "is_owner")}, InvalidValue, "rule 'Owner'"),
+            ({"owner": ((), "is_owner")}, InvalidValue, "rule 'owner'"),
+            ({"owner": (("id",), "")}, InvalidValue, "rule 'owner'"),
+            ({"owner": (("id",), None)}, InvalidType, "rule 'owner'"),
+            ({"owner": ("id", "is_owner")}, InvalidType, "rule 'owner'"),
+            ({"owner": (("id",),)}, InvalidValue, "rule 'owner'"),
+        ],
+        ids=[
+            "not-a-mapping",
+            "unknown-column",
+            "rule-not-identifier",
+            "no-columns",
+            "empty-predicate",
+            "predicate-not-str",
+            "columns-not-tuple",
+            "single",
         ],
     )
-    def test_a_malformed_partial_unique_is_rejected(
-        self, entry: object, error: type[Exception]
+    def test_a_malformed_partial_declaration_is_rejected(
+        self,
+        kind: PartialKind,
+        reader: PartialReader,
+        declared: object,
+        error: type[Exception],
+        detail: str,
     ) -> None:
-        class Malformed(BaseModel):
-            __tablename__ = "malformed"
-            __partial_unique__ = {"owner": entry}
-            id: int = ColumnField(Integer, primary_key=True)
-            is_owner: bool = ColumnField(Boolean)
+        model = partial_index_model(kind, declared)
 
-        with pytest.raises(error, match=r"Malformed: __partial_unique__ rule 'owner'"):
-            declared_partial_unique(Malformed)
-
-    def test_a_partial_unique_rule_that_is_not_an_identifier_is_rejected(self) -> None:
-        class Shouting(BaseModel):
-            __tablename__ = "shouting"
-            __partial_unique__ = {"Owner": (("id",), "is_owner")}
-            id: int = ColumnField(Integer, primary_key=True)
-            is_owner: bool = ColumnField(Boolean)
-
-        with pytest.raises(ValueError, match=r"Shouting: __partial_unique__ rule 'Owner'"):
-            declared_partial_unique(Shouting)
+        with pytest.raises(error, match=rf"Partial: {kind} {detail}"):
+            reader(model)
 
     def test_a_partial_unique_without_the_boundary_fails_c5(self) -> None:
         class LooseOwner(BaseModel, RowScoped):

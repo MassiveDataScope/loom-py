@@ -307,6 +307,7 @@ These class attributes declare what would otherwise be hand SQL in a revision:
 | `__indexes__` | any model | non-unique indexes named `ix_<table>_<columns>`; boundary column first is the usual choice on a scoped table |
 | `__checks__` | any model | `{rule: sql_expression}`; one `CHECK` constraint per rule, named by the rule |
 | `__partial_unique__` | any model | `{rule: (columns, where)}`; one unique index `uq_<table>_<rule>` over `columns`, restricted to the rows matching the SQL predicate `where`; on a scoped table `columns` contains the boundary (C5) |
+| `__partial_indexes__` | any model | `{rule: (columns, where)}`, as `__partial_unique__`; one non-unique index `ix_<table>_<rule>` over `columns`, restricted to the rows matching `where`; C5 does not apply, since a non-unique index reveals nothing |
 | `__privileges__` | unscoped models only | `{"readers" \| "writers": frozenset[Privilege]}`; plain `GRANT` statements to the schema groups, plus `USAGE` on serial sequences for `INSERT` |
 
 ```python
@@ -319,7 +320,18 @@ class Seat(BaseModel, RowScoped):
     roster_id: int = ColumnField(Integer, foreign_key="rosters.id")
     status_code: str = ColumnField(Text)
     is_owner: bool = ColumnField(Boolean)
+
+
+class Order(BaseModel):
+    __tablename__ = "orders"
+    __partial_indexes__ = {"open": (("customer_id",), "closed_at IS NULL")}
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    customer_id: int = ColumnField(Integer)
+    closed_at: dt.datetime | None = ColumnField(DateTime(), nullable=True)
 ```
+
+`Order` gets `CREATE INDEX ix_orders_open ON orders (customer_id) WHERE closed_at IS NULL`,
+an index of the open orders only.
 
 A rule is a SQL identifier: lowercase letters, digits and `_`, not a reserved word. The
 expression and the predicate are SQL that loom passes through as written; they must be
@@ -332,14 +344,20 @@ as any other: one without the boundary column is refused with `LG002`.
 
 Names are final where loom builds them (`ix_...`, `uq_<table>_<rule>`) and follow
 `stores.default.schema.naming_convention` otherwise; see [Configuration](#configuration). A
-check, `__indexes__` or `__partial_unique__` name longer than the 63 bytes Postgres keeps
-raises `ValueError` at compile time instead of being truncated, and so do two
-constraints or indexes of one table that resolve to the same name.
+check, `__indexes__`, `__partial_unique__` or `__partial_indexes__` name longer than the
+63 bytes Postgres keeps raises `ValueError` at compile time instead of being truncated,
+and so do two constraints or indexes of one table that resolve to the same name; when
+both come from model declarations, the message names the two. `__indexes__` and `__partial_indexes__` share the
+`ix_<table>_` names, so a rule named like the columns of an `__indexes__` entry
+(`"active"` and `("active",)`) is refused this way.
+
+The predicate is Postgres SQL, passed as `postgresql_where`; other dialects build the
+index without it.
 
 Alembic's autogenerate does not compare `CHECK` constraints, and compares the columns of
-an index but not its `WHERE` predicate. A check or partial unique index declared with a
-new table is emitted inside its `create_table`, and a new partial unique index on an
-existing table as a `create_index`. Adding, changing or removing a check on an existing
+an index but not its `WHERE` predicate. A check declared with a new table is emitted
+inside its `create_table`; every partial index, on a new table or an existing one, is
+emitted as a separate `create_index`. Adding, changing or removing a check on an existing
 table, and changing a predicate, are written by hand in a revision; `check` does not
 report them as drift.
 
@@ -516,8 +534,8 @@ stores:
 Use `%(column_0_N_name)s` for `fk`, not `%(column_0_name)s`: every composite FK of a
 scoped table starts with the boundary column, so two of them would get the same name;
 compilation refuses it with `ValueError`. `ck` takes the rule of `__checks__` as
-`%(constraint_name)s`. The names loom builds for `__indexes__` and `__partial_unique__`
-are final and no convention renames them.
+`%(constraint_name)s`. The names loom builds for `__indexes__`, `__partial_unique__` and
+`__partial_indexes__` are final and no convention renames them.
 
 {func}`~loom.stores.sqlalchemy.alembic.load_store_schema` reads this file (the path given, or
 the default config directory), adds `app.code_path` (default `src`, relative to the configuration file) to `sys.path` as the server does,
@@ -938,7 +956,7 @@ guard first, and resolves the table in the application schema the runner configu
 it runs only through `run_migrations`; anywhere else it raises `ConfigError` (`guard
 operations run only through loom's run_migrations`).
 
-The composite FKs, `__unique__`, `__indexes__`, `__checks__` and `__partial_unique__` are
+The composite FKs, `__unique__`, `__indexes__`, `__checks__`, `__partial_unique__` and `__partial_indexes__` are
 not the hook's: Alembic's autogenerate emits them from the compiled metadata, inside
 `create_table` or as separate operations such as `create_index`, and the hook leaves
 them as they are. What the hook adds is the guard sequence around each create, drop or
@@ -1268,8 +1286,8 @@ is rendered: the schema, the roles, the groups and the version tables reach Post
 bound parameters and live in a configuration table inside the guard. loom's Python code
 builds no SQL from runtime values either; its statements are literals with bound
 parameters, and a lint in loom's test suite enforces it. The DDL fragments a product
-declares on its models, the `__checks__` expressions and the `__partial_unique__`
-predicates, are product code with the same trust as a hand-written Alembic revision,
+declares on its models, the `__checks__` expressions and the `__partial_unique__` and
+`__partial_indexes__` predicates, are product code with the same trust as a hand-written Alembic revision,
 compiled into the table's DDL as written. Each one must be a static literal that
 carries no runtime input; loom checks only that it is a non-empty string, so keeping
 it static is the product's responsibility. The lint exempts exactly the two calls that
