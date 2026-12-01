@@ -144,14 +144,11 @@ class StoreSchema:
         """Return the bootstrap declaration, which *purpose* (``"migrations"``, ...) needs.
 
         Raises:
-            ConfigError: When the store declares no schema name, roles or
-                database users, naming its section.
+            ConfigError: When the store declares no scoped or audited table, so
+                it has no guard to bootstrap, naming its section.
         """
         if self.bootstrap is None:
-            raise ConfigError(
-                f"{purpose} need {self.path}.schema.name, roles and database_users "
-                "in the configuration"
-            )
+            raise ConfigError(f"{purpose} need scoped or audited tables; {self.path} declares none")
         return self.bootstrap
 
 

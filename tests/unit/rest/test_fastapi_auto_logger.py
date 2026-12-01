@@ -66,16 +66,22 @@ class TestRequestObservabilityStack:
             BodySizeLimitMiddleware,
         ]
 
-    def test_create_app_honours_the_observability_section(self, tmp_path: Path) -> None:
-        config_path = write_project(
-            tmp_path,
-            observability={"log": {"enabled": False}, "prometheus": {"enabled": False}},
-        )
+    def test_log_disabled_leaves_the_root_handlers_alone(self, tmp_path: Path) -> None:
+        config_path = write_project(tmp_path, observability={"log": {"enabled": False}})
         root_handlers = list(logging.getLogger().handlers)
 
-        app = create_app(config_path, environment="development")
+        create_app(config_path, environment="development")
 
         assert logging.getLogger().handlers == root_handlers
-        classes: list[Any] = [m.cls for m in app.user_middleware]
-        assert TraceIdMiddleware in classes
-        assert PrometheusMiddleware not in classes
+
+    def test_prometheus_enabled_mounts_its_middleware(self, tmp_path: Path) -> None:
+        config_path = write_project(
+            tmp_path,
+            observability={"log": {"enabled": False}, "prometheus": {"enabled": True}},
+        )
+
+        app = create_app(
+            config_path, metrics_registry=CollectorRegistry(), environment="development"
+        )
+
+        assert PrometheusMiddleware in [m.cls for m in app.user_middleware]

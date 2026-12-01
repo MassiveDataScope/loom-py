@@ -66,37 +66,35 @@ streaming:
         assert settings.producer.brokers == ("kafka:9092",)
         assert settings.consumer is None
 
-    @pytest.mark.parametrize(
-        ("sources_given", "overlay_broker"),
-        [
-            pytest.param(True, "kafka:9092", id="given-directory"),
-            pytest.param(False, "kafka:9092", id="default-directory"),
-            pytest.param(True, "${file:BROKER_FILE}", id="file-resolver"),
-        ],
-    )
-    def test_the_environment_overlay_of_the_config_directory_wins(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        sources_given: bool,
-        overlay_broker: str,
+    def test_a_given_config_directory_layers_its_environment_overlay(
+        self, staging_config_dir: Path
+    ) -> None:
+        settings = load_kafka_settings(str(staging_config_dir))
+
+        assert settings.producer is not None
+        assert settings.producer.brokers == ("kafka:9092",)
+
+    def test_with_no_file_the_default_config_directory_is_read(
+        self, staging_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LOOM_CONFIG_DIR", str(staging_config_dir))
+
+        settings = load_kafka_settings()
+
+        assert settings.producer is not None
+        assert settings.producer.brokers == ("kafka:9092",)
+
+    def test_a_file_placeholder_resolves_through_the_built_in_resolvers(
+        self, tmp_path: Path
     ) -> None:
         broker_file = tmp_path / "broker.txt"
         broker_file.write_text("kafka:9092", encoding="utf-8")
-        config_dir = tmp_path / "config"
-        config_dir.mkdir()
-        (config_dir / "base.yaml").write_text(
-            "kafka:\n  producer:\n    brokers: [localhost:9092]\n", encoding="utf-8"
+        path = tmp_path / "loom.yaml"
+        path.write_text(
+            f'kafka:\n  producer:\n    brokers: ["${{file:{broker_file}}}"]\n', encoding="utf-8"
         )
-        overlay = overlay_broker.replace("BROKER_FILE", str(broker_file))
-        (config_dir / "staging.yaml").write_text(
-            f'kafka:\n  producer:\n    brokers: ["{overlay}"]\n', encoding="utf-8"
-        )
-        monkeypatch.setenv("LOOM_ENV", "staging")
-        monkeypatch.setenv("LOOM_CONFIG_DIR", str(config_dir))
-        sources = (str(config_dir),) if sources_given else ()
 
-        settings = load_kafka_settings(*sources)
+        settings = load_kafka_settings(str(path))
 
         assert settings.producer is not None
         assert settings.producer.brokers == ("kafka:9092",)

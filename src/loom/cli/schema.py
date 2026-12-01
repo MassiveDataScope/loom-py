@@ -28,7 +28,6 @@ if TYPE_CHECKING:
 
     from loom.core.stores.database import DatabaseConfig
     from loom.stores.sqlalchemy.alembic import StoreSchema
-    from loom.stores.sqlalchemy.rls import BootstrapConfig
     from loom.stores.sqlalchemy.rls.verify import Report
 
 
@@ -152,7 +151,7 @@ def bootstrap(config: _ConfigOption = None) -> None:
 
     try:
         schema = _store_schema(config)
-        settings = _bootstrap_config(schema)
+        settings = schema.require_bootstrap("bootstraps")
         logins = [settings.roles.migrator] + [
             name for name, user in settings.database_users.items() if user.login
         ]
@@ -245,13 +244,6 @@ def _store_schema(config: list[Path] | None) -> StoreSchema:
     from loom.stores.sqlalchemy.alembic import StoreSchema
 
     return StoreSchema.from_config(*config or ())
-
-
-def _bootstrap_config(schema: StoreSchema) -> BootstrapConfig:
-    settings = schema.bootstrap
-    if settings is None:
-        raise ConfigError("the configuration declares no row-scoped schema to bootstrap")
-    return settings
 
 
 def _login(schema: StoreSchema, *variables: str) -> DatabaseConfig:

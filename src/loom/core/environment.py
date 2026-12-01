@@ -225,9 +225,10 @@ def config_source_paths(
     Raises:
         ConfigError: When a directory has no ``base.yaml``.
     """
-    directory = Path(source)
-    if not directory.is_dir():
+    source_path = Path(source)
+    if not source_path.is_dir():
         return (str(source),)
+    directory = source_path
     base = directory / _BASE_CONFIG_FILE
     if not base.is_file():
         raise ConfigError(f"config directory {str(directory)!r} has no {_BASE_CONFIG_FILE}")

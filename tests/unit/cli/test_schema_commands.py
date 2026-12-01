@@ -103,8 +103,17 @@ class TestSchemaCommands:
         result = runner.invoke(app, ["schema", "bootstrap", "--config", str(guarded_config)])
 
         assert result.exit_code == 1
-        assert result.exit_code == 1
         assert result.output == "set LOOM_DB_PASSWORD_NOTES_RW\n"
+
+    def test_bootstrap_without_scoped_or_audited_tables_is_refused(
+        self, plain_config: Path
+    ) -> None:
+        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(plain_config)])
+
+        assert result.exit_code == 1
+        assert result.output == (
+            "bootstraps need scoped or audited tables; stores.default declares none\n"
+        )
 
     @pytest.mark.parametrize("command", ["bootstrap", "verify"], ids=["bootstrap", "verify"])
     def test_a_command_without_the_superuser_url_names_it(

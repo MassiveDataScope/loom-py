@@ -136,6 +136,7 @@ class TestCheckDeploy:
 
         result = runner.invoke(app, ["check", "--deploy", str(directory), str(silenced)])
 
+        assert result.exit_code == 0, result.output
         assert "checked: app.rest" in result.output
         assert "silenced: loom.rest.W001" in result.output
 
