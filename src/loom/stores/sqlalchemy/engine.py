@@ -36,7 +36,9 @@ def create_store_engine(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEn
 
     Example::
 
-        engine = create_store_engine(schema.database.with_url(url), poolclass=NullPool)
+        database = schema.database_at(url, source="url")
+        async with connect_store(database, poolclass=NullPool) as connection:
+            ...
     """
     options = engine_kwargs.get("execution_options")
     sets_isolation = "isolation_level" in engine_kwargs or (

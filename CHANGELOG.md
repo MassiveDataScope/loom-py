@@ -2,6 +2,8 @@
 
 ## 💥 Breaking
 
+- **stores (sqlalchemy):** a URL that does not fit the store section is a `ConfigError` naming its source in every place loom takes one: `ensure_range_partitions` and `detach_range_partitions` (`target`), `verify` (`url`) and `create_schema` (`migrator_url`) raised the `InvalidValue` of `DatabaseConfig.with_url`. The section at another login's URL is built by one constructor, `StoreSchema.database_at(url, source=...)`, which `StoreSchema.migration_database` and the `loom schema` commands use; `apply_bootstrap`, the partition operations, `verify`, `create_schema` and `loom schema` connect through `connect_store`, as the shipped `env.py` does.
+
 - **stores:** `build_page_result` is no longer exported from `loom.core.stores.repository` (nor `loom.core.stores.repository.query`), with no alias left behind. Build a page with the named constructor `PageResult.from_page(items, total_count, page_params)`.
 
 - **identity:** `encode_identity` and `decode_identity` (`loom.core.identity.wire`) are gone, with no alias: use `Delegation(identity, None).encoded()` and `Delegation.decoded(payload).caller`.

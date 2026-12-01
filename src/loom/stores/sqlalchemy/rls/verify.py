@@ -32,7 +32,7 @@ from sqlalchemy.pool import NullPool
 from loom.core.model.introspection import declared_privileges, get_table_name, is_row_scoped
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.scoped import ScopedTables
-from loom.stores.sqlalchemy.engine import create_store_engine
+from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls.audit_verify import (
     audit_findings,
     audit_privilege_findings,
@@ -116,34 +116,34 @@ async def verify(url: str, schema: StoreSchema) -> Report:
     """Compare the database with the application's declaration.
 
     *url* is a privileged reader's, connected with the store's driver arguments.
+
+    Raises:
+        ConfigError: When *url* does not fit the store section.
     """
     bootstrap = schema.bootstrap
     if bootstrap is None:
         return Report(ok=True, findings=())
     guard = {"guard": bootstrap.names.guard}
-    engine = create_store_engine(schema.database.with_url(url), poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            await connection.execute(_GUARD_FIRST, guard)
-            findings = await _guard_integrity(connection, bootstrap)
-            audit = await audit_state(connection, bootstrap.schema, bootstrap.names.guard)
-            findings += audit_findings(audit, schema.recording_audit_tables)
-            if audit.relations or schema.audited:
-                findings += await audit_shape_findings(connection, bootstrap.schema)
-            findings += await _registry(connection, schema.scoped, bootstrap)
-            findings += await _protection(connection, schema.scoped, bootstrap)
-            findings += await _assertion(connection)
-            await connection.execute(_GUARD_FIRST, guard)
-            acl, sequences = await _acl(connection, bootstrap.schema)
-            findings += _group_privileges(acl, schema.scoped, bootstrap)
-            findings += await _sequence_usage(connection, acl, schema.scoped, bootstrap)
-            findings += audit_privilege_findings(acl, audit, bootstrap)
-            findings += _bypass_privileges(acl, sequences, bootstrap, audit.relations)
-            findings += _global_privileges(acl, schema, bootstrap)
-            findings += await _global_parent_findings(connection, acl, schema.scoped, bootstrap)
-            findings += await _memberships(connection, bootstrap)
-    finally:
-        await engine.dispose()
+    database = schema.database_at(url, source="url")
+    async with connect_store(database, poolclass=NullPool) as connection:
+        await connection.execute(_GUARD_FIRST, guard)
+        findings = await _guard_integrity(connection, bootstrap)
+        audit = await audit_state(connection, bootstrap.schema, bootstrap.names.guard)
+        findings += audit_findings(audit, schema.recording_audit_tables)
+        if audit.relations or schema.audited:
+            findings += await audit_shape_findings(connection, bootstrap.schema)
+        findings += await _registry(connection, schema.scoped, bootstrap)
+        findings += await _protection(connection, schema.scoped, bootstrap)
+        findings += await _assertion(connection)
+        await connection.execute(_GUARD_FIRST, guard)
+        acl, sequences = await _acl(connection, bootstrap.schema)
+        findings += _group_privileges(acl, schema.scoped, bootstrap)
+        findings += await _sequence_usage(connection, acl, schema.scoped, bootstrap)
+        findings += audit_privilege_findings(acl, audit, bootstrap)
+        findings += _bypass_privileges(acl, sequences, bootstrap, audit.relations)
+        findings += _global_privileges(acl, schema, bootstrap)
+        findings += await _global_parent_findings(connection, acl, schema.scoped, bootstrap)
+        findings += await _memberships(connection, bootstrap)
     return Report(ok=not findings, findings=tuple(findings), expired_audit_partitions=audit.expired)
 
 

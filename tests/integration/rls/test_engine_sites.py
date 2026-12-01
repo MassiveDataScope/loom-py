@@ -22,6 +22,7 @@ from sqlalchemy.exc import DBAPIError
 from typer.testing import CliRunner
 
 from loom.cli.app import app
+from loom.core.config import ConfigError
 from loom.core.model.redaction import RedactedMap
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations import alembic_config, check
@@ -112,3 +113,23 @@ class TestEngineSites:
 
         with pytest.raises(DBAPIError, match="statement_timeout"):
             await _SITES[site](application, module_database_uri, config)
+
+
+class TestIllFittingUrl:
+    @pytest.mark.parametrize(
+        ("site", "source"),
+        [
+            ("verify", "url"),
+            ("create_schema", "migrator_url"),
+            ("ensure_partitions", "target"),
+        ],
+        ids=["verify", "create_schema", "ensure_partitions"],
+    )
+    async def test_a_url_the_section_does_not_fit_is_a_config_error_naming_its_source(
+        self, refusing_store: tuple[StoreSchema, Path], site: str, source: str
+    ) -> None:
+        application, config = refusing_store
+        timed = msgspec.structs.replace(application.database, connect_timeout=3)
+
+        with pytest.raises(ConfigError, match=f"^{source}: connect_timeout applies"):
+            await _SITES[site](replace(application, database=timed), "sqlite+aiosqlite://", config)

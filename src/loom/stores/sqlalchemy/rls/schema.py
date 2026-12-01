@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.engine import create_store_engine
+from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls.audit import reconcile_audited
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import required_guard_revision
@@ -59,30 +59,28 @@ async def create_schema(
     assertion closes the transaction.
 
     Raises:
-        ConfigError: When scoped tables exist on a non-Postgres dialect without
-            the opt-out, when the guard of the application schema is missing,
-            unknown or below the minimum compatible revision, or when the
-            migrator does not land in the application schema.
+        ConfigError: When *migrator_url* does not fit the store section, scoped tables
+            exist on a non-Postgres dialect without the opt-out, when the guard of the
+            application schema is missing, unknown or below the minimum compatible revision, or
+            when the migrator does not land in the application schema.
     """
     try:
         validate_timeout(lock_timeout)
     except ValueError as exc:
         raise ConfigError(f"create_schema: {exc}") from exc
-    engine = create_store_engine(schema.database.with_url(migrator_url), poolclass=NullPool)
-    try:
+    database = schema.database_at(migrator_url, source="migrator_url")
+    async with connect_store(database, poolclass=NullPool) as connection:
         check_dialect(
-            engine.dialect.name,
+            connection.dialect.name,
             schema.scoped,
             allow_unprotected=schema.database.schema.allow_unprotected_dialect,
             path=schema.path,
         )
-        async with engine.begin() as connection:
+        async with connection.begin():
             if schema.bootstrap is None:
                 await connection.run_sync(schema.metadata.create_all)
             else:
                 await _create_protected(connection, schema, schema.bootstrap, lock_timeout)
-    finally:
-        await engine.dispose()
 
 
 async def _create_protected(

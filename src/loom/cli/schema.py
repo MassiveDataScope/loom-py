@@ -19,7 +19,6 @@ from loom.core.environment_variables import (
     SUPERUSER_URL_VARIABLE,
     VERIFY_URL_VARIABLE,
 )
-from loom.core.errors import InvalidValue
 from loom.core.schema_names import SchemaNames
 from loom.core.stores.catalog import BACKEND_KEY, DEFAULT_STORE, SQLALCHEMY_BACKEND
 
@@ -229,15 +228,11 @@ async def _as_migrator(
     """
     from sqlalchemy.pool import NullPool
 
-    from loom.stores.sqlalchemy.engine import create_store_engine
+    from loom.stores.sqlalchemy.engine import connect_store
 
     migrator = _login(_store_schema(config), MIGRATOR_URL_VARIABLE)
-    engine = create_store_engine(migrator, poolclass=NullPool)
-    try:
-        async with engine.begin() as connection:
-            return await action(connection)
-    finally:
-        await engine.dispose()
+    async with connect_store(migrator, poolclass=NullPool) as connection, connection.begin():
+        return await action(connection)
 
 
 def _store_schema(config: list[Path] | None) -> StoreSchema:
@@ -254,10 +249,7 @@ def _login(schema: StoreSchema, *variables: str) -> DatabaseConfig:
             naming the variable.
     """
     variable = next((name for name in variables if loom_variable(name)), variables[-1])
-    try:
-        return schema.database.with_url(_env(variable))
-    except InvalidValue as exc:
-        raise ConfigError(f"{variable}: {exc}") from exc
+    return schema.database_at(_env(variable), source=variable)
 
 
 def _env(name: str) -> str:
