@@ -5,9 +5,10 @@ import pytest
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import BaseModel, ColumnField, ScopedField
 from loom.core.model.introspection import (
-    PartialUnique,
+    PartialIndex,
     declared_checks,
     declared_indexes,
+    declared_partial_indexes,
     declared_partial_unique,
     declared_privileges,
     declared_unique,
@@ -97,10 +98,29 @@ class AcmeDeclaredSeat(BaseModel, RowScoped):
     __tablename__ = "seats"
     __checks__ = {"status_code": "status_code IN ('active', 'removed')"}
     __partial_unique__ = {"owner": (("holder",), "is_owner")}
+    __partial_indexes__ = {"guest": (("holder",), "NOT is_owner")}
     holder: int = ScopedField(Integer, primary_key=True, scope="holder")
     id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
     status_code: str = ColumnField(Text)
     is_owner: bool = ColumnField(Boolean)
+
+
+PARTIAL_READERS = {
+    "__partial_unique__": declared_partial_unique,
+    "__partial_indexes__": declared_partial_indexes,
+}
+each_partial_attribute = pytest.mark.parametrize("attribute", list(PARTIAL_READERS))
+
+
+def _partial(attribute: str, declared: object) -> type:
+    namespace: dict[str, object] = {
+        "__tablename__": "partial",
+        attribute: declared,
+        "__annotations__": {"id": int, "is_owner": bool},
+        "id": ColumnField(Integer, primary_key=True),
+        "is_owner": ColumnField(Boolean),
+    }
+    return type("Partial", (BaseModel,), namespace)
 
 
 class TestDeclaredChecks:
@@ -153,32 +173,36 @@ class TestDeclaredChecks:
         with pytest.raises(InvalidType, match=r"Numbered: __checks__ rule 1 must be a string"):
             declared_checks(Numbered)
 
-    def test_partial_unique_that_is_not_a_mapping_is_rejected(self) -> None:
-        class Listed(BaseModel):
-            __tablename__ = "listed"
-            __partial_unique__ = [("owner", (("id",), "is_owner"))]
-            id: int = ColumnField(Integer, primary_key=True)
-            is_owner: bool = ColumnField(Boolean)
+    @each_partial_attribute
+    def test_partial_indexes_that_are_not_a_mapping_are_rejected(self, attribute: str) -> None:
+        model = _partial(attribute, [("owner", (("id",), "is_owner"))])
 
-        with pytest.raises(InvalidType, match=r"Listed: __partial_unique__ must be a mapping"):
-            declared_partial_unique(Listed)
+        with pytest.raises(InvalidType, match=rf"Partial: {attribute} must be a mapping"):
+            PARTIAL_READERS[attribute](model)
 
-    def test_partial_unique_indexes_are_read_from_the_model(self) -> None:
-        assert declared_partial_unique(AcmeDeclaredSeat) == (
-            PartialUnique(rule="owner", columns=("holder",), where="is_owner"),
+    def test_partial_indexes_are_read_from_the_model(self) -> None:
+        declared = (
+            declared_partial_unique(AcmeDeclaredSeat),
+            declared_partial_indexes(AcmeDeclaredSeat),
         )
-        assert declared_partial_unique(Bare) == ()
 
-    def test_a_partial_unique_naming_an_unknown_column_is_rejected(self) -> None:
-        class Typo(BaseModel):
-            __tablename__ = "typo"
-            __partial_unique__ = {"owner": (("id", "is_ownr"), "is_owner")}
-            id: int = ColumnField(Integer, primary_key=True)
-            is_owner: bool = ColumnField(Boolean)
+        assert declared == (
+            (PartialIndex(rule="owner", columns=("holder",), where="is_owner", unique=True),),
+            (PartialIndex(rule="guest", columns=("holder",), where="NOT is_owner", unique=False),),
+        )
 
-        with pytest.raises(ValueError, match=r"Typo: __partial_unique__ rule 'owner'.*'is_ownr'"):
-            declared_partial_unique(Typo)
+    @each_partial_attribute
+    def test_a_model_without_partial_indexes_declares_none(self, attribute: str) -> None:
+        assert PARTIAL_READERS[attribute](Bare) == ()
 
+    @each_partial_attribute
+    def test_a_partial_index_naming_an_unknown_column_is_rejected(self, attribute: str) -> None:
+        model = _partial(attribute, {"owner": (("id", "is_ownr"), "is_owner")})
+
+        with pytest.raises(ValueError, match=rf"Partial: {attribute} rule 'owner'.*'is_ownr'"):
+            PARTIAL_READERS[attribute](model)
+
+    @each_partial_attribute
     @pytest.mark.parametrize(
         ("entry", "error"),
         [
@@ -188,28 +212,24 @@ class TestDeclaredChecks:
             (("id", "is_owner"), InvalidType),
             ((("id",),), InvalidValue),
         ],
+        ids=["no-columns", "empty-predicate", "predicate-not-str", "columns-not-tuple", "single"],
     )
-    def test_a_malformed_partial_unique_is_rejected(
-        self, entry: object, error: type[Exception]
+    def test_a_malformed_partial_index_is_rejected(
+        self, attribute: str, entry: object, error: type[Exception]
     ) -> None:
-        class Malformed(BaseModel):
-            __tablename__ = "malformed"
-            __partial_unique__ = {"owner": entry}
-            id: int = ColumnField(Integer, primary_key=True)
-            is_owner: bool = ColumnField(Boolean)
+        model = _partial(attribute, {"owner": entry})
 
-        with pytest.raises(error, match=r"Malformed: __partial_unique__ rule 'owner'"):
-            declared_partial_unique(Malformed)
+        with pytest.raises(error, match=rf"Partial: {attribute} rule 'owner'"):
+            PARTIAL_READERS[attribute](model)
 
-    def test_a_partial_unique_rule_that_is_not_an_identifier_is_rejected(self) -> None:
-        class Shouting(BaseModel):
-            __tablename__ = "shouting"
-            __partial_unique__ = {"Owner": (("id",), "is_owner")}
-            id: int = ColumnField(Integer, primary_key=True)
-            is_owner: bool = ColumnField(Boolean)
+    @each_partial_attribute
+    def test_a_partial_index_rule_that_is_not_an_identifier_is_rejected(
+        self, attribute: str
+    ) -> None:
+        model = _partial(attribute, {"Owner": (("id",), "is_owner")})
 
-        with pytest.raises(ValueError, match=r"Shouting: __partial_unique__ rule 'Owner'"):
-            declared_partial_unique(Shouting)
+        with pytest.raises(ValueError, match=rf"Partial: {attribute} rule 'Owner'"):
+            PARTIAL_READERS[attribute](model)
 
     def test_a_partial_unique_without_the_boundary_fails_c5(self) -> None:
         class LooseOwner(BaseModel, RowScoped):

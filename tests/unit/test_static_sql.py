@@ -43,7 +43,7 @@ SQL_KEYWORDS = frozenset({"statement", "text", "query", "sql", "sqltext", "claus
 PINNED_LOADERS = frozenset({"revision.sql()", "preflight_sql()"})
 PLACEHOLDER = re.compile(r"\{[A-Za-z_]\w*\}")
 # The only SQL loom takes from outside its own source: the DDL fragments a product
-# declares on its models (``__checks__`` expressions, ``__partial_unique__``
+# declares on its models (``__checks__`` expressions, partial index
 # predicates). They are product code with the trust of a hand-written Alembic
 # revision and must be static literals with no runtime input; loom checks only that
 # each is a non-empty string, so that is the product's responsibility. Each entry names
@@ -57,7 +57,7 @@ DECLARED_DDL_FRAGMENTS = frozenset(
     {
         (
             "loom/stores/sqlalchemy/schema.py",
-            "_partial_unique_index",
+            "_partial_index",
             "text(partial.where)",
         ),
         (
@@ -397,7 +397,7 @@ class TestStaticSql:
     @pytest.mark.parametrize(
         ("function", "violations"),
         [
-            ("_partial_unique_index", ["3: CheckConstraint(expression, name=rule)"]),
+            ("_partial_index", ["3: CheckConstraint(expression, name=rule)"]),
             (
                 "anywhere_else",
                 ["2: text(partial.where)", "3: CheckConstraint(expression, name=rule)"],

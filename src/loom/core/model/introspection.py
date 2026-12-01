@@ -31,14 +31,26 @@ from loom.core.model.scoped import ScopeColumn
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.schema_names import sql_identifier
 
+_PARTIAL_UNIQUE = "__partial_unique__"
+_PARTIAL_INDEXES = "__partial_indexes__"
+
 
 @dataclass(frozen=True, slots=True)
-class PartialUnique:
-    """A unique index over ``columns`` restricted to the rows matching ``where``."""
+class PartialIndex:
+    """An index over ``columns`` restricted to the rows matching ``where``.
+
+    ``unique`` tells a ``__partial_unique__`` rule from a ``__partial_indexes__`` one.
+    """
 
     rule: str
     columns: tuple[str, ...]
     where: str
+    unique: bool
+
+    @property
+    def attribute(self) -> str:
+        """The model attribute that declares this index."""
+        return _PARTIAL_UNIQUE if self.unique else _PARTIAL_INDEXES
 
 
 @dataclass(frozen=True, slots=True)
@@ -524,22 +536,42 @@ def declared_checks(cls: type) -> Mapping[str, str]:
     return result
 
 
-def declared_partial_unique(cls: type) -> tuple[PartialUnique, ...]:
+def declared_partial_unique(cls: type) -> tuple[PartialIndex, ...]:
     """Partial unique indexes declared with ``__partial_unique__``.
 
     Each entry reads ``{rule: (columns, where)}``: ``columns`` is a tuple of
     column names, ``where`` the SQL predicate passed through verbatim.
     """
-    raw = _declared_mapping(cls, "__partial_unique__")
+    return _declared_partial(cls, _PARTIAL_UNIQUE, unique=True)
+
+
+def declared_partial_indexes(cls: type) -> tuple[PartialIndex, ...]:
+    """Partial non-unique indexes declared with ``__partial_indexes__``.
+
+    Each entry reads ``{rule: (columns, where)}``, as in ``__partial_unique__``.
+    """
+    return _declared_partial(cls, _PARTIAL_INDEXES, unique=False)
+
+
+def _declared_partial(cls: type, attr: str, *, unique: bool) -> tuple[PartialIndex, ...]:
+    raw = _declared_mapping(cls, attr)
     known = get_column_fields(cls)
-    return tuple(_partial_unique(cls, rule, entry, known) for rule, entry in raw.items())
+    return tuple(
+        _partial_index(cls, attr, rule, entry, known, unique=unique) for rule, entry in raw.items()
+    )
 
 
-def _partial_unique(
-    cls: type, rule: object, entry: object, known: Mapping[str, ColumnFieldInfo]
-) -> PartialUnique:
-    name = _rule_identifier(cls, "__partial_unique__", rule)
-    prefix = f"{cls.__name__}: __partial_unique__ rule {rule!r}"
+def _partial_index(
+    cls: type,
+    attr: str,
+    rule: object,
+    entry: object,
+    known: Mapping[str, ColumnFieldInfo],
+    *,
+    unique: bool,
+) -> PartialIndex:
+    name = _rule_identifier(cls, attr, rule)
+    prefix = f"{cls.__name__}: {attr} rule {rule!r}"
     if not isinstance(entry, tuple):
         raise InvalidType(f"{prefix} must be a tuple")
     if len(entry) != 2:
@@ -556,7 +588,7 @@ def _partial_unique(
     for column in columns:
         if column not in known:
             raise InvalidValue(f"{prefix} names unknown column {column!r}")
-    return PartialUnique(rule=name, columns=columns, where=where)
+    return PartialIndex(rule=name, columns=columns, where=where, unique=unique)
 
 
 _PARTITION_ATTR = "__partition_by__"

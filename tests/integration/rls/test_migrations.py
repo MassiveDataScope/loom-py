@@ -376,7 +376,7 @@ class TestMigrations:
             "DROP EVENT TRIGGER loom_guard_notes_check_drop",
         )
 
-    async def test_checks_partial_unique_and_naming_convention_upgrade_under_the_guard(
+    async def test_checks_partial_indexes_and_naming_convention_upgrade_under_the_guard(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("rosters_auto")
@@ -402,11 +402,19 @@ class TestMigrations:
         assert await scalar(database.superuser, constraints) == (
             "ck_seats_status_code,fk_seats_tenant_id_roster_id,pk_rosters,pk_seats,uq_rosters_tenant_id_code"
         )
-        partial = (
-            "SELECT pg_get_expr(i.indpred, i.indrelid) FROM pg_index i "
-            "WHERE i.indexrelid = 'rosters_auto.uq_seats_owner'::regclass AND i.indisunique"
+        assert "op.create_index(op.f('ix_seats_active'), 'seats', ['tenant_id', 'roster_id'], " in (
+            source
         )
-        assert await scalar(database.superuser, partial) == "is_owner"
+        assert "unique=False, postgresql_where=sa.text(\"status_code = 'active'\"))" in source
+        partials = (
+            "SELECT string_agg(c.relname || ' ' || i.indisunique || ' ' "
+            "|| pg_get_expr(i.indpred, i.indrelid), ',' ORDER BY c.relname) "
+            "FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+            "WHERE i.indrelid = 'rosters_auto.seats'::regclass AND i.indpred IS NOT NULL"
+        )
+        assert await scalar(database.superuser, partials) == (
+            "ix_seats_active false (status_code = 'active'::text),uq_seats_owner true is_owner"
+        )
 
         config = trees.config(trees.structural, database.migrator)
         await asyncio.to_thread(check, config, trees.application)

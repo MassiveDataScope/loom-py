@@ -33,12 +33,21 @@ class AcmeConstraintSeat(BaseModel, RowScoped):
     __tablename__ = "seats"
     __checks__ = {"status_code": "status_code IN ('active', 'removed')"}
     __partial_unique__ = {"owner": (("tenant_id", "roster_id"), "is_owner")}
+    __partial_indexes__ = {"active": (("tenant_id", "roster_id"), "status_code = 'active'")}
     __indexes__ = (("tenant_id", "status_code"),)
     tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
     id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
     roster_id: int = ColumnField(Integer, foreign_key="rosters.id", on_delete=OnDelete.CASCADE)
     status_code: str = ColumnField(Text)
     is_owner: bool = ColumnField(Boolean)
+
+
+PARTIAL_INDEX_DDL = {
+    "uq_seats_owner": "CREATE UNIQUE INDEX uq_seats_owner ON seats (tenant_id, roster_id) "
+    "WHERE is_owner",
+    "ix_seats_active": "CREATE INDEX ix_seats_active ON seats (tenant_id, roster_id) "
+    "WHERE status_code = 'active'",
+}
 
 
 def _compiled(convention: dict[str, str] | None = None) -> MetaData:
@@ -71,16 +80,14 @@ class TestDeclaredConstraints:
             "CONSTRAINT status_code CHECK (status_code IN ('active', 'removed'))"
         )
 
-    def test_a_partial_unique_compiles_to_a_named_unique_index_with_its_predicate(self) -> None:
+    def test_partial_indexes_compile_to_named_indexes_with_their_predicates(self) -> None:
         metadata = _compiled()
 
-        index = _index(metadata, "seats", "uq_seats_owner")
+        ddl = {
+            name: _ddl(CreateIndex(_index(metadata, "seats", name))) for name in PARTIAL_INDEX_DDL
+        }
 
-        assert index.unique
-        assert [column.name for column in index.columns] == ["tenant_id", "roster_id"]
-        assert _ddl(CreateIndex(index)) == (
-            "CREATE UNIQUE INDEX uq_seats_owner ON seats (tenant_id, roster_id) WHERE is_owner"
-        )
+        assert ddl == PARTIAL_INDEX_DDL
 
     def test_a_scoped_partial_unique_without_the_boundary_fails_at_compile_time(self) -> None:
         class LooseSeat(BaseModel, RowScoped):
@@ -107,6 +114,7 @@ class TestDeclaredConstraints:
         assert seats.primary_key.name is None
         assert {index.name for index in seats.indexes} == {
             "uq_seats_owner",
+            "ix_seats_active",
             "ix_seats_tenant_id_status_code",
         }
 
@@ -142,6 +150,7 @@ class TestDeclaredConstraints:
             seats = _compiled(convention).tables["seats"]
             assert {index.name for index in seats.indexes} == {
                 "uq_seats_owner",
+                "ix_seats_active",
                 "ix_seats_tenant_id_status_code",
             }
 

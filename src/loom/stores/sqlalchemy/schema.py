@@ -52,9 +52,10 @@ from loom.core.model.enums import Cardinality, OnDelete, ServerDefault, ServerOn
 from loom.core.model.field import Field
 from loom.core.model.introspection import (
     ColumnFieldInfo,
-    PartialUnique,
+    PartialIndex,
     declared_checks,
     declared_indexes,
+    declared_partial_indexes,
     declared_partial_unique,
     declared_partition,
     declared_privileges,
@@ -407,8 +408,11 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
         for columns in declared_indexes(struct_cls)
     ]
     constraints += [
-        _partial_unique_index(table_name, partial)
-        for partial in declared_partial_unique(struct_cls)
+        _partial_index(table_name, partial)
+        for partial in (
+            *declared_partial_unique(struct_cls),
+            *declared_partial_indexes(struct_cls),
+        )
     ]
     constraints += [
         _check_constraint(rule, expression)
@@ -438,19 +442,21 @@ def _check_distinct_names(struct_cls: type, table: Table) -> None:
         seen.add(name)
 
 
-def _partial_unique_index(table_name: str, partial: PartialUnique) -> Index:
-    """The unique index of one ``__partial_unique__`` rule.
+def _partial_index(table_name: str, partial: PartialIndex) -> Index:
+    """The index of one ``__partial_unique__`` or ``__partial_indexes__`` rule.
 
-    ``partial.where`` is a DDL fragment the product declared on its model. It
-    must be a static literal with no runtime input; loom checks only that it is
-    a non-empty string.
+    A unique rule is named ``uq_<table>_<rule>``, a non-unique one
+    ``ix_<table>_<rule>``. ``partial.where`` is a DDL fragment the product
+    declared on its model. It must be a static literal with no runtime input;
+    loom checks only that it is a non-empty string.
     """
+    prefix = "uq" if partial.unique else "ix"
     return Index(
-        conv(f"uq_{table_name}_{partial.rule}"),
+        conv(f"{prefix}_{table_name}_{partial.rule}"),
         *partial.columns,
-        unique=True,
+        unique=partial.unique,
         postgresql_where=text(partial.where),
-        info={_RULE_KEY: ("__partial_unique__", partial.rule)},
+        info={_RULE_KEY: (partial.attribute, partial.rule)},
     )
 
 
