@@ -249,7 +249,8 @@ class ManualTimer:
         while self._steps and (limit is None or self._steps[0][0] <= limit):
             due, _, step, _ = heapq.heappop(self._steps)
             self._now = due
-            await asyncio.create_task(step(), context=contextvars.Context())
+            task = asyncio.create_task(step(), context=contextvars.Context())
+            await task
 
 
 class RecordingJobTransport:

@@ -7,7 +7,8 @@ from typing import Any
 import msgspec
 
 from loom.core.checks import CheckScope, enforce_deploy_checks
-from loom.core.environment import STORAGE_CONFIG_VARIABLE, confirm_environment, loom_variable
+from loom.core.environment import confirm_environment, loom_variable
+from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.observability import Observability, Scope
 from loom.etl.maintenance._runner import MaintenanceRunner
 from loom.etl.maintenance._step import MaintenanceStep

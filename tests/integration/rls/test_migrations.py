@@ -20,7 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
-from loom.core.environment import CONFIG_DIR_VARIABLE
+from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations import (
     ENV_TEMPLATE_PATH,

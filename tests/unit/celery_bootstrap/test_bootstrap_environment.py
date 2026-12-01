@@ -17,7 +17,8 @@ import loom.rest.checks as rest_checks
 from loom.celery.bootstrap import bootstrap_worker
 from loom.core.config.checks import EMBEDDED_PASSWORD_CHECK
 from loom.core.config.errors import ConfigError
-from loom.core.environment import ENVIRONMENT_VARIABLE, Environment
+from loom.core.environment import Environment
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.job.job import Job
 from tests.helpers.loggers import CapturedLog
 

@@ -7,8 +7,9 @@ developer who forgot it locally meets the deploy checks, whose failure says to
 set ``LOOM_ENV=development``. An unknown value is a startup error, never a
 silent fallback.
 
-This is the only loom module that names or reads loom's process variables:
-the selector, the ``LOOM__SECTION__KEY`` configuration overrides (see
+This is the only loom module that reads loom's process variables, whose
+names live in :mod:`loom.core.environment_variables`: the selector, the
+``LOOM__SECTION__KEY`` configuration overrides (see
 :mod:`loom.core.config.overrides`) and every other ``LOOM_*`` variable, which
 the rest of loom reads through :func:`loom_variable`. It also reads, through
 :func:`configured_variable`, a variable a configuration names to hold a
@@ -31,46 +32,15 @@ from pathlib import Path
 from typing import Final
 
 from loom.core.config.errors import ConfigError
+from loom.core.environment_variables import (
+    CONFIG_DIR_VARIABLE,
+    ENVIRONMENT_VARIABLE,
+    LAMBDA_FUNCTION_VARIABLE,
+    LAMBDA_LOG_FORMAT_VARIABLE,
+    OVERRIDE_PREFIX,
+    OWNED_VARIABLE_PREFIX,
+)
 from loom.core.errors import InvalidValue
-
-ENVIRONMENT_VARIABLE: Final = "LOOM_ENV"
-"""Name of the variable selecting the environment."""
-
-OVERRIDE_PREFIX: Final = "LOOM__"
-"""Prefix of the variables overriding configuration keys."""
-
-CONFIG_DIR_VARIABLE: Final = "LOOM_CONFIG_DIR"
-"""Directory every entry point loads its configuration from when no path is given."""
-
-STORAGE_CONFIG_VARIABLE: Final = "LOOM_STORAGE_CONFIG_PATH"
-"""Storage configuration file or directory a Prefect flow run loads."""
-
-ETL_CONFIG_VARIABLE: Final = "LOOM_ETL_CONFIG"
-"""ETL declaration file a deployed YAML-declared flow is rebuilt from."""
-
-SPOOL_DIR_VARIABLE: Final = "LOOM_SPOOL_DIR"
-"""Directory the Polars streaming writer spools to."""
-
-SPARK_IVY_DIR_VARIABLE: Final = "LOOM_SPARK_IVY_DIR"
-"""Ivy cache directory of the Spark test session."""
-
-SPARK_OFFLINE_VARIABLE: Final = "LOOM_SPARK_OFFLINE"
-"""``1`` makes the Spark test session use only cached jars."""
-
-LAMBDA_FUNCTION_VARIABLE: Final = "AWS_LAMBDA_FUNCTION_NAME"
-LAMBDA_LOG_FORMAT_VARIABLE: Final = "AWS_LAMBDA_LOG_FORMAT"
-
-SUPERUSER_URL_VARIABLE: Final = "LOOM_SUPERUSER_URL"
-"""Database URL ``loom schema bootstrap`` installs the guard with."""
-
-VERIFY_URL_VARIABLE: Final = "LOOM_VERIFY_URL"
-"""Database URL ``loom schema verify`` reads the catalogue with."""
-
-MIGRATOR_URL_VARIABLE: Final = "LOOM_MIGRATOR_URL"
-"""Database URL ``loom schema audit drop-expired`` drops a partition with."""
-
-DB_PASSWORD_PREFIX: Final = "LOOM_DB_PASSWORD_"
-"""Prefix of the variables holding a database login's password, by upper-case login."""
 
 _BASE_CONFIG_FILE: Final = "base.yaml"
 
@@ -204,7 +174,7 @@ def configured_variable(name: str) -> str | None:
         ConfigError: When *name* is a ``LOOM_*`` variable: those are loom's
             own and are read through :func:`loom_variable`.
     """
-    if name.startswith("LOOM_"):
+    if name.startswith(OWNED_VARIABLE_PREFIX):
         raise ConfigError(f"{name} is a loom variable and cannot hold a configured value")
     return os.environ.get(name)
 
@@ -231,7 +201,7 @@ def scoped_loom_variable(name: str, value: str) -> Iterator[None]:
 
 
 def _require_loom_variable(name: str) -> None:
-    if not name.startswith("LOOM_"):
+    if not name.startswith(OWNED_VARIABLE_PREFIX):
         raise InvalidValue("the name is not a loom variable")
 
 
@@ -345,18 +315,6 @@ def select_config_paths(
 
 
 __all__ = [
-    "CONFIG_DIR_VARIABLE",
-    "DB_PASSWORD_PREFIX",
-    "ENVIRONMENT_VARIABLE",
-    "ETL_CONFIG_VARIABLE",
-    "MIGRATOR_URL_VARIABLE",
-    "OVERRIDE_PREFIX",
-    "SPARK_IVY_DIR_VARIABLE",
-    "SPARK_OFFLINE_VARIABLE",
-    "SPOOL_DIR_VARIABLE",
-    "STORAGE_CONFIG_VARIABLE",
-    "SUPERUSER_URL_VARIABLE",
-    "VERIFY_URL_VARIABLE",
     "Environment",
     "config_source_paths",
     "configured_variable",

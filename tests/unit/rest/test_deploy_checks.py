@@ -23,7 +23,7 @@ from loom.core.checks import ChecksEvent, DeployCheckError, run_deploy_checks
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.overrides import load_application_config
-from loom.core.environment import ENVIRONMENT_VARIABLE
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.identity import Identity
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.rest.auth import RequestCredentials

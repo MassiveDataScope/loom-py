@@ -21,7 +21,7 @@ from loom.etl.engines._format_registry import resolve_format_handler
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import predicate_to_sql
 from loom.etl.engines.spark._dtype import frame_type_to_spark
-from loom.etl.engines.spark._from_json import FROM_JSON_OPTIONS, is_json_decode_failure
+from loom.etl.engines.spark._from_json import is_json_decode_failure, json_decoded
 from loom.etl.engines.spark._schema import SparkPhysicalTable
 from loom.etl.ports.contracts import SourceReader
 from loom.etl.schema._schema import ColumnSchema
@@ -160,11 +160,7 @@ class SparkSourceReader(SourceReader):
             return df
 
         for jc in json_columns:
-            decoded = F.from_json(
-                F.col(jc.column),
-                frame_type_to_spark(jc.frame_type),
-                dict(FROM_JSON_OPTIONS[jc.on_mismatch]),
-            )
+            decoded = json_decoded(jc.column, frame_type_to_spark(jc.frame_type), jc.on_mismatch)
             df = df.withColumn(jc.column, decoded)
         return df
 
