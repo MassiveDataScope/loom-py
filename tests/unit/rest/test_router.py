@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum, StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Required
 
 import msgspec
 import pydantic
@@ -49,7 +49,7 @@ from loom.rest.compiler import (
     RouteSources,
 )
 from loom.rest.fastapi.app import _register_openapi_components, create_fastapi_app
-from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.router import mount_interfaces, path_param_annotation
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
@@ -494,6 +494,22 @@ class TestMountInterfacesRouting:
         client = TestClient(app)
         response = client.get("/ping/")
         assert "application/json" in response.headers["content-type"]
+
+    @pytest.mark.parametrize(
+        ("annotation", "expected"),
+        [
+            pytest.param(int, int, id="plain"),
+            pytest.param(Annotated[int | None, "doc"], int, id="annotated-optional"),
+            pytest.param(Required[int], int, id="required"),
+            pytest.param(int | msgspec.UnsetType, int, id="unset"),
+            pytest.param(int | str, str, id="union"),
+            pytest.param(Any, str, id="any"),
+        ],
+    )
+    def test_a_path_parameter_validates_as_the_class_its_annotation_stands_for(
+        self, annotation: object, expected: type
+    ) -> None:
+        assert path_param_annotation("id", {"id": annotation}) is expected
 
     def test_mount_interfaces_path_param_extracted(
         self,

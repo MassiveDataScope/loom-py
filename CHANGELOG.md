@@ -36,6 +36,10 @@
 
 - **environment:** the names of the variables loom reads from the host (`ENVIRONMENT_VARIABLE`, `OVERRIDE_PREFIX`, `CONFIG_DIR_VARIABLE`, `DB_PASSWORD_PREFIX` and the other `*_VARIABLE` constants) move from `loom.core.environment` to `loom.core.environment_variables`, a module that imports nothing outside `typing`, with no alias left behind. Import them from there.
 
+- **rest, prefect (type hints):** `names_query_spec` (`loom.rest.compiler`) and `is_datetime_annotation` (`loom.prefect.flow._signature`) are gone, with no alias: ask the annotation, `Annotation(hint).admits(QuerySpec)` and `Annotation(hint).admits(datetime)` (`loom.core.model.inference`), which also gains `alternatives`, `without(absent)` and `with_none`.
+
+  What changes: a path parameter whose `execute` annotation is `Required[int]` or `int | UnsetType` validates as `int`; it validated as `str`.
+
 ## ✨ Features
 
 - **stores (sqlalchemy):** `stores.<name>.isolation_level` pins the transaction isolation of every connection of a relational store: one of `SERIALIZABLE`, `REPEATABLE READ`, `READ COMMITTED` or `READ UNCOMMITTED` (`IsolationLevel`, `loom.core.stores.database`), spelt as SQLAlchemy spells them; any other value, `AUTOCOMMIT` included since a store session is transactional, is a `ConfigError` naming the key, and an `InvalidValue` when `DatabaseConfig` is built directly. `create_store_engine` passes it to the engine. `with_url` keeps it, so migrations and admin tools connect at the section's level. A dialect may support fewer levels (SQLite: `READ UNCOMMITTED` and `SERIALIZABLE` only); another one fails at the first connection. The Postgres store-section integration tests (`test_store_section.py`) are now marked `integration`, so CI's Postgres lane runs the `read_timeout` test too.
