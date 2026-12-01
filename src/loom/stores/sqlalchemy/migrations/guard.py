@@ -1,4 +1,4 @@
-"""The guard of a row-scoped schema, as the migration runners call it.
+"""The guard of a store's schema, as its revision lines call it.
 
 Every guard call resolves the guard first. The structural tree lands as the
 owner on a guard at a known revision, and every revision closes with the
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from loom.stores.sqlalchemy.migrations.session import MigrationSession
     from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 
+GUARD_SQLSTATE: Final = "LG002"
 _BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
 _PREPARE_VERSION_TABLES: Final = "SELECT prepare_version_tables()"
 _REGISTERED_TABLES: Final = "SELECT registered_tables()"

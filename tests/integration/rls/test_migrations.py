@@ -17,14 +17,17 @@ from typing import Any
 
 import msgspec
 import pytest
+import yaml
 from alembic import command
+from alembic.config import CommandLine
 from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.core.model.redaction import RedactedMap
-from loom.stores.sqlalchemy.migrations import check
+from loom.stores.sqlalchemy.alembic import AlembicAttribute
+from loom.stores.sqlalchemy.migrations import alembic_config, check
 from loom.stores.sqlalchemy.rls import integrity
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from tests.integration.agnosticism import bookkeeping, notes, sites
@@ -122,11 +125,11 @@ _LABELS = (
 
 @pytest.fixture
 def loom_statements() -> Iterator[list[str]]:
-    """The labelled loom statements, commits and rollbacks every engine runs meanwhile."""
+    """Every statement, commit and rollback any engine runs meanwhile; unlabelled ones as other."""
     log: list[str] = []
 
     def executed(_conn: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
-        log.extend(next(([label] for fragment, label in _LABELS if fragment in statement), []))
+        log.append(next((label for fragment, label in _LABELS if fragment in statement), "other"))
 
     listeners = {
         "before_cursor_execute": executed,
@@ -194,6 +197,11 @@ def downgrade() -> None:
         "note_events", "2026-01-01", "2026-04-01", interval="month", drop=True
     )
 '''
+
+
+def _application_name_overlay(name: str) -> dict[str, Any]:
+    settings = {"server_settings": {"application_name": name}}
+    return {"stores": {"default": {"connect_args": settings}}}
 
 
 class TestMigrations:
@@ -453,16 +461,88 @@ class TestMigrations:
         application = application_for(notes, database, tmp_path, schema="notes_order")
         trees = Trees(tmp_path, application)
         config = trees.config(trees.structural, database.migrator)
+        await asyncio.to_thread(command.revision, config, "noop")
         loom_statements.clear()
 
         await asyncio.to_thread(command.upgrade, config, "head")
 
         assert loom_statements == [
-            *("landing", "lock_timeout", "lock", "guard_first", "prepare", "commit"),
-            *("timeouts", "commit"),
-            *("timeouts", "guard_first", "assert", "commit"),
+            *("landing", "other", "lock_timeout", "lock", "guard_first", "prepare", "commit"),
+            *("timeouts", "other", "other", "other", "other", "guard_first", "assert", "commit"),
+            *("timeouts", "guard_first", "other", "other", "other", "assert", "commit"),
             *("timeouts", "unlock", "commit"),
         ]
+
+    async def test_a_data_run_keeps_its_statement_order_without_structure_guard_calls(
+        self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
+    ) -> None:
+        database = await scoped_database("notes_data_order")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_data_order")
+        trees.write_revision(
+            trees.data, "d0001_review", _DATA_REVISION.format(schema="notes_data_order")
+        )
+        config = trees.config(trees.data, database.bypass)
+        loom_statements.clear()
+
+        await asyncio.to_thread(command.upgrade, config, "head")
+
+        assert loom_statements == [
+            *("other", "lock_timeout", "lock", "other", "other", "commit"),
+            *("timeouts", "other", "other", "other", "other", "other", "commit"),
+            *("timeouts", "unlock", "commit"),
+        ]
+
+    async def test_a_read_only_data_run_takes_no_lock(
+        self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
+    ) -> None:
+        database = await scoped_database("notes_data_read_only")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_data_read_only")
+        config = trees.config(trees.data, database.bypass)
+        config.attributes[AlembicAttribute.READ_ONLY] = True
+        loom_statements.clear()
+
+        await asyncio.to_thread(command.upgrade, config, "head")
+
+        assert "lock" not in loom_statements
+
+    async def test_check_runs_on_the_callers_schema_over_a_recorded_one(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        database = await scoped_database("notes_check_caller")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_check_caller")
+        config = trees.config(trees.structural, database.migrator)
+        config.attributes[AlembicAttribute.STORE_SCHEMA] = "a stale schema"
+
+        await asyncio.to_thread(check, config, trees.application)
+
+        assert config.attributes[AlembicAttribute.STORE_SCHEMA] is trees.application
+
+    async def test_repeated_config_arguments_merge_in_order_through_the_shipped_env(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        database = await scoped_database("notes_x_config")
+        trees = await upgraded_trees(database, notes, tmp_path, schema="notes_x_config")
+        await execute(
+            database.bypass,
+            "INSERT INTO notes_x_config.notes (owner_id, editor, body) VALUES ('u1', 'e', 'a')",
+        )
+        trees.write_revision(
+            trees.data,
+            "d0002_application_name",
+            _RECORD_APPLICATION_NAME_REVISION.format(schema="notes_x_config"),
+        )
+        first, second = tmp_path / "first.yaml", tmp_path / "second.yaml"
+        first.write_text(yaml.safe_dump(_application_name_overlay("first")))
+        second.write_text(yaml.safe_dump(_application_name_overlay("second")))
+        order = (tmp_path / "notes_x_config.yaml", first, second, first)
+        arguments = [part for path in order for part in ("-x", f"config={path}")]
+        config = alembic_config(str(trees.data), database.bypass)
+        config.cmd_opts = CommandLine().parser.parse_args(arguments)
+
+        await asyncio.to_thread(command.upgrade, config, "head")
+
+        recorded = "SELECT string_agg(body, ',') FROM notes_x_config.notes"
+        assert await scalar(database.bypass, recorded) == "first"
 
     async def test_a_shadowing_assertion_in_the_application_schema_never_closes_a_revision(
         self, scoped_database: BootstrapFactory, tmp_path: Path

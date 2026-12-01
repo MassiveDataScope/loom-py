@@ -274,14 +274,14 @@ class GuardOperations(Protocol):
 def run_guard_operation(operations: GuardOperations, op: MigrateOperation) -> None:
     """Run one guard operation with the guard resolved before the application schema.
 
-    The guard name comes from ``run_migrations``; outside it the operation is
+    The guard name comes from ``run_alembic_env``; outside it the operation is
     refused, so a revision can never reach a routine the application schema
     shadows.
     """
     opts = operations.get_context().opts
     schema, guard = opts.get("version_table_schema"), opts.get(GUARD_OPTION)
     if not schema or not guard:
-        raise ConfigError("guard operations run only through loom's run_migrations")
+        raise ConfigError("guard operations run only through loom's run_alembic_env")
     path = {"schema": str(schema), "guard": str(guard)}
     bind = operations.get_bind()
     if isinstance(op, _PARTITION_OPS):

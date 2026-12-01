@@ -15,6 +15,7 @@ import asyncpg
 import pytest
 from sqlalchemy.engine import make_url
 
+from loom.stores.sqlalchemy.migrations.guard import GUARD_SQLSTATE
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, execute, scalar
 
 pytestmark = pytest.mark.integration
@@ -90,7 +91,7 @@ class TestGuardDrops:
         )
         await _drop_event_triggers(database)
 
-        assert state == "LG002"
+        assert state == GUARD_SQLSTATE
         assert "policy set differs from the registered canonical set" in message
         assert policies == 1
 
@@ -105,7 +106,7 @@ class TestGuardDrops:
         )
         await _drop_event_triggers(database)
 
-        assert state == "LG002"
+        assert state == GUARD_SQLSTATE
         assert "owner trigger missing" in message
 
     async def test_dropping_a_plain_index_outside_the_hatch_is_allowed(
@@ -133,5 +134,5 @@ class TestGuardDrops:
         )
         await _drop_event_triggers(database)
 
-        assert state == "LG002"
+        assert state == GUARD_SQLSTATE
         assert "policy set differs from the registered canonical set" in message

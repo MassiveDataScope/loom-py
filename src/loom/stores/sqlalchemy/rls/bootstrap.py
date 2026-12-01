@@ -5,7 +5,7 @@ files pinned by digest, and every name reaches Postgres as a bound parameter
 that the guard quotes itself. Passwords never reach the server: only
 SCRAM-SHA-256 verifiers computed on the client do, and the transaction turns
 statement logging off before sending them. The bootstrap takes the schema's
-advisory lock before creating anything, the same lock the migration runners
+advisory lock before creating anything, the same lock the revision lines
 and ``create_schema`` take, and re-verifies the guard before it commits.
 
 Passwords are not SASLprep-normalised: a password must already be in its

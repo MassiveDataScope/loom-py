@@ -7,6 +7,8 @@ server does, compiles them into a ``MetaData`` owned by the returned
 ``StoreSchema`` and builds the bootstrap declaration from one store's
 section, ``stores.default`` unless another is named. Only that store's models
 are compiled. A missing key raises ``ConfigError`` naming it; nothing is defaulted.
+``StoreSchema.from_alembic_config`` and ``StoreSchema.migration_database`` read
+what an Alembic run records: the schema, its ``-x config=`` files and its URL.
 """
 
 from __future__ import annotations
@@ -16,7 +18,8 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import get_args
+from enum import StrEnum
+from typing import TYPE_CHECKING, Final, get_args
 
 from sqlalchemy import MetaData
 
@@ -24,6 +27,7 @@ from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigError, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.discovery.scanner import PackageScanner
+from loom.core.errors import InvalidValue
 from loom.core.locator import add_code_path
 from loom.core.model.audited import AuditedTables
 from loom.core.model.scoped import ScopedTables, declared_scopes
@@ -56,7 +60,25 @@ from loom.stores.sqlalchemy.schema import (
 )
 from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY
 
+if TYPE_CHECKING:
+    from alembic.config import Config
+
+SQLALCHEMY_URL: Final = "sqlalchemy.url"
+_CONFIG_ARGUMENT: Final = "config="
+
 _log = logging.getLogger(__name__)
+
+
+class AlembicAttribute(StrEnum):
+    """The keys loom reads from an Alembic configuration's ``attributes``.
+
+    ``STORE_SCHEMA`` holds the :class:`StoreSchema` to migrate; ``READ_ONLY``,
+    set by ``check``, makes the run take no lock and change nothing.
+    """
+
+    STORE_SCHEMA = "loom.store_schema"
+    READ_ONLY = "loom.read_only"
+
 
 _SCOPE_SOURCE = re.compile(r"^(identity|request)\.[A-Za-z_]\w*$")
 
@@ -129,6 +151,47 @@ class StoreSchema:
             store=store,
             audited=audited,
         )
+
+    @classmethod
+    def from_alembic_config(cls, config: Config) -> StoreSchema:
+        """The store an Alembic run migrates.
+
+        It is the schema the caller recorded under
+        ``config.attributes[AlembicAttribute.STORE_SCHEMA]``;
+        else :meth:`from_config` loads the files the command line names with
+        ``-x config=<path>``, the ``-x`` arguments ``get_x_argument()`` returns,
+        in the order given and repeats kept. With none it loads the default
+        config directory. Other ``-x`` arguments are left alone.
+
+        Raises:
+            ConfigError: As :meth:`from_config` does.
+        """
+        recorded: StoreSchema | None = config.attributes.get(AlembicAttribute.STORE_SCHEMA)
+        if recorded is not None:
+            return recorded
+        arguments: list[str] = getattr(config.cmd_opts, "x", None) or []
+        return cls.from_config(
+            *(
+                argument.removeprefix(_CONFIG_ARGUMENT)
+                for argument in arguments
+                if argument.startswith(_CONFIG_ARGUMENT)
+            )
+        )
+
+    def migration_database(self, config: Config) -> DatabaseConfig:
+        """This store's section at the URL *config* records as ``sqlalchemy.url``.
+
+        Raises:
+            ConfigError: When ``sqlalchemy.url`` is missing or empty, or the URL does
+                not fit the section (a timeout on a URL that is not asyncpg).
+        """
+        url = config.get_main_option(SQLALCHEMY_URL)
+        if not url:
+            raise ConfigError(f"set {SQLALCHEMY_URL} in the Alembic configuration")
+        try:
+            return self.database.with_url(url)
+        except InvalidValue as exc:
+            raise ConfigError(f"{SQLALCHEMY_URL}: {exc}") from exc
 
     @property
     def recording_audit_tables(self) -> AuditedTables:

@@ -13,6 +13,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     LOCK_TIMEOUT,
     SESSION_LOCK,
     SESSION_UNLOCK,
+    validate_timeout,
 )
 from tests.unit.core.repository.sqlalchemy.migrations.conftest import (
     COMMIT,
@@ -87,6 +88,15 @@ class TestOwnTransaction:
 
 
 class TestTimeouts:
+    @pytest.mark.parametrize("value", ["5s", "250ms", "2min", "0"])
+    def test_timeouts_accept_postgres_durations(self, value: str) -> None:
+        assert validate_timeout(value) == value
+
+    @pytest.mark.parametrize("value", ["5s; DROP TABLE x", "", "five", "5 s", "1h"])
+    def test_timeouts_reject_anything_else(self, value: str) -> None:
+        with pytest.raises(ValueError, match="timeout"):
+            validate_timeout(value)
+
     def test_transactions_begun_after_the_block_get_no_timeouts(
         self, sqlite_connection: Connection, settings: list[str]
     ) -> None:

@@ -31,7 +31,7 @@ from loom.core.authz.product import clear_authz_product, register_authz_product
 from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
 from loom.core.stores.database import DatabaseConfig
-from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
 from loom.stores.sqlalchemy.rls import create_schema, register_scope_source
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
@@ -418,6 +418,12 @@ def downgrade() -> None:
 '''
 
 
+_DATA_ENV = """from loom.stores.sqlalchemy.migrations import RevisionKind, run_alembic_env
+
+run_alembic_env(kind=RevisionKind.DATA)
+"""
+
+
 class Trees:
     """One structural and one data script location sharing loom's environment."""
 
@@ -425,15 +431,15 @@ class Trees:
         self.structural = root / "alembic"
         self.data = self.structural / "data"
         self.application = schema
-        env_source = ENV_TEMPLATE_PATH.read_text()
-        for location in (self.structural, self.data):
+        envs = ((self.structural, ENV_TEMPLATE_PATH.read_text()), (self.data, _DATA_ENV))
+        for location, env in envs:
             (location / "versions").mkdir(parents=True)
-            (location / "env.py").write_text(env_source)
+            (location / "env.py").write_text(env)
             (location / "script.py.mako").write_text(_SCRIPT_TEMPLATE)
 
     def config(self, location: Path, url: str) -> Config:
         config = alembic_config(str(location), url)
-        config.attributes["application"] = self.application
+        config.attributes[AlembicAttribute.STORE_SCHEMA] = self.application
         return config
 
     def write_revision(self, location: Path, name: str, source: str) -> None:

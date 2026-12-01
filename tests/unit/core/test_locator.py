@@ -243,8 +243,9 @@ class TestLocatorConfigPath:
         with pytest.raises(ConfigError, match="LOOM_CONFIG_DIR"):
             StoreSchema.from_config()
 
-    def test_a_relative_code_path_resolves_against_the_config_directory(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("code_path", ["src", "{project}/src"], ids=["relative", "absolute"])
+    def test_the_code_path_resolves_against_the_config_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code_path: str
     ) -> None:
         project = tmp_path / "project"
         package = project / "src" / "relcodepath_models"
@@ -259,7 +260,7 @@ class TestLocatorConfigPath:
         config = _config("relcodepath_models", mode="create_all")
         app_section = config["app"]
         assert isinstance(app_section, dict)
-        app_section["code_path"] = "src"
+        app_section["code_path"] = code_path.format(project=project)
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
         monkeypatch.chdir(elsewhere)
