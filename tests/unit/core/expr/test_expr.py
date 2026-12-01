@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from loom.core.expr import EqExpr, RootRef, evaluate_expr
+from loom.core.expr import EqExpr, RootRef, evaluate_expr, resolve_path
 from loom.core.model import LoomFrozenStruct
 
 
@@ -71,3 +71,8 @@ class TestExpressions:
         roots = {"message": {"amount": amount}}
 
         assert evaluate_expr(build(RootRef("message")["amount"]), roots) is expected
+
+    def test_resolve_path_reads_a_dict_field_by_key(self) -> None:
+        message = _Message(payload=_Payload(country="FR", amount=1, tags=()), meta={"k": b"v"})
+
+        assert resolve_path(message, ("meta", "k")) == b"v"

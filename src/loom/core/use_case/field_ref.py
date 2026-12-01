@@ -5,7 +5,9 @@ from enum import StrEnum
 from typing import Any
 
 from loom.core.command.base import Command
+from loom.core.command.introspection import get_patch_fields
 from loom.core.errors import InvalidValue
+from loom.core.expr.eval import resolve_path
 from loom.core.model.base import BaseModel
 
 FieldRoot = type[Command] | type[BaseModel] | str
@@ -41,6 +43,24 @@ class FieldRef:
             raise InvalidValue("FieldRef.path cannot be empty.")
         return leaf
 
+    def resolve(self, command: Command) -> Any:
+        """Return the value this reference holds in ``command``."""
+        return resolve_path(command, self.path)
+
+    def is_present(self, command: Command, fields_set: frozenset[str]) -> bool:
+        """Return ``True`` when the referenced field has a value.
+
+        For a patch field, presence is whether the caller set it
+        (``fields_set``); otherwise, whether its value is not ``None``.
+        """
+        if (
+            isinstance(self.root, type)
+            and issubclass(self.root, Command)
+            and self.leaf in get_patch_fields(self.root)
+        ):
+            return self.leaf in fields_set
+        return self.resolve(command) is not None
+
 
 @dataclass(frozen=True, slots=True)
 class FieldExpr:
@@ -55,6 +75,18 @@ class FieldExpr:
 
     def __and__(self, other: FieldRef | FieldExpr) -> FieldExpr:
         return FieldExpr(PredicateOp.AND, self, other)
+
+    def is_present(self, command: Command, fields_set: frozenset[str]) -> bool:
+        """Evaluate the ``|`` / ``&`` combination of its references for presence."""
+        if self.op is PredicateOp.OR:
+            return self.left.is_present(command, fields_set) or self.right.is_present(
+                command, fields_set
+            )
+        if self.op is PredicateOp.AND:
+            return self.left.is_present(command, fields_set) and self.right.is_present(
+                command, fields_set
+            )
+        raise InvalidValue("Unsupported predicate op")
 
 
 class _FieldRefFactory:
