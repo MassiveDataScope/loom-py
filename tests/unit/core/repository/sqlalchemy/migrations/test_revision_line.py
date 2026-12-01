@@ -11,19 +11,24 @@ from tests.unit.core.repository.sqlalchemy.migrations.conftest import SCHEMA, St
 NAMES = SchemaNames.derived(SCHEMA)
 
 
-@pytest.fixture(params=list(RevisionKind), ids=str)
-def line(request: pytest.FixtureRequest, build_store: StoreBuilder) -> RevisionLine:
-    return RevisionLine.from_store(build_store(), request.param)
+@pytest.fixture
+def line(build_store: StoreBuilder) -> RevisionLine:
+    return RevisionLine.from_store(build_store(), RevisionKind.STRUCTURE)
 
 
 class TestVersionTable:
-    def test_each_kind_records_in_its_configured_table(self, line: RevisionLine) -> None:
-        tables = {
-            RevisionKind.STRUCTURE: NAMES.version_table,
-            RevisionKind.DATA: NAMES.data_version_table,
-        }
-
-        assert line.version_table == tables[line.kind]
+    @pytest.mark.parametrize(
+        ("kind", "table"),
+        [
+            (RevisionKind.STRUCTURE, NAMES.version_table),
+            (RevisionKind.DATA, NAMES.data_version_table),
+        ],
+        ids=str,
+    )
+    def test_each_kind_records_in_its_configured_table(
+        self, build_store: StoreBuilder, kind: RevisionKind, table: str
+    ) -> None:
+        assert RevisionLine.from_store(build_store(), kind).version_table == table
 
 
 class TestIncludeObject:

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 
 from alembic import context
 from alembic.runtime.migration import MigrationContext
-from alembic.script import ScriptDirectory
+from alembic.script import Script, ScriptDirectory
 from sqlalchemy import Connection
 from sqlalchemy.pool import NullPool
 
@@ -34,6 +34,26 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
+class _RevisionMarking:
+    """Whether a line's revisions set ``data_migration``, and how one that differs is refused.
+
+    ``refusal`` names the revision through ``{revision}``.
+    """
+
+    is_data_migration: bool
+    refusal: str
+
+    def require_matching(self, script: Script) -> None:
+        """Refuse *script* when its ``data_migration`` flag is not the line's.
+
+        Raises:
+            ConfigError: Naming the revision and where it belongs.
+        """
+        if bool(getattr(script.module, "data_migration", False)) != self.is_data_migration:
+            raise ConfigError(self.refusal.format(revision=script.revision))
+
+
+@dataclass(frozen=True, slots=True)
 class RevisionLine(ABC):
     """The revisions of one kind that ``store``'s default owner keeps, run through its guard.
 
@@ -42,9 +62,7 @@ class RevisionLine(ABC):
     """
 
     store: StoreSchema
-    kind: ClassVar[RevisionKind]
-    holds_data_revisions: ClassVar[bool]
-    misplaced_revision: ClassVar[str]
+    revision_marking: ClassVar[_RevisionMarking]
 
     @classmethod
     def from_store(cls, store: StoreSchema, kind: RevisionKind) -> RevisionLine:
@@ -63,7 +81,7 @@ class RevisionLine(ABC):
         """The table, in the store's schema, that records the line's applied revisions."""
 
     def include_object(
-        self, obj: Any, name: str | None, type_: str, reflected: bool, compare_to: Any
+        self, _obj: object, name: str | None, type_: str, reflected: bool, compare_to: object
     ) -> bool:
         """Leave the version tables alone and never autogenerate the drop of an undeclared table.
 
@@ -73,7 +91,6 @@ class RevisionLine(ABC):
         declare; dropping it is written by hand, or by
         ``op.detach_range_partitions``, never generated.
         """
-        del obj
         if type_ != "table":
             return True
         if name in (self._names.version_table, self._names.data_version_table):
@@ -90,16 +107,13 @@ class RevisionLine(ABC):
             ConfigError: Before connecting, when the store declares no scoped or
                 audited table or a declared name is invalid.
         """
-        guard = self._guard(read_only=read_only)
+        guard = SchemaGuard.from_store(self.store, read_only=read_only)
         async with connect_store(database, poolclass=NullPool) as connection:
             await connection.run_sync(self._run, guard)
 
     @property
     def _names(self) -> SchemaNames:
         return self.store.require_bootstrap("migrations").names
-
-    def _guard(self, *, read_only: bool) -> SchemaGuard:
-        return SchemaGuard.from_store(self.store, read_only=read_only)
 
     def _run(self, connection: Connection, guard: SchemaGuard) -> None:
         """Run the line's revisions on *connection*.
@@ -112,39 +126,45 @@ class RevisionLine(ABC):
         preparation run in it untouched, and every later transaction, the
         unlock's included, gets them.
         """
-        self._require_revisions_of_kind()
+        for script in context.script.walk_revisions():
+            self.revision_marking.require_matching(script)
         self._require_login(guard, connection)
         session = MigrationSession(
             connection, guard.schema, DEFAULT_LOCK_TIMEOUT, DEFAULT_STATEMENT_TIMEOUT
         )
         lock = nullcontext() if guard.read_only else session.schema_lock()
-        with session.timeouts(), lock, self._prepared_run(guard, session):
+        with session.timeouts(), lock, self._configure_options(guard, session) as options:
             session.commit()
             context.configure(
                 connection=connection,
                 transaction_per_migration=True,
                 version_table=self.version_table,
                 version_table_schema=guard.schema,
-                **self._alembic_options(guard),
+                **options,
             )
             context.run_migrations()
 
-    def _require_revisions_of_kind(self) -> None:
-        for script in context.script.walk_revisions():
-            flagged = bool(getattr(script.module, "data_migration", False))
-            if flagged != self.holds_data_revisions:
-                raise ConfigError(self.misplaced_revision.format(revision=script.revision))
+    @abstractmethod
+    def _require_login(self, guard: SchemaGuard, connection: Connection) -> None:
+        """Refuse, before the lock, a login this line does not run as.
+
+        Raises:
+            ConfigError: Naming the login found and the one the line needs.
+        """
 
     @abstractmethod
-    def _require_login(self, guard: SchemaGuard, connection: Connection) -> None: ...
-
-    @abstractmethod
-    def _prepared_run(
+    def _configure_options(
         self, guard: SchemaGuard, session: MigrationSession
-    ) -> AbstractContextManager[None]: ...
+    ) -> AbstractContextManager[Mapping[str, Any]]:
+        """Hold the line's work around the run and yield the options ``context.configure`` adds.
 
-    @abstractmethod
-    def _alembic_options(self, guard: SchemaGuard) -> Mapping[str, Any]: ...
+        It is entered under the lock, before the commit that precedes
+        ``context.configure``; its exit runs after the last revision, and only
+        when the run raised nothing does it do any closing work.
+
+        Raises:
+            ConfigError: When the line may not run yet.
+        """
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,11 +175,12 @@ class StructureLine(RevisionLine):
     assertion and, after the last one, reconciles the audited tables.
     """
 
-    kind: ClassVar[RevisionKind] = RevisionKind.STRUCTURE
-    holds_data_revisions: ClassVar[bool] = False
-    misplaced_revision: ClassVar[str] = (
-        "revision {revision} sets data_migration = True but lives in the "
-        "structural tree: move it to alembic/data"
+    revision_marking: ClassVar[_RevisionMarking] = _RevisionMarking(
+        is_data_migration=False,
+        refusal=(
+            "revision {revision} sets data_migration = True but lives in the "
+            "structural tree: move it to alembic/data"
+        ),
     )
 
     @property
@@ -170,28 +191,26 @@ class StructureLine(RevisionLine):
     def _require_login(self, guard: SchemaGuard, connection: Connection) -> None:
         guard.require_migrator(connection)
 
-    def _prepared_run(
+    @contextmanager
+    def _configure_options(
         self, guard: SchemaGuard, session: MigrationSession
-    ) -> AbstractContextManager[None]:
-        return guard.guarded_run(session)
-
-    def _alembic_options(self, guard: SchemaGuard) -> Mapping[str, Any]:
-        return {
-            "target_metadata": self.store.metadata,
-            "compare_type": True,
-            "include_object": self.include_object,
-            **guard.alembic_options,
-        }
+    ) -> Iterator[Mapping[str, Any]]:
+        with guard.guarded_run(session):
+            yield {
+                "target_metadata": self.store.metadata,
+                "compare_type": True,
+                "include_object": self.include_object,
+                **guard.alembic_options,
+            }
 
 
 @dataclass(frozen=True, slots=True)
 class DataLine(RevisionLine):
     """Row changes, run as a declared bypass user once the structure line is at head."""
 
-    kind: ClassVar[RevisionKind] = RevisionKind.DATA
-    holds_data_revisions: ClassVar[bool] = True
-    misplaced_revision: ClassVar[str] = (
-        "revision {revision} lives in the data tree without data_migration = True"
+    revision_marking: ClassVar[_RevisionMarking] = _RevisionMarking(
+        is_data_migration=True,
+        refusal="revision {revision} lives in the data tree without data_migration = True",
     )
 
     @property
@@ -203,22 +222,19 @@ class DataLine(RevisionLine):
         guard.require_bypass(connection)
 
     @contextmanager
-    def _prepared_run(self, guard: SchemaGuard, session: MigrationSession) -> Iterator[None]:
+    def _configure_options(
+        self, guard: SchemaGuard, session: MigrationSession
+    ) -> Iterator[Mapping[str, Any]]:
         self._require_structure_head(session.connection, guard.schema)
-        yield
-
-    def _alembic_options(self, guard: SchemaGuard) -> Mapping[str, Any]:
-        del guard
-        return {}
+        yield {}
 
     def _require_structure_head(self, connection: Connection, schema: str) -> None:
         """Refuse unless the structure line, in the parent script directory, is at head."""
-        structure = StructureLine(self.store)
         heads = set(ScriptDirectory(str(Path(context.script.dir).parent)).get_heads())
         applied = set(
             MigrationContext.configure(
                 connection,
-                opts={"version_table": structure.version_table, "version_table_schema": schema},
+                opts={"version_table": self._names.version_table, "version_table_schema": schema},
             ).get_current_heads()
         )
         if heads != applied:

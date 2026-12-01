@@ -68,8 +68,8 @@ def run_alembic_env(*, kind: RevisionKind) -> None:
 def check(config: Config, schema: StoreSchema) -> None:
     """Fail when the models, the database or the guard registry disagree.
 
-    Tables and columns are compared by Alembic's autogenerate, on *schema*
-    unless *config* already records one; the registry is compared against the
+    Tables and columns are compared by Alembic's autogenerate on *schema*,
+    which replaces any schema *config* records; the registry is compared against the
     application's scoped tables. Partitions are in neither:
     :meth:`RevisionLine.include_object` keeps autogenerate away from tables the
     models do not declare, and a registered partition of a partitioned scoped
@@ -80,7 +80,7 @@ def check(config: Config, schema: StoreSchema) -> None:
         ConfigError: Naming the first drift found.
     """
     guard = SchemaGuard.from_store(schema, read_only=True)
-    config.attributes.setdefault(AlembicAttribute.STORE_SCHEMA, schema)
+    config.attributes[AlembicAttribute.STORE_SCHEMA] = schema
     config.attributes[AlembicAttribute.READ_ONLY] = True
     try:
         command.check(config)
