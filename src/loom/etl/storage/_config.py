@@ -435,7 +435,9 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             table_route.validate(catalogs=self.catalogs, context=f"tables[{idx}]")
         for idx, file_route in enumerate(self.files):
             file_route.validate(context=f"files[{idx}]")
-        self._validate_table_locations(engine or StorageEngine(self.engine))
+        from loom.etl.storage._locator import StorageLocator
+
+        StorageLocator.from_config(self, engine or StorageEngine(self.engine))
 
     @property
     def checkpoint_root(self) -> str:
@@ -469,12 +471,6 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             for route in self.files
         }
         return MappingFileLocator(mapping)
-
-    def _validate_table_locations(self, engine: StorageEngine) -> None:
-        """Build the location of every ``storage.tables`` entry for *engine*."""
-        from loom.etl.storage._locator import StorageLocator
-
-        StorageLocator.from_config(self, engine)
 
 
 def convert_storage_config(raw: dict[str, Any]) -> StorageConfig:

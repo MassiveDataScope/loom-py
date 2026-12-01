@@ -203,11 +203,17 @@ class TestFixedAfterBuild:
 
         assert locator.locate_table(TableRef("raw.orders")) == _uc("default.raw.orders")
 
-    def test_write_options_ignore_changes_to_their_input_and_to_what_they_hand_out(self) -> None:
+    def test_write_options_ignore_changes_to_nested_input_lists(self) -> None:
         tags = ["orders"]
         options = DeltaWriteOptions(commit={"custom_metadata": {"tags": tags}})
 
         tags.append("input")
+
+        assert options.commit_properties().custom_metadata == {"tags": ["orders"]}
+
+    def test_write_options_ignore_changes_to_nested_lists_they_hand_out(self) -> None:
+        options = DeltaWriteOptions(commit={"custom_metadata": {"tags": ["orders"]}})
+
         options.commit_properties().custom_metadata["tags"].append("handed_out")
 
         assert options.commit_properties().custom_metadata == {"tags": ["orders"]}
