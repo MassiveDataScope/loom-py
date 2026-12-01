@@ -43,6 +43,10 @@ class GuardRevision:
         return _verified(self.filename, self.sha256)
 
 
+PARTITION_GUARD_REVISION: Final = 2
+AUDIT_GUARD_REVISION: Final = 3
+
+
 class SyncExecutor(Protocol):
     """A synchronous connection, or the bind Alembic hands an operation."""
 
@@ -51,10 +55,11 @@ class SyncExecutor(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class GuardRevisions:
-    """The guard revisions one release of loom ships, and the lowest one it still calls."""
+    """The guard revisions a release ships, the lowest it calls and the one adding the audit."""
 
     released: tuple[GuardRevision, ...]
     minimum_compatible: int = 1
+    audit_revision: int = AUDIT_GUARD_REVISION
 
     @property
     def latest(self) -> GuardRevision:
@@ -86,7 +91,7 @@ class GuardRevisions:
 
     def required_for(self, audited: bool) -> int | None:
         """The lowest guard revision a store needs: the audit log's when it audits, else any."""
-        return AUDIT_GUARD_REVISION if audited else None
+        return self.audit_revision if audited else None
 
     def require(self, number: int | None, guard: str, *, minimum: int) -> None:
         """Refuse a guard this release does not know or one below ``minimum``.
@@ -286,9 +291,6 @@ GUARD_REVISIONS: Final = GuardRevisions(
     ),
     minimum_compatible=1,
 )
-PARTITION_GUARD_REVISION: Final = 2
-AUDIT_GUARD_REVISION: Final = 3
-
 
 AUDIT_LOG_COLUMNS: Final = (
     "id bigint not null",

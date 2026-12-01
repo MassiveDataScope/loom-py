@@ -575,7 +575,7 @@ class TestMigrations:
         application = application_for(bookkeeping, database, tmp_path, schema="books_pending")
         trees = Trees(tmp_path, application)
         config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
+        await asyncio.to_thread(command.revision, config, "noop")
 
         with pytest.raises(ConfigError, match="guard revision pending"):
             await asyncio.to_thread(command.upgrade, config, "head")

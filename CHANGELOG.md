@@ -5,7 +5,7 @@
 - **stores (sqlalchemy):** the released guard revisions are one object, `GuardRevisions` (`loom.stores.sqlalchemy.rls.guard_manifest`), and `GUARD_REVISIONS` is one of them, not a tuple: iterate `GUARD_REVISIONS.released`, take `GUARD_REVISIONS.latest` instead of `GUARD_REVISIONS[-1]`. The revision check has one synchronous owner, `GuardRevisions.require_installed(connection, guard, *, minimum=None)`; async callers enter through `AsyncConnection.run_sync`. Same statements, messages and error types. Removed, with no alias:
   - `MIN_COMPATIBLE_GUARD_REVISION` is `GUARD_REVISIONS.minimum_compatible`.
   - `pending_revisions(applied)` is `GUARD_REVISIONS.pending(applied)`.
-  - `required_guard_revision(audited)` is `GUARD_REVISIONS.required_for(audited)`.
+  - `required_guard_revision(audited)` is `GUARD_REVISIONS.required_for(audited)`, which reads the new field `GuardRevisions.audit_revision`.
   - `revision_of(functions_digest)` (`rls.integrity`) is `GUARD_REVISIONS.identify(functions_digest)`.
   - `require_revision(number, guard, *, minimum)` is `GUARD_REVISIONS.require(number, guard, minimum=minimum)`.
   - `require_guard_revision` (async) and `require_guard_revision_sync` are `GUARD_REVISIONS.require_installed`.
