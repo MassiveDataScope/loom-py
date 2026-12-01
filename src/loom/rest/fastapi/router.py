@@ -30,7 +30,6 @@ from __future__ import annotations
 import inspect
 import logging
 import re
-import types
 import typing
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -50,6 +49,7 @@ from loom.core.identity import Identity, current_identity
 from loom.core.log_names import LogField
 from loom.core.logger.subject import SubjectHasher
 from loom.core.model import LoomType, loom_type, msgspec_type
+from loom.core.model.inference import Annotation
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository.query import (
@@ -64,7 +64,7 @@ from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.outcome import Created
 from loom.rest._body import MALFORMED_BODY_ERRORS, BodyTooLarge
-from loom.rest.compiler import CompiledRoute, names_query_spec
+from loom.rest.compiler import CompiledRoute
 from loom.rest.constants import LIMIT_DEFAULT, QueryParam
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent
@@ -143,28 +143,6 @@ def _extract_path_params(path: str) -> list[str]:
     return re.findall(r"\{(\w+)\}", path)
 
 
-def _normalize_path_param_annotation(annotation: Any) -> Any:
-    if annotation is inspect._empty or annotation is Any:
-        return str
-
-    origin = typing.get_origin(annotation)
-    if origin is typing.Annotated:
-        args = typing.get_args(annotation)
-        if not args:
-            return str
-        return _normalize_path_param_annotation(args[0])
-
-    if origin in {typing.Union, types.UnionType}:
-        args = tuple(arg for arg in typing.get_args(annotation) if arg is not type(None))
-        if len(args) != 1:
-            return str
-        return _normalize_path_param_annotation(args[0])
-
-    if isinstance(annotation, type):
-        return annotation
-    return str
-
-
 def path_param_annotation(name: str, execute_param_types: Mapping[str, Any]) -> Any:
     """Return the type path parameter *name* validates as: its ``execute`` annotation, or ``str``.
 
@@ -173,7 +151,10 @@ def path_param_annotation(name: str, execute_param_types: Mapping[str, Any]) -> 
         execute_param_types: ``(name, annotation)`` of the use case's
             ``execute`` parameters.
     """
-    return _normalize_path_param_annotation(execute_param_types.get(name, str))
+    base = Annotation(execute_param_types.get(name, str)).column_base.annotation
+    if base is Any or base is inspect.Parameter.empty:
+        return str
+    return base if isinstance(base, type) else str
 
 
 _RESERVED_QUERY_KEYS = frozenset((*QUERY_SPEC_PARAMETER_NAMES, QueryParam.PROFILE))
@@ -249,13 +230,6 @@ def _unsupported_query(message: str) -> CodedError:
     return CodedError(message, code=ErrorCode.UNSUPPORTED_QUERY)
 
 
-def _is_text(annotation: Any) -> bool:
-    union = typing.get_origin(annotation) in (typing.Union, types.UnionType)
-    members = typing.get_args(annotation) if union else (annotation,)
-    absent = (type(None), msgspec.UnsetType)
-    return [member for member in members if member not in absent] == [str]
-
-
 def _filter_values(fields: Sequence[tuple[str, Any]]) -> _FilterValues:
     """Compile the filter value decoder of a route from its declared ``(column, annotation)``."""
     struct = msgspec.defstruct(
@@ -264,7 +238,11 @@ def _filter_values(fields: Sequence[tuple[str, Any]]) -> _FilterValues:
     return _FilterValues(
         decoder=msgspec_type(struct),
         columns=frozenset(column for column, _ in fields),
-        text_columns=frozenset(column for column, annotation in fields if _is_text(annotation)),
+        text_columns=frozenset(
+            column
+            for column, annotation in fields
+            if Annotation(annotation).without_optional is str
+        ),
     )
 
 
@@ -387,7 +365,7 @@ def _resolve_query_param_name(uc_type: type[Any]) -> str | None:
     for name, param in execute_sig.parameters.items():
         if name == "self":
             continue
-        if names_query_spec(hints.get(name, param.annotation)):
+        if Annotation(hints.get(name, param.annotation)).admits(QuerySpec):
             return name
     return None
 

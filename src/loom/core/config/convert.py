@@ -14,6 +14,7 @@ import msgspec
 
 from loom.core.config.entry_points import EntryPointGroup
 from loom.core.errors import InvalidType, InvalidValue
+from loom.core.model.inference import Annotation
 from loom.core.model.redaction import MASK, Dsn, RedactedMap, Secret, mask_structure
 
 T = TypeVar("T")
@@ -175,12 +176,10 @@ def _blank_struct(data: dict[str, Any], target: object) -> object:
 def _is_blank_optional(target: Any, data: object) -> bool:
     if not isinstance(data, str) or data.strip():
         return False
-    if get_origin(target) not in _UNION:
+    annotation = Annotation(target)
+    if not annotation.admits(type(None)):
         return False
-    args = get_args(target)
-    if type(None) not in args:
-        return False
-    return any(_is_address_or_secret(arg) for arg in args)
+    return any(_is_address_or_secret(member) for member in annotation.alternatives)
 
 
 def _is_address_or_secret(annotation: Any) -> bool:

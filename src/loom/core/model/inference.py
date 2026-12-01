@@ -7,6 +7,8 @@ back undeclared with its reason. JSON fields carry the shape of what they store.
 
 from __future__ import annotations
 
+import functools
+import operator
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -180,6 +182,35 @@ class Annotation:
         if getattr(self.hint, "__origin__", None) is Union:
             return getattr(self.hint, "__args__", ())
         return None
+
+    @property
+    def alternatives(self) -> tuple[Any, ...]:
+        """The members of a Union, or the hint alone when it is not one."""
+        members = self.members
+        return (self.hint,) if members is None else members
+
+    def admits(self, member: Any) -> bool:
+        """Whether the hint is *member* or a Union holding it, without looking inside generics."""
+        return member in self.alternatives
+
+    def without(self, absent: Any) -> Any:
+        """The hint with *absent* dropped from its Union; ``Any`` when nothing else remains.
+
+        The hint comes back unchanged when it is not a Union, unless it is *absent* itself.
+        A Union is rebuilt as ``X | Y`` from the members left.
+        """
+        if self.hint is absent:
+            return Any
+        members = self.members
+        if members is None:
+            return self.hint
+        kept = [member for member in members if member is not absent]
+        return functools.reduce(operator.or_, kept) if kept else Any
+
+    @property
+    def with_none(self) -> Any:
+        """The hint widened to accept ``None``, unchanged when its Union already holds it."""
+        return self.hint if self.admits(type(None)) else self.hint | None
 
     @property
     def inner_args(self) -> tuple[Any, ...] | None:

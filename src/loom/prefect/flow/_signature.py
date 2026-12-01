@@ -15,10 +15,11 @@ from __future__ import annotations
 import inspect
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, time
-from types import UnionType
-from typing import Any, Final, Union, get_args, get_origin, get_type_hints
+from typing import Any, Final, get_type_hints
 
 import msgspec
+
+from loom.core.model.inference import Annotation
 
 ENV_SOURCE: Final = "the run's env parameter"
 """How a run's ``env`` parameter is named when it disagrees with the process."""
@@ -82,19 +83,6 @@ def synthesise_flow_signature(
     )
 
 
-def is_datetime_annotation(annotation: Any) -> bool:
-    """Return ``True`` iff *annotation* is ``datetime`` or a union including it.
-
-    Strictly rejects ``date`` (which is a supertype of ``datetime``) so we
-    only touch fields explicitly typed as ``datetime``.
-    """
-    if annotation is datetime:
-        return True
-    if get_origin(annotation) in (Union, UnionType):
-        return any(arg is datetime for arg in get_args(annotation))
-    return False
-
-
 def coerce_to_utc(value: Any) -> Any:
     """Promote a ``datetime``, a ``date`` or an ISO string to a tz-aware ``datetime``.
 
@@ -135,7 +123,7 @@ def normalize_datetime_fields(
     datetime_fields = {
         field.name
         for field in msgspec.structs.fields(params_type)
-        if is_datetime_annotation(hints.get(field.name))
+        if Annotation(hints.get(field.name)).admits(datetime)
     }
     if not datetime_fields:
         return resolved
@@ -147,7 +135,6 @@ def normalize_datetime_fields(
 
 __all__ = [
     "coerce_to_utc",
-    "is_datetime_annotation",
     "normalize_datetime_fields",
     "signature_from_params_type",
     "synthesise_flow_signature",

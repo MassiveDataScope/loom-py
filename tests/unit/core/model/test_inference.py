@@ -18,6 +18,7 @@ from typing import (
     NotRequired,
     Required,
     TypedDict,
+    Union,
 )
 
 import msgspec
@@ -174,6 +175,46 @@ class TestColumnTypes:
             None,
             "_Foreign, a class whose annotations could not be resolved",
         )
+
+
+class TestAnnotationUnions:
+    @pytest.mark.parametrize(
+        ("hint", "member", "admitted"),
+        [
+            pytest.param(str, str, True, id="itself"),
+            pytest.param(str | None, str, True, id="union-member"),
+            pytest.param(Union[str, None], type(None), True, id="typing-union"),  # noqa: UP007
+            pytest.param(list[str | None], str, False, id="inside-generic"),
+        ],
+    )
+    def test_an_annotation_admits_itself_or_a_member_of_its_union(
+        self, hint: object, member: type, admitted: bool
+    ) -> None:
+        assert Annotation(hint).admits(member) is admitted
+
+    @pytest.mark.parametrize(
+        ("hint", "left"),
+        [
+            pytest.param(msgspec.UnsetType, Any, id="alone"),
+            pytest.param(int, int, id="not-a-union"),
+            pytest.param(int | msgspec.UnsetType, int, id="one-left"),
+            pytest.param(Union[int, str, msgspec.UnsetType], int | str, id="several-left"),  # noqa: UP007
+        ],
+    )
+    def test_dropping_a_member_leaves_the_rest_of_the_union(
+        self, hint: object, left: object
+    ) -> None:
+        assert Annotation(hint).without(msgspec.UnsetType) == left
+
+    @pytest.mark.parametrize(
+        ("hint", "widened"),
+        [
+            pytest.param(int, int | None, id="plain"),
+            pytest.param(int | None, int | None, id="already-optional"),
+        ],
+    )
+    def test_widening_adds_none_once(self, hint: object, widened: object) -> None:
+        assert Annotation(hint).with_none == widened
 
 
 class TestFieldReaders:
