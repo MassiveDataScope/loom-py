@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -17,8 +18,13 @@ class PredicateOp(StrEnum):
     OR = "or"
     AND = "and"
 
-
-_COMBINE = {PredicateOp.OR: any, PredicateOp.AND: all}
+    def combine(self, results: Iterable[bool]) -> bool:
+        """Reduce ``results`` with this operator: any for OR, all for AND."""
+        match self:
+            case PredicateOp.OR:
+                return any(results)
+            case PredicateOp.AND:
+                return all(results)
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,8 +87,9 @@ class FieldExpr:
 
     def is_present(self, command: Command, fields_set: frozenset[str]) -> bool:
         """Evaluate the ``|`` / ``&`` combination of its references for presence."""
-        combine = _COMBINE[self.op]
-        return combine(side.is_present(command, fields_set) for side in (self.left, self.right))
+        return self.op.combine(
+            side.is_present(command, fields_set) for side in (self.left, self.right)
+        )
 
 
 class _FieldRefFactory:

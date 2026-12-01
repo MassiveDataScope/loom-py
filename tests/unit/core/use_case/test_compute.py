@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import msgspec
+import pytest
 
 from loom.core.command import Command, Computed, Patch
 from loom.core.use_case import Compute, F
@@ -19,6 +20,11 @@ class UpdateArticle(Command, frozen=True):
 class UpdateArticleMulti(Command, frozen=True):
     title: Patch[str | None]
     subtitle: Patch[str | None]
+    slug: Computed[str] = ""
+
+
+class TagArticle(Command, frozen=True):
+    meta: dict[str, str]
     slug: Computed[str] = ""
 
 
@@ -69,6 +75,13 @@ class TestCompute:
         result = compute(cmd, frozenset({"title"}))
 
         assert result.slug == "Hello"
+
+    def test_dsl_reads_a_dict_field_by_key(self) -> None:
+        compute = Compute.set(F(TagArticle).slug).from_command(F(TagArticle).meta.items)
+
+        assert compute(TagArticle(meta={"items": "x"}), frozenset()).slug == "x"
+        with pytest.raises(KeyError):
+            compute(TagArticle(meta={}), frozenset())
 
     def test_dsl_can_use_execute_params(self) -> None:
         compute = (

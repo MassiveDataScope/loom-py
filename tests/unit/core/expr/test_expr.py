@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from loom.core.expr import EqExpr, RootRef, evaluate_expr, resolve_path
+from loom.core.expr import EqExpr, RootRef, evaluate_expr
 from loom.core.model import LoomFrozenStruct
 
 
@@ -57,22 +57,18 @@ class TestExpressions:
         assert evaluate_expr(expr, {"message": message}) is True
 
     @pytest.mark.parametrize(
-        ("build", "amount", "expected"),
+        ("build", "expected"),
         [
-            pytest.param(lambda ref: ref == 5, 5, True, id="eq"),
-            pytest.param(lambda ref: ref != 5, 5, False, id="ne"),
-            pytest.param(lambda ref: ref > 5, 6, True, id="gt"),
-            pytest.param(lambda ref: ref >= 5, 4, False, id="ge"),
-            pytest.param(lambda ref: ref < 5, 4, True, id="lt"),
-            pytest.param(lambda ref: ref <= 5, 6, False, id="le"),
+            pytest.param(lambda ref: ref == 5, (False, True, False), id="eq"),
+            pytest.param(lambda ref: ref != 5, (True, False, True), id="ne"),
+            pytest.param(lambda ref: ref > 5, (False, False, True), id="gt"),
+            pytest.param(lambda ref: ref >= 5, (False, True, True), id="ge"),
+            pytest.param(lambda ref: ref < 5, (True, False, False), id="lt"),
+            pytest.param(lambda ref: ref <= 5, (True, True, False), id="le"),
         ],
     )
-    def test_comparison_evaluates_through_operator_table(self, build, amount, expected) -> None:
-        roots = {"message": {"amount": amount}}
+    def test_comparison_distinguishes_below_equal_and_above(self, build, expected) -> None:
+        expr = build(RootRef("message")["amount"])
+        results = tuple(evaluate_expr(expr, {"message": {"amount": a}}) for a in (4, 5, 6))
 
-        assert evaluate_expr(build(RootRef("message")["amount"]), roots) is expected
-
-    def test_resolve_path_reads_a_dict_field_by_key(self) -> None:
-        message = _Message(payload=_Payload(country="FR", amount=1, tags=()), meta={"k": b"v"})
-
-        assert resolve_path(message, ("meta", "k")) == b"v"
+        assert results == expected
