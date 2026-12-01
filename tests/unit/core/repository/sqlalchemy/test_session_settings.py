@@ -8,10 +8,10 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidType
 from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig, IsolationLevel
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.session_manager import (
     build_session_manager,
@@ -22,7 +22,6 @@ from loom.stores.sqlalchemy.session_settings import (
     install_session_settings,
     settings_statement,
 )
-from loom.testing import make
 from tests.helpers.persistence import SessionManagerAt, open_session_manager_at
 
 
@@ -90,20 +89,6 @@ class TestSessionSettings:
                 SERVER_PROFILE,
                 session_settings=lambda: None,
                 database=DEFAULT_STORE,
-            )
-
-    def test_session_settings_with_an_autocommit_section_is_rejected_at_construction(
-        self,
-    ) -> None:
-        config = make(
-            DatabaseConfig,
-            url=Dsn("postgresql+asyncpg://user:secret@localhost/db"),
-            isolation_level=IsolationLevel.AUTOCOMMIT,
-        )
-
-        with pytest.raises(InvalidValue, match="AUTOCOMMIT"):
-            build_session_manager(
-                config, SERVER_PROFILE, session_settings=lambda: None, database=DEFAULT_STORE
             )
 
     async def test_without_session_settings_sessions_carry_only_the_delegation_check(

@@ -165,7 +165,7 @@ class TestDatabaseConfig:
 
 class TestIsolationLevel:
     @pytest.mark.parametrize("level", list(IsolationLevel), ids=lambda level: level.name)
-    def test_a_level_sqlalchemy_accepts_decodes(self, level: IsolationLevel) -> None:
+    def test_an_ansi_level_decodes(self, level: IsolationLevel) -> None:
         config = decode_database_config(
             {"url": _URL, "isolation_level": level.value}, path="stores.default"
         )
@@ -173,8 +173,10 @@ class TestIsolationLevel:
         assert config.isolation_level is level
 
     @pytest.mark.parametrize(
-        "written", ["read committed", "SNAPSHOT"], ids=["lowercase", "unknown"]
+        "written",
+        ["read committed", "SNAPSHOT", "AUTOCOMMIT"],
+        ids=["lowercase", "unknown", "autocommit"],
     )
-    def test_a_level_outside_sqlalchemy_s_spelling_is_refused(self, written: str) -> None:
+    def test_a_level_loom_does_not_accept_is_refused(self, written: str) -> None:
         with pytest.raises(ConfigError, match="isolation_level"):
             decode_database_config({"url": _URL, "isolation_level": written}, path="stores.default")

@@ -41,13 +41,15 @@ _LOGIN_ARGUMENTS: Final = frozenset({"user", "password"})
 
 
 class IsolationLevel(StrEnum):
-    """``stores.<name>.isolation_level``: the levels SQLAlchemy accepts, spelt as it does."""
+    """``stores.<name>.isolation_level``: the four ANSI levels, spelt as SQLAlchemy spells them.
+
+    ``AUTOCOMMIT`` is not one: a store session is transactional.
+    """
 
     SERIALIZABLE = "SERIALIZABLE"
     REPEATABLE_READ = "REPEATABLE READ"
     READ_COMMITTED = "READ COMMITTED"
     READ_UNCOMMITTED = "READ UNCOMMITTED"
-    AUTOCOMMIT = "AUTOCOMMIT"
 
 
 class SchemaRoles(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fields=True):

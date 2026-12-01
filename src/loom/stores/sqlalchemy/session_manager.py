@@ -15,7 +15,7 @@ from sqlalchemy.pool import Pool, QueuePool
 from loom.core.errors import InvalidValue
 from loom.core.identity import Acting
 from loom.core.stores.catalog import StoreKey
-from loom.core.stores.database import DatabaseConfig, IsolationLevel
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
 from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
 from loom.core.stores.uow.scope import current_handle
@@ -71,9 +71,7 @@ class SessionManager:
                 ``set_config(key, value, true)`` once per entry, with keys and
                 values bound as parameters. The settings are local to the
                 transaction, so the connection returns to the pool clean. Postgres
-                only, and incompatible with the section's ``isolation_level``
-                ``AUTOCOMMIT``, which would discard the settings after each
-                statement; when ``None``, the manager behaves exactly as it does
+                only; when ``None``, the manager behaves exactly as it does
                 without this option.
             metadata: The metadata the models of this manager's store are
                 compiled into, where its repositories look them up; ``None``
@@ -85,7 +83,7 @@ class SessionManager:
 
         Raises:
             InvalidValue: If ``session_settings`` is given and *config* does not
-                name a Postgres URL or sets ``isolation_level`` ``AUTOCOMMIT``.
+                name a Postgres URL.
             TypeError: As :func:`~loom.stores.sqlalchemy.create_store_engine`,
                 when *engine_kwargs* names a keyword *config* decides.
         """
@@ -93,10 +91,6 @@ class SessionManager:
             backend = make_url(str(config.url)).get_backend_name()
             if backend != "postgresql":
                 raise InvalidValue("session_settings requires a postgresql URL")
-            if config.isolation_level == IsolationLevel.AUTOCOMMIT:
-                raise InvalidValue(
-                    "session_settings is incompatible with isolation_level AUTOCOMMIT"
-                )
         engine_config: dict[str, object] = {
             "pool_pre_ping": pool_pre_ping,
             **engine_kwargs,
