@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-import types
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Annotated, Any, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Any, get_args, get_origin
 
 import msgspec
 
 from loom.core.connections.aws.config import AwsClientConfig
+from loom.core.model.inference import Annotation
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
-
-_NONE_TYPE = type(None)
-_UNIONS = (Union, types.UnionType)
 
 
 class AwsInheritance:
@@ -62,12 +59,10 @@ class AwsInheritance:
         Raises:
             ConfigError: As :meth:`AwsClientConfig.inherit_from`.
         """
+        stripped = Annotation(target).column_base.annotation
+        if stripped is not target:
+            return self.apply(stripped, written, path)
         origin = get_origin(target)
-        if origin is Annotated:
-            return self.apply(get_args(target)[0], written, path)
-        if origin in _UNIONS:
-            members = [member for member in get_args(target) if member is not _NONE_TYPE]
-            return self.apply(members[0], written, path) if len(members) == 1 else written
         if origin is list and isinstance(written, list):
             (item,) = get_args(target)
             return [

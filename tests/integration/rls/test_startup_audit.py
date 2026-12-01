@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.rls import create_schema, guard_manifest
 from loom.stores.sqlalchemy.rls.integrity import startup_problems
 from tests.integration.agnosticism import bookkeeping
@@ -26,7 +27,7 @@ async def _problems(
             problems = await startup_problems(
                 connection,
                 f"loom_guard_{database.schema}",
-                {},
+                ScopedTables(),
                 audited=audited,
                 recording=recording,
             )

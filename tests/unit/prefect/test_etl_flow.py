@@ -328,7 +328,7 @@ class TestDatetimeFieldNormalisation:
         assert out["updated_at_to"] == datetime(2026, 6, 4, tzinfo=UTC)
 
     def test_a_date_field_keeps_its_date(self, tmp_path: Path) -> None:
-        # is_datetime_annotation rejects date, so a date-declared field is untouched.
+        # Only datetime is coerced, so a date-declared field is untouched.
         out = _normalize_datetime_fields({"day": date(2026, 6, 3)}, AcmeDateParams)
         assert out["day"] == date(2026, 6, 3)
 

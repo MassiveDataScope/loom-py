@@ -15,11 +15,11 @@ from typing import TYPE_CHECKING, Any, Final
 from sqlalchemy import Connection, text
 
 from loom.core.config import ConfigError
-from loom.core.model.scoped import registered_model_tables
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
 from loom.stores.sqlalchemy.rls.audit import present_audited, reconcile_audited
 from loom.stores.sqlalchemy.rls.guard_manifest import required_guard_revision
 from loom.stores.sqlalchemy.rls.integrity import require_guard_revision_sync
+from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.scoped_ddl import ASSERT_SCHEMA, GUARD_FIRST, LANDING
 
 if TYPE_CHECKING:
@@ -33,12 +33,6 @@ if TYPE_CHECKING:
 GUARD_SQLSTATE: Final = "LG002"
 _BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
 _PREPARE_VERSION_TABLES: Final = "SELECT prepare_version_tables()"
-_REGISTERED_TABLES: Final = "SELECT registered_tables()"
-_PARTITION_PARENTS: Final = (
-    "SELECT c.relname, p.relname AS parent FROM pg_inherits i "
-    "JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent "
-    "JOIN pg_namespace n ON n.oid = p.relnamespace WHERE n.nspname = :schema"
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,17 +165,12 @@ class SchemaGuard:
             ConfigError: Naming the missing and the unexpected tables.
         """
         await connection.execute(text(GUARD_FIRST), {"guard": self.name})
-        names = [str(row[0]) for row in await connection.execute(text(_REGISTERED_TABLES))]
-        parents = await connection.execute(text(_PARTITION_PARENTS), {"schema": self.schema})
-        partitions = {str(row.relname): str(row.parent) for row in parents}
-        scoped = self.store.scoped.values()
-        expected = {table.name for table in scoped}
-        registered = registered_model_tables({name: partitions.get(name) for name in names}, scoped)
-        if registered != expected:
-            missing = sorted(expected - registered)
-            extra = sorted(registered - expected)
+        registry = await GuardRegistry.read(connection, schema=self.schema)
+        drift = registry.drift(self.store.scoped)
+        if drift:
             raise ConfigError(
-                f"registry drift in {self.name}: missing {missing}, unexpected {extra}"
+                f"registry drift in {self.name}: "
+                f"missing {sorted(drift.missing)}, unexpected {sorted(drift.extra)}"
             )
 
     def _reconcile_present(self, connection: Connection) -> None:

@@ -21,7 +21,6 @@ from loom.core.engine.post_commit import PostCommitChannel, bind_channel, reset_
 from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.execution import ExecutionScope
 from loom.core.identity import ANONYMOUS, Delegation, Identity, captured_delegation
-from loom.core.identity.wire import encode_identity
 from loom.core.job.context import flush_pending_dispatches
 from loom.core.job.envelope import JobEnvelope, job_context
 from loom.core.job.event import JobEvent
@@ -146,7 +145,7 @@ class TestJobRunner:
     async def test_builds_inside_an_execution_as_the_envelope_caller(
         self, factory: UseCaseFactory, executor: UseCaseExecutor
     ) -> None:
-        envelope = make(JobEnvelope, job="AcmeProbeJob", identity=encode_identity(ALICE))
+        envelope = make(JobEnvelope, job="AcmeProbeJob", identity=Delegation(ALICE, None).encoded())
 
         job = await run_envelope(envelope, factory, executor)
 
@@ -172,7 +171,7 @@ class TestJobRunner:
     async def test_refuses_an_envelope_whose_deadline_is_passed_or_unreadable(
         self, factory: UseCaseFactory, executor: UseCaseExecutor, deadline: Any
     ) -> None:
-        identity = {**(encode_identity(ALICE) or {}), "until": deadline}
+        identity = {**(Delegation(ALICE, None).encoded() or {}), "until": deadline}
         envelope = make(JobEnvelope, job="AcmeProbeJob", identity=identity)
 
         with pytest.raises(Unauthenticated, match="system identity"):
@@ -184,7 +183,7 @@ class TestJobContext:
 
     def test_a_caller_with_no_deadline_gets_a_delegation_of_the_window(self, window: float) -> None:
         before = time.time()
-        with job_context(None, encode_identity(ALICE)):
+        with job_context(None, Delegation(ALICE, None).encoded()):
             caller, deadline = captured_delegation()
 
         assert caller == ALICE

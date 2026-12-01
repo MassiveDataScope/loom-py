@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.config import ConfigError
 from loom.core.model.privilege import Privilege
-from loom.core.model.scoped import ScopedTable
+from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.stores.sqlalchemy.rls.guard_manifest import (
     AUDIT_GUARD_REVISION,
     AUDIT_LOG_SHAPE,
@@ -229,7 +229,7 @@ async def guard_problems(
 async def startup_problems(
     connection: AsyncConnection,
     guard: str,
-    scoped: Mapping[tuple[str | None, str], ScopedTable],
+    scoped: ScopedTables,
     *,
     audited: bool = False,
     recording: Sequence[str] = (),
@@ -332,14 +332,14 @@ async def table_problems(
     connection: AsyncConnection,
     guard: str,
     schema: str,
-    scoped: Mapping[tuple[str | None, str], ScopedTable],
+    scoped: ScopedTables,
 ) -> list[Problem]:
     """Compare every scoped model table with its canonical protection in the catalogue."""
     parameters = {
         **_guard_parameters(guard),
         _SCHEMA_PARAM: schema,
         "trigger": OWNER_TRIGGER,
-        "names": [table.name for table in scoped.values()],
+        "names": sorted(scoped.names),
     }
     found = {str(row.name): row for row in await connection.execute(_SCOPED_TABLES, parameters)}
     problems: list[Problem] = []

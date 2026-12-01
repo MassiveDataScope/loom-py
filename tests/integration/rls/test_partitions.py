@@ -9,18 +9,23 @@ from __future__ import annotations
 
 import datetime as dt
 import secrets
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
+from loom.core.model.redaction import Dsn
 from loom.core.schema_names import sql_identifier
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy.migrations.guard import SchemaGuard
 from loom.stores.sqlalchemy.rls import (
     create_schema,
     detach_range_partitions,
@@ -28,6 +33,7 @@ from loom.stores.sqlalchemy.rls import (
     guard_manifest,
     verify,
 )
+from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -313,3 +319,75 @@ class TestPartitions:
         assert {(f.table, f.check) for f in report.findings} == {
             (MONTHS[0], "partition.registration")
         }
+
+
+@pytest.fixture
+async def foreign_parent(
+    scoped_database: BootstrapFactory, tmp_path: Path
+) -> AsyncIterator[tuple[ScopedDatabase, StoreSchema]]:
+    """An installed ``notes`` whose guard registers ``stray`` under a parent outside the schema.
+
+    The parent is named ``note_events``, as the model's partitioned table, but
+    lives in another schema, so ``stray`` stands for no model table. The
+    registration is removed afterwards: the guard's event triggers assert it
+    on every later DDL in the database.
+    """
+    schema, database, application = await _installed(scoped_database, tmp_path)
+    registry = f"loom_guard_{schema}.scoped_table"
+    await execute(
+        database.superuser,
+        f"CREATE SCHEMA {schema}_other AUTHORIZATION {schema}_owner",
+        f"SET LOCAL ROLE {schema}_owner",
+        f"CREATE TABLE {schema}_other.note_events (at date NOT NULL) PARTITION BY RANGE (at)",
+        f"CREATE TABLE {schema}.stray PARTITION OF {schema}_other.note_events "
+        "FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
+        "RESET ROLE",
+        f"INSERT INTO {registry} VALUES ('{schema}.stray'::regclass, '[]'::jsonb, '{{}}')",
+    )
+    yield database, application
+    await execute(
+        database.superuser, f"DELETE FROM {registry} WHERE rel = '{schema}.stray'::regclass"
+    )
+
+
+class TestForeignParent:
+    async def test_verify_reports_the_partition_as_registry_drift(
+        self, foreign_parent: tuple[ScopedDatabase, StoreSchema]
+    ) -> None:
+        database, application = foreign_parent
+
+        report = await verify(database.superuser, application)
+
+        registry_checks = {"registry", "partition.registration"}
+        assert [(f.check, f.actual) for f in report.findings if f.check in registry_checks] == [
+            ("registry", "registered tables: ['note_events', 'note_items', 'notes', 'stray']")
+        ]
+
+    async def test_the_migrations_guard_refuses_the_partition(
+        self, foreign_parent: tuple[ScopedDatabase, StoreSchema]
+    ) -> None:
+        database, application = foreign_parent
+        guard = SchemaGuard.from_store(application, read_only=True)
+
+        async with connect_store(application.database.with_url(database.migrator)) as connection:
+            with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['stray'\]"):
+                await guard.require_matching_registry(connection)
+
+
+class TestGuardRegistryRead:
+    async def test_it_runs_only_the_registry_statement(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        schema, database, _ = await _installed(scoped_database, tmp_path)
+        guard = {"guard": f"loom_guard_{schema}"}
+        statements: list[str] = []
+
+        def record(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+            statements.append(statement)
+
+        async with connect_store(DatabaseConfig(url=Dsn(database.superuser))) as connection:
+            await connection.execute(text(scoped_ddl.GUARD_FIRST), guard)
+            event.listen(connection.sync_engine, "before_cursor_execute", record)
+            await GuardRegistry.read(connection, schema=schema)
+
+        assert [statement.replace("$1", ":schema") for statement in statements] == [REGISTERED]

@@ -7,7 +7,7 @@ back undeclared with its reason. JSON fields carry the shape of what they store.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -182,6 +182,49 @@ class Annotation:
         return None
 
     @property
+    def alternatives(self) -> tuple[Any, ...]:
+        """The members of a Union, or the hint alone when it is not one."""
+        members = self.members
+        return (self.hint,) if members is None else members
+
+    def admits(self, member: Any) -> bool:
+        """Whether the annotation is *member*, or accepts it through a Union member.
+
+        It looks through ``Annotated``, qualifiers and unions, not inside other generics, so
+        ``list[int | None]`` admits neither ``int`` nor ``None``. A ``Literal`` admits
+        ``NoneType`` when ``None`` is one of its values.
+        """
+        inner = self.inner_layer
+        if inner is not None:
+            return Annotation(inner).admits(member)
+        if get_origin(self.hint) is Literal:
+            return member is type(None) and None in get_args(self.hint)
+        members = self.members
+        if members is None:
+            return self.hint is member
+        return any(Annotation(candidate).admits(member) for candidate in members)
+
+    def mentions(self, predicate: Callable[[Any], bool]) -> bool:
+        """Whether *predicate* holds for the hint or any type argument, at any depth."""
+        return predicate(self.hint) or any(
+            Annotation(argument).mentions(predicate) for argument in get_args(self.hint)
+        )
+
+    def without(self, absent: Any) -> Any:
+        """The hint with *absent* dropped from its Union; ``Any`` when nothing else remains.
+
+        The hint comes back unchanged when it is not a Union, unless it is *absent* itself.
+        A Union is rebuilt from the members left.
+        """
+        if self.hint is absent:
+            return Any
+        members = self.members
+        if members is None:
+            return self.hint
+        kept = [member for member in members if member is not absent]
+        return Union[tuple(kept)] if kept else Any  # noqa: UP007
+
+    @property
     def inner_args(self) -> tuple[Any, ...] | None:
         """The non-``None``, non-``UnsetType`` members of a Union; ``None`` if not one."""
         members = self.members
@@ -221,19 +264,8 @@ class Annotation:
 
     @property
     def admits_none(self) -> bool:
-        """Whether the annotation accepts ``None``.
-
-        It looks through ``Annotated``, qualifiers, ``Literal`` and unions.
-        """
-        inner = self.inner_layer
-        if inner is not None:
-            return Annotation(inner).admits_none
-        if get_origin(self.hint) is Literal:
-            return None in get_args(self.hint)
-        members = self.members
-        if members is None:
-            return self.hint is type(None)
-        return any(Annotation(member).admits_none for member in members)
+        """Whether the annotation accepts ``None``."""
+        return self.admits(type(None))
 
     @property
     def column_base(self) -> ColumnBase:

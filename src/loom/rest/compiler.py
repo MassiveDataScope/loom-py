@@ -34,7 +34,6 @@ import functools
 import inspect
 import logging
 import operator
-import types
 import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -51,6 +50,7 @@ from loom.core.errors import InvalidValue, UnsupportedBoundaryType
 from loom.core.log_names import LogField
 from loom.core.model import get_column_fields, is_pydantic_model, loom_type, msgspec_type
 from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF, definition, without_null
+from loom.core.model.inference import Annotation
 from loom.core.model.introspection import scalar_column_annotations
 from loom.core.stores.repository.cursor import cursor_carries
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
@@ -288,8 +288,7 @@ def _split_created(use_case_type: type[Any]) -> tuple[Any, Any]:
             result union.
     """
     result_type = _execute_hints(use_case_type).get("return", Any)
-    is_union = typing.get_origin(result_type) in (typing.Union, types.UnionType)
-    members = typing.get_args(result_type) if is_union else (result_type,)
+    members = Annotation(result_type).alternatives
     created = [m for m in members if m is Created or typing.get_origin(m) is Created]
     if not created:
         return result_type, None
@@ -353,12 +352,6 @@ def _query_field(
     if ref is not None:
         schema = {**schema, DEFS: {ref.removeprefix(DEFS_PREFIX): target}}
     return QueryField(name=name, required=required, schema=schema)
-
-
-def names_query_spec(annotation: Any) -> bool:
-    """Whether *annotation* is ``QuerySpec`` or a union holding it."""
-    is_union = typing.get_origin(annotation) in (typing.Union, types.UnionType)
-    return annotation is QuerySpec or (is_union and QuerySpec in typing.get_args(annotation))
 
 
 @dataclass(frozen=True)
@@ -598,9 +591,8 @@ def _response_fields(response: Any) -> frozenset[str] | None:
     ``T``: a msgspec struct's fields, or a pydantic model's fields not
     declared ``exclude=True``. A union shows those all its members share.
     """
-    union = typing.get_origin(response) in (typing.Union, types.UnionType)
     shown: frozenset[str] | None = None
-    for member in typing.get_args(response) if union else (response,):
+    for member in Annotation(response).alternatives:
         if member is type(None):
             continue
         container = typing.get_origin(member)
@@ -769,7 +761,9 @@ class RestInterfaceCompiler:
 
             path = full_path(interface, route)
             where = f"{iface_name}: route ({route.method.upper()}, {route.path!r})"
-            takes_query_spec = any(names_query_spec(pb.annotation) for pb in plan.param_bindings)
+            takes_query_spec = any(
+                Annotation(pb.annotation).admits(QuerySpec) for pb in plan.param_bindings
+            )
             pagination = self._resolve_pagination(route, interface)
             pagination_override = self._resolve_allow_pagination_override(route, interface)
             columns = _ColumnPolicy(

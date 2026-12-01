@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from loom.core.config import ConfigContext, ConfigError
+from loom.core.symbols import qualified_name
 from loom.serverless.aws.lambda_.functions import (
     HttpTrigger,
     LambdaFunction,
@@ -86,5 +87,5 @@ def _check_reference(
             "and no app.rest.interfaces key is called so"
         )
     if len(found) > 1:
-        origins = ", ".join(sorted(f"{cls.__module__}.{cls.__qualname__}" for cls in found))
+        origins = ", ".join(sorted(qualified_name(cls) for cls in found))
         raise ConfigError(f"{where} names {interface!r}, which is ambiguous: {origins}")

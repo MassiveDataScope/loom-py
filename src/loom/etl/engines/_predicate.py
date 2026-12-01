@@ -1,27 +1,21 @@
-"""Predicate renderers for backend execution, and the partition predicate both writers share.
+"""SQL rendering of a predicate AST, and the partition predicate both engines share.
 
-One predicate AST (`declarative/expr/_predicate.py`) renders to:
-
-- SQL string (`predicate_to_sql`)
-- Polars expression (`predicate_to_polars`)
-
-Distinct partition rows render to a SQL predicate (`partition_predicate`), and so
-do the partition values a run's params name (`partition_values_predicate`).
+One predicate AST (`declarative/expr/_predicate.py`) renders to a SQL string
+(`predicate_to_sql`). Distinct partition rows render to a SQL predicate
+(`partition_predicate`), and so do the partition values a run's params name
+(`partition_values_predicate`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from loom.core.errors import InvalidValue
 from loom.etl.declarative.expr._params import ParamExpr, resolve_param_expr
 from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
-
-if TYPE_CHECKING:
-    import polars as pl
 
 
 def sql_literal(value: Any) -> str:
@@ -67,7 +61,7 @@ class _SqlPredicateDialect(PredicateDialect[str]):
         return f"{left} <= {right}"
 
     def in_(self, ref: str, values: tuple[Any, ...]) -> str:
-        formatted = ", ".join(self._in_literal(v) for v in values)
+        formatted = ", ".join(self.literal(v) for v in values)
         return f"{ref} IN ({formatted})"
 
     def and_(self, left: str, right: str) -> str:
@@ -79,67 +73,13 @@ class _SqlPredicateDialect(PredicateDialect[str]):
     def not_(self, operand: str) -> str:
         return f"NOT ({operand})"
 
-    def _in_literal(self, value: Any) -> str:
-        return sql_literal(value)
-
-
-class _PolarsPredicateDialect(PredicateDialect["pl.Expr"]):
-    """Render predicate nodes as Polars expressions."""
-
-    def __init__(self) -> None:
-        import polars as pl
-
-        self._pl = pl
-
-    def column(self, name: str) -> pl.Expr:
-        return self._pl.col(name)
-
-    def literal(self, value: Any) -> pl.Expr:
-        return self._pl.lit(value)
-
-    def eq(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left == right
-
-    def ne(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left != right
-
-    def gt(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left > right
-
-    def ge(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left >= right
-
-    def lt(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left < right
-
-    def le(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left <= right
-
-    def in_(self, ref: pl.Expr, values: tuple[Any, ...]) -> pl.Expr:
-        return ref.is_in(list(values))
-
-    def and_(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left & right
-
-    def or_(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left | right
-
-    def not_(self, operand: pl.Expr) -> pl.Expr:
-        return ~operand
-
 
 _SQL_PREDICATE_DIALECT = _SqlPredicateDialect()
-_POLARS_PREDICATE_DIALECT = _PolarsPredicateDialect()
 
 
 def predicate_to_sql(node: PredicateNode, params_instance: Any) -> str:
     """Serialise *node* to ANSI SQL predicate string."""
     return fold_predicate(node, params_instance, _SQL_PREDICATE_DIALECT)
-
-
-def predicate_to_polars(node: PredicateNode, params_instance: Any) -> pl.Expr:
-    """Convert *node* to ``polars.Expr`` for ``LazyFrame.filter``."""
-    return fold_predicate(node, params_instance, _POLARS_PREDICATE_DIALECT)
 
 
 def partition_predicate(
