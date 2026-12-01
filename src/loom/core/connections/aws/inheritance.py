@@ -13,8 +13,6 @@ from loom.core.model.inference import Annotation
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
 
-_NONE_TYPE = type(None)
-
 
 class AwsInheritance:
     """Fills, key by key, every ``AwsClientConfig`` field written in a section from ``aws:``.

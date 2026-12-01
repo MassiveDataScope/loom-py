@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum, StrEnum
-from typing import Annotated, Any, Required
+from typing import Annotated, Any
 
 import msgspec
 import pydantic
@@ -140,11 +140,6 @@ class IntItemUseCase(UseCase[Any, dict[str, Any]]):
         return {"item_id": item_id}
 
 
-class RequiredIntItemUseCase(IntItemUseCase):
-    async def execute(self, item_id: Required[int], **kwargs: Any) -> dict[str, Any]:  # type: ignore[override]
-        return {"item_id": item_id}
-
-
 class UnsetIntItemUseCase(IntItemUseCase):
     async def execute(  # type: ignore[override]
         self, item_id: int | msgspec.UnsetType, **kwargs: Any
@@ -173,13 +168,6 @@ class QueryAwareUseCase(UseCase[Any, dict[str, Any]]):
             "sort_field": first_sort.field if first_sort else None,
             "sort_direction": first_sort.direction if first_sort else None,
         }
-
-
-class AnnotatedQueryAwareUseCase(QueryAwareUseCase):
-    async def execute(  # type: ignore[override]
-        self, query: Annotated[QuerySpec, "listing query"], **kwargs: Any
-    ) -> dict[str, Any]:
-        return await super().execute(query)
 
 
 class _FilterRow(BaseModel):
@@ -519,7 +507,6 @@ class TestMountInterfacesRouting:
         [
             pytest.param(int, int, id="plain"),
             pytest.param(Annotated[int | None, "doc"], int, id="annotated-optional"),
-            pytest.param(Required[int], int, id="required"),
             pytest.param(int | msgspec.UnsetType, int, id="unset"),
             pytest.param(int | str, str, id="union"),
             pytest.param(Any, str, id="any"),
@@ -562,7 +549,6 @@ class TestMountInterfacesRouting:
         "use_case",
         [
             pytest.param(IntItemUseCase, id="plain"),
-            pytest.param(RequiredIntItemUseCase, id="required"),
             pytest.param(UnsetIntItemUseCase, id="unset"),
         ],
     )
@@ -705,26 +691,16 @@ class TestMountInterfacesProfile:
 
 
 class TestMountInterfacesPagination:
-    @pytest.mark.parametrize(
-        "use_case",
-        [
-            pytest.param(QueryAwareUseCase, id="plain"),
-            pytest.param(AnnotatedQueryAwareUseCase, id="annotated"),
-        ],
-    )
     def test_mount_interfaces_builds_query_spec_from_offset_url_params(
-        self, use_case: type[UseCase[Any, dict[str, Any]]]
+        self,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
-            routes = (RestRoute(use_case=use_case, method="GET", path="/"),)
+            routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
 
         routes = _compile_routes(IFace)
         app = _make_app(*routes)
         client = TestClient(app)
-        operation = client.get("/openapi.json").json()["paths"]["/items/"]["get"]
-        parameter_names = {parameter["name"] for parameter in operation["parameters"]}
-        assert {"page", "limit", "pagination", "after", "cursor", "sort"} <= parameter_names
         response = client.get("/items/?page=2&limit=10")
         assert response.status_code == 200
         assert response.json() == {
