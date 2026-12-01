@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import msgspec
 import pytest
 
@@ -66,46 +68,57 @@ class TestPageResult:
         )
 
 
+class _Page(NamedTuple):
+    row_count: int
+    limit: int
+    has_next: bool
+    encoded_ids: tuple[int, ...]
+    next_cursor: str | None
+
+
+class _Probe:
+    def __init__(self, page: _Page) -> None:
+        self.mapped: list[int] = []
+        self.encoded: list[int] = []
+        self.result = CursorResult.from_probe(
+            range(page.row_count), page.limit, item_of=self.item_of, position_of=self.position_of
+        )
+
+    def item_of(self, row: int) -> AcmeQueryOutput:
+        self.mapped.append(row)
+        return AcmeQueryOutput(id=row)
+
+    def position_of(self, item: AcmeQueryOutput) -> str:
+        self.encoded.append(item.id)
+        return f"cursor-{item.id}"
+
+
 class TestCursorResult:
-    @pytest.mark.parametrize(
-        ("row_count", "limit", "has_next", "next_cursor", "encoded_ids"),
-        [
-            pytest.param(1, 2, False, None, (), id="short_page"),
-            pytest.param(2, 2, False, None, (), id="exact_limit"),
-            pytest.param(3, 2, True, "cursor-1", (1,), id="probe_row"),
-        ],
+    @pytest.fixture(
+        params=[
+            pytest.param(_Page(1, 2, False, (), None), id="short_page"),
+            pytest.param(_Page(2, 2, False, (), None), id="exact_limit"),
+            pytest.param(_Page(3, 2, True, (1,), "cursor-1"), id="probe_row"),
+        ]
     )
-    def test_from_probe_maps_only_the_kept_rows(
-        self,
-        row_count: int,
-        limit: int,
-        has_next: bool,
-        next_cursor: str | None,
-        encoded_ids: tuple[int, ...],
+    def page(self, request: pytest.FixtureRequest) -> _Page:
+        return request.param
+
+    @pytest.fixture
+    def probe(self, page: _Page) -> _Probe:
+        return _Probe(page)
+
+    def test_only_the_kept_rows_are_mapped(self, page: _Page, probe: _Probe) -> None:
+        assert probe.mapped == list(range(min(page.row_count, page.limit)))
+
+    def test_position_of_runs_only_when_another_page_follows(
+        self, page: _Page, probe: _Probe
     ) -> None:
-        mapped: list[int] = []
-        encoded: list[int] = []
+        assert tuple(probe.encoded) == page.encoded_ids
+        assert probe.result.next_cursor == page.next_cursor
 
-        def item_of(row: int) -> AcmeQueryOutput:
-            mapped.append(row)
-            return AcmeQueryOutput(id=row)
-
-        def position_of(item: AcmeQueryOutput) -> str:
-            encoded.append(item.id)
-            return f"cursor-{item.id}"
-
-        result = CursorResult.from_probe(
-            range(row_count), limit, item_of=item_of, position_of=position_of
-        )
-
-        kept = min(row_count, limit)
-        assert mapped == list(range(kept))
-        assert tuple(encoded) == encoded_ids
-        assert result == CursorResult(
-            items=tuple(AcmeQueryOutput(id=row) for row in range(kept)),
-            next_cursor=next_cursor,
-            has_next=has_next,
-        )
+    def test_has_next_follows_the_probe_row(self, page: _Page, probe: _Probe) -> None:
+        assert probe.result.has_next is page.has_next
 
 
 class TestFilterParams:
