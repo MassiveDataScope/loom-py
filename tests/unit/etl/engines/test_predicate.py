@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from loom.core.errors import InvalidValue
-from loom.etl.engines._predicate import partition_predicate, sql_literal
+from loom.etl import col
+from loom.etl.declarative.expr import PredicateNode
+from loom.etl.engines._predicate import partition_predicate, predicate_to_sql, sql_literal
 
 
 class TestSqlLiteral:
@@ -84,3 +88,30 @@ class TestPartitionFiltering:
     ) -> None:
         with pytest.raises(InvalidValue, match="at least one row and one partition column"):
             partition_predicate(rows, partitions)
+
+
+class TestSqlInPredicate:
+    @pytest.mark.parametrize(
+        ("node", "expected"),
+        [
+            pytest.param(
+                col("name").isin(["it's", "eu"]),
+                "name IN ('it''s', 'eu')",
+                id="text-with-quote",
+            ),
+            pytest.param(
+                col("year").isin([2023, 2024]),
+                "year IN (2023, 2024)",
+                id="ints",
+            ),
+            pytest.param(
+                col("day").isin([date(2024, 1, 15)]),
+                "day IN ('2024-01-15')",
+                id="date",
+            ),
+        ],
+    )
+    def test_an_in_predicate_renders_each_value_as_its_sql_literal(
+        self, node: PredicateNode, expected: str
+    ) -> None:
+        assert predicate_to_sql(node, None) == expected
