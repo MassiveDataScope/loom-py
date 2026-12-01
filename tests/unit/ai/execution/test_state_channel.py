@@ -39,7 +39,7 @@ _SCHEMA_STATE = StateShape(schema={"type": "object"}, loom_type=msgspec_type(Acm
 
 
 _REQUIRED_SCHEMA_STATE = StateShape(
-    schema={"type": "object", "properties": {"marca": {"type": "string"}}, "required": ["marca"]},
+    schema={"type": "object", "properties": {"brand": {"type": "string"}}, "required": ["brand"]},
     loom_type=msgspec_type(AcmeRequiredState),
 )
 
@@ -49,7 +49,7 @@ class _DefaultedPydanticState(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    marca: str = ""
+    brand: str = ""
     km: int = 0
 
 
@@ -63,11 +63,11 @@ class _RequiredPydanticState(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    marca: str
+    brand: str
 
 
 _REQUIRED_PYDANTIC_SCHEMA_STATE = StateShape(
-    schema={"type": "object", "properties": {"marca": {"type": "string"}}, "required": ["marca"]},
+    schema={"type": "object", "properties": {"brand": {"type": "string"}}, "required": ["brand"]},
     loom_type=loom_type(_RequiredPydanticState),
 )
 
@@ -89,11 +89,11 @@ class TestStateReachesTheEngine:
         async with host:
             await host.run(
                 _AGENT,
-                "hola",
+                "hello",
                 identity=_AUTHENTICATED,
-                state={"marca": "civic", "km": 12},
+                state={"brand": "civic", "km": 12},
             )
-        assert engine.states == [{"marca": "civic", "km": 12}]
+        assert engine.states == [{"brand": "civic", "km": 12}]
 
     async def test_run_stream_resolves_state_the_same_way_as_run(self) -> None:
         engine = RecordingScriptedEngine()
@@ -101,12 +101,12 @@ class TestStateReachesTheEngine:
         async with (
             host,
             host.run_stream(
-                _AGENT, "hola", identity=_AUTHENTICATED, state={"marca": "civic", "km": 3}
+                _AGENT, "hello", identity=_AUTHENTICATED, state={"brand": "civic", "km": 3}
             ) as events,
         ):
             async for _ in events:
                 pass
-        assert engine.states == [{"marca": "civic", "km": 3}]
+        assert engine.states == [{"brand": "civic", "km": 3}]
 
     async def test_state_reaches_the_engine_through_a_marker_resolved_handle(self) -> None:
         """The same channel, driven from ``AgentHandle.run`` (FR-007)."""
@@ -120,8 +120,8 @@ class TestStateReachesTheEngine:
         )
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                await handle.run("hola", state={"marca": "civic", "km": 7})
-        assert engine.states == [{"marca": "civic", "km": 7}]
+                await handle.run("hello", state={"brand": "civic", "km": 7})
+        assert engine.states == [{"brand": "civic", "km": 7}]
 
 
 class TestNoneStateOnAStatefulArtefact:
@@ -136,8 +136,8 @@ class TestNoneStateOnAStatefulArtefact:
         engine = RecordingScriptedEngine()
         host = _host(make_plan(_AGENT, state=shape), engine)
         async with host:
-            await host.run(_AGENT, "hola", identity=_AUTHENTICATED)
-        assert engine.states == [{"marca": "", "km": 0}]
+            await host.run(_AGENT, "hello", identity=_AUTHENTICATED)
+        assert engine.states == [{"brand": "", "km": 0}]
 
 
 class TestNoneStateAgainstARequiredField:
@@ -155,7 +155,7 @@ class TestNoneStateAgainstARequiredField:
         host = _host(make_plan(_AGENT, state=shape), engine)
         async with host:
             with pytest.raises(AgentRunError) as excinfo:
-                await host.run(_AGENT, "hola", identity=_AUTHENTICATED)
+                await host.run(_AGENT, "hello", identity=_AUTHENTICATED)
 
         assert excinfo.value.code == AgentRunErrorCode.STATE_REQUIRED
         assert engine.stream_count == 0
@@ -170,7 +170,7 @@ class TestRuntimeStateAgainstNoDeclaredShape:
         host = _host(make_plan(_AGENT), engine)
         async with host:
             with pytest.raises(AgentRunError) as excinfo:
-                await host.run(_AGENT, "hola", identity=_AUTHENTICATED, state={"anything": 1})
+                await host.run(_AGENT, "hello", identity=_AUTHENTICATED, state={"anything": 1})
 
         assert excinfo.value.code == AgentRunErrorCode.STATE_UNDECLARED
         assert excinfo.value.usage is None
@@ -184,7 +184,7 @@ class TestRuntimeStateAgainstNoDeclaredShape:
         host = _host(make_plan(_AGENT), engine)
         async with host:
             with pytest.raises(AgentRunError) as excinfo:
-                await host.run(_AGENT, "hola", identity=_AUTHENTICATED, state={"x": 1})
+                await host.run(_AGENT, "hello", identity=_AUTHENTICATED, state={"x": 1})
 
         assert _AGENT in str(excinfo.value)
 
@@ -193,5 +193,5 @@ class TestRuntimeStateAgainstNoDeclaredShape:
         engine = RecordingScriptedEngine()
         host = _host(make_plan(_AGENT), engine)
         async with host:
-            await host.run(_AGENT, "hola", identity=_AUTHENTICATED)
+            await host.run(_AGENT, "hello", identity=_AUTHENTICATED)
         assert engine.states == [None]

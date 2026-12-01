@@ -13,14 +13,14 @@ from loom.core.model import msgspec_type
 class AcmeDefaultedState(msgspec.Struct, forbid_unknown_fields=True):
     """A state shape whose every field carries a declared default."""
 
-    marca: str = ""
+    brand: str = ""
     km: int = 0
 
 
 class AcmeRequiredState(msgspec.Struct, forbid_unknown_fields=True):
     """A state shape with one field carrying no declared default."""
 
-    marca: str
+    brand: str
 
 
 def incident_triage_plan() -> AgentPlan:

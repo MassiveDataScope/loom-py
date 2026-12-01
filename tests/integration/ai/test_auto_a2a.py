@@ -139,7 +139,7 @@ class TestA2ASurfaceMounted:
 
         with TestClient(create_app(config_path)) as client:
             body = _rpc(
-                client, "message/send", {"message": {"parts": [{"kind": "text", "text": "hola"}]}}
+                client, "message/send", {"message": {"parts": [{"kind": "text", "text": "hello"}]}}
             )
 
         task = body["result"]

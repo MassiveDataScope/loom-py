@@ -104,7 +104,7 @@ _AGENT_NAME = "triage"
 class _DefaultedState(msgspec.Struct, forbid_unknown_fields=True):
     """A state shape whose every field carries a declared default."""
 
-    marca: str = ""
+    brand: str = ""
     km: int = 0
 
 
@@ -114,11 +114,11 @@ _DEFAULTED_STATE = StateShape(schema={"type": "object"}, loom_type=msgspec_type(
 class _RequiredState(msgspec.Struct, forbid_unknown_fields=True):
     """A state shape with one field carrying no declared default."""
 
-    marca: str
+    brand: str
 
 
 _REQUIRED_STATE = StateShape(
-    schema={"type": "object", "properties": {"marca": {"type": "string"}}, "required": ["marca"]},
+    schema={"type": "object", "properties": {"brand": {"type": "string"}}, "required": ["brand"]},
     loom_type=msgspec_type(_RequiredState),
 )
 
@@ -237,7 +237,7 @@ class TestAnonymousIdentity:
 
         async with host:
             with ExecutionScope(ANONYMOUS), pytest.raises(AgentRunError) as excinfo:
-                await handle.run("hola")
+                await handle.run("hello")
 
         assert excinfo.value.code is AgentRunErrorCode.UNAUTHORIZED
 
@@ -263,7 +263,7 @@ class TestAnonymousIdentity:
 
         async with host:
             with ExecutionScope(ANONYMOUS), pytest.raises(AgentRunError) as excinfo:
-                await handle.run("hola")
+                await handle.run("hello")
 
         assert str(excinfo.value) == "agent 'incident-triage' requires an authenticated caller"
 
@@ -289,7 +289,7 @@ class TestAnonymousIdentity:
 
         async with host:
             with ExecutionScope(ANONYMOUS), pytest.raises(AgentRunError):
-                await handle.run("hola")
+                await handle.run("hello")
                 assert engine.run_stream_calls == 0
 
     async def test_an_authenticated_caller_runs_as_itself(
@@ -319,7 +319,7 @@ class TestAnonymousIdentity:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run("hola")
+                answer = await handle.run("hello")
 
         assert answer.output == {"ok": True}
         assert engine.identities == [_AUTHENTICATED]
@@ -349,7 +349,7 @@ class TestProviderDetailsReachTheAnswer:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run("hola")
+                answer = await handle.run("hello")
 
         assert answer.provider_details == details
 
@@ -379,7 +379,7 @@ class TestTheHandlesSpan:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run("hola")
+                answer = await handle.run("hello")
 
         spans = exporter.get_finished_spans()
         assert [span.name for span in spans] == ["agent:agent_run"]
@@ -401,7 +401,7 @@ class TestTheHandlesSpan:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run("hola")
+                answer = await handle.run("hello")
 
         assert answer.output == {"ok": True}
 
@@ -471,7 +471,7 @@ class TestTheThreeModes:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run("hola")
+                answer = await handle.run("hello")
 
         assert answer.output == {"ok": True}
 
@@ -489,7 +489,7 @@ class TestTheThreeModes:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run("hola", expect=dict)
+                answer = await handle.run("hello", expect=dict)
 
         assert answer.output == {"severity": 5}
         assert engine.shaped_calls == [dict]
@@ -508,7 +508,7 @@ class TestTheThreeModes:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run_text("hola")
+                answer = await handle.run_text("hello")
 
         assert answer.output == "a plain sentence"
         assert engine.shaped_calls == [str]
@@ -528,7 +528,7 @@ class TestTheThreeModes:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                await handle.run("hola", expect=dict)
+                await handle.run("hello", expect=dict)
 
         assert engine.run_stream_calls == 0
         assert engine.shaped_calls == [dict]
@@ -559,7 +559,7 @@ class TestRejectionByOutputHook:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED), pytest.raises(AgentRunError) as excinfo:
-                await handle.run("hola", expect=dict)
+                await handle.run("hello", expect=dict)
 
         assert excinfo.value.code is AgentRunErrorCode.AGENT_RUN_SHAPE_WITH_HOOK
         assert engine.shaped_calls == []
@@ -592,7 +592,7 @@ class TestRejectionByOutputHook:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED), pytest.raises(AgentRunError) as excinfo:
-                await handle.run("hola", expect=dict)
+                await handle.run("hello", expect=dict)
 
         assert str(excinfo.value) == (
             "agent 'incident-triage' declares an output hook that reads the run's "
@@ -622,7 +622,7 @@ class TestRejectionByOutputHook:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED), pytest.raises(AgentRunError) as excinfo:
-                await handle.run_text("hola")
+                await handle.run_text("hello")
 
         assert excinfo.value.code is AgentRunErrorCode.AGENT_RUN_SHAPE_WITH_HOOK
 
@@ -649,7 +649,7 @@ class TestRejectionByOutputHook:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run("hola")
+                answer = await handle.run("hello")
 
         assert answer.output == {"ok": True}
         assert recorder.timeline == ["hook"]
@@ -678,7 +678,7 @@ class TestRejectionByOutputHook:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run("hola", expect=dict)
+                answer = await handle.run("hello", expect=dict)
 
         assert answer.output == {"custom": True}
         assert recorder.timeline == ["hook"]
@@ -849,7 +849,7 @@ class TestTheMarkerResolver:
 
         async with host:
             with ExecutionScope(_AUTHENTICATED):
-                answer = await handle.run("hola")
+                answer = await handle.run("hello")
 
         assert answer.output == {"ok": True}
 
@@ -943,7 +943,7 @@ class TestTheNativeEscapeHatch:
             with ExecutionScope(_AUTHENTICATED):
                 handle.native()
 
-        assert engine.states == [{"marca": "", "km": 0}]
+        assert engine.states == [{"brand": "", "km": 0}]
 
     async def test_a_none_state_against_a_required_field_raises_state_required(
         self, deps: StubDepsFactory, container: LoomContainer

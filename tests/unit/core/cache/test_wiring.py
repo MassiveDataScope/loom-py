@@ -307,7 +307,7 @@ class TestInvalidationThroughTheContainer:
         await wrapped.get_by_id(1)
 
         async with enlisted_write() as channel:
-            await wrapped.update(1, WidgetUpdate(name="uno"))
+            await wrapped.update(1, WidgetUpdate(name="one"))
         await channel.drain(committed=True)
         await wrapped.get_by_id(1)
 

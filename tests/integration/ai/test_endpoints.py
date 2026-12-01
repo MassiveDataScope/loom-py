@@ -925,7 +925,7 @@ class TestBodyCap:
 class _StateWithDefault(msgspec.Struct, forbid_unknown_fields=True):
     """A state shape with one required field and one declared default."""
 
-    marca: str
+    brand: str
     km: int = 0
 
 
@@ -949,12 +949,12 @@ class TestState:
         ) as (_app, client):
             response = await client.post(
                 f"{_PREFIX}/{_AGENT}/run",
-                json={"prompt": "assess", "state": {"marca": "civic"}},
+                json={"prompt": "assess", "state": {"brand": "civic"}},
             )
 
         assert response.status_code == 200
         assert "state" not in response.json()
-        assert engine.states == [{"marca": "civic", "km": 0}]
+        assert engine.states == [{"brand": "civic", "km": 0}]
 
     async def test_state_against_no_declared_shape_is_422_naming_the_field(
         self, deps: StubDepsFactory, container: LoomContainer, identity: Identity
@@ -965,7 +965,7 @@ class TestState:
         ) as (_app, client):
             response = await client.post(
                 f"{_PREFIX}/{_AGENT}/run",
-                json={"prompt": "assess", "state": {"marca": "civic"}},
+                json={"prompt": "assess", "state": {"brand": "civic"}},
             )
 
         body = response.json()
@@ -1010,7 +1010,7 @@ class TestState:
         ) as (_app, client):
             response = await client.post(
                 f"{_PREFIX}/{_AGENT}/run",
-                json={"prompt": "assess", "state": {"marca": "x" * 5_000}},
+                json={"prompt": "assess", "state": {"brand": "x" * 5_000}},
             )
 
         assert response.status_code == 413
@@ -1029,7 +1029,7 @@ class TestState:
         ) as (_app, client):
             response = await client.post(
                 f"{_PREFIX}/{_AGENT}/run",
-                json={"prompt": "x" * 200_000, "state": {"marca": "civic"}},
+                json={"prompt": "x" * 200_000, "state": {"brand": "civic"}},
             )
 
         assert response.status_code == 413
@@ -1048,12 +1048,12 @@ class TestState:
         ) as (_app, client):
             response = await client.post(
                 f"{_PREFIX}/{_AGENT}/stream",
-                json={"prompt": "assess", "state": {"marca": "civic"}},
+                json={"prompt": "assess", "state": {"brand": "civic"}},
             )
 
         assert response.status_code == 200
         assert "state" not in _final_frame(response.text)
-        assert engine.states == [{"marca": "civic", "km": 0}]
+        assert engine.states == [{"brand": "civic", "km": 0}]
 
 
 class TestErrorMapping:

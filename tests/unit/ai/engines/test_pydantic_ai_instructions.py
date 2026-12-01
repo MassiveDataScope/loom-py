@@ -35,8 +35,8 @@ from tests.helpers.pydantic_ai_engine import NullDeps, make_plan
 
 _SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {"marca": {"type": "string"}},
-    "required": ["marca"],
+    "properties": {"brand": {"type": "string"}},
+    "required": ["brand"],
     "additionalProperties": False,
 }
 
@@ -85,7 +85,7 @@ class TestTemplatingExtraCheck:
         """A templated block with the extra absent fails start-up, not the first request."""
         without_extra(monkeypatch, ["pydantic_handlebars"], [f"{ENGINE_EXTRAS}.handlebars"])
         plan = _plan_with(
-            (CompiledInstruction(text="Hi {{marca}}.", name="greeting", template="handlebars"),),
+            (CompiledInstruction(text="Hi {{brand}}.", name="greeting", template="handlebars"),),
             _schema_state(),
         )
 
@@ -101,7 +101,7 @@ class TestTemplatingExtraCheck:
     def test_boots_with_a_templated_block_when_the_extra_is_installed(self) -> None:
         """With the real package importable (this tree, T001), the guard passes."""
         plan = _plan_with(
-            (CompiledInstruction(text="Hi {{marca}}.", template="handlebars"),),
+            (CompiledInstruction(text="Hi {{brand}}.", template="handlebars"),),
             _schema_state(),
         )
 
@@ -129,7 +129,7 @@ class TestBlockDispatch:
             (
                 CompiledInstruction(text="First.", name="opening"),
                 CompiledInstruction(text="Second."),
-                CompiledInstruction(text="Hi {{marca}}.", template="handlebars"),
+                CompiledInstruction(text="Hi {{brand}}.", template="handlebars"),
             ),
             _schema_state(),
         )
@@ -153,7 +153,7 @@ class TestBlockDispatch:
             (
                 CompiledInstruction(text="First.", name="opening"),
                 CompiledInstruction(text="Second."),
-                CompiledInstruction(text="Hi {{marca}}.", template="handlebars"),
+                CompiledInstruction(text="Hi {{brand}}.", template="handlebars"),
             ),
             _schema_state(),
         )
@@ -175,21 +175,21 @@ class TestBlockDispatch:
 
     async def test_a_literal_block_with_double_braces_reaches_the_model_verbatim(self) -> None:
         """FR-022: with no ``template:``, ``{{`` is literal text, never inferred."""
-        plan = _plan_with((CompiledInstruction(text="Say {{marca}}."),), None)
+        plan = _plan_with((CompiledInstruction(text="Say {{brand}}."),), None)
 
         (item,) = build_instructions(plan)
 
         assert isinstance(item, InstructionPart)
-        assert item.content == "Say {{marca}}."
+        assert item.content == "Say {{brand}}."
 
     async def test_a_templated_block_renders_against_state_not_the_bundle(self) -> None:
         plan = _plan_with(
-            (CompiledInstruction(text="Hi {{marca}}.", template="handlebars"),), _schema_state()
+            (CompiledInstruction(text="Hi {{brand}}.", template="handlebars"),), _schema_state()
         )
 
         (item,) = build_instructions(plan)
         assert callable(item)
-        ctx = _FakeRunContext(deps=_InstructionStateBundle(state={"marca": "civic"}))
+        ctx = _FakeRunContext(deps=_InstructionStateBundle(state={"brand": "civic"}))
 
         rendered = await item(ctx)  # type: ignore[arg-type]
 
@@ -230,7 +230,7 @@ class TestBlockDispatch:
         plan = _plan_with(
             (
                 CompiledInstruction(text="Literal."),
-                CompiledInstruction(text="{{marca}}", template="handlebars"),
+                CompiledInstruction(text="{{brand}}", template="handlebars"),
             ),
             _schema_state(),
         )

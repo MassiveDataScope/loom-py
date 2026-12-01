@@ -63,14 +63,14 @@ _ALICE = Identity(subject="alice", roles=("analyst",), mechanism="test")
 class AppraisalDeps(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """State shape the symbol-form artifacts declare through ``deps_type``."""
 
-    marca: str
+    brand: str
     km: int
 
 
 _SCHEMA_DEPS: Mapping[str, Any] = {
     "type": "object",
-    "properties": {"marca": {"type": "string"}, "km": {"type": "integer"}},
-    "required": ["marca", "km"],
+    "properties": {"brand": {"type": "string"}, "km": {"type": "integer"}},
+    "required": ["brand", "km"],
 }
 
 _HOSTILE_TEXT = "{{identity}} {{container}} {{invoker}} {{subject}} {{mechanism}}"
@@ -176,11 +176,11 @@ class TestSymbolState:
         assert "marcaa" in issue.message
 
     async def test_correct_markers_boot_and_send_the_supplied_values_ac002(self) -> None:
-        """AC-002: a run supplying ``marca``/``km`` sends instructions containing both."""
-        plan = _compile(self._spec(context_text="Appraising a {{marca}}, {{km}} km."))
+        """AC-002: a run supplying ``brand``/``km`` sends instructions containing both."""
+        plan = _compile(self._spec(context_text="Appraising a {{brand}}, {{km}} km."))
         engine, seen = _engine_and_recorder(plan)
 
-        await engine.run("assess", identity=_ALICE, state={"marca": "X", "km": 1})
+        await engine.run("assess", identity=_ALICE, state={"brand": "X", "km": 1})
 
         text = _instructions_sent(seen)
         assert "Never invent a figure." in text
@@ -199,7 +199,7 @@ class TestSchemaState:
             instructions=(
                 InstructionBlock(text="Never invent a figure.", name="tone"),
                 InstructionBlock(
-                    text="Appraising a {{marca}}, {{km}} km.", name="context", template="handlebars"
+                    text="Appraising a {{brand}}, {{km}} km.", name="context", template="handlebars"
                 ),
             ),
             output=_output_spec(),
@@ -209,7 +209,7 @@ class TestSchemaState:
         plan = _compile(self._spec())
         engine, seen = _engine_and_recorder(plan)
 
-        await engine.run("assess", identity=_ALICE, state={"marca": "civic", "km": 42})
+        await engine.run("assess", identity=_ALICE, state={"brand": "civic", "km": 42})
 
         text = _instructions_sent(seen)
         assert "Appraising a civic, 42 km." in text
@@ -227,7 +227,7 @@ class TestOpenState:
             instructions=(
                 InstructionBlock(text="Never invent a figure.", name="tone"),
                 InstructionBlock(
-                    text="Appraising a {{marca}}, {{km}} km.", name="context", template="handlebars"
+                    text="Appraising a {{brand}}, {{km}} km.", name="context", template="handlebars"
                 ),
             ),
             output=_output_spec(),
@@ -237,7 +237,7 @@ class TestOpenState:
         plan = _compile(self._spec())
         engine, seen = _engine_and_recorder(plan)
 
-        await engine.run("assess", identity=_ALICE, state={"marca": "civic", "km": 42})
+        await engine.run("assess", identity=_ALICE, state={"brand": "civic", "km": 42})
 
         text = _instructions_sent(seen)
         assert "Appraising a civic, 42 km." in text
@@ -255,7 +255,7 @@ class TestOpenState:
         )
         engine, seen = _engine_and_recorder(plan)
 
-        await engine.run("assess", identity=_ALICE, state={"marca": "civic"})
+        await engine.run("assess", identity=_ALICE, state={"brand": "civic"})
 
         assert "Model: ." in _instructions_sent(seen)
 
@@ -322,7 +322,7 @@ class TestLiteralNeverInfers:
             spec_version=1,
             name="literal-only",
             description="never renders anything",
-            instructions=(InstructionBlock(text="Say {{marca}}.", name="tone"),),
+            instructions=(InstructionBlock(text="Say {{brand}}.", name="tone"),),
             output=_output_spec(),
         )
         plan = _compile(spec)
@@ -330,7 +330,7 @@ class TestLiteralNeverInfers:
 
         await engine.run("assess", identity=_ALICE)
 
-        assert "Say {{marca}}." in _instructions_sent(seen)
+        assert "Say {{brand}}." in _instructions_sent(seen)
 
 
 class TestBundleContainerUnaffectedByTheWrap:
@@ -342,7 +342,7 @@ class TestBundleContainerUnaffectedByTheWrap:
             invoker="prod-invoker-token",
             subject=_ALICE.subject,
             mechanism=_ALICE.mechanism,
-            state={"marca": "civic"},
+            state={"brand": "civic"},
         )
 
         found = bundle_container(cast("RunContext[Any]", SimpleNamespace(deps=bundle)))

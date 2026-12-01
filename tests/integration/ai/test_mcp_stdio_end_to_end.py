@@ -153,7 +153,7 @@ class TestStdioServer:
     ) -> None:
         """The declared variables arrive; the worker's own do not."""
         monkeypatch.setenv("LOOM_SECRET_PROBE", "must-not-leak")
-        config = _config(tmp_path / "pid", env={"DECLARED": "hola"})
+        config = _config(tmp_path / "pid", env={"DECLARED": "hello"})
         model = ScriptedToolModel(
             calls=(
                 ("echo_env", {"name": "DECLARED"}),
@@ -165,7 +165,7 @@ class TestStdioServer:
         async with _host(config, plan, model) as host:
             await host.run(_AGENT, _PROMPT, identity=caller)
 
-        assert "hola" in model.tool_returns
+        assert "hello" in model.tool_returns
         assert "must-not-leak" not in model.tool_returns
 
 

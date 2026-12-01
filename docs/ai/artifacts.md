@@ -146,7 +146,7 @@ instructions:
   - name: tone
     text: "You are the appraiser. Never invent a figure."
   - name: context
-    text: "Appraising a {{marca}}, {{anios}} years old, {{km}} km."
+    text: "Appraising a {{brand}}, {{years}} years old, {{km}} km."
     template: handlebars
 ```
 
@@ -180,9 +180,9 @@ There is exactly **one mechanism**, spelled three ways:
 deps_schema:
   type: object
   properties:
-    marca: {type: string}
+    brand: {type: string}
     km:    {type: integer}
-  required: [marca]
+  required: [brand]
 ```
 
 `deps_schema` is canonical: JSON Schema, directly.
@@ -233,7 +233,7 @@ The consequences an author needs, stated rather than left implicit:
   `deps_schema` and listed in `ai.a2a.expose` fails **start-up**, naming both
   halves of the conflict. Resolve it by removing the state declaration or by
   removing the artifact from `expose`.
-* **A required field with no default, like `marca` above, must be supplied.**
+* **A required field with no default, like `brand` above, must be supplied.**
   Omitting `state` on a call fills every other field with its own declared
   default, but a field the schema marks `required` without one has no
   default to fill in, so the call fails with `STATE_REQUIRED` instead of

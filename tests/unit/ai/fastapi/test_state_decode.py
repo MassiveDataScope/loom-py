@@ -23,7 +23,7 @@ _AGENT = "appraiser"
 class _StateWithDefault(msgspec.Struct, forbid_unknown_fields=True):
     """State shape carrying one required field and one declared default."""
 
-    marca: str
+    brand: str
     km: int = 0
 
 
@@ -36,7 +36,7 @@ class _PydanticStateWithDefault(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    marca: str
+    brand: str
     km: int = 0
 
 
@@ -68,7 +68,7 @@ class TestNoStateGiven:
 
 class TestDecodedStateAgainstNoDeclaredShape:
     def test_refuses_with_422_naming_the_agent(self) -> None:
-        payload = _raw(b'{"marca": "civic"}')
+        payload = _raw(b'{"brand": "civic"}')
         with pytest.raises(TransportError) as excinfo:
             _decode_state(_AGENT, None, payload)
 
@@ -89,13 +89,13 @@ class TestStateAgainstASchemaShape:
 
         The measurement this pins (from 'What the spike measured'): a payload
         omitting a defaulted field renders as the empty value from the
-        caller's own raw mapping ('marca=civic, km=') and as the declared
-        default from the normalised one ('marca=civic, km=0'). This is the
+        caller's own raw mapping ('brand=civic, km=') and as the declared
+        default from the normalised one ('brand=civic, km=0'). This is the
         test that would have caught the raw-mapping design.
         """
-        state = _decode_state(_AGENT, shape, _raw(b'{"marca": "civic"}'))
+        state = _decode_state(_AGENT, shape, _raw(b'{"brand": "civic"}'))
 
-        assert state == {"marca": "civic", "km": 0}
+        assert state == {"brand": "civic", "km": 0}
 
     def test_malformed_bytes_are_refused_with_422_before_any_provider_call(
         self, shape: StateShape
@@ -109,7 +109,7 @@ class TestStateAgainstASchemaShape:
 
     def test_an_undeclared_field_is_refused_not_dropped(self, shape: StateShape) -> None:
         """The compiled decoder forbids unknown fields, matching the output side (FR-017)."""
-        payload = _raw(b'{"marca": "civic", "extra": 1}')
+        payload = _raw(b'{"brand": "civic", "extra": 1}')
         with pytest.raises(TransportError) as excinfo:
             _decode_state(_AGENT, shape, payload)
 
@@ -121,7 +121,7 @@ class TestStateAgainstASchemaShape:
 
         msgspec-specific: ``msgspec.ValidationError`` subclasses
         ``msgspec.DecodeError``, which this function already catches, so a
-        payload present but missing ``marca`` is refused the same coded way
+        payload present but missing ``brand`` is refused the same coded way
         as malformed bytes rather than raising uncaught.
         """
         payload = _raw(b"{}")
