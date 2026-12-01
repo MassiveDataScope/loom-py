@@ -52,9 +52,10 @@ from loom.core.model.enums import Cardinality, OnDelete, ServerDefault, ServerOn
 from loom.core.model.field import Field
 from loom.core.model.introspection import (
     ColumnFieldInfo,
-    PartialUnique,
+    PartialIndex,
     declared_checks,
     declared_indexes,
+    declared_partial_indexes,
     declared_partial_unique,
     declared_partition,
     declared_privileges,
@@ -407,8 +408,11 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
         for columns in declared_indexes(struct_cls)
     ]
     constraints += [
-        _partial_unique_index(table_name, partial)
-        for partial in declared_partial_unique(struct_cls)
+        _partial_index_of(table_name, partial)
+        for partial in (
+            *declared_partial_unique(struct_cls),
+            *declared_partial_indexes(struct_cls),
+        )
     ]
     constraints += [
         _check_constraint(rule, expression)
@@ -420,37 +424,56 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
 def _check_distinct_names(struct_cls: type, table: Table) -> None:
     """Refuse a table where two constraints or indexes resolve to the same name.
 
-    Postgres would reject the second one at DDL time. Under a naming
-    convention the usual cause is ``fk_%(table_name)s_%(column_0_name)s``: every
+    Postgres would reject the second one at DDL time. When both come from a
+    model declaration the message names the two; when a foreign key is one of
+    them it recommends ``fk_%(table_name)s_%(column_0_N_name)s``, since every
     composite FK of a scoped table starts with the boundary column.
     """
-    seen: set[str] = set()
+    seen: dict[str, Constraint | Index] = {}
     items: list[Constraint | Index] = [*table.constraints, *table.indexes]
     for item in items:
         if item.name is None:
             continue
         name = str(item.name)
-        if name in seen:
-            raise InvalidValue(
-                f"{struct_cls.__name__}: table {table.name} has two constraints named {name!r}; "
-                "name them apart, for FKs with fk_%(table_name)s_%(column_0_N_name)s"
-            )
-        seen.add(name)
+        first = seen.setdefault(name, item)
+        if first is item:
+            continue
+        clash = (first, item)
+        rules = [rule for side in clash if (rule := side.info.get(_RULE_KEY)) is not None]
+        sides = ""
+        if len(rules) == len(clash):
+            declarations = sorted(_declaration(attr, label) for attr, label in rules)
+            sides = f", from {' and '.join(declarations)}"
+        hint = ""
+        if any(isinstance(side, ForeignKeyConstraint) for side in clash):
+            hint = ", for FKs with fk_%(table_name)s_%(column_0_N_name)s"
+        raise InvalidValue(
+            f"{struct_cls.__name__}: table {table.name} has two constraints or indexes named "
+            f"{name!r}{sides}; name them apart{hint}"
+        )
 
 
-def _partial_unique_index(table_name: str, partial: PartialUnique) -> Index:
-    """The unique index of one ``__partial_unique__`` rule.
+def _declaration(attr: str, label: str) -> str:
+    """How messages name a declaration: ``__indexes__ (a, b)``, else ``<attr> rule 'x'``."""
+    if attr == "__indexes__":
+        return f"{attr} ({label})"
+    return f"{attr} rule {label!r}"
 
-    ``partial.where`` is a DDL fragment the product declared on its model. It
-    must be a static literal with no runtime input; loom checks only that it is
-    a non-empty string.
+
+def _partial_index_of(table_name: str, partial: PartialIndex) -> Index:
+    """The index of one ``__partial_unique__`` or ``__partial_indexes__`` rule.
+
+    ``partial.where`` is a Postgres DDL fragment the product declared on its
+    model; other dialects build the index without it. It must be a static
+    literal with no runtime input; loom checks only that it is a non-empty
+    string.
     """
     return Index(
-        conv(f"uq_{table_name}_{partial.rule}"),
+        conv(partial.name_in(table_name)),
         *partial.columns,
-        unique=True,
+        unique=partial.kind.is_unique,
         postgresql_where=text(partial.where),
-        info={_RULE_KEY: ("__partial_unique__", partial.rule)},
+        info={_RULE_KEY: (partial.kind, partial.rule)},
     )
 
 
@@ -474,11 +497,10 @@ def _check_declared_name_lengths(struct_cls: type, constraints: list[Constraint 
         declared = constraint.info.get(_RULE_KEY)
         if declared is None:
             continue
-        attr, rule = declared
         name = str(constraint.name)
         if len(name.encode()) > MAX_IDENTIFIER_LENGTH:
             raise InvalidValue(
-                f"{struct_cls.__name__}: {attr} rule {rule!r} is named {name!r}, longer than "
+                f"{struct_cls.__name__}: {_declaration(*declared)} is named {name!r}, longer than "
                 f"the {MAX_IDENTIFIER_LENGTH} bytes Postgres keeps; shorten it"
             )
 

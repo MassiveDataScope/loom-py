@@ -1,7 +1,7 @@
-"""Synthetic product 4: rows scoped by a tenant, with named checks and a partial unique.
+"""Synthetic product 4: rows scoped by a tenant, with named checks and partial indexes.
 
-Exercises what the model declares beyond keys: a CHECK constraint, a unique
-index restricted by a predicate, and a naming convention that names every
+Exercises what the model declares beyond keys: a CHECK constraint, partial
+indexes restricted by a predicate, and a naming convention that names every
 constraint loom compiles, the composite FK included.
 """
 
@@ -33,6 +33,7 @@ class Seat(BaseModel, RowScoped):
     __tablename__ = "seats"
     __checks__ = {"status_code": "status_code IN ('active', 'removed')"}
     __partial_unique__ = {"owner": (("tenant_id", "roster_id"), "is_owner")}
+    __partial_indexes__ = {"active": (("tenant_id", "roster_id"), "status_code = 'active'")}
     __indexes__ = (("tenant_id", "status_code"),)
     tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
     id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
