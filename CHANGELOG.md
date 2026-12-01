@@ -2,7 +2,7 @@
 
 ## 💥 Breaking
 
-- **stores (sqlalchemy):** `create_store_engine` and `SessionManager` refuse an `isolation_level` keyword, and an `execution_options` that sets `isolation_level`, with a `TypeError`; they used to accept them. A store section whose `connect_args` sets `isolation_level` or `autocommit` is refused, as `user` and `password` are. Set the level in the section, `stores.<name>.isolation_level`. An `AUTOCOMMIT` engine is no longer possible through them, so the session manager's `session_settings` check for it is gone.
+- **stores (sqlalchemy):** `create_store_engine` and `SessionManager` refuse an `isolation_level` keyword, and an `execution_options` that sets `isolation_level`, with a `TypeError`; they used to accept them. A store section whose `connect_args` sets `isolation_level` or `autocommit` is refused, as `user` and `password` are. These are the places loom checks; a driver option in the URL query (psycopg's `?autocommit=true`) is outside them. Set the level in the section, `stores.<name>.isolation_level`. An `AUTOCOMMIT` engine is no longer possible through them, so the session manager's `session_settings` check for it is gone.
 
 - **testing:** installing loom turns on the `loom_isolation` pytest plugin in every project that runs pytest: test runs drop inherited `AWS_*` variables, `LOOM__*` overrides and the environment and config selectors (`LOOM_ENV`, `LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`) and `LOOM_DB_PASSWORD_*` passwords, and use fake AWS credentials with no region: a suite that relied on an inherited `AWS_DEFAULT_REGION` gets `NoRegionError` until it declares one with pytest-env. Extend it with the `loom_isolation_prefixes` ini option or pytest-env; turn it off with `-p no:loom_isolation`.
 

@@ -177,13 +177,14 @@ platform_sessions = SessionManager(DatabaseConfig(url=Dsn(PLATFORM_URL)), store=
   by migrations running as `app_owner`; never let the platform role create it, or it
   becomes the owner.
 - Postgres only. The mechanism relies on `set_config` and custom settings.
-- A store engine never runs in autocommit, which would discard the settings right after
-  they are set: `stores.<name>.isolation_level` takes the four transactional levels
+- Autocommit would discard the settings right after they are set, so loom refuses it
+  where it checks: `stores.<name>.isolation_level` takes the four transactional levels
   only, `connect_args` may not set `isolation_level` or `autocommit`, and
   `create_store_engine` refuses an `isolation_level` keyword, also inside
   `execution_options`, because the section decides it. A per-statement
-  `execution_options(isolation_level="AUTOCOMMIT")` is outside what it can check; do
-  not use one on a protected table.
+  `execution_options(isolation_level="AUTOCOMMIT")` and a driver option in the URL
+  query (psycopg's `?autocommit=true`) are outside what it checks; do not use either
+  on a protected table.
 - The values travel as statement parameters, so `echo=True` and the text of a
   `DBAPIError` include them. Set `stores.<name>.hide_parameters: true` when the boundary
   or subject identifiers are sensitive. Admin and migration engines (the migrator, a

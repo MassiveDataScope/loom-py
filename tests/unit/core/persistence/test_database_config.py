@@ -172,16 +172,26 @@ class TestDatabaseConfig:
 
 class TestIsolationLevel:
     @pytest.mark.parametrize(
-        "written",
-        ["SERIALIZABLE", "REPEATABLE READ", "READ COMMITTED", "READ UNCOMMITTED"],
+        ("written", "level"),
+        [
+            ("SERIALIZABLE", IsolationLevel.SERIALIZABLE),
+            ("REPEATABLE READ", IsolationLevel.REPEATABLE_READ),
+            ("READ COMMITTED", IsolationLevel.READ_COMMITTED),
+            ("READ UNCOMMITTED", IsolationLevel.READ_UNCOMMITTED),
+        ],
         ids=["serializable", "repeatable-read", "read-committed", "read-uncommitted"],
     )
-    def test_an_ansi_level_decodes(self, written: str) -> None:
+    def test_an_ansi_level_decodes_to_its_member(self, written: str, level: IsolationLevel) -> None:
         config = decode_database_config(
             {"url": _URL, "isolation_level": written}, path="stores.default"
         )
 
-        assert config.isolation_level == written
+        assert config.isolation_level is level
+
+    def test_a_level_written_as_text_is_held_as_its_member(self) -> None:
+        config = make(DatabaseConfig, isolation_level="READ COMMITTED")
+
+        assert config.isolation_level is IsolationLevel.READ_COMMITTED
 
     @pytest.mark.parametrize(
         "written",
@@ -200,3 +210,16 @@ class TestIsolationLevel:
     def test_a_level_loom_does_not_accept_is_refused_at_construction(self, written: str) -> None:
         with pytest.raises(InvalidValue, match="isolation_level .* is not one of SERIALIZABLE"):
             make(DatabaseConfig, isolation_level=written)
+
+    @pytest.mark.parametrize(
+        ("written", "explains_autocommit"),
+        [("autocommit", True), ("banana", False)],
+        ids=["autocommit", "unknown"],
+    )
+    def test_only_an_autocommit_refusal_says_sessions_are_transactional(
+        self, written: str, explains_autocommit: bool
+    ) -> None:
+        with pytest.raises(InvalidValue) as refused:
+            make(DatabaseConfig, isolation_level=written)
+
+        assert ("transactional" in str(refused.value)) is explains_autocommit

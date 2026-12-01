@@ -231,11 +231,11 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         try:
             level = IsolationLevel(self.isolation_level)
         except ValueError:
-            raise InvalidValue(
-                f"isolation_level {self.isolation_level!r} is not one of "
-                f"{', '.join(IsolationLevel)}; AUTOCOMMIT is refused because a store "
-                "session is transactional"
-            ) from None
+            written = str(self.isolation_level)
+            refusal = f"isolation_level {written!r} is not one of {', '.join(IsolationLevel)}"
+            if written.upper() == "AUTOCOMMIT":
+                refusal += "; AUTOCOMMIT is refused because a store session is transactional"
+            raise InvalidValue(refusal) from None
         msgspec.structs.force_setattr(self, "isolation_level", level)
 
     def _require_asyncpg_timeouts(self) -> None:
