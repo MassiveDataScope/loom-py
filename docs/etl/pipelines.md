@@ -704,7 +704,7 @@ the storage config is split.
 
 ### Keyed collections
 
-`load_config(..., keyed=)` and `ConfigContext.from_yaml(..., keyed=)` name the
+`load_config(..., keyed_collections=)` and `ConfigContext.from_yaml(..., keyed_collections=)` name the
 dotted paths of collections whose mapping form is merged **by key** within an
 `includes` composition. For those paths:
 
@@ -718,12 +718,12 @@ dotted paths of collections whose mapping form is merged **by key** within an
 from loom.core.config import load_config
 from loom.etl.storage import STORAGE_KEYED_COLLECTIONS
 
-cfg = load_config("config/etl.yaml", keyed=STORAGE_KEYED_COLLECTIONS)
+cfg = load_config("config/etl.yaml", keyed_collections=STORAGE_KEYED_COLLECTIONS)
 ```
 
 `STORAGE_KEYED_COLLECTIONS` is `("storage.tables", "storage.files", "storage.profiles")`.
 `ETLRunner.from_yaml()` passes it for you. Any other entry point that loads the same
-file without `keyed=` (a REST or Celery app built with `create_app`, or a hand-written
+file without `keyed_collections=` (a REST or Celery app built with `create_app`, or a hand-written
 `load_config` call) merges those mappings with OmegaConf's usual deep-merge and
 performs **no duplicate check**. See the ETL guide for the mapping form of
 `storage.tables` / `storage.files`, `storage.profiles`, and a split-layout example.

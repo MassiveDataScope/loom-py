@@ -20,7 +20,6 @@ from loom.core.environment import (
     Environment,
     config_source_paths,
     confirm_environment,
-    environment_config_paths,
     loom_variable,
     override_variables,
     parse_environment,
@@ -107,30 +106,6 @@ class TestDeployedEnvironments:
         assert environment.is_deployed is deployed
 
 
-class TestEnvironmentConfigPaths:
-    def test_the_overlay_of_the_environment_follows_the_base(self, tmp_path: Path) -> None:
-        (tmp_path / "base.yaml").write_text("app: {name: demo}\n")
-        (tmp_path / "production.yaml").write_text("app: {name: live}\n")
-        (tmp_path / "development.yaml").write_text("app: {name: local}\n")
-
-        paths = environment_config_paths(tmp_path, Environment.PRODUCTION)
-
-        assert paths == (str(tmp_path / "base.yaml"), str(tmp_path / "production.yaml"))
-
-    def test_an_environment_without_an_overlay_loads_the_base_alone(self, tmp_path: Path) -> None:
-        (tmp_path / "base.yaml").write_text("app: {name: demo}\n")
-
-        assert environment_config_paths(tmp_path, Environment.STAGING) == (
-            str(tmp_path / "base.yaml"),
-        )
-
-    def test_a_directory_without_a_base_is_a_config_error(self, tmp_path: Path) -> None:
-        (tmp_path / "production.yaml").write_text("app: {name: live}\n")
-
-        with pytest.raises(ConfigError, match="base.yaml"):
-            environment_config_paths(tmp_path, Environment.PRODUCTION)
-
-
 class TestOverrideVariables:
     def test_only_the_loom_double_underscore_variables_are_overrides(
         self, monkeypatch: pytest.MonkeyPatch
@@ -208,6 +183,17 @@ class TestConfigSourcePaths:
             str(tmp_path / "base.yaml"),
             str(tmp_path / "staging.yaml"),
         )
+
+    def test_an_environment_without_an_overlay_loads_the_base_alone(self, tmp_path: Path) -> None:
+        (tmp_path / "base.yaml").write_text("app: {name: demo}\n")
+
+        assert config_source_paths(tmp_path, Environment.STAGING) == (str(tmp_path / "base.yaml"),)
+
+    def test_a_directory_without_a_base_is_a_config_error(self, tmp_path: Path) -> None:
+        (tmp_path / "production.yaml").write_text("app: {name: live}\n")
+
+        with pytest.raises(ConfigError, match="base.yaml"):
+            config_source_paths(tmp_path, Environment.PRODUCTION)
 
 
 class TestLoomVariable:

@@ -65,14 +65,14 @@ Typed sections
 
 Keyed collections
 -----------------
-``keyed=`` names dotted paths whose mapping form merges by key across the
+``keyed_collections=`` names dotted paths whose mapping form merges by key across the
 files of an ``includes`` composition.  A key declared by two files of the
 same composition, or a list form mixed with a mapping form, raises
 :class:`ConfigError` naming the files involved.  Explicit layers passed to
 :func:`load_config` override keys as usual; only the form mismatch is
 reported across them::
 
-    cfg = load_config("config/app.yaml", keyed=("storage.tables",))
+    cfg = load_config("config/app.yaml", keyed_collections=("storage.tables",))
 """
 
 from __future__ import annotations
@@ -121,13 +121,13 @@ class _LoadState:
 
     Attributes:
         omega_conf: OmegaConf module.
-        keyed: Dotted paths of the collections merged by key.
+        keyed_collections: Dotted paths of the collections merged by key.
         cache: Layers already loaded, by canonical key, so a file reached
             through several include branches is parsed once.
     """
 
     omega_conf: Any
-    keyed: Sequence[str]
+    keyed_collections: Sequence[str]
     cache: dict[str, _Layer]
 
 
@@ -246,8 +246,10 @@ def _load_file(uri: str, label: str, seen: set[str], state: _LoadState) -> _Laye
     entries = _include_entries(omega_conf.select(cfg, "includes", default=None), omega_conf)
     own = omega_conf.masked_copy(cfg, [k for k in cfg if k != "includes"])
     layers = _load_includes(key, label, entries, seen | {key}, state)
-    layers.append(_Layer(label, own, _own_provenance(label, own, state.keyed, omega_conf)))
-    provenance = _check_keyed(layers, state.keyed, omega_conf)
+    layers.append(
+        _Layer(label, own, _own_provenance(label, own, state.keyed_collections, omega_conf))
+    )
+    provenance = _check_keyed(layers, state.keyed_collections, omega_conf)
     state.cache[key] = _Layer(label, _merge_layers(layers, omega_conf), provenance)
     return state.cache[key]
 
@@ -342,32 +344,36 @@ def _merge_layers(layers: Sequence[_Layer], omega_conf: Any) -> Any:
     return omega_conf.merge(*(layer.cfg for layer in layers))
 
 
-def _own_provenance(label: str, cfg: Any, keyed: Sequence[str], omega_conf: Any) -> Provenance:
+def _own_provenance(
+    label: str, cfg: Any, keyed_collections: Sequence[str], omega_conf: Any
+) -> Provenance:
     """Record ``label`` as the declaring file of every keyed entry ``cfg`` holds.
 
     Args:
         label: Label of the file whose own keys are recorded.
         cfg: Config of that file without its includes.
-        keyed: Dotted paths of the collections merged by key.
+        keyed_collections: Dotted paths of the collections merged by key.
         omega_conf: OmegaConf module.
 
     Returns:
         Provenance covering the keyed paths present as mappings in ``cfg``.
     """
     provenance: Provenance = {}
-    for path in keyed:
+    for path in keyed_collections:
         node = _select_keyed(label, cfg, path, omega_conf)
         if omega_conf.is_dict(node):
             provenance[path] = dict.fromkeys((str(k) for k in node), label)
     return provenance
 
 
-def _check_keyed(layers: Sequence[_Layer], keyed: Sequence[str], omega_conf: Any) -> Provenance:
+def _check_keyed(
+    layers: Sequence[_Layer], keyed_collections: Sequence[str], omega_conf: Any
+) -> Provenance:
     """Validate the keyed collections across the layers of one composition.
 
     Args:
         layers: Included layers in order, followed by the declaring file.
-        keyed: Dotted paths of the collections merged by key.
+        keyed_collections: Dotted paths of the collections merged by key.
         omega_conf: OmegaConf module.
 
     Returns:
@@ -378,7 +384,7 @@ def _check_keyed(layers: Sequence[_Layer], keyed: Sequence[str], omega_conf: Any
             is a list in one layer and a mapping in another.
     """
     provenance: Provenance = {}
-    for path in keyed:
+    for path in keyed_collections:
         _check_form(path, layers, omega_conf)
         provenance[path] = _check_duplicates(path, layers)
     return provenance
@@ -484,7 +490,7 @@ def _register_resolvers(resolvers: Sequence[Any], omega_conf: Any) -> None:
 def load_config(
     *config_files: str,
     resolvers: Sequence[ConfigResolver] = (),
-    keyed: Sequence[str] = (),
+    keyed_collections: Sequence[str] = (),
 ) -> DictConfig:
     """Load and merge one or more YAML config files into a DictConfig.
 
@@ -502,7 +508,7 @@ def load_config(
     declaring file, may live on any scheme, and may be globs.  Circular
     includes and entries matching no file raise :class:`ConfigError`.
 
-    ``keyed`` names collections whose mapping form merges by key within an
+    ``keyed_collections`` names collections whose mapping form merges by key within an
     ``includes`` composition: a key declared by two files of the same
     composition raises :class:`ConfigError`, as does mixing a list form
     with a mapping form.  Explicit ``config_files`` layers override keys
@@ -518,7 +524,7 @@ def load_config(
             :class:`~loom.core.config.resolver.ConfigResolver` instances.
             Each resolver registers a ``${name:key}`` placeholder resolved
             at parse time (e.g. from AWS SSM or Azure Key Vault).
-        keyed: Dotted paths (e.g. ``"storage.tables"``) of the collections
+        keyed_collections: Dotted paths (e.g. ``"storage.tables"``) of the collections
             merged by key.
 
     Returns:
@@ -549,7 +555,7 @@ def load_config(
 
     Example — keyed collections::
 
-        cfg = load_config("config/app.yaml", keyed=("storage.tables", "storage.files"))
+        cfg = load_config("config/app.yaml", keyed_collections=("storage.tables", "storage.files"))
     """
     if not config_files:
         raise ConfigError("load_config requires at least one config file.")
@@ -557,9 +563,9 @@ def load_config(
     omega_conf = _ensure_omegaconf()
     _register_resolvers(resolvers, omega_conf)
 
-    state = _LoadState(omega_conf=omega_conf, keyed=keyed, cache={})
+    state = _LoadState(omega_conf=omega_conf, keyed_collections=keyed_collections, cache={})
     layers = [_load_file(path, path, set(), state) for path in config_files]
-    for path in keyed:
+    for path in keyed_collections:
         _check_form(path, layers, omega_conf)
     return _merge_layers(layers, omega_conf)  # type: ignore[no-any-return]
 

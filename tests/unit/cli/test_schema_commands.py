@@ -74,6 +74,17 @@ def plain_config(tmp_path: Path) -> Path:
     return _write_config(tmp_path, [])
 
 
+@pytest.fixture
+def store_overlay(guarded_config: Path) -> Path:
+    """An overlay declaring the store; *guarded_config* becomes a base that declares none."""
+    document = yaml.safe_load(guarded_config.read_text())
+    overlay = guarded_config.with_name("deploy.yaml")
+    overlay.write_text(yaml.safe_dump({"stores": document["stores"]}))
+    document["stores"] = {"default": {"backend": "none"}}
+    guarded_config.write_text(yaml.safe_dump(document))
+    return overlay
+
+
 @pytest.fixture(autouse=True)
 def _login_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("LOOM_SUPERUSER_URL", "LOOM_VERIFY_URL", "LOOM_MIGRATOR_URL", "LOOM_CONFIG_DIR"):
@@ -92,7 +103,17 @@ class TestSchemaCommands:
         result = runner.invoke(app, ["schema", "bootstrap", "--config", str(guarded_config)])
 
         assert result.exit_code == 1
-        assert "LOOM_DB_PASSWORD_NOTES_RW" in result.output
+        assert result.output == "set LOOM_DB_PASSWORD_NOTES_RW\n"
+
+    def test_bootstrap_without_scoped_or_audited_tables_is_refused(
+        self, plain_config: Path
+    ) -> None:
+        result = runner.invoke(app, ["schema", "bootstrap", "--config", str(plain_config)])
+
+        assert result.exit_code == 1
+        assert result.output == (
+            "bootstraps need scoped or audited tables; stores.default declares none\n"
+        )
 
     @pytest.mark.parametrize("command", ["bootstrap", "verify"], ids=["bootstrap", "verify"])
     def test_a_command_without_the_superuser_url_names_it(
@@ -145,3 +166,15 @@ class TestSchemaCommands:
 
         assert result.exit_code == 1
         assert "set LOOM_SUPERUSER_URL" in result.output
+
+    def test_repeated_config_files_merge_left_to_right(
+        self, guarded_config: Path, store_overlay: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LOOM_SUPERUSER_URL", _URL)
+        monkeypatch.delenv("LOOM_DB_PASSWORD_NOTES_RW")
+        files = ["--config", str(guarded_config), "--config", str(store_overlay)]
+
+        result = runner.invoke(app, ["schema", "bootstrap", *files])
+
+        assert result.exit_code == 1
+        assert result.output == "set LOOM_DB_PASSWORD_NOTES_RW\n"

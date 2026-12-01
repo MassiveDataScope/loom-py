@@ -4,15 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 from loom.core.config.errors import ConfigError
-from loom.core.config.overrides import load_application_config
 from loom.etl.lineage._config import ETLObservabilityConfig
 from loom.etl.runner.config_loader import _load_yaml, config_dir
-from loom.etl.storage._config import STORAGE_KEYED_COLLECTIONS, StorageConfig
+from loom.etl.storage._config import StorageConfig
+from tests.unit._resolver_stubs import MappingResolver
 
 
 class TestLoadYamlFile:
@@ -247,23 +246,35 @@ class TestLoadYamlMappingForm:
         with pytest.raises(ConfigError, match="StorageConfig"):
             _load_yaml(str(tmp_path / "loom.yaml"))
 
-    def test_load_yaml_forwards_resolvers_and_keeps_keyed_collections(self, tmp_path: Path) -> None:
-        path = tmp_path / "loom.yaml"
-        path.write_text(
-            "storage:\n  defaults:\n    table_path:\n      uri: /lake\n", encoding="utf-8"
+    def test_a_given_resolver_resolves_its_placeholder(self, tmp_path: Path) -> None:
+        _write_tree(
+            tmp_path,
+            {"loom.yaml": "storage:\n  defaults:\n    table_path:\n      uri: ${stub:lake}\n"},
         )
-        resolver = MagicMock()
-        resolver.name = "stub"
 
-        with patch(
-            "loom.etl.runner.config_loader.load_application_config",
-            wraps=load_application_config,
-        ) as load:
-            _load_yaml(str(path), resolvers=[resolver])
+        storage, _ = _load_yaml(
+            str(tmp_path / "loom.yaml"), resolvers=[MappingResolver("stub", {"lake": "/lake"})]
+        )
 
-        kwargs = load.call_args.kwargs
-        assert kwargs["keyed"] == STORAGE_KEYED_COLLECTIONS
-        assert kwargs["resolvers"][0] is resolver
+        assert storage.defaults.table_path is not None
+        assert storage.defaults.table_path.uri == "/lake"
+
+    def test_a_table_collection_in_two_forms_across_the_base_and_its_overlay_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_tree(
+            tmp_path,
+            {
+                "base.yaml": "storage:\n  tables:\n    sales.orders: {ref: main.sales.orders}\n",
+                "development.yaml": (
+                    "storage:\n  tables:\n    - {name: billing.invoices, ref: main.b.invoices}\n"
+                ),
+            },
+        )
+        monkeypatch.setenv("LOOM_ENV", "development")
+
+        with pytest.raises(ConfigError, match="development.yaml"):
+            _load_yaml(str(tmp_path))
 
 
 class TestConfigDir:

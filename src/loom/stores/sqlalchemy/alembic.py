@@ -1,8 +1,8 @@
-"""Load one store schema from its configuration file for Alembic and the schema tools.
+"""Load one store schema from its configuration for Alembic and the schema tools.
 
-``load_store_schema`` is the single entry point the Alembic environment, the
-command line and the schema tools share: it reads the file or
-directory given, else the default config directory, discovers the models the same way the
+``StoreSchema.from_config`` is the single entry point the Alembic environment, the
+command line and the schema tools share: it loads the files given, in order, the
+way the application's runtime loads them, discovers the models the same way the
 server does, compiles them into a ``MetaData`` owned by the returned
 ``StoreSchema`` and builds the bootstrap declaration from one store's
 section, ``stores.default`` unless another is named. Only that store's models
@@ -12,25 +12,19 @@ are compiled. A missing key raises ``ConfigError`` naming it; nothing is default
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import get_args
 
-import msgspec
 from sqlalchemy import MetaData
 
+from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigError, ConfigSection
-from loom.core.config.entry_points import EntryPointGroup
-from loom.core.config.overrides import load_application_config
+from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.discovery.scanner import PackageScanner
-from loom.core.environment import (
-    config_source_paths,
-    resolve_config_dir,
-    resolve_environment,
-)
-from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
+from loom.core.locator import add_code_path
 from loom.core.model.audited import AuditedTables
 from loom.core.model.scoped import ScopedTables, declared_scopes
 from loom.core.schema_names import SchemaNames, schema_identifier
@@ -67,18 +61,13 @@ _log = logging.getLogger(__name__)
 _SCOPE_SOURCE = re.compile(r"^(identity|request)\.[A-Za-z_]\w*$")
 
 
-class _AppSection(msgspec.Struct, kw_only=True):
-    name: str
-    code_path: str = DEFAULT_CODE_PATH
-    packages: list[str] = msgspec.field(default_factory=list)
-    entry_points: list[EntryPointGroup] = msgspec.field(default_factory=list)
-
-
 @dataclass(frozen=True, slots=True)
 class StoreSchema:
     """One store schema: its models compiled into their own metadata and its declarations.
 
     Attributes:
+        bootstrap: The guard's declaration; set when the store declares scoped
+            or audited tables, which need the guard, else ``None``.
         store: The store whose models and declarations these are.
     """
 
@@ -91,10 +80,55 @@ class StoreSchema:
     store: StoreKey = DEFAULT_STORE
     audited: AuditedTables = field(default_factory=dict)
 
-    @property
-    def is_guarded(self) -> bool:
-        """Whether the store needs the guard: it declares scoped or audited tables."""
-        return bool(self.scoped or self.audited)
+    @classmethod
+    def from_config(
+        cls, *paths: str | os.PathLike[str], store: StoreKey = DEFAULT_STORE
+    ) -> StoreSchema:
+        """Load, discover and compile the models of one store, as the application's runtime does.
+
+        *paths* load through :meth:`~loom.core.config.application.LoadedConfig.from_sources`
+        with the built-in resolvers: merged left to right, a later one winning,
+        a directory standing for ``base.yaml`` and the ``LOOM_ENV`` overlay, and
+        the default config directory when none is given. The ``app`` section
+        follows :meth:`~loom.core.config.application.AppConfig.from_config`. The
+        models of other stores are left out, and a log line names those stores.
+
+        Raises:
+            ConfigError: When a path is missing, a required key is absent or a
+                value has the wrong shape; the message names the key.
+        """
+        loaded = LoadedConfig.from_sources(*paths, resolvers=with_built_in_resolvers())
+        app = AppConfig.from_config(loaded.config)
+        catalog = load_catalog(loaded.config)
+        spec = catalog.require(
+            store, backend=SQLALCHEMY_BACKEND, purpose="the application's schema"
+        )
+        database = spec.decode(DatabaseConfig)
+        add_code_path(app.code_path, loaded.config_root)
+        stores = catalog.models_by_store(
+            PackageScanner(app.packages, entry_points=app.entry_points).discover().models
+        )
+        models = stores.get(store, ())
+        skipped = sorted(key for key, held in stores.items() if held and key != store)
+        if skipped:
+            _log.info(
+                SqlalchemyEvent.STORES_NOT_LOADED,
+                extra={StoresKey.STORE: store, SqlalchemyKey.SKIPPED_STORES: skipped},
+            )
+        schema = database.schema
+        metadata = _compiled_metadata(models, schema, spec.path)
+        scoped = scoped_tables(metadata)
+        audited = audited_tables(metadata)
+        return cls(
+            models=tuple(models),
+            metadata=metadata,
+            database=database,
+            bootstrap=_bootstrap(schema, spec.path) if scoped or audited else None,
+            scoped=scoped,
+            scope_sources=_scope_sources(schema, scoped, spec.path) if scoped else {},
+            store=store,
+            audited=audited,
+        )
 
     @property
     def recording_audit_tables(self) -> AuditedTables:
@@ -110,68 +144,12 @@ class StoreSchema:
         """Return the bootstrap declaration, which *purpose* (``"migrations"``, ...) needs.
 
         Raises:
-            ConfigError: When the store declares no schema name, roles or
-                database users, naming its section.
+            ConfigError: When the store declares no scoped or audited table, so
+                it has no guard to bootstrap, naming its section.
         """
         if self.bootstrap is None:
-            raise ConfigError(
-                f"{purpose} need {self.path}.schema.name, roles and database_users "
-                "in the configuration"
-            )
+            raise ConfigError(f"{purpose} need scoped or audited tables; {self.path} declares none")
         return self.bootstrap
-
-
-def load_store_schema(
-    config_path: str | None = None, *, store: StoreKey = DEFAULT_STORE
-) -> StoreSchema:
-    """Load, discover and compile the models of one store of ``config_path``'s application.
-
-    ``config_path``, else the directory :func:`~loom.core.environment.resolve_config_dir`
-    returns, is a file or a config directory:
-    a directory loads ``base.yaml`` then the overlay of the environment
-    ``LOOM_ENV`` selects, as the application factories do, and the
-    ``LOOM__*`` variables merge last. The models of other stores are left
-    out, and a log line names those stores.
-
-    Raises:
-        ConfigError: When the path is missing, a required key is absent or a
-            value has the wrong shape; the message names the key.
-    """
-    path = config_path or resolve_config_dir()
-    environment = resolve_environment()
-    paths = config_source_paths(path, environment)
-    context = load_application_config(*paths, environment=environment)
-    app = context.section(ConfigSection.APP, _AppSection)
-    catalog = load_catalog(context)
-    spec = catalog.require(store, backend=SQLALCHEMY_BACKEND, purpose="the application's schema")
-    database = spec.decode(DatabaseConfig)
-    add_code_path(app.code_path, Path(paths[0]).resolve().parent)
-    stores = catalog.models_by_store(
-        PackageScanner(app.packages, entry_points=app.entry_points).discover().models
-    )
-    models = stores.get(store, ())
-    skipped = sorted(key for key, held in stores.items() if held and key != store)
-    if skipped:
-        _log.info(
-            SqlalchemyEvent.STORES_NOT_LOADED,
-            extra={StoresKey.STORE: store, SqlalchemyKey.SKIPPED_STORES: skipped},
-        )
-    schema = database.schema
-    metadata = _compiled_metadata(models, schema, spec.path)
-    scoped = scoped_tables(metadata)
-    audited = audited_tables(metadata)
-    bootstrap = _bootstrap(schema, spec.path) if scoped or audited else None
-    scope_sources = _scope_sources(schema, scoped, spec.path) if scoped else {}
-    return StoreSchema(
-        models=tuple(models),
-        metadata=metadata,
-        database=database,
-        bootstrap=bootstrap,
-        scoped=scoped,
-        scope_sources=scope_sources,
-        store=store,
-        audited=audited,
-    )
 
 
 def _compiled_metadata(models: Sequence[type], schema: SchemaConfig, path: str) -> MetaData:

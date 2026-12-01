@@ -25,7 +25,7 @@ to several stores is in ADR 0008
 (`docs/architecture/adr/0008-stores-and-units-of-work.md`). Migrations cover
 `default` only and log `StoresNotLoaded` naming the stores they leave out; the
 row-level-security schema tooling takes the store to work on
-(`load_store_schema(path, store="audit")`, then `create_schema` and `verify`).
+(`StoreSchema.from_config(path, store="audit")`, then `create_schema` and `verify`).
 A streaming sink
 names any store with `store: <name>`. A `clickhouse` store is
 connection-only: it is no store backend, serves no model, never joins a

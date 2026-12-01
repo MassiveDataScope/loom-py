@@ -10,8 +10,9 @@ from typer.testing import CliRunner
 from loom.cli.app import app as cli
 from loom.cli.check import check_config
 from loom.composition import Project
+from loom.core.config.application import LoadedConfig
 from loom.core.config.errors import ConfigError
-from loom.core.environment import Environment, resolve_config_dir, select_config_paths
+from loom.core.environment import Environment, resolve_config_dir
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 
 
@@ -73,27 +74,42 @@ class TestResolveConfigDir:
         assert "./config" not in message
 
 
-class TestSelectConfigPaths:
-    def test_without_a_path_the_resolved_directory_loads(self, variable_config: Path) -> None:
-        paths = select_config_paths((), None, Environment.PRODUCTION, caller="test")
+class TestConfigSources:
+    def test_without_a_source_the_resolved_directory_loads(self, variable_config: Path) -> None:
+        loaded = LoadedConfig.from_sources(environment=Environment.PRODUCTION)
 
-        assert paths == (str(variable_config / "base.yaml"),)
+        assert loaded.config.raw("app.name") == "elsewhere"
 
     def test_an_explicit_directory_wins_over_the_variable_and_the_local_directory(
         self, local_config: Path, variable_config: Path
     ) -> None:
         explicit = _config_dir(local_config.parent, "explicit")
 
-        paths = select_config_paths((), str(explicit), Environment.PRODUCTION, caller="test")
+        loaded = LoadedConfig.from_sources(str(explicit), environment=Environment.PRODUCTION)
 
-        assert paths == (str(explicit / "base.yaml"),)
+        assert loaded.config.raw("app.name") == "explicit"
 
-    def test_explicit_files_win_over_the_variable_and_the_local_directory(
-        self, local_config: Path, variable_config: Path
+    def test_a_directory_and_a_later_file_merge_in_order(self, local_config: Path) -> None:
+        overlay = local_config / f"{Environment.PRODUCTION.value}.yaml"
+        overlay.write_text("app:\n  version: overlay\n", encoding="utf-8")
+        deploy = local_config.parent / "deploy.yaml"
+        deploy.write_text("app:\n  name: deploy\n", encoding="utf-8")
+
+        loaded = LoadedConfig.from_sources(
+            str(local_config), str(deploy), environment=Environment.PRODUCTION
+        )
+
+        assert (loaded.config.raw("app.version"), loaded.config.raw("app.name")) == (
+            "overlay",
+            "deploy",
+        )
+
+    @pytest.mark.parametrize("name", ["config/base.yaml", "missing"], ids=["file", "missing"])
+    def test_a_config_dir_that_is_not_a_directory_is_refused(
+        self, local_config: Path, name: str
     ) -> None:
-        paths = select_config_paths(("one.yaml",), None, Environment.PRODUCTION, caller="test")
-
-        assert paths == ("one.yaml",)
+        with pytest.raises(ConfigError, match=r"^Project.load: config_dir .* is not a directory"):
+            Project.load(config_dir=str(local_config.parent / name))
 
 
 class TestProjectAndCheckShareTheDefault:

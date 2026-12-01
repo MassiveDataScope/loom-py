@@ -62,7 +62,7 @@ class ConfigContext:
         cls,
         *paths: str,
         resolvers: Sequence[ConfigResolver] = (),
-        keyed: Sequence[str] = (),
+        keyed_collections: Sequence[str] = (),
         binder: StructBinder | None = None,
     ) -> ConfigContext:
         """Build a :class:`ConfigContext` from one or more YAML files.
@@ -75,7 +75,7 @@ class ConfigContext:
         Args:
             *paths: One or more local paths or cloud URIs.
             resolvers: Optional custom resolvers for ``${name:key}`` placeholders.
-            keyed: Dotted paths of the collections merged by key within an
+            keyed_collections: Dotted paths of the collections merged by key within an
                 ``includes`` composition.
             binder: Optional :class:`StructBinder` override.
 
@@ -86,7 +86,10 @@ class ConfigContext:
             ConfigError: If any file cannot be read or parsed, or a keyed
                 collection holds a duplicate key or mixes list and mapping forms.
         """
-        return cls(load_config(*paths, resolvers=resolvers, keyed=keyed), binder=binder)
+        return cls(
+            load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections),
+            binder=binder,
+        )
 
     @classmethod
     def from_dict(

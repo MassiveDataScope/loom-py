@@ -194,7 +194,7 @@ Called with no path, every entry point loads the same directory: the one
 `LOOM_CONFIG_DIR` names, else `./config`. This covers `create_app()`,
 `bootstrap_worker()` and `Project.load()`, the Lambda handler, `loom check
 --deploy`, `loom deploy manifest`, `loom schema bootstrap` and `verify`, the
-Alembic `env.py` and `load_store_schema()`, and `LambdaTestClient()`.
+Alembic `env.py` and `StoreSchema.from_config()`, and `LambdaTestClient()`.
 
 ```bash
 LOOM_CONFIG_DIR=/srv/acme/config loom check --deploy
@@ -202,6 +202,9 @@ loom check --deploy            # ./config
 loom check --deploy config/base.yaml config/eu.yaml
 ```
 
+Every entry point loads its sources the same way: files and directories merge
+left to right, a later one winning, and a directory stands for its `base.yaml`
+then the overlay of the environment (`loom check --deploy config/ deploy/eu.yaml`).
 An explicit path or `config_dir=` always wins over both. loom does not read
 the project's `pyproject.toml`: it is absent at runtime, so the CLI and the
 running application could disagree silently. A missing directory is a

@@ -140,7 +140,7 @@ _KNOWN_SECTIONS: Final = frozenset(str(key).split(".", 1)[0] for key in ConfigSe
 def load_application_config(
     *paths: str,
     resolvers: Sequence[ConfigResolver] = (),
-    keyed: Sequence[str] = (),
+    keyed_collections: Sequence[str] = (),
     environment: Environment | str | None = None,
 ) -> ConfigContext:
     """Load an application's configuration files, then apply the ``LOOM__*`` variables.
@@ -148,7 +148,7 @@ def load_application_config(
     Args:
         *paths: Files merged left to right, as :func:`load_config` merges them.
         resolvers: Resolvers for ``${name:key}`` placeholders.
-        keyed: Dotted paths of the collections merged by key.
+        keyed_collections: Dotted paths of the collections merged by key.
         environment: Environment deciding which keys an override may set,
             resolved like :func:`~loom.core.environment.resolve_environment`
             when ``None``.
@@ -169,7 +169,7 @@ def load_application_config(
             (``database``, ``persistence``, ...), naming its
             ``stores`` replacement.
     """
-    config = load_config(*paths, resolvers=resolvers, keyed=keyed)
+    config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
     resolved = resolve_environment(environment)
     context = ConfigContext(_apply_overrides(config, override_variables(), resolved))
     reject_retired_sections(context)

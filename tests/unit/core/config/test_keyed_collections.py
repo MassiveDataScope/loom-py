@@ -51,14 +51,14 @@ class TestKeyedMappingsMerge:
             },
         )
 
-        cfg = load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+        cfg = load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         assert _as_dict(cfg) == {"things": {"items": {"alpha": {"size": 1}, "beta": {"size": 2}}}}
 
     def test_keyed_path_absent_from_every_layer_is_accepted(self, tmp_path: Path) -> None:
         _write_tree(tmp_path, {"a.yaml": "x: 1\n", "root.yaml": _includes("a.yaml") + "y: 2\n"})
 
-        cfg = load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+        cfg = load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         assert _as_dict(cfg) == {"x": 1, "y": 2}
 
@@ -77,7 +77,7 @@ class TestKeyedDuplicateKeys:
         )
 
         with pytest.raises(ConfigError, match=r"things\.items\['alpha'\]") as exc_info:
-            load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+            load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         message = str(exc_info.value)
         assert "a.yaml" in message
@@ -95,7 +95,7 @@ class TestKeyedDuplicateKeys:
         )
 
         with pytest.raises(ConfigError) as exc_info:
-            load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+            load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         message = str(exc_info.value)
         assert "a.yaml" in message
@@ -111,7 +111,7 @@ class TestKeyedDuplicateKeys:
         )
 
         with pytest.raises(ConfigError, match=r"things\.items\['alpha'\]") as exc_info:
-            load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+            load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         message = str(exc_info.value)
         assert "a.yaml" in message
@@ -128,14 +128,16 @@ class TestKeyedDuplicateKeys:
         )
 
         with pytest.raises(ConfigError, match=r"things\.items\['alpha'\]"):
-            ConfigContext.from_yaml(str(tmp_path / "root.yaml"), keyed=KEYED)
+            ConfigContext.from_yaml(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
 
 class TestKeyedExplicitLayers:
     def test_duplicate_across_explicit_layers_later_wins(self, tmp_path: Path) -> None:
         _write_tree(tmp_path, {"base.yaml": _MAPPING_A, "prod.yaml": _MAPPING_A_DUP})
 
-        cfg = load_config(str(tmp_path / "base.yaml"), str(tmp_path / "prod.yaml"), keyed=KEYED)
+        cfg = load_config(
+            str(tmp_path / "base.yaml"), str(tmp_path / "prod.yaml"), keyed_collections=KEYED
+        )
 
         assert _as_dict(cfg) == {"things": {"items": {"alpha": {"size": 9}}}}
 
@@ -147,7 +149,7 @@ class TestKeyedListsVersusMappings:
             {"a.yaml": _LIST_A, "b.yaml": _LIST_B, "root.yaml": _includes("a.yaml", "b.yaml")},
         )
 
-        cfg = load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+        cfg = load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         assert _as_dict(cfg) == {"things": {"items": [{"name": "beta"}]}}
 
@@ -158,7 +160,7 @@ class TestKeyedListsVersusMappings:
         )
 
         with pytest.raises(ConfigError, match="use one form within a composition") as exc_info:
-            load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+            load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         message = str(exc_info.value)
         assert "things.items is a list in" in message
@@ -169,7 +171,9 @@ class TestKeyedListsVersusMappings:
         _write_tree(tmp_path, {"base.yaml": _LIST_A, "prod.yaml": _MAPPING_B})
 
         with pytest.raises(ConfigError, match="use one form within a composition") as exc_info:
-            load_config(str(tmp_path / "base.yaml"), str(tmp_path / "prod.yaml"), keyed=KEYED)
+            load_config(
+                str(tmp_path / "base.yaml"), str(tmp_path / "prod.yaml"), keyed_collections=KEYED
+            )
 
         message = str(exc_info.value)
         assert "base.yaml" in message
@@ -197,7 +201,7 @@ class TestKeyedPathsThatCannotBeSelected:
         _write_tree(tmp_path, {"root.yaml": "things:\n  - 1\n"})
 
         with pytest.raises(ConfigError) as exc_info:
-            load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+            load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         message = str(exc_info.value)
         assert "things.items" in message
@@ -212,7 +216,7 @@ class TestKeyedPathsThatCannotBeSelected:
         )
 
         with pytest.raises(ConfigError) as exc_info:
-            load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+            load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         message = str(exc_info.value)
         assert "things.items" in message
@@ -238,7 +242,7 @@ class TestDiamondKeyedIncludes:
     ) -> None:
         _write_tree(tmp_path, _DIAMOND)
 
-        cfg = load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+        cfg = load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         assert _as_dict(cfg) == {
             "things": {"items": {"alpha": {"size": 1}, "beta": {"size": 2}, "gamma": {"size": 3}}}
@@ -259,7 +263,7 @@ class TestDiamondKeyedIncludes:
 
         monkeypatch.setattr(loader, "_parse_local_file", counting)
 
-        load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+        load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
         assert parsed.count("common.yaml") == 1
 
@@ -278,7 +282,7 @@ class TestDiamondKeyedIncludes:
         _write_tree(tmp_path, {**_DIAMOND, "tables/extra.yaml": _MAPPING_A_DUP})
 
         with pytest.raises(ConfigError, match=r"things\.items\['alpha'\]"):
-            load_config(str(tmp_path / "root.yaml"), keyed=KEYED)
+            load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
     def test_circular_include_with_keyed_collections_still_raises(self, tmp_path: Path) -> None:
         _write_tree(
@@ -290,4 +294,4 @@ class TestDiamondKeyedIncludes:
         )
 
         with pytest.raises(ConfigError, match="[Cc]ircular"):
-            load_config(str(tmp_path / "a.yaml"), keyed=KEYED)
+            load_config(str(tmp_path / "a.yaml"), keyed_collections=KEYED)

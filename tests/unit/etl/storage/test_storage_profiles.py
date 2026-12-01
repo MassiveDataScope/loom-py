@@ -231,7 +231,7 @@ class TestProfileAcrossIncludes:
         storage = tmp_path / "storage.yaml"
         storage.write_text("includes:\n  - common.yaml\n  - sales.yaml\n", encoding="utf-8")
 
-        cfg = load_config(str(storage), keyed=STORAGE_KEYED_COLLECTIONS)
+        cfg = load_config(str(storage), keyed_collections=STORAGE_KEYED_COLLECTIONS)
         config = convert_storage_config(normalise_storage_section(_storage_section(cfg)))
         config.validate()
 

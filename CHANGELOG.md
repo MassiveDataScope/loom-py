@@ -2,6 +2,23 @@
 
 ## 💥 Breaking
 
+- **config:** loom loads an application's configuration in one place, `LoadedConfig.from_sources(*sources, environment=None, resolvers=(), keyed_collections=())`, which `AppConfig` joins in `loom.core.config.application` (both leave `loom.composition.project`; `loom.composition` still exports `AppConfig`). Each source is a file, a cloud URI or a directory standing for its `base.yaml` and the `LOOM_ENV` overlay; sources merge left to right, and no source loads the default config directory. Resolvers are registered as given, so the core imports no AWS code; `create_app`, `bootstrap_worker`, `Project.load`, `loom check`, `ETLRunner`, `StreamingRunner`, `load_kafka_settings` and `StoreSchema.from_config` pass the built-in ones. Renamed or removed, with no alias:
+  - `LoadedConfig.from_paths` is gone.
+  - `select_config_paths(config_paths, config_dir, environment, caller=...)` is now `select_config_sources(config_paths, config_dir, caller=...)`, which keeps the factories' "config files or config_dir, not both" refusal and returns the sources.
+  - `environment_config_paths` is gone: `config_source_paths(source, environment)` is the one path rule.
+  - `keyed=` is now `keyed_collections=` on `load_config`, `ConfigContext.from_yaml` and `load_application_config`.
+  - `StoreSchema.is_guarded` is gone: `StoreSchema.bootstrap` is set exactly when the store needs the guard.
+
+  What changes:
+  - `loom check --deploy` and `loom deploy manifest` take several directories and mix them with files, merged in order; they refused "pass one config directory or YAML files, not both".
+  - A directory among the files of `create_app`, `bootstrap_worker` or `Project.load` loads its `base.yaml` and overlay.
+  - A `config_dir` that is not an existing directory is refused with `<caller>: config_dir '<path>' is not a directory`; it was `config directory '<path>' has no base.yaml`.
+  - `load_kafka_settings` takes config directories, reads the default config directory with no file, and resolves `${secrets:...}`, `${ssm:...}` and `${file:...}` through the built-in resolvers, which it did not register.
+  - `StoreSchema.from_config` reads `app` as start-up does (`AppConfig.from_config`), so a missing `app.name` or a declared `app.discovery` is refused with start-up's message.
+  - The shipped Alembic `env.py` loads the default config directory only and no longer reads `config.attributes["config_path"]`; pass the loaded schema in `config.attributes["application"]` instead.
+
+- **stores (sqlalchemy):** `load_store_schema(config_path=None, *, store=...)` is replaced by `StoreSchema.from_config(*paths, store=...)` (`loom.stores.sqlalchemy.alembic`), with no alias left behind. It loads the configuration as the application's runtime does: the files or directories given merge left to right, a later one winning (a directory stands for `base.yaml` and the `LOOM_ENV` overlay, as before), and `${secrets:...}`, `${ssm:...}` and `${file:...}` values resolve through the built-in resolvers, which `load_store_schema` did not register. A store declared with `backend: none` in a base file and with `sqlalchemy` in a later overlay now loads. `loom schema bootstrap`, `verify`, `audit drop-expired` and `audit ensure-partitions` take `--config` repeatedly, in merge order; `loom schema init` still takes one file. Replace `load_store_schema(path, store="audit")` with `StoreSchema.from_config(path, store="audit")`, and `load_store_schema()` with `StoreSchema.from_config()`.
+
 - **stores (sqlalchemy):** `create_store_engine` and `SessionManager` refuse an `isolation_level` keyword, and an `execution_options` that sets `isolation_level`, with a `TypeError`; they used to accept them. A store section whose `connect_args` sets `isolation_level` or `autocommit` is refused, as `user` and `password` are. These are the places loom checks; a driver option in the URL query (psycopg's `?autocommit=true`) is outside them. Set the level in the section, `stores.<name>.isolation_level`. An `AUTOCOMMIT` engine is no longer possible through them, so the session manager's `session_settings` check for it is gone.
 
 - **testing:** installing loom turns on the `loom_isolation` pytest plugin in every project that runs pytest: test runs drop inherited `AWS_*` variables, `LOOM__*` overrides and the environment and config selectors (`LOOM_ENV`, `LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`) and `LOOM_DB_PASSWORD_*` passwords, and use fake AWS credentials with no region: a suite that relied on an inherited `AWS_DEFAULT_REGION` gets `NoRegionError` until it declares one with pytest-env. Extend it with the `loom_isolation_prefixes` ini option or pytest-env; turn it off with `-p no:loom_isolation`.

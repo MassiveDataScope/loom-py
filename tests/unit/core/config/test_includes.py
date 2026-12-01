@@ -381,7 +381,7 @@ class TestIncludeErrorsNameTheLiteralEntry:
         resolvers = [_SentinelResolver()]
 
         with pytest.raises(ConfigError) as info:
-            load_config(main_path, resolvers=resolvers, keyed=("tables",))
+            load_config(main_path, resolvers=resolvers, keyed_collections=("tables",))
 
         message = str(info.value)
         assert "SENTINEL" not in message

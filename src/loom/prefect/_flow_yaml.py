@@ -40,7 +40,7 @@ def read_yaml(config_path: str) -> dict[str, Any]:
     from omegaconf import DictConfig, OmegaConf  # noqa: PLC0415
 
     _ensure_mapping_top_level(config_path)
-    merged = load_config(config_path, keyed=("etls",))
+    merged = load_config(config_path, keyed_collections=("etls",))
     if not isinstance(merged, DictConfig):
         raise ConfigError("top-level YAML must be a mapping")
     container = OmegaConf.to_container(merged, resolve=False)

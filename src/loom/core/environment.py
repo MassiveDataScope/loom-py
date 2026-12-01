@@ -214,45 +214,26 @@ def override_variables() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name.startswith(OVERRIDE_PREFIX)}
 
 
-def environment_config_paths(
-    config_dir: str | os.PathLike[str], environment: Environment
+def config_source_paths(
+    source: str | os.PathLike[str], environment: Environment
 ) -> tuple[str, ...]:
-    """Return ``base.yaml`` of *config_dir*, then the overlay of *environment* if present.
+    """Return the files a configuration *source* stands for, in merge order.
 
-    Later files override earlier ones, so the overlay wins over the base.
-
-    Args:
-        config_dir: Local directory holding ``base.yaml`` and the overlays.
-        environment: Environment whose ``<environment>.yaml`` is the overlay.
-
-    Returns:
-        The paths to load, in merge order.
+    A file or a cloud URI loads alone. A local directory loads its ``base.yaml``,
+    then the overlay ``<environment>.yaml`` when present, so the overlay wins.
 
     Raises:
-        ConfigError: When *config_dir* has no ``base.yaml``.
+        ConfigError: When a directory has no ``base.yaml``.
     """
-    directory = Path(config_dir)
+    source_path = Path(source)
+    if not source_path.is_dir():
+        return (str(source),)
+    directory = source_path
     base = directory / _BASE_CONFIG_FILE
     if not base.is_file():
         raise ConfigError(f"config directory {str(directory)!r} has no {_BASE_CONFIG_FILE}")
     overlay = directory / f"{environment.value}.yaml"
     return (str(base), str(overlay)) if overlay.is_file() else (str(base),)
-
-
-def config_source_paths(
-    source: str | os.PathLike[str], environment: Environment
-) -> tuple[str, ...]:
-    """Return the files a configuration *source* stands for.
-
-    A local directory loads through :func:`environment_config_paths` with
-    *environment*; a file or a cloud URI loads alone.
-
-    Raises:
-        ConfigError: When a directory has no ``base.yaml``.
-    """
-    if Path(source).is_dir():
-        return environment_config_paths(source, environment)
-    return (str(source),)
 
 
 def resolve_config_dir() -> Path:
@@ -281,37 +262,34 @@ def resolve_config_dir() -> Path:
     )
 
 
-def select_config_paths(
+def select_config_sources(
     config_paths: Sequence[str],
     config_dir: str | os.PathLike[str] | None,
-    environment: Environment,
     *,
     caller: str,
-) -> tuple[str, ...]:
-    """Return the files an application factory loads: explicit files or a directory.
-
-    With neither, the directory comes from :func:`resolve_config_dir`.
+) -> tuple[str | os.PathLike[str], ...]:
+    """Return the sources an application factory loads: its files, else its directory.
 
     Args:
         config_paths: Explicit files, merged left to right as given.
-        config_dir: Directory loaded through :func:`environment_config_paths`.
-        environment: Resolved environment picking the overlay of *config_dir*.
+        config_dir: A config directory, given instead of *config_paths*.
         caller: Name of the factory, used in the error message.
 
     Returns:
-        The paths to load, in merge order.
+        The sources in merge order; empty when neither is given, so the
+        default directory loads.
 
     Raises:
-        ConfigError: When both *config_paths* and *config_dir* are given, the
-            default directory is missing, or the directory has no ``base.yaml``.
+        ConfigError: When both *config_paths* and *config_dir* are given, or
+            *config_dir* is not an existing directory.
     """
     if config_paths and config_dir is not None:
         raise ConfigError(f"{caller} takes config files or config_dir, not both.")
-    if config_paths:
+    if config_dir is None:
         return tuple(config_paths)
-    return environment_config_paths(
-        resolve_config_dir() if config_dir is None else config_dir, environment
-    )
+    if not Path(config_dir).is_dir():
+        raise ConfigError(f"{caller}: config_dir {str(config_dir)!r} is not a directory")
+    return (config_dir,)
 
 
 __all__ = [
@@ -319,12 +297,11 @@ __all__ = [
     "config_source_paths",
     "configured_variable",
     "confirm_environment",
-    "environment_config_paths",
     "loom_variable",
     "override_variables",
     "parse_environment",
     "resolve_config_dir",
     "resolve_environment",
     "scoped_loom_variable",
-    "select_config_paths",
+    "select_config_sources",
 ]

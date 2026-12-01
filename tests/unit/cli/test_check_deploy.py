@@ -128,6 +128,18 @@ class TestCheckDeploy:
 
         assert result.exit_code == 0, result.output
 
+    def test_a_directory_and_a_later_file_merge(self, tmp_path: Path) -> None:
+        directory = tmp_path / "config"
+        directory.mkdir()
+        _write(directory / "base.yaml", {"app": _SAFE_APP})
+        silenced = _write(tmp_path / "ci.yaml", {"checks": {"silenced": ["loom.rest.W001"]}})
+
+        result = runner.invoke(app, ["check", "--deploy", str(directory), str(silenced)])
+
+        assert result.exit_code == 0, result.output
+        assert "checked: app.rest" in result.output
+        assert "silenced: loom.rest.W001" in result.output
+
     def test_silenced_ids_are_listed(self, tmp_path: Path) -> None:
         document = {"app": _UNAUTHENTICATED_APP, "checks": {"silenced": ["loom.rest.E001"]}}
         config = _write(tmp_path / "app.yaml", document)

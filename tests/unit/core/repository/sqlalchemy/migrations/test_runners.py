@@ -9,7 +9,7 @@ import pytest
 from alembic.config import Config
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.alembic import StoreSchema, load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations import alembic_config, migration_database
 from loom.stores.sqlalchemy.migrations.runners import (
     LOCK,
@@ -47,7 +47,7 @@ def store_schema(tmp_path: Path) -> StoreSchema:
         "stores:\n  default:\n    backend: sqlalchemy\n"
         "    url: postgresql+asyncpg://app@db/app\n    connect_timeout: 3\n"
     )
-    return load_store_schema(str(config))
+    return StoreSchema.from_config(str(config))
 
 
 class TestMigrationDatabase:
@@ -136,8 +136,6 @@ class TestRunnerConfiguration:
     def test_the_locator_puts_the_code_path_on_sys_path(self, tmp_path, monkeypatch) -> None:
         import sys
 
-        from loom.stores.sqlalchemy.alembic import load_store_schema
-
         package = tmp_path / "code" / "located_pkg"
         package.mkdir(parents=True)
         (package / "__init__.py").write_text("")
@@ -161,7 +159,7 @@ class TestRunnerConfiguration:
         )
         monkeypatch.setattr(sys, "path", list(sys.path))
 
-        application = load_store_schema(str(config))
+        application = StoreSchema.from_config(str(config))
 
         assert "located" in application.metadata.tables
 
