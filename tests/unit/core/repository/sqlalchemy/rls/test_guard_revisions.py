@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from importlib.util import resolve_name
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -234,16 +235,13 @@ class TestCatalogProblemsMinimum:
 class TestGuardManifestDependencies:
     def test_the_manifest_imports_neither_sqlalchemy_nor_a_store_module(self) -> None:
         tree = ast.parse(Path(manifest.__file__).read_text(encoding="utf-8"))
-        imported = {
-            name
-            for node in ast.walk(tree)
-            for name in (
-                [alias.name for alias in node.names]
-                if isinstance(node, ast.Import)
-                else [node.module or ""]
-                if isinstance(node, ast.ImportFrom)
-                else []
-            )
-        }
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                source = resolve_name("." * node.level + (node.module or ""), manifest.__package__)
+                imported.add(source)
+                imported.update(f"{source}.{alias.name}" for alias in node.names)
 
         assert not {name for name in imported if name.startswith(("sqlalchemy", "loom.stores"))}

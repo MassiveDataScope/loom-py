@@ -123,7 +123,7 @@ async def apply_bootstrap(
             driver = await _driver(connection)
             await _create_guard(driver, config)
             await _install(driver, config, verifiers, revisions)
-            await _reverify(connection, config)
+            await _reverify(connection, config, revisions)
     finally:
         await engine.dispose()
 
@@ -153,10 +153,12 @@ async def _install(
         await driver.execute(SET_PASSWORD, user, verifier)
 
 
-async def _reverify(connection: AsyncConnection, config: BootstrapConfig) -> None:
+async def _reverify(
+    connection: AsyncConnection, config: BootstrapConfig, revisions: GuardRevisions
+) -> None:
     guard = config.names.guard
     installer = str((await connection.execute(_INSTALLER)).scalar())
-    problems = await guard_problems(connection, guard, config.roles.owner, installer)
+    problems = await guard_problems(connection, guard, config.roles.owner, installer, revisions)
     if problems:
         details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
         raise ConfigError(f"the guard {guard} differs from the released one: {details}")

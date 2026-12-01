@@ -401,6 +401,22 @@ class TestGuardReview:
 
         assert "guard.revision" in started
 
+    async def test_bootstrap_verifies_the_guard_against_the_revisions_it_was_given(
+        self, module_database_uri: str, created_roles: set[str]
+    ) -> None:
+        schema = _name()
+        created_roles.update({f"{schema}_{s}" for s in ("owner", "migrator", "readers", "writers")})
+        created_roles.update({f"{schema}_{s}" for s in ("ro", "rw", "ops")})
+        needs_a_newer_guard = replace(GUARD_REVISIONS.through(2), minimum_compatible=3)
+
+        with pytest.raises(ConfigError, match="guard.revision"):
+            await apply_bootstrap(
+                DatabaseConfig(url=Dsn(module_database_uri)),
+                _config(schema),
+                {f"{schema}_ro": secrets.token_urlsafe(12)},
+                revisions=needs_a_newer_guard,
+            )
+
     async def test_n7_scram_iterations_reach_the_stored_verifier(
         self, module_database_uri: str, created_roles: set[str]
     ) -> None:
