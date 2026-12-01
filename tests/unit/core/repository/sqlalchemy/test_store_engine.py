@@ -125,11 +125,14 @@ class TestCreateStoreEngine:
 
 
 class TestConnectStore:
-    async def test_it_connects_through_a_null_pool_engine_it_disposes_on_exit(self) -> None:
+    async def test_it_connects_through_a_null_pool(self) -> None:
+        async with connect_store(DatabaseConfig(url=Dsn("sqlite+aiosqlite://"))) as connection:
+            assert isinstance(connection.engine.pool, NullPool)
+
+    async def test_it_disposes_its_engine_once_on_exit(self) -> None:
         disposed: list[bool] = []
 
         async with connect_store(DatabaseConfig(url=Dsn("sqlite+aiosqlite://"))) as connection:
-            assert isinstance(connection.engine.pool, NullPool)
             event.listen(
                 connection.engine.sync_engine,
                 "engine_disposed",
