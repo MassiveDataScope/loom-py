@@ -15,6 +15,7 @@ from loom.etl import EmptyReplaceError, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.engines.spark import SparkTargetWriter
 from loom.etl.storage._config import MissingTablePolicy
+from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import table_path
 
 _REF = TableRef("silver.dim_dealer")
@@ -107,7 +108,7 @@ class TestReplaceAllowEmptyOnAMissingTable:
         spark_root: Path,
     ) -> None:
         writer = SparkTargetWriter(
-            spark, str(spark_root), missing_table_policy=MissingTablePolicy.CREATE
+            spark, lake(spark_root), missing_table_policy=MissingTablePolicy.CREATE
         )
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()
 
@@ -143,7 +144,7 @@ class TestStreamingReplaceAllowEmpty:
         source = seed_spark_table("raw.dealers", spark.createDataFrame([(1, "a")], _SCHEMA))
         stream = spark.readStream.format("delta").load(str(source))
         writer = SparkTargetWriter(
-            spark, str(spark_root), missing_table_policy=MissingTablePolicy.CREATE
+            spark, lake(spark_root), missing_table_policy=MissingTablePolicy.CREATE
         )
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()
 
@@ -242,7 +243,7 @@ class TestPinnedRowsAreReleased:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         writer = SparkTargetWriter(
-            spark, str(spark_root), missing_table_policy=MissingTablePolicy.CREATE
+            spark, lake(spark_root), missing_table_policy=MissingTablePolicy.CREATE
         )
         pins = _spy_pins(spark, writer, monkeypatch)
         spec = IntoTable(_REF).replace(allow_empty=False)._to_spec()

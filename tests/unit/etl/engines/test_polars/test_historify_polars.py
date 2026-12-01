@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.etl.doubles import lake
+
 pytest.importorskip("polars")
 pytest.importorskip("deltalake")
 
@@ -55,7 +57,7 @@ class TestHistorifyPolars(HistorifyContractTests):
 
     @pytest.fixture
     def writer(self, tmp_path: Path) -> PolarsTargetWriter:
-        return PolarsTargetWriter(str(tmp_path), missing_table_policy=MissingTablePolicy.CREATE)
+        return PolarsTargetWriter(lake(tmp_path), missing_table_policy=MissingTablePolicy.CREATE)
 
     @pytest.fixture
     def make_frame(self) -> Callable[[list[dict]], pl.LazyFrame]:
@@ -81,7 +83,7 @@ class TestLogDeleteMarkerZeroWidthVector:
     def test_zero_width_vector_does_not_close_the_open_one_on_rerun(self, tmp_path: Path) -> None:
         """Two events one nanosecond apart share a microsecond: the earlier vector is
         zero width and must not read as a deletion when the entity is rebuilt."""
-        writer = PolarsTargetWriter(str(tmp_path), missing_table_policy=MissingTablePolicy.CREATE)
+        writer = PolarsTargetWriter(lake(tmp_path), missing_table_policy=MissingTablePolicy.CREATE)
         instant = datetime(2026, 10, 10)
         frame = pl.DataFrame(
             {

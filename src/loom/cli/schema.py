@@ -12,12 +12,12 @@ import yaml
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
-from loom.core.environment import (
+from loom.core.environment import loom_variable
+from loom.core.environment_variables import (
     DB_PASSWORD_PREFIX,
     MIGRATOR_URL_VARIABLE,
     SUPERUSER_URL_VARIABLE,
     VERIFY_URL_VARIABLE,
-    loom_variable,
 )
 from loom.core.errors import InvalidValue
 from loom.core.schema_names import SchemaNames

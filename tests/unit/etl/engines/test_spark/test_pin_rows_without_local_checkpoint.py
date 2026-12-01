@@ -16,6 +16,7 @@ from pyspark.storagelevel import StorageLevel
 
 from loom.etl import EmptyReplaceError, IntoTable
 from loom.etl.engines.spark import SparkTargetWriter
+from tests.unit.etl.doubles import lake
 
 
 class _ConnectLikeFrame:
@@ -86,7 +87,7 @@ class _StoredDeltaTable:
 def writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SparkTargetWriter:
     """A writer whose target table exists and has no columns."""
     monkeypatch.setattr("loom.etl.engines.spark._schema.DeltaTable", _StoredDeltaTable)
-    return SparkTargetWriter(object(), str(tmp_path))  # type: ignore[arg-type]
+    return SparkTargetWriter(object(), lake(tmp_path))  # type: ignore[arg-type]
 
 
 def _spec() -> Any:

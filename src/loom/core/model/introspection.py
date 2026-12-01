@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import Any, cast, get_args, get_origin, get_type_hints
 
 import msgspec
@@ -32,13 +33,35 @@ from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.schema_names import sql_identifier
 
 
+class PartialKind(StrEnum):
+    """The kind of a partial index, valued by the model attribute that declares it."""
+
+    UNIQUE = "__partial_unique__"
+    NON_UNIQUE = "__partial_indexes__"
+
+    @property
+    def is_unique(self) -> bool:
+        """Whether the index refuses two matching rows with the same columns."""
+        return self is PartialKind.UNIQUE
+
+    @property
+    def name_prefix(self) -> str:
+        """The prefix of the index name: ``uq`` for a unique index, else ``ix``."""
+        return "uq" if self.is_unique else "ix"
+
+
 @dataclass(frozen=True, slots=True)
-class PartialUnique:
-    """A unique index over ``columns`` restricted to the rows matching ``where``."""
+class PartialIndex:
+    """An index over ``columns`` restricted to the rows matching ``where``."""
 
     rule: str
     columns: tuple[str, ...]
     where: str
+    kind: PartialKind
+
+    def name_in(self, table: str) -> str:
+        """The index name on *table*: ``<prefix>_<table>_<rule>``."""
+        return f"{self.kind.name_prefix}_{table}_{self.rule}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -524,22 +547,34 @@ def declared_checks(cls: type) -> Mapping[str, str]:
     return result
 
 
-def declared_partial_unique(cls: type) -> tuple[PartialUnique, ...]:
+def declared_partial_unique(cls: type) -> tuple[PartialIndex, ...]:
     """Partial unique indexes declared with ``__partial_unique__``.
 
     Each entry reads ``{rule: (columns, where)}``: ``columns`` is a tuple of
     column names, ``where`` the SQL predicate passed through verbatim.
     """
-    raw = _declared_mapping(cls, "__partial_unique__")
+    return _declared_partial(cls, PartialKind.UNIQUE)
+
+
+def declared_partial_indexes(cls: type) -> tuple[PartialIndex, ...]:
+    """Partial non-unique indexes declared with ``__partial_indexes__``.
+
+    Each entry reads ``{rule: (columns, where)}``, as in ``__partial_unique__``.
+    """
+    return _declared_partial(cls, PartialKind.NON_UNIQUE)
+
+
+def _declared_partial(cls: type, kind: PartialKind) -> tuple[PartialIndex, ...]:
+    raw = _declared_mapping(cls, kind)
     known = get_column_fields(cls)
-    return tuple(_partial_unique(cls, rule, entry, known) for rule, entry in raw.items())
+    return tuple(_parsed_partial(cls, kind, rule, entry, known) for rule, entry in raw.items())
 
 
-def _partial_unique(
-    cls: type, rule: object, entry: object, known: Mapping[str, ColumnFieldInfo]
-) -> PartialUnique:
-    name = _rule_identifier(cls, "__partial_unique__", rule)
-    prefix = f"{cls.__name__}: __partial_unique__ rule {rule!r}"
+def _parsed_partial(
+    cls: type, kind: PartialKind, rule: object, entry: object, known: Mapping[str, ColumnFieldInfo]
+) -> PartialIndex:
+    name = _rule_identifier(cls, kind, rule)
+    prefix = f"{cls.__name__}: {kind} rule {rule!r}"
     if not isinstance(entry, tuple):
         raise InvalidType(f"{prefix} must be a tuple")
     if len(entry) != 2:
@@ -556,7 +591,7 @@ def _partial_unique(
     for column in columns:
         if column not in known:
             raise InvalidValue(f"{prefix} names unknown column {column!r}")
-    return PartialUnique(rule=name, columns=columns, where=where)
+    return PartialIndex(rule=name, columns=columns, where=where, kind=kind)
 
 
 _PARTITION_ATTR = "__partition_by__"

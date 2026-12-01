@@ -7,12 +7,8 @@ from uuid import UUID, uuid4
 
 import msgspec
 
-from loom.core.environment import (
-    STORAGE_CONFIG_VARIABLE,
-    Environment,
-    confirm_environment,
-    loom_variable,
-)
+from loom.core.environment import Environment, confirm_environment, loom_variable
+from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.etl.compiler import flatten_step_names
 from loom.etl.compiler._plan import PipelinePlan, iter_processes, iter_steps_in_process
 from loom.etl.pipeline import ETLPipeline

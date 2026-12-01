@@ -15,11 +15,12 @@ from loom.etl.lineage._records import (
     RunStatus,
     StepRunRecord,
 )
+from tests.unit.etl.doubles import lake
 
 
 class TestPolarsLineageFrame:
     def test_build_lineage_frame_builds_lazyframe_with_explicit_types(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         record = StepRunRecord(
             event=EventName.STEP_END,
             run_id="run-1",
@@ -40,12 +41,12 @@ class TestPolarsLineageFrame:
         assert frame.select("status").item() == "success"
 
     def test_build_lineage_frame_rejects_empty_batch(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         with pytest.raises(ValueError, match="at least one record"):
             writer.build_lineage_frame([])
 
     def test_build_lineage_frame_rejects_heterogeneous_batch(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path))
+        writer = PolarsTargetWriter(lake(tmp_path))
         step = StepRunRecord(
             event=EventName.STEP_END,
             run_id="run-1",

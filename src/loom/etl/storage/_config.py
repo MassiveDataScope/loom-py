@@ -16,10 +16,10 @@ from loom.core.config import ConfigError
 
 if TYPE_CHECKING:
     from loom.etl.lineage._records import WriteContext
+    from loom.etl.storage._catalogs import Catalogs
     from loom.etl.storage._file_locator import MappingFileLocator
 
 import msgspec
-from deltalake import CommitProperties, WriterProperties
 
 from loom.core.config import reject_retired_keys
 from loom.core.config.convert import convert_config
@@ -33,7 +33,7 @@ from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap, Secret, reveal_for_driver
 from loom.etl._uri import CLOUD_SCHEMES
 from loom.etl.schema import ColumnSchema, LoomDtype
-from loom.etl.storage._locator import MappingLocator, PrefixLocator, TableLocation, TableLocator
+from loom.etl.storage._location import DeltaWriteOptions, PathLocation, TableLocation
 
 STORAGE_KEYED_COLLECTIONS: Final = ("storage.tables", "storage.files", "storage.profiles")
 _DriverOptions = dict[str, str]
@@ -117,15 +117,17 @@ class TablePathConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True)
         _validate_target_file_size(self.target_file_size, context=f"{context}.target_file_size")
         _validate_commit(self.commit, context=f"{context}.commit")
 
-    def to_location(self) -> TableLocation:
-        """Convert to :class:`TableLocation`."""
-        return TableLocation(
+    def to_location(self) -> PathLocation:
+        """The location at :attr:`uri`, with these credentials and write options."""
+        return PathLocation(
             uri="" if self.uri is None else self.uri.reveal(),
-            storage_options=cast(_DriverOptions, reveal_for_driver(self.storage_options)),
-            writer=self.writer,
-            target_file_size=self.target_file_size,
-            delta_config=self.delta_config,
-            commit=self.commit,
+            storage_options=self.storage_options,
+            write_options=DeltaWriteOptions(
+                writer=self.writer,
+                commit=self.commit,
+                table_properties=self.delta_config,
+                target_file_size=self.target_file_size,
+            ),
         )
 
 
@@ -202,13 +204,22 @@ class TableRoute(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
                 f"storage.{context} must define exactly one destination: 'ref' or 'path'"
             )
 
-        if has_ref:
-            _validate_ref(self.ref, context=f"storage.{context}.ref")
-            if self.catalog and self.catalog not in catalogs:
-                raise ConfigError(f"storage.{context}.catalog is not defined in storage.catalogs")
+        if has_ref and self.catalog and self.catalog not in catalogs:
+            raise ConfigError(f"storage.{context}.catalog is not defined in storage.catalogs")
 
         if self.path is not None:
             self.path.validate(context=f"{context}.path")
+
+    def to_location(self, catalogs: Catalogs) -> TableLocation:
+        """The location of this route: its path, else its catalog table named through *catalogs*.
+
+        Raises:
+            ConfigError: The catalog table cannot be placed (see
+                :meth:`~loom.etl.storage.Catalogs.route_location`).
+        """
+        if self.path is not None:
+            return self.path.to_location()
+        return catalogs.route_location(self.ref, self.catalog)
 
 
 class FileRoute(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
@@ -398,8 +409,15 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
     audit: AuditConfig = AuditConfig()
     maintenance: MaintenanceConfig = MaintenanceConfig()
 
-    def validate(self) -> None:
-        """Validate structural constraints and option dictionaries."""
+    def validate(self, engine: StorageEngine | None = None) -> None:
+        """Validate structural constraints, option dictionaries and every table location.
+
+        Args:
+            engine: The engine that reads the tables; the declared :attr:`engine` when omitted.
+
+        Raises:
+            ConfigError: A constraint fails, or *engine* cannot open a ``storage.tables`` entry.
+        """
         _ensure_unique_names(
             (route.name for route in self.tables),
             context="storage.tables",
@@ -417,7 +435,9 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             table_route.validate(catalogs=self.catalogs, context=f"tables[{idx}]")
         for idx, file_route in enumerate(self.files):
             file_route.validate(context=f"files[{idx}]")
-        self._validate_polars_uc_credentials()
+        from loom.etl.storage._locator import StorageLocator
+
+        StorageLocator.from_config(self, engine or StorageEngine(self.engine))
 
     @property
     def checkpoint_root(self) -> str:
@@ -428,10 +448,6 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
     def checkpoint_storage_options(self) -> _DriverOptions:
         """Checkpoint storage options."""
         return cast(_DriverOptions, reveal_for_driver(self.temp.storage_options))
-
-    def has_catalog_routes(self) -> bool:
-        """Return ``True`` when at least one table route uses ``ref``."""
-        return any(bool(route.ref.strip()) for route in self.tables)
 
     def to_file_locator(self) -> MappingFileLocator | None:
         """Build a :class:`~loom.etl.storage._file_locator.MappingFileLocator`
@@ -455,59 +471,6 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             for route in self.files
         }
         return MappingFileLocator(mapping)
-
-    def has_path_routes(self) -> bool:
-        """Return ``True`` when defaults or per-table routes use path mode."""
-        if self.defaults.table_path is not None:
-            return True
-        return any(route.path is not None for route in self.tables)
-
-    def to_path_locator(self) -> TableLocator:
-        """Build a :class:`TableLocator` from path defaults and per-table path routes.
-
-        Raises:
-            ConfigError: If no path defaults/routes are configured.
-        """
-        mapping = {
-            route.name: route.path.to_location() for route in self.tables if route.path is not None
-        }
-        default_location = (
-            self.defaults.table_path.to_location() if self.defaults.table_path is not None else None
-        )
-        if not mapping and default_location is None:
-            raise ConfigError(
-                "storage.to_path_locator: no path routes configured. "
-                "Define storage.defaults.table_path or storage.tables[].path."
-            )
-        if not mapping and default_location is not None:
-            return PrefixLocator(
-                root=default_location.uri,
-                storage_options=default_location.storage_options or None,
-                writer=default_location.writer or None,
-                delta_config=default_location.delta_config or None,
-                commit=default_location.commit or None,
-            )
-        return MappingLocator(mapping=mapping, default=default_location)
-
-    def _validate_polars_uc_credentials(self) -> None:
-        if self.engine != StorageEngine.POLARS.value:
-            return
-        for idx, table_route in enumerate(self.tables):
-            if not table_route.ref.strip():
-                continue
-            catalog_key = _resolve_polars_catalog_key(table_route, self.catalogs)
-            if not catalog_key:
-                raise ConfigError(
-                    "Polars UC routes require credentials in storage.catalogs. "
-                    f"Missing mapping for storage.tables[{idx}]. "
-                    "Set tables[].catalog or define matching storage.catalogs entry."
-                )
-            connection = self.catalogs[catalog_key]
-            if connection.workspace is None or connection.token is None:
-                raise ConfigError(
-                    "storage.catalogs entries must define non-empty workspace and token "
-                    "for Polars UC routes."
-                )
 
 
 def convert_storage_config(raw: dict[str, Any]) -> StorageConfig:
@@ -650,35 +613,12 @@ def _route_from_entry(key: Any, value: Any, collection: str) -> Any:
     return {"name": key, **value}
 
 
-def _validate_ref(ref: str, *, context: str) -> None:
-    parts = tuple(part for part in ref.split(".") if part)
-    if len(parts) not in (2, 3):
-        raise ConfigError(f"{context} must be 'schema.table' or 'catalog.schema.table'")
-
-
 def _ensure_unique_names(names: Any, *, context: str) -> None:
     seen: set[str] = set()
     for name in names:
         if name in seen:
             raise ConfigError(f"{context} contains a duplicate name")
         seen.add(name)
-
-
-def _resolve_polars_catalog_key(
-    route: TableRoute,
-    catalogs: Mapping[str, CatalogConnection],
-) -> str:
-    explicit_key = route.catalog.strip()
-    if explicit_key:
-        return explicit_key
-
-    parts = tuple(part for part in route.ref.split(".") if part)
-    if len(parts) == 2:
-        return "default" if "default" in catalogs else ""
-    if len(parts) == 3:
-        catalog_from_ref = parts[0]
-        return catalog_from_ref if catalog_from_ref in catalogs else ""
-    return ""
 
 
 def _is_cloud_uri(path: str) -> bool:
@@ -691,6 +631,8 @@ def _is_cloud_uri(path: str) -> bool:
 def _validate_writer(writer: dict[str, Any], *, context: str) -> None:
     if not writer:
         return
+    from deltalake import WriterProperties
+
     try:
         WriterProperties(**writer)
     except TypeError as exc:
@@ -707,6 +649,8 @@ def _validate_target_file_size(target_file_size: int | None, *, context: str) ->
 def _validate_commit(commit: dict[str, Any], *, context: str) -> None:
     if not commit:
         return
+    from deltalake import CommitProperties
+
     try:
         CommitProperties(**commit)
     except TypeError as exc:

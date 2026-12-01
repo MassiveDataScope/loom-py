@@ -12,7 +12,7 @@ import pytest
 from prefect.flows import Flow
 
 from loom.core.config import ConfigError
-from loom.core.environment import ENVIRONMENT_VARIABLE
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta
 from loom.prefect.deploy import discover_and_deploy_etls
 from tests.unit.prefect.doubles import AcmeFlowSourceRecorder

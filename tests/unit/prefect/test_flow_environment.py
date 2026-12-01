@@ -24,7 +24,8 @@ import yaml
 
 from loom.core.checks import DeployCheckError
 from loom.core.config.errors import ConfigError
-from loom.core.environment import ENVIRONMENT_VARIABLE, Environment
+from loom.core.environment import Environment
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.prefect import backfill_flow, deploy_flow, etl_flow, maintenance_flow
 from loom.prefect._flow_yaml import extract_pool_config
 from loom.prefect.flow import _backfill_body, _body, _maintenance

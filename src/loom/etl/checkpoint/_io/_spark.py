@@ -10,7 +10,7 @@ import threading
 from typing import Any
 
 from loom.core.errors import InvalidType
-from loom.etl.checkpoint._cleaners import _join_path
+from loom.etl._uri import join_uri
 from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ class _SparkCheckpointIO:
         Returns:
             Spark DataFrame when found; ``None`` when the path does not exist.
         """
-        path = _join_path(base, name)
+        path = join_uri(base, name)
         frame = _probe_spark(self._spark, path)
         event = EtlEvent.CHECKPOINT_MISSED if frame is None else EtlEvent.CHECKPOINT_HIT
         _log.info(event, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: path})
@@ -67,7 +67,7 @@ class _SparkCheckpointIO:
                 f"Spark backend expects pyspark.sql.DataFrame, got {type(data).__qualname__!r}. "
                 "Verify that CheckpointStore was constructed with a SparkSession."
             )
-        path = _join_path(base, name)
+        path = join_uri(base, name)
         frame = data
         schema_key = f"{base}/{name}"
 

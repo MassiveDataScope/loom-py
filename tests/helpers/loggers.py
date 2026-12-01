@@ -11,7 +11,8 @@ from typing import Any, TypeVar
 
 import pytest
 
-from loom.core.environment import LAMBDA_FUNCTION_VARIABLE, Environment
+from loom.core.environment import Environment
+from loom.core.environment_variables import LAMBDA_FUNCTION_VARIABLE
 from loom.core.log_names import SubKey
 from loom.core.logger.formats import RecordFields
 from loom.core.logger.identity import LogIdentity

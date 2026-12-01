@@ -25,7 +25,8 @@ from loom.etl.storage._config import (
     convert_storage_config,
 )
 from loom.etl.storage._file_locator import FileLocation, MappingFileLocator
-from loom.etl.storage._locator import MappingLocator, PrefixLocator
+
+_UNITY = CatalogConnection(workspace=Dsn("https://dbc.example"), token=Secret("token-123"))
 
 
 def _default_path(uri: str) -> StorageDefaults:
@@ -106,18 +107,23 @@ class TestStorageConfig:
             config.validate()
 
     @pytest.mark.parametrize(
-        ("ref", "match"),
+        ("ref", "catalog", "match"),
         [
-            pytest.param("orders", "schema.table", id="validate_rejects_invalid_ref_shape"),
-            pytest.param(
-                "main.raw.orders",
-                "Polars UC routes require credentials",
-                id="validate_rejects_polars_three_part_ref_without_catalog_credentials",
-            ),
+            pytest.param("orders", "", "schema.table", id="one_part"),
+            pytest.param(".raw.orders", "", "schema.table", id="empty_catalog"),
+            pytest.param("a..b", "", "schema.table", id="empty_schema"),
+            pytest.param(" raw.orders ", "", "schema.table", id="padded"),
+            pytest.param("main.raw.orders", "", "cannot place table", id="undeclared_catalog"),
+            pytest.param("main.raw.orders", "unity", "not 'unity'", id="conflicting_catalog"),
         ],
     )
-    def test_validate_rejects_an_unroutable_ref(self, ref: str, match: str) -> None:
-        config = StorageConfig(tables=(TableRoute(name="raw.orders", ref=ref),))
+    def test_validate_rejects_a_ref_it_cannot_place(
+        self, ref: str, catalog: str, match: str
+    ) -> None:
+        config = StorageConfig(
+            catalogs={"unity": _UNITY},
+            tables=(TableRoute(name="raw.orders", ref=ref, catalog=catalog),),
+        )
         with pytest.raises(ConfigError, match=match):
             config.validate()
 
@@ -135,23 +141,23 @@ class TestStorageConfig:
                 "default", "raw.orders", id="validate_accepts_two_part_ref_with_catalog_key"
             ),
             pytest.param(
-                "unity",
+                "main",
                 "main.raw.orders",
-                id="validate_accepts_polars_three_part_ref_with_catalog_alias",
+                id="validate_accepts_polars_three_part_ref_in_its_catalog",
             ),
         ],
     )
     def test_validate_accepts_a_ref_with_its_catalog(self, catalog: str, ref: str) -> None:
         config = StorageConfig(
-            catalogs={
-                catalog: CatalogConnection(
-                    workspace=Dsn("https://dbc.example"),
-                    token=Secret("token-123"),
-                )
-            },
+            catalogs={catalog: _UNITY},
             tables=(TableRoute(name="raw.orders", ref=ref, catalog=catalog),),
         )
         config.validate()
+
+    def test_validate_places_the_routes_for_the_engine_it_is_given(self) -> None:
+        config = StorageConfig(tables=(TableRoute(name="raw.orders", ref="raw.orders"),))
+
+        config.validate(StorageEngine.SPARK)
 
     def test_validate_accepts_three_part_ref_without_catalog_key(self) -> None:
         config = StorageConfig(
@@ -212,42 +218,6 @@ class TestStorageConfig:
         )
         with pytest.raises(ConfigError, match="target_file_size"):
             config.validate()
-
-    def test_has_catalog_routes(self) -> None:
-        config = StorageConfig(tables=(TableRoute(name="raw.orders", ref="main.raw.orders"),))
-        assert config.has_catalog_routes() is True
-        assert config.has_path_routes() is False
-
-    def test_has_path_routes(self) -> None:
-        config = StorageConfig(defaults=_default_path("s3://my-lake"))
-        assert config.has_catalog_routes() is False
-        assert config.has_path_routes() is True
-
-    @pytest.mark.parametrize(
-        "config,expected_type",
-        [
-            (StorageConfig(defaults=_default_path("s3://lake")), PrefixLocator),
-            (
-                StorageConfig(
-                    defaults=_default_path("s3://default"),
-                    tables=(
-                        TableRoute(
-                            name="raw.orders",
-                            path=TablePathConfig(uri=Dsn("s3://finance/raw/orders")),
-                        ),
-                    ),
-                ),
-                MappingLocator,
-            ),
-        ],
-    )
-    def test_to_path_locator(self, config: StorageConfig, expected_type: type[object]) -> None:
-        assert isinstance(config.to_path_locator(), expected_type)
-
-    def test_to_path_locator_without_path_routes_raises(self) -> None:
-        config = StorageConfig()
-        with pytest.raises(ConfigError, match="no path routes configured"):
-            config.to_path_locator()
 
 
 class TestConvertStorageConfig:
@@ -372,7 +342,7 @@ class TestMappingFileLocator:
         loc = TablePathConfig(
             uri=Dsn("s3://bucket/path/"), target_file_size=268435456
         ).to_location()
-        assert loc.target_file_size == 268435456
+        assert loc.write_options.target_file_size == 268435456
 
 
 class TestAuditConfig:

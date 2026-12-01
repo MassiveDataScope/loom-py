@@ -12,6 +12,7 @@ from polars.testing import assert_frame_equal
 
 from loom.etl import Format, FromFile, FromTable
 from loom.etl.engines.polars import PolarsSourceReader, decode_json_columns
+from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import table_path
 
 
@@ -86,6 +87,6 @@ class TestDecodeJsonColumns:
     def test_the_reader_decodes_the_columns_its_source_declares(self, tmp_path: Path) -> None:
         write_deltalake(str(table_path(tmp_path, _EVENTS.table_ref)), _raw(), mode="overwrite")
 
-        read = PolarsSourceReader(tmp_path).read(_EVENTS._to_spec("events"), None).collect()
+        read = PolarsSourceReader(lake(tmp_path)).read(_EVENTS._to_spec("events"), None).collect()
 
         assert_frame_equal(read, decode_json_columns(_raw(), _EVENTS.json_columns))

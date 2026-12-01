@@ -15,7 +15,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.engines._predicate import predicate_to_polars
 from loom.etl.engines.polars import PolarsSourceReader
-from tests.unit.etl.doubles import RunDateETLParams
+from tests.unit.etl.doubles import RunDateETLParams, lake
 from tests.unit.etl.engines.doubles import table_path
 
 _PARAMS = RunDateETLParams(run_date=date(2024, 3, 15))
@@ -110,7 +110,7 @@ class TestReaderPredicatePushdown:
     def test_reader_applies_eq_predicate(self, tmp_path: Path) -> None:
         data = pl.DataFrame({"year": [2023, 2024, 2024], "v": [1, 2, 3]})
         _seed_partitioned(tmp_path, "raw.facts", data)
-        reader = PolarsSourceReader(tmp_path)
+        reader = PolarsSourceReader(lake(tmp_path))
         result = reader.read(_spec_with_pred("raw.facts", col("year") == 2024), _PARAMS).collect()
         assert result["year"].to_list() == [2024, 2024]
         assert result["v"].to_list() == [2, 3]
@@ -118,7 +118,7 @@ class TestReaderPredicatePushdown:
     def test_reader_applies_param_predicate(self, tmp_path: Path) -> None:
         data = pl.DataFrame({"year": [2023, 2024, 2025], "v": [10, 20, 30]})
         _seed_partitioned(tmp_path, "raw.facts", data)
-        reader = PolarsSourceReader(tmp_path)
+        reader = PolarsSourceReader(lake(tmp_path))
         result = reader.read(
             _spec_with_pred("raw.facts", col("year") == p.run_date.year), _PARAMS
         ).collect()
@@ -127,7 +127,7 @@ class TestReaderPredicatePushdown:
     def test_reader_applies_compound_predicate(self, tmp_path: Path) -> None:
         data = pl.DataFrame({"year": [2024, 2024, 2023], "month": [1, 3, 3], "v": [1, 2, 3]})
         _seed_partitioned(tmp_path, "raw.facts", data)
-        reader = PolarsSourceReader(tmp_path)
+        reader = PolarsSourceReader(lake(tmp_path))
         pred = (col("year") == p.run_date.year) & (col("month") == p.run_date.month)
         result = reader.read(_spec_with_pred("raw.facts", pred), _PARAMS).collect()
         assert result["v"].to_list() == [2]
@@ -135,7 +135,7 @@ class TestReaderPredicatePushdown:
     def test_reader_no_predicate_returns_full_table(self, tmp_path: Path) -> None:
         data = pl.DataFrame({"year": [2023, 2024], "v": [1, 2]})
         _seed_partitioned(tmp_path, "raw.facts", data)
-        reader = PolarsSourceReader(tmp_path)
+        reader = PolarsSourceReader(lake(tmp_path))
         spec = TableSourceSpec(alias="data", table_ref=TableRef("raw.facts"))
         result = reader.read(spec, _PARAMS).collect()
         assert result.height == 2

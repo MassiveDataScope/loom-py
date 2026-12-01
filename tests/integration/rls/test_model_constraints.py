@@ -123,7 +123,7 @@ class TestModelConstraints:
             "WHERE schemaname = 'rosters' AND tablename = 'seats'"
         )
         assert await scalar(database.superuser, indexes) == (
-            "ix_seats_tenant_id_status_code,pk_seats,uq_seats_owner"
+            "ix_seats_active,ix_seats_tenant_id_status_code,pk_seats,uq_seats_owner"
         )
         async with _connect(database.write) as conn:
             scope = "SELECT set_config('loom.scope.tenant', 't1', true)"

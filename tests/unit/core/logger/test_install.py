@@ -4,11 +4,8 @@ import logging
 
 import pytest
 
-from loom.core.environment import (
-    LAMBDA_FUNCTION_VARIABLE,
-    LAMBDA_LOG_FORMAT_VARIABLE,
-    Environment,
-)
+from loom.core.environment import Environment
+from loom.core.environment_variables import LAMBDA_FUNCTION_VARIABLE, LAMBDA_LOG_FORMAT_VARIABLE
 from loom.core.logger.formats import JsonFormatter, LambdaFormatter, TextFormatter
 from loom.core.logger.install import HANDLER_NAME
 from loom.core.logger.settings import LogFormatName, LogLevel, LogSettings
