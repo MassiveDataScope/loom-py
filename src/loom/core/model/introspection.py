@@ -37,7 +37,7 @@ class PartialKind(StrEnum):
     """The kind of a partial index, valued by the model attribute that declares it."""
 
     UNIQUE = "__partial_unique__"
-    INDEX = "__partial_indexes__"
+    NON_UNIQUE = "__partial_indexes__"
 
     @property
     def is_unique(self) -> bool:
@@ -561,7 +561,7 @@ def declared_partial_indexes(cls: type) -> tuple[PartialIndex, ...]:
 
     Each entry reads ``{rule: (columns, where)}``, as in ``__partial_unique__``.
     """
-    return _declared_partial(cls, PartialKind.INDEX)
+    return _declared_partial(cls, PartialKind.NON_UNIQUE)
 
 
 def _declared_partial(cls: type, kind: PartialKind) -> tuple[PartialIndex, ...]:

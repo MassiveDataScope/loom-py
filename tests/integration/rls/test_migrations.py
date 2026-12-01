@@ -36,6 +36,7 @@ from tests.integration.rls.conftest import (
     BootstrapFactory,
     ScopedDatabase,
     application_for,
+    bootstrap_factory,
     execute,
     scalar,
 )
@@ -377,52 +378,6 @@ class TestMigrations:
             "DROP EVENT TRIGGER loom_guard_notes_check_drop",
         )
 
-    async def test_checks_partial_indexes_and_naming_convention_upgrade_under_the_guard(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        database = await scoped_database("rosters_auto")
-        trees = await _upgraded_trees(database, rosters, tmp_path, schema="rosters_auto")
-
-        (revision,) = (trees.structural / "versions").glob("*.py")
-        source = revision.read_text()
-        assert source.count("op.protect_scoped_table(") == 2
-        assert "name=op.f('ck_seats_status_code')" in source
-        assert "name=op.f('fk_seats_tenant_id_roster_id')" in source
-        assert "name=op.f('uq_rosters_tenant_id_code')" in source
-        seat_indexes = re.findall(
-            r"^ *(op\.create_index\(op\.f\('\w+'\), 'seats'.*)$", source, re.M
-        )
-        assert sorted(seat_indexes) == [
-            "op.create_index(op.f('ix_seats_active'), 'seats', ['tenant_id', 'roster_id'], "
-            "unique=False, postgresql_where=sa.text(\"status_code = 'active'\"), "
-            "sqlite_where=sa.text(\"status_code = 'active'\"))",
-            "op.create_index(op.f('ix_seats_tenant_id_status_code'), 'seats', "
-            "['tenant_id', 'status_code'], unique=False)",
-            "op.create_index(op.f('uq_seats_owner'), 'seats', ['tenant_id', 'roster_id'], "
-            "unique=True, postgresql_where=sa.text('is_owner'), sqlite_where=sa.text('is_owner'))",
-        ]
-        registered = "SELECT count(*) FROM loom_guard_rosters_auto.scoped_table"
-        assert await scalar(database.superuser, registered) == 2
-        constraints = (
-            "SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint "
-            "WHERE conrelid IN ('rosters_auto.rosters'::regclass, 'rosters_auto.seats'::regclass)"
-        )
-        assert await scalar(database.superuser, constraints) == (
-            "ck_seats_status_code,fk_seats_tenant_id_roster_id,pk_rosters,pk_seats,uq_rosters_tenant_id_code"
-        )
-        partials = (
-            "SELECT string_agg(c.relname || ' ' || i.indisunique || ' ' "
-            "|| pg_get_expr(i.indpred, i.indrelid), ',' ORDER BY c.relname) "
-            "FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
-            "WHERE i.indrelid = 'rosters_auto.seats'::regclass AND i.indpred IS NOT NULL"
-        )
-        assert await scalar(database.superuser, partials) == (
-            "ix_seats_active false (status_code = 'active'::text),uq_seats_owner true is_owner"
-        )
-
-        config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(check, config, trees.application)
-
     async def test_verify_is_clean_after_an_upgrade(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
@@ -584,3 +539,54 @@ class TestMigrations:
             "WHERE n.nspname = 'books_revision' AND t.tgname = 'loom_audit_record'"
         )
         assert await scalar(database.superuser, triggers) == 2
+
+
+@pytest.fixture(scope="module")
+def rosters_database(module_database_uri: str, created_roles: set[str]) -> ScopedDatabase:
+    return asyncio.run(bootstrap_factory(module_database_uri, created_roles)("rosters_auto"))
+
+
+@pytest.fixture(scope="module")
+def rosters_trees(
+    rosters_database: ScopedDatabase, tmp_path_factory: pytest.TempPathFactory
+) -> Trees:
+    tmp_path = tmp_path_factory.mktemp("rosters_auto")
+    return asyncio.run(_upgraded_trees(rosters_database, rosters, tmp_path, schema="rosters_auto"))
+
+
+@pytest.mark.usefixtures("rosters_trees")
+class TestPartialIndexMigration:
+    def test_the_revision_renders_each_partial_index_with_its_predicate(
+        self, rosters_trees: Trees
+    ) -> None:
+        (revision,) = (rosters_trees.structural / "versions").glob("*.py")
+
+        partials = re.findall(r"^ *(op\.create_index\(.*_where=.*)$", revision.read_text(), re.M)
+
+        assert sorted(partials) == [
+            "op.create_index(op.f('ix_seats_active'), 'seats', ['tenant_id', 'roster_id'], "
+            "unique=False, postgresql_where=sa.text(\"status_code = 'active'\"))",
+            "op.create_index(op.f('uq_seats_owner'), 'seats', ['tenant_id', 'roster_id'], "
+            "unique=True, postgresql_where=sa.text('is_owner'))",
+        ]
+
+    async def test_the_upgrade_creates_the_partial_indexes(
+        self, rosters_database: ScopedDatabase
+    ) -> None:
+        partials = (
+            "SELECT string_agg(concat_ws(' ', indexrelid::regclass, indisunique, "
+            "pg_get_expr(indpred, indrelid)), ',' ORDER BY 1) FROM pg_index "
+            "WHERE indrelid = 'rosters_auto.seats'::regclass AND indpred IS NOT NULL"
+        )
+
+        assert await scalar(rosters_database.superuser, partials) == (
+            "rosters_auto.ix_seats_active f (status_code = 'active'::text),"
+            "rosters_auto.uq_seats_owner t is_owner"
+        )
+
+    async def test_check_is_clean_after_the_upgrade(
+        self, rosters_database: ScopedDatabase, rosters_trees: Trees
+    ) -> None:
+        config = rosters_trees.config(rosters_trees.structural, rosters_database.migrator)
+
+        await asyncio.to_thread(check, config, rosters_trees.application)

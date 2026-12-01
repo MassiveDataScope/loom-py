@@ -1,7 +1,7 @@
 """Synthetic product 4: rows scoped by a tenant, with named checks and partial indexes.
 
-Exercises what the model declares beyond keys: a CHECK constraint, a unique
-and a non-unique index restricted by a predicate, and a naming convention that names every
+Exercises what the model declares beyond keys: a CHECK constraint, partial
+indexes restricted by a predicate, and a naming convention that names every
 constraint loom compiles, the composite FK included.
 """
 

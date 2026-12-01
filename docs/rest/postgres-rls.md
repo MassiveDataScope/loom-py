@@ -351,8 +351,8 @@ message names the two declarations. `__indexes__` and `__partial_indexes__` shar
 `ix_<table>_` names, so a rule named like the columns of an `__indexes__` entry
 (`"active"` and `("active",)`) is refused this way.
 
-A partial index restricts the index on SQLite too: loom passes the predicate as both
-`postgresql_where` and `sqlite_where`.
+The predicate is Postgres SQL, passed as `postgresql_where`; other dialects build the
+index without it.
 
 Alembic's autogenerate does not compare `CHECK` constraints, and compares the columns of
 an index but not its `WHERE` predicate. A check declared with a new table is emitted

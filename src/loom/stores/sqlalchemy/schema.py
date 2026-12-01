@@ -25,6 +25,7 @@ from sqlalchemy import (
     LargeBinary,
     MetaData,
     Numeric,
+    PrimaryKeyConstraint,
     SmallInteger,
     String,
     Table,
@@ -43,7 +44,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, mapped_column, relationship
 from sqlalchemy.orm import registry as sa_registry
 from sqlalchemy.sql.naming import conv
-from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
+from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION, ColumnCollectionMixin
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
@@ -403,7 +404,7 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
         Index(
             conv(f"ix_{table_name}_{'_'.join(columns)}"),
             *columns,
-            info={_RULE_KEY: ("__indexes__", ", ".join(columns))},
+            info={_RULE_KEY: f"__indexes__ ({', '.join(columns)})"},
         )
         for columns in declared_indexes(struct_cls)
     ]
@@ -438,42 +439,61 @@ def _check_distinct_names(struct_cls: type, table: Table) -> None:
         first = seen.setdefault(name, item)
         if first is item:
             continue
-        clash = (first, item)
-        hint = ""
-        if any(isinstance(declared, ForeignKeyConstraint) for declared in clash):
-            hint = ", for FKs with fk_%(table_name)s_%(column_0_N_name)s"
-        declarations = " and ".join(sorted(_declaration_of(declared) for declared in clash))
-        raise InvalidValue(
-            f"{struct_cls.__name__}: table {table.name} has two constraints or indexes named "
-            f"{name!r}, from {declarations}; name them apart{hint}"
-        )
+        raise _name_clash(struct_cls, table, name, (first, item))
+
+
+def _name_clash(
+    struct_cls: type, table: Table, name: str, clash: tuple[Constraint | Index, ...]
+) -> InvalidValue:
+    """The error naming the two declarations of *table* that both resolve to *name*."""
+    hint = ""
+    if any(isinstance(item, ForeignKeyConstraint) for item in clash):
+        hint = ", for FKs with fk_%(table_name)s_%(column_0_N_name)s"
+    declarations = " and ".join(sorted(_declaration_of(item) for item in clash))
+    return InvalidValue(
+        f"{struct_cls.__name__}: table {table.name} has two constraints or indexes named "
+        f"{name!r}, from {declarations}; name them apart{hint}"
+    )
+
+
+_UNDECLARED_KINDS: Final[Mapping[type, str]] = {
+    PrimaryKeyConstraint: "primary key",
+    ForeignKeyConstraint: "foreign key",
+    UniqueConstraint: "unique constraint",
+    CheckConstraint: "check",
+    Index: "index",
+}
+
+
+def _declared_rule(item: Constraint | Index) -> str | None:
+    """The model declaration that produced *item*, or ``None`` when loom derived it."""
+    return item.info.get(_RULE_KEY)
 
 
 def _declaration_of(item: Constraint | Index) -> str:
-    """The model declaration that produced *item*: its attribute and rule, else its kind."""
-    declared = item.info.get(_RULE_KEY)
-    if declared is None:
-        return type(item).__name__
-    attr, rule = declared
-    return f"{attr} rule {rule!r}"
+    """*item* as error messages name it: its declaration, else its kind and columns."""
+    declared = _declared_rule(item)
+    if declared is not None:
+        return declared
+    kind = _UNDECLARED_KINDS.get(type(item), "constraint")
+    columns = item.columns if isinstance(item, ColumnCollectionMixin) else ()
+    return f"{kind} ({', '.join(column.name for column in columns)})"
 
 
 def _partial_index_of(table_name: str, partial: PartialIndex) -> Index:
     """The index of one ``__partial_unique__`` or ``__partial_indexes__`` rule.
 
-    The predicate restricts the index on Postgres and on SQLite.
-    ``partial.where`` is a DDL fragment the product declared on its model. It
-    must be a static literal with no runtime input; loom checks only that it is
-    a non-empty string.
+    ``partial.where`` is a Postgres DDL fragment the product declared on its
+    model; other dialects build the index without it. It must be a static
+    literal with no runtime input; loom checks only that it is a non-empty
+    string.
     """
-    where = text(partial.where)
     return Index(
         conv(partial.name_in(table_name)),
         *partial.columns,
         unique=partial.kind.is_unique,
-        postgresql_where=where,
-        sqlite_where=where,
-        info={_RULE_KEY: (partial.kind, partial.rule)},
+        postgresql_where=text(partial.where),
+        info={_RULE_KEY: f"{partial.kind} rule {partial.rule!r}"},
     )
 
 
@@ -484,7 +504,7 @@ def _check_constraint(rule: str, expression: str) -> CheckConstraint:
     be a static literal with no runtime input; loom checks only that it is a
     non-empty string.
     """
-    return CheckConstraint(expression, name=rule, info={_RULE_KEY: ("__checks__", rule)})
+    return CheckConstraint(expression, name=rule, info={_RULE_KEY: f"__checks__ rule {rule!r}"})
 
 
 def _check_declared_name_lengths(struct_cls: type, constraints: list[Constraint | Index]) -> None:
@@ -494,14 +514,13 @@ def _check_declared_name_lengths(struct_cls: type, constraints: list[Constraint 
     shorten a final (``conv``) name with a hash; both are refused here instead.
     """
     for constraint in constraints:
-        declared = constraint.info.get(_RULE_KEY)
+        declared = _declared_rule(constraint)
         if declared is None:
             continue
-        attr, rule = declared
         name = str(constraint.name)
         if len(name.encode()) > MAX_IDENTIFIER_LENGTH:
             raise InvalidValue(
-                f"{struct_cls.__name__}: {attr} rule {rule!r} is named {name!r}, longer than "
+                f"{struct_cls.__name__}: {declared} is named {name!r}, longer than "
                 f"the {MAX_IDENTIFIER_LENGTH} bytes Postgres keeps; shorten it"
             )
 

@@ -110,7 +110,10 @@ class AcmeDeclaredSeat(BaseModel, RowScoped):
 PartialReader = Callable[[type], tuple[PartialIndex, ...]]
 each_partial_kind = pytest.mark.parametrize(
     ("kind", "reader"),
-    [(PartialKind.UNIQUE, declared_partial_unique), (PartialKind.INDEX, declared_partial_indexes)],
+    [
+        (PartialKind.UNIQUE, declared_partial_unique),
+        (PartialKind.NON_UNIQUE, declared_partial_indexes),
+    ],
     ids=["partial-unique", "partial-indexes"],
 )
 
@@ -172,6 +175,12 @@ class TestDeclaredChecks:
         model = partial_index_model(kind, {"owner": (("id",), "is_owner")})
 
         assert reader(model) == (PartialIndex("owner", ("id",), "is_owner", kind),)
+
+    @each_partial_kind
+    def test_a_model_without_partial_rules_declares_none(
+        self, kind: PartialKind, reader: PartialReader
+    ) -> None:
+        assert reader(Bare) == ()
 
     @each_partial_kind
     @pytest.mark.parametrize(

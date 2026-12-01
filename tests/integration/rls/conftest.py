@@ -175,16 +175,16 @@ BootstrapFactory = Callable[..., Coroutine[Any, Any, ScopedDatabase]]
 @pytest.fixture
 def scoped_database(module_database_uri: str, created_roles: set[str]) -> BootstrapFactory:
     """Apply a product bootstrap for ``schema`` and return its user URLs."""
-    return _bootstrap_factory(module_database_uri, created_roles)
+    return bootstrap_factory(module_database_uri, created_roles)
 
 
 @pytest.fixture
 def scoped_database_b(module_database_uri_b: str, created_roles_b: set[str]) -> BootstrapFactory:
     """:func:`scoped_database` on server B."""
-    return _bootstrap_factory(module_database_uri_b, created_roles_b)
+    return bootstrap_factory(module_database_uri_b, created_roles_b)
 
 
-def _bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> BootstrapFactory:
+def bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> BootstrapFactory:
     """The factory applying a bootstrap in *module_database_uri*, recording its roles.
 
     The factory imports the bootstrap API lazily so this module stays
