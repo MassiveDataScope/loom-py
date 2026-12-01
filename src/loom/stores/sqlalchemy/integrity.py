@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from loom.core.errors import CodedError, Conflict, SystemError
 
@@ -38,6 +38,12 @@ _SQLITE_SQLSTATES: Final = {
     "SQLITE_CONSTRAINT_NOTNULL": "23502",
     "SQLITE_CONSTRAINT_CHECK": "23514",
 }
+
+
+def sqlstate_of(exc: DBAPIError) -> str | None:
+    """The SQLSTATE the driver reports for *exc*: psycopg's ``pgcode`` or asyncpg's ``sqlstate``."""
+    original = exc.orig
+    return getattr(original, "pgcode", None) or getattr(original, "sqlstate", None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,11 +75,7 @@ class _Violation:
         wrapped = getattr(orig, "__cause__", None)
         names = getattr(orig, "diag", None) or wrapped
         result_code = getattr(orig, "sqlite_errorname", None) or ""
-        sqlstate = (
-            getattr(orig, "pgcode", None)
-            or getattr(orig, "sqlstate", None)
-            or _SQLITE_SQLSTATES.get(result_code, "")
-        )
+        sqlstate = sqlstate_of(exc) or _SQLITE_SQLSTATES.get(result_code, "")
         return cls(
             sqlstate=str(sqlstate),
             constraint=getattr(names, "constraint_name", None) or "",

@@ -1,10 +1,5 @@
-"""Alembic environment of a store's structure revisions; copy it as ``env.py``.
+"""Alembic environment of a store's structure revisions; copy it as ``env.py``."""
 
-Copy it into the data script directory too, passing ``kind=RevisionKind.DATA``.
-``run_alembic_env`` documents where the store and the URL come from.
-"""
-
-from loom.core.stores.migrations import RevisionKind
-from loom.stores.sqlalchemy.migrations import run_alembic_env
+from loom.stores.sqlalchemy.migrations import RevisionKind, run_alembic_env
 
 run_alembic_env(kind=RevisionKind.STRUCTURE)

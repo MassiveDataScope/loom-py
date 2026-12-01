@@ -18,6 +18,7 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import TYPE_CHECKING, Final, get_args
 
 from sqlalchemy import MetaData
@@ -62,11 +63,22 @@ from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY
 if TYPE_CHECKING:
     from alembic.config import Config
 
-STORE_SCHEMA: Final = "loom.store_schema"
 SQLALCHEMY_URL: Final = "sqlalchemy.url"
 _CONFIG_ARGUMENT: Final = "config="
 
 _log = logging.getLogger(__name__)
+
+
+class AlembicAttribute(StrEnum):
+    """The keys loom reads from an Alembic configuration's ``attributes``.
+
+    ``STORE_SCHEMA`` holds the :class:`StoreSchema` to migrate; ``READ_ONLY``,
+    set by ``check``, makes the run take no lock and change nothing.
+    """
+
+    STORE_SCHEMA = "loom.store_schema"
+    READ_ONLY = "loom.read_only"
+
 
 _SCOPE_SOURCE = re.compile(r"^(identity|request)\.[A-Za-z_]\w*$")
 
@@ -144,7 +156,8 @@ class StoreSchema:
     def from_alembic_config(cls, config: Config) -> StoreSchema:
         """The store an Alembic run migrates.
 
-        It is the schema the caller recorded in ``config.attributes[STORE_SCHEMA]``;
+        It is the schema the caller recorded under
+        ``config.attributes[AlembicAttribute.STORE_SCHEMA]``;
         else :meth:`from_config` loads the files the command line names with
         ``-x config=<path>``, the ``-x`` arguments ``get_x_argument()`` returns,
         in the order given and repeats kept. With none it loads the default
@@ -153,7 +166,7 @@ class StoreSchema:
         Raises:
             ConfigError: As :meth:`from_config` does.
         """
-        recorded: StoreSchema | None = config.attributes.get(STORE_SCHEMA)
+        recorded: StoreSchema | None = config.attributes.get(AlembicAttribute.STORE_SCHEMA)
         if recorded is not None:
             return recorded
         arguments: list[str] = getattr(config.cmd_opts, "x", None) or []

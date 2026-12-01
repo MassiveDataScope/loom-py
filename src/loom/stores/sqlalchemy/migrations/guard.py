@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from loom.stores.sqlalchemy.migrations.session import MigrationSession
     from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 
+GUARD_SQLSTATE: Final = "LG002"
 _BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
 _PREPARE_VERSION_TABLES: Final = "SELECT prepare_version_tables()"
 _REGISTERED_TABLES: Final = "SELECT registered_tables()"

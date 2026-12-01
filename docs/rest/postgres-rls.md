@@ -860,23 +860,27 @@ alembic/
     versions/
 ```
 
-```python
-import shutil
-from pathlib import Path
-
-from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH
-
-shutil.copy(ENV_TEMPLATE_PATH, "alembic/env.py")
-data_env = ENV_TEMPLATE_PATH.read_text().replace("RevisionKind.STRUCTURE", "RevisionKind.DATA")
-Path("alembic/data/env.py").write_text(data_env)
-```
-
 Each `env.py` is one call,
 {func}`~loom.stores.sqlalchemy.migrations.run_alembic_env`, with the kind of
-revisions its directory holds: `run_alembic_env(kind=RevisionKind.STRUCTURE)` in
-`alembic/`, `run_alembic_env(kind=RevisionKind.DATA)` in `alembic/data`
-(`RevisionKind` lives in `loom.core.stores.migrations`). The environment migrates the
-schema recorded in `config.attributes[STORE_SCHEMA]` (`loom.stores.sqlalchemy.alembic`)
+revisions its directory holds. `alembic/env.py` is
+{data}`~loom.stores.sqlalchemy.migrations.ENV_TEMPLATE_PATH`:
+
+```python
+from loom.stores.sqlalchemy.migrations import RevisionKind, run_alembic_env
+
+run_alembic_env(kind=RevisionKind.STRUCTURE)
+```
+
+and `alembic/data/env.py` is the same call for the data revisions:
+
+```python
+from loom.stores.sqlalchemy.migrations import RevisionKind, run_alembic_env
+
+run_alembic_env(kind=RevisionKind.DATA)
+```
+
+The environment migrates the schema recorded in
+`config.attributes[AlembicAttribute.STORE_SCHEMA]` (`loom.stores.sqlalchemy.alembic`)
 or, when that is absent, loads it from the files the command line names with
 `-x config=<path>`, merged in the order given:
 
@@ -928,11 +932,11 @@ Generate and apply structural revisions with the migrator URL:
 ```python
 from alembic import command
 
-from loom.stores.sqlalchemy.alembic import STORE_SCHEMA, StoreSchema
+from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import alembic_config
 
 config = alembic_config("alembic", MIGRATOR_URL)
-config.attributes[STORE_SCHEMA] = StoreSchema.from_config()
+config.attributes[AlembicAttribute.STORE_SCHEMA] = StoreSchema.from_config()
 command.revision(config, message="add entries", autogenerate=True)
 command.upgrade(config, "head")
 ```

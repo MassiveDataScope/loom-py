@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from loom.core.model.redaction import reveal_for_driver
 from loom.core.stores.database import DatabaseConfig
@@ -59,3 +60,19 @@ def create_store_engine(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEn
         connect_args=reveal_for_driver(config.client_options()),
         **engine_kwargs,
     )
+
+
+@asynccontextmanager
+async def connect_store(
+    config: DatabaseConfig, **engine_kwargs: Any
+) -> AsyncIterator[AsyncConnection]:
+    """Open one connection to a store section through an engine of its own, disposed on exit.
+
+    It takes the arguments of :func:`create_store_engine`.
+    """
+    engine = create_store_engine(config, **engine_kwargs)
+    try:
+        async with engine.connect() as connection:
+            yield connection
+    finally:
+        await engine.dispose()

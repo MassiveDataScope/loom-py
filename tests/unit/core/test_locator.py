@@ -2,18 +2,21 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import yaml
+from alembic.config import CommandLine, Config
 from sqlalchemy import MetaData
 
 from loom.core.config.errors import ConfigError
 from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.event import StoresKey
-from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
+from loom.stores.sqlalchemy.migrations import alembic_config
 from loom.stores.sqlalchemy.rls import SchemaNames
 
 SCOPED_MODULE = "tests.integration.agnosticism.notes"
@@ -458,3 +461,73 @@ class TestStoreSchemaMetadata:
         monkeypatch.setenv("LOOM_CONFIG_DIR", str(three_stores_dir))
 
         assert set(StoreSchema.from_config().metadata.tables) == {"widgets"}
+
+
+@pytest.fixture
+def plain_config(tmp_path: Path) -> str:
+    return _write(tmp_path, "base.yaml", _config(PLAIN_MODULE, mode="create_all"))
+
+
+class TestMigrationDatabase:
+    @pytest.fixture
+    def store(self, tmp_path: Path, plain_config: str) -> StoreSchema:
+        timeout = _write(tmp_path, "timeout.yaml", {"stores": {"default": {"connect_timeout": 3}}})
+        return StoreSchema.from_config(plain_config, timeout)
+
+    @pytest.mark.parametrize(
+        "url",
+        ["postgresql+asyncpg://m:p%40ss@db/app", "postgresql+asyncpg://m:p%%ss@db/app"],
+        ids=["percent-encoded", "double-percent"],
+    )
+    def test_the_recorded_url_carries_the_store_section(
+        self, tmp_path: Path, store: StoreSchema, url: str
+    ) -> None:
+        database = store.migration_database(alembic_config(str(tmp_path), url))
+
+        assert database == store.database.with_url(url)
+
+    @pytest.mark.parametrize(
+        ("config", "refusal"),
+        [
+            (Config, r"set sqlalchemy\.url"),
+            (lambda: alembic_config("alembic", ""), r"set sqlalchemy\.url"),
+            (
+                lambda: alembic_config("alembic", "sqlite+aiosqlite://"),
+                r"sqlalchemy\.url: connect_timeout applies",
+            ),
+        ],
+        ids=["missing", "empty", "unfit"],
+    )
+    def test_a_url_it_cannot_use_names_the_option(
+        self, store: StoreSchema, config: Callable[[], Config], refusal: str
+    ) -> None:
+        with pytest.raises(ConfigError, match=refusal):
+            store.migration_database(config())
+
+
+class TestStoreFromAlembicConfig:
+    def test_the_recorded_schema_is_the_one_migrated(self, plain_config: str) -> None:
+        schema = StoreSchema.from_config(plain_config)
+        config = Config()
+        config.attributes[AlembicAttribute.STORE_SCHEMA] = schema
+
+        assert StoreSchema.from_alembic_config(config) is schema
+
+    @pytest.mark.parametrize(
+        ("order", "url"),
+        [(("base", "overlay"), STAGE_URL), (("base", "overlay", "base"), LOCAL_URL)],
+        ids=["last-wins", "repeat-kept"],
+    )
+    def test_config_arguments_merge_in_the_order_given(
+        self, tmp_path: Path, plain_config: str, order: tuple[str, ...], url: str
+    ) -> None:
+        overlay = _write(tmp_path, "overlay.yaml", {"stores": {"default": {"url": STAGE_URL}}})
+        paths = {"base": plain_config, "overlay": overlay}
+        arguments = [part for name in order for part in ("-x", f"config={paths[name]}")]
+        command_line = CommandLine().parser.parse_args(
+            [*arguments, "-x", "unrelated=1", "upgrade", "head"]
+        )
+
+        schema = StoreSchema.from_alembic_config(Config(cmd_opts=command_line))
+
+        assert schema.database.url == url
