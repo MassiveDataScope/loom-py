@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from sqlalchemy.pool import NullPool
 
-from loom.core.model.redaction import Dsn, RedactedMap
+from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import DatabaseConfig, PoolConfig, decode_database_config
 from loom.core.stores.profile import (
@@ -17,11 +17,7 @@ from loom.core.stores.profile import (
     PoolDefaults,
     RuntimeProfile,
 )
-from loom.stores.sqlalchemy import session_manager as session_manager_module
-from loom.stores.sqlalchemy.session_manager import (
-    SessionManager,
-    build_session_manager,
-)
+from loom.stores.sqlalchemy.session_manager import SessionManager, build_session_manager
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 
@@ -81,24 +77,6 @@ class TestBuildSessionManager:
         finally:
             await manager.close()
 
-    def test_connect_args_and_echo_reach_the_engine(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        seen: dict[str, Any] = {}
-        real = session_manager_module.create_async_engine
-
-        def capture(url: str, **kwargs: Any) -> Any:
-            seen.update(kwargs)
-            return real(url, **kwargs)
-
-        monkeypatch.setattr(session_manager_module, "create_async_engine", capture)
-        config = DatabaseConfig(
-            url=Dsn(_POSTGRES), echo=True, connect_args=RedactedMap({"command_timeout": 5})
-        )
-
-        build_session_manager(config, SERVER_PROFILE, database=DEFAULT_STORE)
-
-        assert seen["connect_args"] == {"command_timeout": 5}
-        assert seen["echo"] is True
-
     @pytest.mark.parametrize(
         ("section", "hidden"),
         [({}, False), ({"hide_parameters": True}, True)],
@@ -113,24 +91,17 @@ class TestBuildSessionManager:
 
         assert manager.engine.sync_engine.hide_parameters is hidden
 
-    def test_manager_options_pass_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        seen: dict[str, Any] = {}
-
-        class _Recording(SessionManager):
-            def __init__(self, url: str, **kwargs: Any) -> None:
-                seen.update(kwargs)
-                super().__init__(url, **kwargs)
-
-        monkeypatch.setattr(session_manager_module, "SessionManager", _Recording)
-
-        build_session_manager(
+    async def test_manager_options_reach_the_manager(self) -> None:
+        manager = build_session_manager(
             DatabaseConfig(url=Dsn(_POSTGRES)),
             SERVER_PROFILE,
-            inject_trace_id=False,
+            session_settings=lambda: None,
             database=DEFAULT_STORE,
         )
 
-        assert seen["inject_trace_id"] is False
+        settled = manager.has_session_settings
+        await manager.close()
+        assert settled is True
 
     async def test_a_new_profile_applies_without_touching_the_contract(self) -> None:
         lambda_profile = RuntimeProfile(

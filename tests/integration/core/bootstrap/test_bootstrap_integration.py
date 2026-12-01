@@ -33,8 +33,8 @@ from loom.core.use_case.markers import LoadById
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy import build_sqlalchemy_repository_registration_module
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
-from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.fake_repo.product.model import Product
 from tests.integration.fake_repo.product.schemas import CreateProduct
 
@@ -78,15 +78,7 @@ async def sa_env(tmp_path: Path):  # type: ignore[no-untyped-def]
     db_path = tmp_path / "bootstrap_test.sqlite"
     database_url = f"sqlite+aiosqlite:///{db_path}"
 
-    manager = SessionManager(
-        database_url,
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=DEFAULT_STORE,
-    )
+    manager = open_session_manager_at(database_url)
     async with manager.engine.begin() as conn:
         await conn.run_sync(get_metadata().create_all)
 

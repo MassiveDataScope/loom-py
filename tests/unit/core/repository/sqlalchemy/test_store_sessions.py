@@ -43,22 +43,11 @@ from loom.testing import make
 from tests.helpers.driver_errors import ROW_VALUE
 from tests.helpers.elevation import declaring
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core.conftest import SessionManagerFactory
 
 AUDIT = StoreKey("audit")
 JOINED_AUDIT = Frame(DEFAULT_STORE, frozenset({AUDIT}))
-
-
-def _manager(store: StoreKey, url: str = "sqlite+aiosqlite:///:memory:") -> SessionManager:
-    return SessionManager(
-        url,
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=store,
-    )
 
 
 @dataclass(frozen=True)
@@ -77,13 +66,8 @@ class _Stores:
 
 
 @pytest.fixture
-async def stores() -> AsyncIterator[_Stores]:
-    pair = _Stores(default=_manager(DEFAULT_STORE), audit=_manager(AUDIT))
-    try:
-        yield pair
-    finally:
-        await pair.default.close()
-        await pair.audit.close()
+def stores(session_manager_at: SessionManagerAt) -> _Stores:
+    return _Stores(default=session_manager_at(), audit=session_manager_at(store=AUDIT))
 
 
 def _handle(scope: InvocationScope, key: StoreKey) -> object:
@@ -153,15 +137,16 @@ class TestTransactional:
             with pytest.raises(UndeclaredStoreWrite, match="enlisted only store default$"):
                 await service.record()
 
-    async def test_the_refusal_never_prints_the_url_s_query(self, stores: _Stores) -> None:
-        manager = _manager(AUDIT, "postgresql+asyncpg://loom@db.internal/audit?sslpassword=hunter2")
+    async def test_the_refusal_never_prints_the_url_s_query(
+        self, stores: _Stores, session_manager_at: SessionManagerAt
+    ) -> None:
+        url = "postgresql+asyncpg://loom@db.internal/audit?sslpassword=hunter2"
+        manager = session_manager_at(url, store=AUDIT)
         service = _AuditService(manager)
-        try:
-            async with invocation(stores.coordinator()):
-                with pytest.raises(UndeclaredStoreWrite) as raised:
-                    await service.record()
-        finally:
-            await manager.close()
+
+        async with invocation(stores.coordinator()):
+            with pytest.raises(UndeclaredStoreWrite) as raised:
+                await service.record()
 
         assert "hunter2" not in str(raised.value)
 
@@ -507,9 +492,10 @@ class TestOperationSession:
         ) == [_InvocationFailed]
 
     async def test_a_cancelled_write_persists_nothing_and_returns_its_connection(
-        self, tmp_path: Path
+        self, tmp_path: Path, session_manager_at: SessionManagerAt
     ) -> None:
-        manager = _manager(AUDIT, f"sqlite+aiosqlite:///{tmp_path / 'audit.db'}")
+        url = f"sqlite+aiosqlite:///{tmp_path / 'audit.db'}"
+        manager = session_manager_at(url, store=AUDIT)
         try:
             rows = await _rows_of(manager)
             pool = manager.engine.sync_engine.pool
@@ -590,17 +576,14 @@ class TestHandedInSession:
         assert (await audit_rows.count(), await default_rows.count()) == (0, 0)
 
     async def test_a_session_of_another_engine_is_refused_without_its_secrets(
-        self, audit_rows: _AuditRows
+        self, audit_rows: _AuditRows, session_manager_at: SessionManagerAt
     ) -> None:
-        manager = _manager(
-            AUDIT, "postgresql+asyncpg://loom:s3cret@db.internal/x?sslpassword=hunter2"
-        )
-        try:
-            async with manager.session() as foreign:
-                with pytest.raises(ForeignSessionError, match="another engine") as raised:
-                    await audit_rows.insert_raw("foreign", session=foreign)
-        finally:
-            await manager.close()
+        url = "postgresql+asyncpg://loom:s3cret@db.internal/x?sslpassword=hunter2"
+        manager = session_manager_at(url, store=AUDIT)
+
+        async with manager.session() as foreign:
+            with pytest.raises(ForeignSessionError, match="another engine") as raised:
+                await audit_rows.insert_raw("foreign", session=foreign)
 
         message = str(raised.value)
         assert "s3cret" not in message

@@ -9,12 +9,13 @@ from sqlalchemy.exc import ProgrammingError
 
 from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
 from loom.core.projection.loaders import CountLoader, ExistsLoader
-from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec, PageParams
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
+from tests.helpers.persistence import open_session_manager_at
 
 pytestmark = pytest.mark.integration
 
@@ -98,8 +99,8 @@ class StatementLog:
 async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     reset_registry()
     compile_all(Ticket)
-    session_manager = SessionManager(
-        pg_admin_uri, pool_size=1, max_overflow=0, pool_pre_ping=False, store=DEFAULT_STORE
+    session_manager = open_session_manager_at(
+        pg_admin_uri, pool=PoolConfig(size=1, max_overflow=0, pre_ping=False)
     )
     async with session_manager.engine.begin() as conn:
         await conn.run_sync(get_metadata().drop_all)

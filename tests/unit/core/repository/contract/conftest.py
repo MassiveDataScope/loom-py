@@ -44,11 +44,11 @@ from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork, NoOpMongoUnitOfWork
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
-from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
+from tests.helpers.persistence import open_session_manager_at
 
 from ..mongo._fake import FakeMongoClient
 
@@ -312,16 +312,7 @@ async def _sqlalchemy_repository(
     model: type[BaseModel] = AcmeContractOrder,
 ) -> AsyncIterator[SQLAlchemyRepository[Any, Any]]:
     compile_all(model)
-    # ``None`` pool options: SQLAlchemy picks StaticPool for ``:memory:``.
-    manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=DEFAULT_STORE,
-    )
+    manager = open_session_manager_at()
     compiled = get_compiled(model)
     assert compiled is not None
     try:

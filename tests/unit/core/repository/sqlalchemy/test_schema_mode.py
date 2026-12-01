@@ -14,7 +14,6 @@ from loom.core.config.convert import convert_config
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, ColumnType, RowScoped, ScopedField
 from loom.core.model.types import Integer, Text
-from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
@@ -25,9 +24,8 @@ from loom.stores.sqlalchemy.plugin import (
 )
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
-from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.elevation import sink_for
-from tests.helpers.persistence import build_backend
+from tests.helpers.persistence import SessionManagerAt, build_backend, open_session_manager_at
 
 
 class Plain(BaseModel):
@@ -98,8 +96,8 @@ class TestSchemaMode:
 
     def test_has_session_settings_is_false_without_a_provider_and_true_with_one(self) -> None:
         url = "postgresql+asyncpg://u:p@localhost/db"
-        plain = SessionManager(url, store=DEFAULT_STORE)
-        scoped = SessionManager(url, session_settings=lambda: None, store=DEFAULT_STORE)
+        plain = open_session_manager_at(url)
+        scoped = open_session_manager_at(url, session_settings=lambda: None)
 
         assert plain.has_session_settings is False
         assert scoped.has_session_settings is True
@@ -226,16 +224,11 @@ class TestSchemaMode:
         with pytest.raises(ConfigError, match="unregistered_source"):
             wiring.prepare_models((Scoped,))
 
-    def test_create_kernel_keeps_the_elevation_sink_a_module_registered(self) -> None:
+    async def test_create_kernel_keeps_the_elevation_sink_a_module_registered(
+        self, session_manager_at: SessionManagerAt
+    ) -> None:
         config = convert_config({"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True)
-        manager = SessionManager(
-            "sqlite+aiosqlite://",
-            pool_size=None,
-            max_overflow=None,
-            pool_timeout=None,
-            pool_recycle=None,
-            store=DEFAULT_STORE,
-        )
+        manager = session_manager_at()
         sink = sink_for(manager, "editor")
 
         def register(container: LoomContainer) -> None:

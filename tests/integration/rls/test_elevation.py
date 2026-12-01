@@ -15,11 +15,11 @@ from sqlalchemy.pool import NullPool
 from loom.core.authz import Decision, Grant, Scope
 from loom.core.authz.elevation import elevation_scope
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.core.stores.catalog import DEFAULT_STORE
 from loom.stores.sqlalchemy.rls import create_schema, elevate, rls_session_settings
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from tests.helpers.elevation import sink_for
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     FLAG,
@@ -41,8 +41,8 @@ class TestElevationFlag:
         await create_schema(database.migrator, application)
         await seed_notes(database.bypass)
 
-        manager = SessionManager(
-            database.write, session_settings=rls_session_settings(application), store=DEFAULT_STORE
+        manager = open_session_manager_at(
+            database.write, session_settings=rls_session_settings(application)
         )
         decision = Decision(
             allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
@@ -79,8 +79,8 @@ class TestElevationFlag:
         await create_schema(database.migrator, application)
         await seed_notes(database.bypass)
 
-        manager = SessionManager(
-            database.write, session_settings=rls_session_settings(application), store=DEFAULT_STORE
+        manager = open_session_manager_at(
+            database.write, session_settings=rls_session_settings(application)
         )
         decision = Decision(
             allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
@@ -149,8 +149,8 @@ async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> _Nested:
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
     await create_schema(database.migrator, application)
-    manager = SessionManager(
-        database.write, session_settings=rls_session_settings(application), store=DEFAULT_STORE
+    manager = open_session_manager_at(
+        database.write, session_settings=rls_session_settings(application)
     )
     decision = Decision(
         allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))

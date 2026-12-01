@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
@@ -18,7 +17,6 @@ from loom.core.errors import BoundaryValidationError, UnknownKey
 from loom.core.model import JSON, BaseModel, ColumnField, ColumnType, LoomStruct, String
 from loom.core.model.enums import Cardinality
 from loom.core.model.relation import RelationField
-from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.query import (
     FilterGroup,
@@ -35,6 +33,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
+from tests.unit.core.conftest import SessionManagerFactory
 
 _CODEC = CursorCodec(signing="ephemeral")
 
@@ -200,23 +199,9 @@ _META_STORED = {"when": "2026-01-03T12:00:00", "price": "9.5", "tags": ["a"]}
 
 
 @pytest.fixture
-async def session_manager() -> AsyncIterator[SessionManager]:
-    compile_all(_Doc, _Customer, _Ticket, _Tag, _Case, _Swatch, _Mark, _Slot, _Badge, _Pass)
-    manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=DEFAULT_STORE,
-    )
-    compiled = get_compiled(_Doc)
-    assert compiled is not None
-    async with manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
-    yield manager
-    await manager.close()
+async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
+    compile_all(_Customer, _Ticket, _Tag, _Case, _Swatch, _Mark, _Slot, _Badge, _Pass)
+    return await sqlite_manager_for(_Doc)
 
 
 class TestJsonColumns:

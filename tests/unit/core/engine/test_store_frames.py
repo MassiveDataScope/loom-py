@@ -35,6 +35,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from tests.helpers.persistence import SessionManagerAt
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -66,17 +67,6 @@ class _NewEntry(Command, frozen=True):
 
 Orders = SQLAlchemyRepository[_Order, int]
 Entries = SQLAlchemyRepository[_AuditEntry, int]
-
-
-def _manager(store: StoreKey) -> SessionManager:
-    return SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=store,
-    )
 
 
 @dataclass
@@ -118,9 +108,9 @@ class _Stores:
 
 
 @pytest.fixture
-async def stores() -> AsyncIterator[_Stores]:
+async def stores(session_manager_at: SessionManagerAt) -> AsyncIterator[_Stores]:
     compile_all(_Order, _AuditEntry)
-    default, audit = _manager(DEFAULT_STORE), _manager(AUDIT)
+    default, audit = session_manager_at(), session_manager_at(store=AUDIT)
     codec = CursorCodec(signing="ephemeral")
     pair = _Stores(
         default=default,
@@ -139,11 +129,7 @@ async def stores() -> AsyncIterator[_Stores]:
         pair.audit_statements.append(statement)
 
     event.listen(audit.engine.sync_engine, "before_cursor_execute", record)
-    try:
-        yield pair
-    finally:
-        await default.close()
-        await audit.close()
+    yield pair
 
 
 EntryWrite = Callable[[Any], Awaitable[object]]

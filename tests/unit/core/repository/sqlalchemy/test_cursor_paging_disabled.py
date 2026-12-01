@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-
 import pytest
 
 from loom.core.command import Command
 from loom.core.errors import UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField
-from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -18,9 +15,8 @@ from loom.core.stores.repository import (
     SortSpec,
 )
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.schema import compile_all, get_compiled
-from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
+from tests.unit.core.conftest import SessionManagerFactory
 
 
 class _Row(BaseModel):
@@ -35,27 +31,15 @@ class _CreateRow(Command, frozen=True):
 
 
 @pytest.fixture
-async def repository() -> AsyncIterator[SQLAlchemyRepository[_Row, int]]:
-    compile_all(_Row)
-    manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=DEFAULT_STORE,
-    )
-    compiled = get_compiled(_Row)
-    assert compiled is not None
-    async with manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
+async def repository(
+    sqlite_manager_for: SessionManagerFactory,
+) -> SQLAlchemyRepository[_Row, int]:
+    manager = await sqlite_manager_for(_Row)
     repo: SQLAlchemyRepository[_Row, int] = SQLAlchemyRepository(
         session_manager=manager, model=_Row, cursor_codec=CursorCodec.disabled()
     )
     await repo.create_many([_CreateRow(rank=rank) for rank in (1, 2, 3)])
-    yield repo
-    await manager.close()
+    return repo
 
 
 class TestCursorPagingWithTheDisabledCodec:

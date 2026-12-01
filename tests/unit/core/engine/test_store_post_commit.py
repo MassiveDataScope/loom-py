@@ -47,6 +47,7 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from tests.helpers.jobs import SQS_URL, EmailJob, SQSClient, sqs_service
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core.cache._doubles import CountingCacheStore
 
 pytestmark = pytest.mark.timeout(30)
@@ -156,17 +157,6 @@ class _JoinsAudit(_Steps, UseCase[_Order, None]):
         self.steps = steps
 
 
-def _manager(store: StoreKey) -> SessionManager:
-    return SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=store,
-    )
-
-
 class _Stores:
     """Two SQLite stores, a store without transactions, an executor owning all three."""
 
@@ -223,9 +213,9 @@ class _Stores:
 
 
 @pytest.fixture
-async def stores() -> AsyncIterator[_Stores]:
+async def stores(session_manager_at: SessionManagerAt) -> AsyncIterator[_Stores]:
     compile_all(_Order, _Entry)
-    default, audit = _manager(DEFAULT_STORE), _manager(AUDIT)
+    default, audit = session_manager_at(), session_manager_at(store=AUDIT)
     for model, manager in ((_Order, default), (_Entry, audit)):
         compiled = get_compiled(model)
         assert compiled is not None
@@ -235,8 +225,6 @@ async def stores() -> AsyncIterator[_Stores]:
         yield _Stores(default, audit)
     finally:
         FAILURES.clear()
-        await default.close()
-        await audit.close()
 
 
 def _raises(error: type[BaseException] | None) -> AbstractContextManager[object]:

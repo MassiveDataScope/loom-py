@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.model.redaction import Dsn, RedactedMap
+from loom.core.errors import InvalidValue
+from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import (
     DatabaseConfig,
@@ -50,6 +51,23 @@ class TestDatabaseConfig:
             schema=config.schema,
         )
         assert config.schema.mode == "external"
+
+    def test_with_url_keeps_every_key_and_clears_the_credentials(self) -> None:
+        config = DatabaseConfig(
+            url=Dsn(_URL), username="app", password=Secret("p"), connect_timeout=3
+        )
+
+        moved = config.with_url("postgresql+asyncpg://migrator:m@db/app")
+
+        assert moved == DatabaseConfig(
+            url=Dsn("postgresql+asyncpg://migrator:m@db/app"), connect_timeout=3
+        )
+
+    def test_with_url_refuses_a_url_the_kept_timeouts_do_not_fit(self) -> None:
+        config = DatabaseConfig(url=Dsn(_URL), connect_timeout=3)
+
+        with pytest.raises(InvalidValue, match="connect_timeout applies"):
+            config.with_url("sqlite+aiosqlite:///:memory:")
 
     def test_an_absent_pool_declares_nothing(self) -> None:
         config = decode_database_config({"url": _URL}, path="database")

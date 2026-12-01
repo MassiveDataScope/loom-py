@@ -11,9 +11,10 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import PoolConfig
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import SessionSettings
+from tests.helpers.persistence import open_session_manager_at
 
 from .conftest import ROWS_TABLE, TENANT_SETTING
 
@@ -43,13 +44,10 @@ def raising_provider() -> Mapping[str, str] | None:
 def _manager(
     uri: str, session_settings: SessionSettings | None, pool_size: int = 4
 ) -> SessionManager:
-    return SessionManager(
+    return open_session_manager_at(
         uri,
         session_settings=session_settings,
-        pool_size=pool_size,
-        max_overflow=0,
-        pool_pre_ping=False,
-        store=DEFAULT_STORE,
+        pool=PoolConfig(size=pool_size, max_overflow=0, pre_ping=False),
     )
 
 

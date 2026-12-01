@@ -13,6 +13,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from loom.core.model.redaction import Dsn
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
@@ -48,7 +50,7 @@ class TestGuard:
         before = await scalar(database.superuser, roles)
 
         await apply_bootstrap(
-            module_database_uri,
+            DatabaseConfig(url=Dsn(module_database_uri)),
             BootstrapConfig(
                 schema="guard_b",
                 roles=DatabaseRoles(owner="guard_b_owner", migrator="guard_b_migrator"),
@@ -87,7 +89,9 @@ class TestGuard:
         )
 
         with pytest.raises(asyncpg.PostgresError) as failure:
-            await apply_bootstrap(module_database_uri, bootstrap_config, passwords={})
+            await apply_bootstrap(
+                DatabaseConfig(url=Dsn(module_database_uri)), bootstrap_config, passwords={}
+            )
 
         assert failure.value.sqlstate == "42501"
         assert "never adopts a role" in str(failure.value)

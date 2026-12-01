@@ -29,6 +29,7 @@ from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.stores.mongo.uow import MongoUnitOfWorkFactory
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from tests.helpers.persistence import open_session_manager_at
 
 from ...repository.mongo._fake import FakeMongoClient
 from .._lifecycle_doubles import Broker, Log, RecordingExecutionObserver, start_hanging
@@ -109,16 +110,7 @@ class CountingSessionManager:
 @asynccontextmanager
 async def sqlite_session_manager() -> AsyncIterator[CountingSessionManager]:
     """Yield a counting session manager over an in-memory sqlite engine."""
-    # ``None`` pool options: SQLAlchemy picks StaticPool for ``:memory:``.
-    manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=DEFAULT_STORE,
-    )
+    manager = open_session_manager_at()
     try:
         yield CountingSessionManager(manager)
     finally:

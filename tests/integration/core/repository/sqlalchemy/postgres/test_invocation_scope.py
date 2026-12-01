@@ -21,10 +21,12 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import Conflict, ScopeOwnershipError
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import PoolConfig
 from loom.core.stores.uow.coordinator import OrderedCommits, Uncertain
 from loom.core.stores.uow.scope import Frame, current_scope, invocation
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.support.scope_doubles import BusinessError, Run
 
 
@@ -49,13 +51,8 @@ async def table(pg_admin_uri: str) -> AsyncIterator[str]:
 
 @pytest.fixture
 async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
-    session_manager = SessionManager(
-        pg_admin_uri,
-        pool_size=2,
-        max_overflow=0,
-        pool_timeout=5,
-        pool_recycle=None,
-        store=DEFAULT_STORE,
+    session_manager = open_session_manager_at(
+        pg_admin_uri, pool=PoolConfig(size=2, max_overflow=0, timeout=5)
     )
     try:
         yield session_manager

@@ -1,3 +1,4 @@
+from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.model import (
     AuditableModel,
     AuditActorMixin,
@@ -30,6 +31,7 @@ __all__ = [
     "TimestampMixin",
     "SQLAlchemyDefaultRepositoryBuilder",
     "build_session_manager",
+    "create_store_engine",
     "build_sqlalchemy_repository_registration_module",
     "transactional",
     "with_session_scope",

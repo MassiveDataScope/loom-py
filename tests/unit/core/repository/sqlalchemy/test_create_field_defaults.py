@@ -2,18 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-
 import msgspec
 import pytest
 
 from loom.core.command import Command
 from loom.core.model import BaseModel, ColumnField
-from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.schema import compile_all, get_compiled
-from loom.stores.sqlalchemy.session_manager import SessionManager
+from tests.unit.core.conftest import SessionManagerFactory
 
 
 class _Asset(BaseModel):
@@ -38,27 +34,13 @@ class _UpdateAsset(Command, frozen=True):
 
 
 @pytest.fixture
-async def repo() -> AsyncIterator[SQLAlchemyRepository[_Asset, int]]:
-    compile_all(_Asset)
-    manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=DEFAULT_STORE,
-    )
-    compiled = get_compiled(_Asset)
-    assert compiled is not None
-    async with manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
-    yield SQLAlchemyRepository(
+async def repo(sqlite_manager_for: SessionManagerFactory) -> SQLAlchemyRepository[_Asset, int]:
+    manager = await sqlite_manager_for(_Asset)
+    return SQLAlchemyRepository(
         session_manager=manager,
         model=_Asset,
         cursor_codec=CursorCodec(signing="ephemeral"),
     )
-    await manager.close()
 
 
 class TestCreateKeepsFieldDefaults:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -23,6 +23,7 @@ from loom.core.stores.uow.coordinator import OrderedCommits, PhysicalStore
 from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.elevation import sink_for
+from tests.helpers.persistence import SessionManagerAt
 
 WRITE = Permission("rows.write")
 CATALOG = RoleCatalog((WRITE,), (Role("editor", (WRITE,)),))
@@ -106,19 +107,8 @@ class _Given:
 
 
 @pytest.fixture
-async def manager() -> AsyncIterator[SessionManager]:
-    built = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=DEFAULT_STORE,
-    )
-    try:
-        yield built
-    finally:
-        await built.close()
+def manager(session_manager_at: SessionManagerAt) -> SessionManager:
+    return session_manager_at()
 
 
 def _decision() -> Decision:

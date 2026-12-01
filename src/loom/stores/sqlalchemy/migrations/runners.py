@@ -24,13 +24,14 @@ from alembic.script import Script, ScriptDirectory
 from alembic.util.exc import CommandError
 from sqlalchemy import Connection, event, text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
+from loom.core.errors import InvalidValue
 from loom.core.model.audited import AuditedTables
 from loom.core.model.scoped import registered_model_tables
 from loom.core.schema_names import SchemaNames
+from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
 from loom.stores.sqlalchemy.rls.audit import present_audited, reconcile_audited
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
@@ -45,6 +46,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
 )
 
 if TYPE_CHECKING:
+    from loom.core.stores.database import DatabaseConfig
     from loom.stores.sqlalchemy.alembic import StoreSchema
 
 IncludeObject = Callable[[Any, "str | None", str, bool, Any], bool]
@@ -81,6 +83,7 @@ _ASSERT_SCHEMA: Final = text(ASSERT_SCHEMA)
 _GUARD_FIRST: Final = text(GUARD_FIRST)
 _LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
 _SET_TIMEOUTS: Final = text(SET_TIMEOUTS)
+_URL_OPTION: Final = "sqlalchemy.url"
 
 
 def alembic_config(script_location: str, url: str) -> Config:
@@ -91,11 +94,27 @@ def alembic_config(script_location: str, url: str) -> Config:
     """
     config = Config()
     config.set_main_option(SCRIPT_LOCATION, script_location)
-    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    config.set_main_option(_URL_OPTION, url.replace("%", "%%"))
     config.attributes["tree"] = (
         DATA_TREE if Path(script_location).name == DATA_TREE else STRUCTURAL_TREE
     )
     return config
+
+
+def migration_database(config: Config, schema: StoreSchema) -> DatabaseConfig:
+    """The store section of *schema* at the URL *config* records as ``sqlalchemy.url``.
+
+    Raises:
+        ConfigError: When ``sqlalchemy.url`` is missing or empty, or the URL does
+            not fit the section (a timeout on a URL that is not asyncpg).
+    """
+    url = config.get_main_option(_URL_OPTION)
+    if not url:
+        raise ConfigError(f"set {_URL_OPTION} in the Alembic configuration")
+    try:
+        return schema.database.with_url(url.replace("%%", "%"))
+    except InvalidValue as exc:
+        raise ConfigError(f"{_URL_OPTION}: {exc}") from exc
 
 
 def run_migrations(
@@ -239,8 +258,7 @@ def _sqlstate(exc: DBAPIError) -> str | None:
 
 async def _registry_drift(config: Config, schema: StoreSchema) -> None:
     bootstrap = _require_bootstrap(schema)
-    url = str(config.get_main_option("sqlalchemy.url")).replace("%%", "%")
-    engine = create_async_engine(url, poolclass=NullPool)
+    engine = create_store_engine(migration_database(config, schema), poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             await connection.execute(_GUARD_FIRST, _guard(bootstrap.names.guard))

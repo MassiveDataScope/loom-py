@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -19,7 +19,15 @@ from loom.core.stores import (
     StoreWiring,
 )
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreKey, load_catalog
+from loom.core.stores.database import DatabaseConfig, PoolConfig
 from loom.core.stores.repository import CursorCodec
+from loom.testing import make
+
+if TYPE_CHECKING:
+    from loom.stores.sqlalchemy.session_manager import SessionManager
+
+SessionManagerAt = Callable[..., "SessionManager"]
+"""The ``session_manager_at`` fixture: :func:`open_session_manager_at`, closed at teardown."""
 
 
 def build_backend(
@@ -57,3 +65,25 @@ def record_catalogs(monkeypatch: pytest.MonkeyPatch) -> list[StoreCatalog]:
 
     monkeypatch.setattr(StoreCatalog, "__init__", recorded)
     return built
+
+
+def open_session_manager_at(
+    url: str | None = None,
+    *,
+    pool: PoolConfig | None = None,
+    store: StoreKey = DEFAULT_STORE,
+    **options: Any,
+) -> SessionManager:
+    """A session manager built as the runtime builds one, under the server profile.
+
+    The section is ``make(DatabaseConfig)``, an in-memory SQLite store, at *url*
+    when given and with *pool* as its pool keys; *options* are further
+    :class:`~loom.stores.sqlalchemy.session_manager.SessionManager` keywords.
+    The caller closes it.
+    """
+    from loom.stores.sqlalchemy.session_manager import build_session_manager
+
+    section = make(DatabaseConfig, pool=pool or PoolConfig())
+    if url is not None:
+        section = section.with_url(url)
+    return build_session_manager(section, SERVER_PROFILE, database=store, **options)

@@ -104,7 +104,7 @@ class TestSchemaCommands:
             "SELECT create_audit_partition('2024-01-01 00:00:00+00')",
             "SELECT create_audit_partition('2024-02-01 00:00:00+00')",
         )
-        dropped = await _run("audit", "drop-expired")
+        dropped = await _run("audit", "drop-expired", "--config", str(config))
         assert dropped == (0, "dropped audit_log_p202401\n")
         remaining = await scalar(
             module_database_uri,

@@ -11,8 +11,10 @@ from pathlib import Path
 
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
 from loom.stores.sqlalchemy.migrations.runners import (
+    DATA_TREE,
     alembic_config,
     check,
+    migration_database,
     run_data_migrations,
     run_migrations,
 )
@@ -20,9 +22,11 @@ from loom.stores.sqlalchemy.migrations.runners import (
 ENV_TEMPLATE_PATH = Path(__file__).with_name("env_template.py.txt")
 
 __all__ = [
+    "DATA_TREE",
     "ENV_TEMPLATE_PATH",
     "alembic_config",
     "check",
+    "migration_database",
     "run_data_migrations",
     "run_migrations",
     "scope_protection_hook",

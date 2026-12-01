@@ -23,11 +23,13 @@ from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE_PATH
+from loom.core.stores.database import DatabaseConfig
+from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.rls.config import POSTGRES_SCRAM_ITERATIONS, BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import pending_revisions, preflight_sql
 from loom.stores.sqlalchemy.rls.integrity import guard_problems
@@ -72,7 +74,7 @@ def scram_sha256_verifier(
 
 
 async def apply_bootstrap(
-    superuser_url: str,
+    superuser: DatabaseConfig,
     config: BootstrapConfig,
     passwords: Mapping[str, str],
     *,
@@ -82,7 +84,10 @@ async def apply_bootstrap(
 ) -> None:
     """Install or upgrade the guard of ``config.schema`` and configure it, in one transaction.
 
-    *path* is the dotted path of the store section *config* was read from
+    *superuser* is the store section at the superuser's URL
+    (:meth:`~loom.core.stores.database.DatabaseConfig.with_url`), so the
+    bootstrap connects with the store's driver arguments. *path* is the
+    dotted path of the store section *config* was read from
     (``StoreSchema.path``), which a refused name or timeout names.
 
     Raises:
@@ -102,7 +107,7 @@ async def apply_bootstrap(
         )
         for user, password in passwords.items()
     }
-    engine = create_async_engine(superuser_url, poolclass=NullPool)
+    engine = create_store_engine(superuser, poolclass=NullPool)
     try:
         async with engine.begin() as connection:
             await connection.execute(_QUIET_LOGS)

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Any, ClassVar, Final, Literal, TypeVar
+from typing import Any, ClassVar, Final, Literal, Self, TypeVar
 
 import msgspec
 
@@ -34,6 +34,8 @@ EXTERNAL: Final = "external"
 _ASYNCPG: Final = "postgresql+asyncpg"
 _ASYNCPG_TIMEOUTS: Final = {"connect_timeout": "timeout", "read_timeout": "command_timeout"}
 """The standard timeouts, mapped to the asyncpg ``connect()`` argument each one sets."""
+_LOGIN_ARGUMENTS: Final = frozenset({"user", "password"})
+"""Driver ``connect()`` arguments that would override the URL's login."""
 
 
 class SchemaRoles(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fields=True):
@@ -151,7 +153,8 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             out of its error messages and logs.
         pool: Connection-pool keys; see :class:`PoolConfig`.
         connect_args: Passed to the driver's ``connect()`` as written. Secret
-            names in it are hidden.
+            names in it are hidden; ``user`` and ``password`` are refused, the
+            login is the URL's or ``username``/``password``.
         schema: Startup schema handling; see :class:`SchemaConfig`.
         connect_timeout: Seconds to establish a connection; ``postgresql+asyncpg``
             URLs only (asyncpg ``timeout``).
@@ -160,9 +163,10 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
 
     Raises:
         InvalidValue: When the URL is empty, a timeout is set for a URL that is
-            not ``postgresql+asyncpg``, or ``connect_args`` sets the asyncpg
-            argument a timeout decides. Surfaced as ``ConfigError``, naming
-            the section, through :func:`decode_database_config`.
+            not ``postgresql+asyncpg``, or ``connect_args`` sets ``user``,
+            ``password`` or the asyncpg argument a timeout decides. Surfaced
+            as ``ConfigError``, naming the section, through
+            :func:`decode_database_config`.
     """
 
     _RETIRED_KEYS: ClassVar[Mapping[str, str]] = MappingProxyType(
@@ -188,6 +192,16 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
 
     def __post_init__(self) -> None:
         require_text(self.url, "url")
+        logins = sorted(_LOGIN_ARGUMENTS & set(self.connect_args))
+        if logins:
+            raise InvalidValue(
+                f"connect_args sets {', '.join(logins)}; the login is the URL's, "
+                "or username and password"
+            )
+        self._require_asyncpg_timeouts()
+
+    def _require_asyncpg_timeouts(self) -> None:
+        """Refuse a standard timeout on a non-asyncpg URL or one ``connect_args`` also sets."""
         timeouts = self._asyncpg_timeouts()
         if not timeouts:
             return
@@ -216,6 +230,18 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         options = {str(key): value for key, value in self.connect_args.items()}
         options.update(self._asyncpg_timeouts())
         return options
+
+    def with_url(self, url: str) -> Self:
+        """This section at *url*, as another database login of the store connects.
+
+        ``username`` and ``password`` are cleared, so the credentials are
+        *url*'s; every other key, the driver arguments and timeouts included,
+        is kept.
+
+        Raises:
+            InvalidValue: As the constructor, for the new URL.
+        """
+        return msgspec.structs.replace(self, url=Dsn(url), username=None, password=None)
 
     def _asyncpg_timeouts(self) -> dict[str, int]:
         """Return the declared standard timeouts under their asyncpg argument names."""
