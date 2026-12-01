@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, assert_never
 
 from loom.core.command.base import Command
 from loom.core.command.introspection import get_patch_fields
@@ -25,6 +25,8 @@ class PredicateOp(StrEnum):
                 return any(results)
             case PredicateOp.AND:
                 return all(results)
+            case _:
+                assert_never(self)
 
 
 @dataclass(frozen=True, slots=True)

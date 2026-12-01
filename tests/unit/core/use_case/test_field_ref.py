@@ -26,8 +26,11 @@ class TestFieldRef:
         assert ref.leaf == "name"
 
     @pytest.mark.parametrize("name", ["resolve", "is_present"])
-    def test_method_name_is_reserved_after_a_segment_only(self, name: str) -> None:
+    def test_method_name_reaches_a_top_level_field(self, name: str) -> None:
         assert getattr(F("user"), name).path == (name,)
+
+    @pytest.mark.parametrize("name", ["resolve", "is_present"])
+    def test_method_name_is_reserved_after_a_segment(self, name: str) -> None:
         assert callable(getattr(F("user").profile, name))
 
     def test_supports_or_expression(self) -> None:

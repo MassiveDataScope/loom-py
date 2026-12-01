@@ -80,6 +80,10 @@ class TestCompute:
         compute = Compute.set(F(TagArticle).slug).from_command(F(TagArticle).meta.items)
 
         assert compute(TagArticle(meta={"items": "x"}), frozenset()).slug == "x"
+
+    def test_dsl_raises_key_error_for_a_missing_dict_key(self) -> None:
+        compute = Compute.set(F(TagArticle).slug).from_command(F(TagArticle).meta.items)
+
         with pytest.raises(KeyError):
             compute(TagArticle(meta={}), frozenset())
 

@@ -22,7 +22,6 @@ from loom.core.expr.nodes import (
 )
 from loom.core.expr.refs import PathRef
 
-ComparisonExpr = EqExpr | NeExpr | GtExpr | GeExpr | LtExpr | LeExpr
 Evaluator = Callable[[Any, Mapping[str, Any]], Any]
 
 
@@ -65,7 +64,9 @@ def _eval_path(expr: PathRef, roots: Mapping[str, Any]) -> Any:
     return resolve_path(roots[expr.root], expr.path)
 
 
-def _eval_comparison(expr: ComparisonExpr, roots: Mapping[str, Any]) -> bool:
+def _eval_comparison(
+    expr: EqExpr | NeExpr | GtExpr | GeExpr | LtExpr | LeExpr, roots: Mapping[str, Any]
+) -> bool:
     compare = _COMPARISONS[type(expr)]
     return bool(compare(evaluate_expr(expr.left, roots), evaluate_expr(expr.right, roots)))
 
@@ -91,7 +92,9 @@ def _eval_not(expr: NotExpr, roots: Mapping[str, Any]) -> bool:
     return not bool(evaluate_expr(expr.operand, roots))
 
 
-_COMPARISONS: dict[type[Any], Callable[[Any, Any], Any]] = {
+_COMPARISONS: dict[
+    type[EqExpr | NeExpr | GtExpr | GeExpr | LtExpr | LeExpr], Callable[[Any, Any], bool]
+] = {
     EqExpr: operator.eq,
     NeExpr: operator.ne,
     GtExpr: operator.gt,
