@@ -21,6 +21,10 @@ class TestScopedTables:
     ) -> None:
         assert ScopedTables((NOTES, EVENTS)).partitioned(name) == table
 
+    def test_by_name_is_a_read_only_view(self) -> None:
+        with pytest.raises(TypeError):
+            ScopedTables((NOTES,)).by_name["events"] = EVENTS  # type: ignore[index]
+
     @pytest.mark.parametrize(
         "repeated",
         [ScopedTable("other", "notes", (), READ_WRITE), NOTES],

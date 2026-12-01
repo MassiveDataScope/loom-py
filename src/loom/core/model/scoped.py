@@ -75,6 +75,7 @@ class ScopedTables(Mapping[tuple[str | None, str], ScopedTable]):
     _by_name: Mapping[str, ScopedTable] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "tables", tuple(self.tables))
         by_name = {table.name: table for table in self.tables}
         if len(by_name) != len(self.tables):
             counts = Counter(table.name for table in self.tables)

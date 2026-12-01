@@ -358,8 +358,9 @@ class TestForeignParent:
 
         report = await verify(database.superuser, application)
 
-        assert [f.actual for f in report.findings if f.check == "registry"] == [
-            "registered tables: ['note_events', 'note_items', 'notes', 'stray']"
+        registry_checks = {"registry", "partition.registration"}
+        assert [(f.check, f.actual) for f in report.findings if f.check in registry_checks] == [
+            ("registry", "registered tables: ['note_events', 'note_items', 'notes', 'stray']")
         ]
 
     async def test_the_migrations_guard_refuses_the_partition(
