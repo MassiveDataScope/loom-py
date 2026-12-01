@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
 
 import pytest
 from sqlalchemy import Engine, create_engine, text
@@ -90,25 +89,6 @@ class TestSessionSettings:
                 SERVER_PROFILE,
                 session_settings=lambda: None,
                 database=DEFAULT_STORE,
-            )
-
-    @pytest.mark.parametrize(
-        "engine_kwargs",
-        [
-            {"isolation_level": "AUTOCOMMIT"},
-            {"isolation_level": "autocommit"},
-            {"execution_options": {"isolation_level": "AUTOCOMMIT"}},
-        ],
-    )
-    def test_session_settings_with_autocommit_is_rejected_at_construction(
-        self,
-        engine_kwargs: dict[str, Any],
-    ) -> None:
-        with pytest.raises(ValueError, match="AUTOCOMMIT"):
-            open_session_manager_at(
-                "postgresql+asyncpg://user:secret@localhost/db",
-                session_settings=lambda: None,
-                **engine_kwargs,
             )
 
     async def test_without_session_settings_sessions_carry_only_the_delegation_check(

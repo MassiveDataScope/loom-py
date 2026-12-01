@@ -10,6 +10,7 @@ points.
 
 from loom.core.stores.database import (
     DatabaseConfig,
+    IsolationLevel,
     PoolConfig,
     SchemaConfig,
     decode_database_config,
@@ -37,6 +38,7 @@ __all__ = [
     "WORKER_PROFILE",
     "StorePluginContext",
     "DatabaseConfig",
+    "IsolationLevel",
     "NullStorePlugin",
     "StorePlugin",
     "StoreWiring",

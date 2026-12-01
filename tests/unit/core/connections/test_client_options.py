@@ -151,11 +151,22 @@ class TestRelationalConnectOptions:
         with pytest.raises(ValueError, match="connect_args sets command_timeout"):
             DatabaseConfig(url=address, read_timeout=30, connect_args=connect_args)
 
-    @pytest.mark.parametrize("argument", ["user", "password"], ids=["user", "password"])
-    def test_a_login_in_connect_args_is_refused(self, argument: str) -> None:
+    @pytest.mark.parametrize(
+        ("argument", "decided_by"),
+        [
+            ("user", "the login is the URL"),
+            ("password", "the login is the URL"),
+            ("isolation_level", r"stores\.<name>\.isolation_level"),
+            ("autocommit", r"stores\.<name>\.isolation_level"),
+        ],
+        ids=["user", "password", "isolation-level", "autocommit"],
+    )
+    def test_an_argument_another_key_decides_is_refused_in_connect_args(
+        self, argument: str, decided_by: str
+    ) -> None:
         connect_args = RedactedMap({argument: "ops"})
 
-        with pytest.raises(ValueError, match=f"connect_args sets {argument}; the login is the URL"):
+        with pytest.raises(ValueError, match=f"connect_args sets {argument}: {decided_by}"):
             DatabaseConfig(url=Dsn("postgresql+asyncpg://h/db"), connect_args=connect_args)
 
     def test_a_decoded_section_names_its_path_when_a_timeout_does_not_apply(self) -> None:

@@ -528,6 +528,7 @@ stores:
     backend: sqlalchemy
     url: postgresql+asyncpg://app@db/app
     hide_parameters: true
+    isolation_level: READ COMMITTED
     connect_args:
       timeout: 5
       command_timeout: 10
@@ -542,6 +543,7 @@ stores:
 | Key | Meaning |
 |---|---|
 | `hide_parameters` | Passed to SQLAlchemy's engine: bound parameters are left out of its error messages and logs. Default `false`. The driver's own text, such as a Postgres `DETAIL:` line, is not affected. |
+| `isolation_level` | `stores.<name>.isolation_level`: the transaction isolation of every connection, passed to SQLAlchemy's engine. One of `SERIALIZABLE`, `REPEATABLE READ`, `READ COMMITTED` or `READ UNCOMMITTED`, written exactly so; any other value, lowercase included, is a `ConfigError`. Absent, the server's default applies. `AUTOCOMMIT` is refused because a store session is transactional: its unit of work must be able to roll back; so are `isolation_level` and `autocommit` in `connect_args`, and an `isolation_level` engine keyword or execution option. A driver option in the URL query (psycopg's `?autocommit=true`) is outside what loom checks. `with_url` keeps the level, so migrations and admin tools connect at it too. A dialect may support fewer levels (SQLite: `READ UNCOMMITTED` and `SERIALIZABLE` only); another level then fails at the first connection. |
 | `connect_args` | Passed to the driver's `connect()` as written. |
 | `connect_args.timeout` | asyncpg: seconds to establish a connection. |
 | `connect_args.command_timeout` | asyncpg: seconds per statement. |

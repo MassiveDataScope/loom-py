@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy.engine import make_url
@@ -17,8 +18,8 @@ def create_store_engine(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEn
     ``username`` and ``password``, when set, win over the URL's credentials.
     The driver's ``connect()`` takes
     :meth:`~loom.core.stores.database.DatabaseConfig.client_options`; the
-    engine takes ``echo`` and ``hide_parameters``. The section's secrets are
-    revealed only to the driver.
+    engine takes ``echo``, ``hide_parameters`` and ``isolation_level``. The
+    section's secrets are revealed only to the driver.
 
     Args:
         config: The store section, or
@@ -28,13 +29,23 @@ def create_store_engine(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEn
             ``poolclass``.
 
     Raises:
-        TypeError: When *engine_kwargs* names ``connect_args``, ``echo`` or
-            ``hide_parameters``, which *config* decides.
+        TypeError: When *engine_kwargs* names ``connect_args``, ``echo``,
+            ``hide_parameters`` or ``isolation_level``, which *config* decides,
+            or sets ``isolation_level`` inside ``execution_options``.
 
     Example::
 
         engine = create_store_engine(schema.database.with_url(url), poolclass=NullPool)
     """
+    options = engine_kwargs.get("execution_options")
+    sets_isolation = "isolation_level" in engine_kwargs or (
+        isinstance(options, Mapping) and "isolation_level" in options
+    )
+    if sets_isolation:
+        raise TypeError(
+            "isolation_level is the store section's: set stores.<name>.isolation_level, "
+            "not an engine keyword or execution option"
+        )
     url = make_url(config.url.reveal())
     if config.username is not None:
         url = url.set(username=config.username)
@@ -44,6 +55,7 @@ def create_store_engine(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEn
         url,
         echo=config.echo,
         hide_parameters=config.hide_parameters,
+        isolation_level=config.isolation_level,
         connect_args=reveal_for_driver(config.client_options()),
         **engine_kwargs,
     )

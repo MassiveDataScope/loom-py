@@ -8,13 +8,15 @@ of the entry point's :class:`~loom.core.stores.profile.RuntimeProfile`.
 
 The section follows the connection standard of :mod:`loom.core.connections`:
 ``url``, ``connect_timeout`` and ``read_timeout`` in seconds, ``pool.size``
-and ``pool.timeout``. This module imports no driver: streaming resolves its
+and ``pool.timeout``; ``isolation_level`` pins the transaction isolation of
+every connection. This module imports no driver: streaming resolves its
 configuration without the SQLAlchemy extra installed.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, ClassVar, Final, Literal, Self, TypeVar
 
@@ -34,8 +36,24 @@ EXTERNAL: Final = "external"
 _ASYNCPG: Final = "postgresql+asyncpg"
 _ASYNCPG_TIMEOUTS: Final = {"connect_timeout": "timeout", "read_timeout": "command_timeout"}
 """The standard timeouts, mapped to the asyncpg ``connect()`` argument each one sets."""
-_LOGIN_ARGUMENTS: Final = frozenset({"user", "password"})
-"""Driver ``connect()`` arguments that would override the URL's login."""
+_LOGIN: Final = "the login is the URL's, or username and password"
+_ISOLATION: Final = "stores.<name>.isolation_level decides the isolation"
+_SECTION_ARGUMENTS: Final = MappingProxyType(
+    {"user": _LOGIN, "password": _LOGIN, "isolation_level": _ISOLATION, "autocommit": _ISOLATION}
+)
+"""Driver ``connect()`` arguments another key of the section decides, with where each is set."""
+
+
+class IsolationLevel(StrEnum):
+    """``stores.<name>.isolation_level``: the four ANSI levels, spelt as SQLAlchemy spells them.
+
+    ``AUTOCOMMIT`` is not one: a store session is transactional.
+    """
+
+    SERIALIZABLE = "SERIALIZABLE"
+    REPEATABLE_READ = "REPEATABLE READ"
+    READ_COMMITTED = "READ COMMITTED"
+    READ_UNCOMMITTED = "READ UNCOMMITTED"
 
 
 class SchemaRoles(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fields=True):
@@ -154,19 +172,24 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         pool: Connection-pool keys; see :class:`PoolConfig`.
         connect_args: Passed to the driver's ``connect()`` as written. Secret
             names in it are hidden; ``user`` and ``password`` are refused, the
-            login is the URL's or ``username``/``password``.
+            login is the URL's or ``username``/``password``, and so are
+            ``isolation_level`` and ``autocommit``, which ``isolation_level``
+            decides.
         schema: Startup schema handling; see :class:`SchemaConfig`.
         connect_timeout: Seconds to establish a connection; ``postgresql+asyncpg``
             URLs only (asyncpg ``timeout``).
         read_timeout: Seconds a statement may run; ``postgresql+asyncpg`` URLs
             only (asyncpg ``command_timeout``).
+        isolation_level: The transaction isolation of every connection; ``None``
+            keeps the server's default. Written exactly as
+            :class:`IsolationLevel` spells it, and kept by :meth:`with_url`.
 
     Raises:
         InvalidValue: When the URL is empty, a timeout is set for a URL that is
-            not ``postgresql+asyncpg``, or ``connect_args`` sets ``user``,
-            ``password`` or the asyncpg argument a timeout decides. Surfaced
-            as ``ConfigError``, naming the section, through
-            :func:`decode_database_config`.
+            not ``postgresql+asyncpg``, ``isolation_level`` is not an
+            :class:`IsolationLevel`, or ``connect_args`` sets an argument
+            another key decides. Surfaced as ``ConfigError``, naming the
+            section, through :func:`decode_database_config`.
     """
 
     _RETIRED_KEYS: ClassVar[Mapping[str, str]] = MappingProxyType(
@@ -189,16 +212,31 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
     schema: SchemaConfig = msgspec.field(default_factory=SchemaConfig)
     connect_timeout: PositiveInt | None = None
     read_timeout: PositiveInt | None = None
+    isolation_level: IsolationLevel | None = None
 
     def __post_init__(self) -> None:
         require_text(self.url, "url")
-        logins = sorted(_LOGIN_ARGUMENTS & set(self.connect_args))
-        if logins:
+        decided = sorted(_SECTION_ARGUMENTS.keys() & set(self.connect_args))
+        if decided:
             raise InvalidValue(
-                f"connect_args sets {', '.join(logins)}; the login is the URL's, "
-                "or username and password"
+                "; ".join(f"connect_args sets {key}: {_SECTION_ARGUMENTS[key]}" for key in decided)
             )
         self._require_asyncpg_timeouts()
+        self._require_isolation_level()
+
+    def _require_isolation_level(self) -> None:
+        """Hold ``isolation_level`` as an :class:`IsolationLevel`, refusing any other value."""
+        if self.isolation_level is None:
+            return
+        try:
+            level = IsolationLevel(self.isolation_level)
+        except ValueError:
+            written = str(self.isolation_level)
+            refusal = f"isolation_level {written!r} is not one of {', '.join(IsolationLevel)}"
+            if written.upper() == "AUTOCOMMIT":
+                refusal += "; AUTOCOMMIT is refused because a store session is transactional"
+            raise InvalidValue(refusal) from None
+        msgspec.structs.force_setattr(self, "isolation_level", level)
 
     def _require_asyncpg_timeouts(self) -> None:
         """Refuse a standard timeout on a non-asyncpg URL or one ``connect_args`` also sets."""
@@ -264,8 +302,9 @@ def decode_database_config(data: Mapping[str, Any], *, path: str) -> DatabaseCon
 
     Raises:
         ConfigError: When a retired flat pool key is present (naming its
-            ``pool`` replacement), a key is unknown, a value is out of range,
-            the URL is empty or a timeout does not apply to the URL's driver.
+            ``pool`` replacement), a key is unknown, a value is out of range
+            or not one of the key's choices, the URL is empty or a timeout
+            does not apply to the URL's driver.
     """
     reject_retired_keys(data, path, DatabaseConfig)
     return convert_section(dict(data), path, DatabaseConfig)
@@ -312,6 +351,7 @@ def require_schema_key(value: _T | None, path: str, key: str) -> _T:
 __all__ = [
     "EXTERNAL",
     "DatabaseConfig",
+    "IsolationLevel",
     "PoolConfig",
     "SchemaConfig",
     "SchemaGroups",

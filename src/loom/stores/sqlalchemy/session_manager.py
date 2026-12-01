@@ -71,9 +71,8 @@ class SessionManager:
                 ``set_config(key, value, true)`` once per entry, with keys and
                 values bound as parameters. The settings are local to the
                 transaction, so the connection returns to the pool clean. Postgres
-                only, and incompatible with ``isolation_level="AUTOCOMMIT"``, which
-                would discard the settings after each statement; when ``None``,
-                the manager behaves exactly as it does without this option.
+                only; when ``None``, the manager behaves exactly as it does
+                without this option.
             metadata: The metadata the models of this manager's store are
                 compiled into, where its repositories look them up; ``None``
                 takes the shared metadata that
@@ -84,19 +83,14 @@ class SessionManager:
 
         Raises:
             InvalidValue: If ``session_settings`` is given and *config* does not
-                name a Postgres URL, or the engine is configured with
-                ``isolation_level="AUTOCOMMIT"``.
-            TypeError: When *engine_kwargs* names ``connect_args``, ``echo`` or
-                ``hide_parameters``, which *config* decides.
+                name a Postgres URL.
+            TypeError: As :func:`~loom.stores.sqlalchemy.create_store_engine`,
+                when *engine_kwargs* names a keyword *config* decides.
         """
         if session_settings is not None:
             backend = make_url(str(config.url)).get_backend_name()
             if backend != "postgresql":
                 raise InvalidValue("session_settings requires a postgresql URL")
-            if _autocommit(engine_kwargs):
-                raise InvalidValue(
-                    "session_settings is incompatible with isolation_level='AUTOCOMMIT'"
-                )
         engine_config: dict[str, object] = {
             "pool_pre_ping": pool_pre_ping,
             **engine_kwargs,
@@ -381,17 +375,6 @@ def _register_trace_id_listener(async_engine: AsyncEngine) -> None:
         if tid:
             statement = f"/* trace_id={tid} */ " + statement
         return statement, parameters
-
-
-def _autocommit(engine_kwargs: Mapping[str, object]) -> bool:
-    execution_options = engine_kwargs.get("execution_options")
-    levels = (
-        engine_kwargs.get("isolation_level"),
-        execution_options.get("isolation_level")
-        if isinstance(execution_options, Mapping)
-        else None,
-    )
-    return any(isinstance(level, str) and level.upper() == "AUTOCOMMIT" for level in levels)
 
 
 def _refuse_an_expired_caller(_session: Session, transaction: Any, _connection: Any) -> None:

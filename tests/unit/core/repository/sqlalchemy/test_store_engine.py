@@ -10,8 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import NullPool
 
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
-from loom.core.stores.database import DatabaseConfig
+from loom.core.stores.database import DatabaseConfig, IsolationLevel
 from loom.stores.sqlalchemy import create_store_engine
+from loom.testing import make
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 
@@ -82,6 +83,16 @@ class TestCreateStoreEngine:
         await engine.dispose()
         assert value is True
 
+    async def test_a_connection_runs_at_the_section_s_level(self) -> None:
+        engine = create_store_engine(
+            make(DatabaseConfig, isolation_level=IsolationLevel.READ_UNCOMMITTED)
+        )
+
+        async with engine.connect() as connection:
+            level = await connection.get_isolation_level()
+        await engine.dispose()
+        assert level == "READ UNCOMMITTED"
+
     @pytest.mark.parametrize(
         ("keyword", "value"),
         [("connect_args", {}), ("echo", True), ("hide_parameters", True)],
@@ -92,3 +103,21 @@ class TestCreateStoreEngine:
             create_store_engine(
                 DatabaseConfig(url=Dsn(_POSTGRES)), poolclass=NullPool, **{keyword: value}
             )
+
+    @pytest.mark.parametrize(
+        "keywords",
+        [
+            {"isolation_level": "AUTOCOMMIT"},
+            {"execution_options": {"isolation_level": "AUTOCOMMIT"}},
+        ],
+        ids=["isolation-level", "execution-isolation"],
+    )
+    def test_an_isolation_keyword_is_refused(self, keywords: dict[str, Any]) -> None:
+        with pytest.raises(TypeError, match="isolation_level is the store section's"):
+            create_store_engine(make(DatabaseConfig), **keywords)
+
+    async def test_execution_options_of_none_are_accepted(self) -> None:
+        engine = create_store_engine(make(DatabaseConfig), execution_options=None)
+
+        await engine.dispose()
+        assert engine.sync_engine.get_execution_options() == {}
