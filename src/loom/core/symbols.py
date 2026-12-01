@@ -8,13 +8,14 @@ belong where any pillar can reach them without depending on another one.
 
 from __future__ import annotations
 
+import types
 from collections.abc import Callable
 from importlib import import_module
 
 from loom.core.errors import InvalidValue
 
 
-def qualified_name(obj: type | Callable[..., object]) -> str:
+def qualified_name(obj: type | types.GenericAlias | Callable[..., object]) -> str:
     """Return the ``module.QualName`` that names a class, function or generic alias.
 
     Args:

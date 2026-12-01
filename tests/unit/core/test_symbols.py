@@ -1,3 +1,5 @@
+import types
+
 import pytest
 
 from loom.core.symbols import qualified_name
@@ -16,5 +18,7 @@ class TestQualifiedName:
             pytest.param(list[int], "builtins.list", id="generic-alias"),
         ],
     )
-    def test_it_is_the_module_and_the_qualname(self, obj: type, expected: str) -> None:
+    def test_it_is_the_module_and_the_qualname(
+        self, obj: type | types.GenericAlias, expected: str
+    ) -> None:
         assert qualified_name(obj) == expected

@@ -13,6 +13,7 @@ from __future__ import annotations
 import sys
 import types
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -103,11 +104,17 @@ class TestInvalidContributors:
     @pytest.mark.parametrize(
         ("contributor", "message"),
         [
-            pytest.param("loom.core.introspection", "cannot be resolved", id="malformed"),
             pytest.param(
-                "loom.core.introspection_absent_module:describe", "cannot be resolved", id="module"
+                "loom.core.introspection",
+                "cannot be resolved: a reference is not in module:symbol form",
+                id="malformed",
             ),
-            pytest.param("{module}:absent", "cannot be resolved", id="attribute"),
+            pytest.param(
+                "loom.core.introspection_absent_module:describe",
+                "cannot be resolved: No module named 'loom.core.introspection_absent_module'",
+                id="module",
+            ),
+            pytest.param("{module}:absent", "cannot be resolved: .*'absent'", id="attribute"),
             pytest.param("{module}:not_callable", "is not callable", id="not-callable"),
         ],
     )
@@ -120,6 +127,22 @@ class TestInvalidContributors:
 
         with pytest.raises(IntrospectionError, match=message):
             describe_app(_introspection(ref))
+
+    def test_an_attribute_error_while_the_module_imports_is_reported_as_unresolved(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "broken_contributor.py").write_text(
+            "raise AttributeError('broken at import')\n"
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        ref = ContributorRef(
+            section="agents", contributor="broken_contributor:describe", subject=()
+        )
+
+        with pytest.raises(IntrospectionError, match="cannot be resolved") as raised:
+            describe_app(_introspection(ref))
+
+        assert isinstance(raised.value.__cause__, AttributeError)
 
     def test_fails_when_two_contributors_declare_the_same_section(
         self, contributor_module: str
