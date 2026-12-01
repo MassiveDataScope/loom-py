@@ -48,7 +48,8 @@ import msgspec
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION, ConfigSection
-from loom.core.environment import ENVIRONMENT_VARIABLE, Environment
+from loom.core.environment import Environment
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
 from loom.core.plugins.entrypoints import MissingDependency, list_entry_points

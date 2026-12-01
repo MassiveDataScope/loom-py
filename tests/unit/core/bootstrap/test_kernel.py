@@ -17,7 +17,8 @@ from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.events import ExecutionEvent
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.environment import ENVIRONMENT_VARIABLE, Environment
+from loom.core.environment import Environment
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import InvocationOutcome, OrderedCommits, ParticipantScope
 from loom.core.use_case.factory import UseCaseFactory

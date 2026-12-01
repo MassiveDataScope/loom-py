@@ -13,7 +13,8 @@ import pytest
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
-from loom.core.environment import ENVIRONMENT_VARIABLE, Environment
+from loom.core.environment import Environment
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.errors import UnsupportedQuery
 from loom.core.errors.codes import ErrorCode
 from loom.core.stores.event import StoresEvent, StoresKey

@@ -17,11 +17,12 @@ from omegaconf import OmegaConf
 
 from loom.connections.resolvers import built_in_resolvers
 from loom.core.engine.plan import ExecutionPlan
-from loom.core.environment import ENVIRONMENT_VARIABLE, Environment
+from loom.core.environment import Environment
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.plugins.entrypoints import list_entry_points
 from loom.testing.golden import GoldenHarness, _serialize_result, serialize_plan
 from loom.testing.jobs import JobTestData
-from tests.helpers.aws import ACCOUNT, FAKE_KEY, REGION, is_moto_answering, scrub_aws_environment
+from tests.helpers.aws import ACCOUNT, FAKE_KEY, REGION, drop_sdk_overrides, is_moto_answering
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.extras import BOTO3_ISLAND, without_extra
 from tests.helpers.jobs import JobActivity
@@ -72,13 +73,14 @@ def clear_builtin_resolvers() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _bare_environment(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Remove the AWS setup and the proxy variables, and let every host bypass a proxy.
+    """Drop the SDK overrides and the proxy variables, and let every host bypass a proxy.
 
-    A ``live`` test keeps the environment it was given.
+    The ``loom_isolation`` plugin already replaced the host's AWS setup. A ``live`` test keeps
+    the environment it was given.
     """
     if request.node.get_closest_marker("live"):
         return
-    scrub_aws_environment(monkeypatch)
+    drop_sdk_overrides(monkeypatch)
     for name in tuple(os.environ):
         if name.lower().endswith("_proxy"):
             monkeypatch.delenv(name)

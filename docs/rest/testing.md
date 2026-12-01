@@ -5,6 +5,53 @@ stack. You can test use cases in isolation, run full HTTP-level assertions
 against a FastAPI `TestClient`, or seed real SQLAlchemy repositories for
 integration tests.
 
+## Host isolation
+
+Installing loom turns on the `loom_isolation` pytest plugin in every project
+that runs pytest, so a suite does not use the developer's AWS profile, AWS
+endpoints, loom overrides or environment selection. Before any conftest loads,
+it drops these inherited variables:
+
+- every `AWS_*` variable, which takes the profile, session token, endpoints
+  and CA bundle with it;
+- every `LOOM__*` configuration override;
+- the environment and config selectors: `LOOM_ENV`, `LOOM_CONFIG_DIR`,
+  `LOOM_STORAGE_CONFIG_PATH` and `LOOM_ETL_CONFIG`;
+- every `LOOM_DB_PASSWORD_*` database password;
+- every prefix the `loom_isolation_prefixes` ini option lists.
+
+Then it sets a fake AWS setup (`loom.pytest_isolation.FAKE_AWS_SETUP`): keys
+`testing`, both AWS config files at `os.devnull` and no EC2 metadata service.
+It sets no region, so code that forgets its region fails with botocore's
+`NoRegionError` in tests as it would in production; declare the region the
+suite uses with pytest-env, as below. Other `LOOM_*` variables, such as
+the URL of a test database, are kept. The run's header says how many
+variables it dropped. Every exit, a failed conftest import included, restores
+the environment it found, so an embedded `pytest.main()` leaves its caller as
+it was.
+
+Set any variable the suite needs, the AWS region included, with
+[pytest-env](https://github.com/pytest-dev/pytest-env). The plugin runs
+before pytest-env, so a value set there wins, even over a dropped variable:
+
+```toml
+[tool.pytest.ini_options]
+loom_isolation_prefixes = ["APP__"]
+
+[tool.pytest_env]
+AWS_DEFAULT_REGION = "eu-west-1"
+```
+
+Turn it off with `-p no:loom_isolation`, for instance in a lane that calls a
+real AWS account. Load it only by that entry point name:
+
+- with plugin autoload on (the default) it is already loaded; naming its
+  module (`-p loom.pytest_isolation` or `pytest_plugins` in a conftest)
+  registers it twice and pytest stops;
+- with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set, turn it on with
+  `-p loom_isolation` (or `-p loom.pytest_isolation`). From `pytest_plugins`
+  in a conftest it loads after the conftests and isolates nothing.
+
 ## Unit-test a use case directly
 
 `UseCaseTest` compiles and executes the real execution plan without HTTP or
@@ -396,7 +443,7 @@ dualstack endpoint fails with a `ConfigError` naming the endpoint; a FIPS
 endpoint gets moto's own 404. Clients of other services follow plain moto
 semantics: only the `sqs` client is guarded. A named profile (`aws.profile`)
 skips moto's fake environment credentials, so the profile must carry its own.
-With no region at all, botocore's own `NoRegionError` stands. With no fixture at all, `loom.testing.TEST_QUEUE` (the
+The `loom_isolation` plugin sets no region, so with no region from the configuration, a profile or pytest-env, botocore's own `NoRegionError` stands. With no fixture at all, `loom.testing.TEST_QUEUE` (the
 entry the default ARN of a `LambdaEvent` record names: `loom-jobs`; a record
 built with `group_id` names `loom-jobs.fifo`, so pass `queue_arn=` for it) plus
 `aws.region: us-east-1` in the configuration works as it is. A user's own

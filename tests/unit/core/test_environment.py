@@ -17,8 +17,6 @@ import pytest
 
 from loom.core.config.errors import ConfigError
 from loom.core.environment import (
-    CONFIG_DIR_VARIABLE,
-    ENVIRONMENT_VARIABLE,
     Environment,
     config_source_paths,
     confirm_environment,
@@ -29,6 +27,7 @@ from loom.core.environment import (
     resolve_environment,
     scoped_loom_variable,
 )
+from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 
 
 @pytest.fixture

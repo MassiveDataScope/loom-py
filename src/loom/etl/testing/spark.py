@@ -47,7 +47,8 @@ except ModuleNotFoundError as exc:  # pragma: no cover
     ) from exc
 
 from loom.core.config import ConfigContext
-from loom.core.environment import SPARK_IVY_DIR_VARIABLE, SPARK_OFFLINE_VARIABLE, loom_variable
+from loom.core.environment import loom_variable
+from loom.core.environment_variables import SPARK_IVY_DIR_VARIABLE, SPARK_OFFLINE_VARIABLE
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.source import SourceSpec
 from loom.etl.declarative.target import TargetSpec
