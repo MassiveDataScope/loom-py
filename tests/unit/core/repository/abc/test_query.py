@@ -115,6 +115,8 @@ class TestCursorResult:
         self, page: _Page, probe: _Probe
     ) -> None:
         assert tuple(probe.encoded) == page.encoded_ids
+
+    def test_next_cursor_is_the_last_kept_position(self, page: _Page, probe: _Probe) -> None:
         assert probe.result.next_cursor == page.next_cursor
 
     def test_has_next_follows_the_probe_row(self, page: _Page, probe: _Probe) -> None:
