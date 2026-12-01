@@ -103,7 +103,8 @@ class TestSchemaCommands:
         result = runner.invoke(app, ["schema", "bootstrap", "--config", str(guarded_config)])
 
         assert result.exit_code == 1
-        assert "LOOM_DB_PASSWORD_NOTES_RW" in result.output
+        assert result.exit_code == 1
+        assert result.output == "set LOOM_DB_PASSWORD_NOTES_RW\n"
 
     @pytest.mark.parametrize("command", ["bootstrap", "verify"], ids=["bootstrap", "verify"])
     def test_a_command_without_the_superuser_url_names_it(
@@ -166,4 +167,5 @@ class TestSchemaCommands:
 
         result = runner.invoke(app, ["schema", "bootstrap", *files])
 
-        assert "LOOM_DB_PASSWORD_NOTES_RW" in result.output
+        assert result.exit_code == 1
+        assert result.output == "set LOOM_DB_PASSWORD_NOTES_RW\n"
