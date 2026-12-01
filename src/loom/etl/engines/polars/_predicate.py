@@ -1,6 +1,6 @@
 """Predicate AST → Polars expression converter.
 
-Translates a :data:`~loom.etl._predicate.PredicateNode` tree into a
+Translates a :data:`~loom.etl.declarative.expr._predicate.PredicateNode` tree into a
 ``polars.Expr`` so it can be passed to ``LazyFrame.filter()``.
 
 Polars' lazy optimizer then pushes the filter into the PyArrow dataset
@@ -74,29 +74,16 @@ _POLARS_PREDICATE_DIALECT = _PolarsPredicateDialect()
 
 
 def predicate_to_polars(node: PredicateNode, params_instance: Any) -> pl.Expr:
-    """Convert a :data:`~loom.etl._predicate.PredicateNode` to a ``polars.Expr``.
-
-    :class:`~loom.etl._proxy.ParamExpr` leaf nodes are resolved against
-    *params_instance* at call time.
+    """Convert *node* to ``polars.Expr`` for ``LazyFrame.filter``.
 
     Args:
-        node:            Root predicate node from the column / param DSL.
-        params_instance: Concrete params used to resolve
-                         :class:`~loom.etl._proxy.ParamExpr` leaves.
+        node: Root predicate node from the column / param DSL.
+        params_instance: Concrete params that resolve the ``ParamExpr`` leaves.
 
     Returns:
-        Polars expression suitable for :meth:`polars.LazyFrame.filter`.
+        A Polars expression; scans push it down for partition and row-group pruning.
 
     Raises:
-        InvalidType: When an unsupported node type is encountered.
-
-    Example::
-
-        from loom.etl import col, params
-        from loom.etl.engines.polars._predicate import predicate_to_polars
-
-        node = (col("year") == params.run_date.year) & (col("month") == params.run_date.month)
-        expr = predicate_to_polars(node, DailyParams(run_date=date(2024, 1, 15)))
-        # → (pl.col("year") == 2024) & (pl.col("month") == 1)
+        InvalidType: When the tree holds an unsupported node type.
     """
     return fold_predicate(node, params_instance, _POLARS_PREDICATE_DIALECT)
