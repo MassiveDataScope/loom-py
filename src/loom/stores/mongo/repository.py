@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, ClassVar, Generic, Protocol, cast
 
 import msgspec
@@ -66,7 +67,6 @@ from loom.core.stores.repository import (
     Readable,
     SortSpec,
     Updatable,
-    build_page_result,
 )
 from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
@@ -544,7 +544,7 @@ class MongoRepository(
         )
         total = await self._collection.count_documents(mongo_filter, session=session)
         items = [self._to_output(document) for document in documents]
-        return build_page_result(items, total, page_params)
+        return PageResult.from_page(items, total, page_params)
 
     async def _list_cursor(self, query: QuerySpec) -> CursorResult[OutputT]:
         self._cursor_codec.require_enabled()
@@ -566,10 +566,12 @@ class MongoRepository(
             .limit(query.limit + 1)
             .to_list()
         )
-        has_next = len(documents) > query.limit
-        items = tuple(self._to_output(document) for document in documents[: query.limit])
-        next_cursor = self._encode(items[-1], query) if has_next else None
-        return CursorResult(items=items, next_cursor=next_cursor, has_next=has_next)
+        return CursorResult.from_probe(
+            documents,
+            query.limit,
+            item_of=self._to_output,
+            position_of=partial(self._encode, query=query),
+        )
 
     def _query_filter(self, query: QuerySpec) -> MongoFilter:
         if query.filters is None:

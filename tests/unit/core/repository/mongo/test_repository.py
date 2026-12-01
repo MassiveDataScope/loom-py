@@ -17,6 +17,7 @@ from pymongo.results import DeleteResult, InsertManyResult
 from loom.core.errors import Conflict, UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField, DateTime, TimestampedModel
 from loom.core.model.enums import ServerDefault
+from loom.core.model.introspection import scalar_column_annotations
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -932,6 +933,33 @@ class TestCursorPagination:
 
         with pytest.raises(UnsupportedQuery, match="does not match the sort"):
             await repo.list_with_query(query)
+
+    async def test_a_tied_first_sort_field_pins_the_boundary_position(
+        self, collection: FakeCollection
+    ) -> None:
+        repo = _articles(collection)
+        await _seed(repo, [("b", 1), ("a", 1), ("c", 1)])
+        query = make(
+            QuerySpec,
+            sort=(SortSpec("views"), SortSpec("slug")),
+            pagination=PaginationMode.CURSOR,
+            limit=2,
+        )
+
+        page = await repo.list_with_query(query)
+
+        assert isinstance(page, CursorResult)
+        assert page.next_cursor is not None
+        position = _CODEC.decode(
+            page.next_cursor,
+            backend="mongo",
+            model=Article,
+            query=query,
+            scope="",
+            columns=scalar_column_annotations(Article),
+            primary_key=("slug",),
+        )
+        assert position == Cursor(backend="mongo", keys=(1, "b"), tie_breaker="b")
 
 
 class TestSessions:

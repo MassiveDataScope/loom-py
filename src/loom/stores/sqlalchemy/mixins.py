@@ -33,7 +33,6 @@ from loom.core.stores.repository import (
     PageResult,
     PaginationMode,
     QuerySpec,
-    build_page_result,
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.record import PrimaryKey, creation_values, refuse_key_change
@@ -578,7 +577,7 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
                 count_stmt = select(func.count()).select_from(self._effective_sa_model)
                 count_stmt = self._apply_offset_page_filters(count_stmt, filter_params)
                 total_count = await self._count_matching(scoped_session, count_stmt)
-            return build_page_result(items, total_count, page_params)
+            return PageResult.from_page(items, total_count, page_params)
 
     async def list_with_query(
         self,
@@ -657,11 +656,9 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
     ) -> CursorResult[OutputT]:
         cursor_stmt = compiler.compile_cursor(query, base_stmt=core_model.select(profile))
         loaded = await core_model.fetch_all(scoped_session, cursor_stmt, profile=profile)
-        items, next_cursor, has_next = compiler.paginate_cursor(cast(list[Any], loaded), query)
-        return CursorResult(
-            items=tuple(cast(list[OutputT], items)),
-            next_cursor=next_cursor,
-            has_next=has_next,
+        return cast(
+            CursorResult[OutputT],
+            compiler.paginate_cursor(cast(list[Any], loaded), query),
         )
 
     async def _list_with_query_offset(
@@ -688,7 +685,7 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
         if not items and query.page > 1:
             total_count = await self._count_matching(scoped_session, compiler.compile_count(query))
         page_params = PageParams(page=query.page, limit=query.limit)
-        return build_page_result(items, total_count or 0, page_params)
+        return PageResult.from_page(items, total_count or 0, page_params)
 
     async def _count_matching(self, scoped_session: AsyncSession, count_stmt: Any) -> int:
         """Count the filtered rows when a page past the end yields no windowed total."""

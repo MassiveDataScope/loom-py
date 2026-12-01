@@ -2,6 +2,8 @@
 
 ## 💥 Breaking
 
+- **stores:** `build_page_result` is no longer exported from `loom.core.stores.repository` (nor `loom.core.stores.repository.query`), with no alias left behind. Build a page with the named constructor `PageResult.from_page(items, total_count, page_params)`.
+
 - **identity:** `encode_identity` and `decode_identity` (`loom.core.identity.wire`) are gone, with no alias: use `Delegation(identity, None).encoded()` and `Delegation.decoded(payload).caller`.
 
 - **introspection:** a `describe` contributor reference that is malformed, names a module that does not import, or names a missing attribute is refused with one message, `contributor '<ref>' of section '<section>' cannot be resolved: <cause>`; each had its own message. An `AttributeError` raised while the contributor's module imports is now reported the same way, with the cause chained, where it escaped unwrapped. A reference whose target is not callable keeps its own message. The reference is imported by the new `ContributorRef.contributor_callable()`.
