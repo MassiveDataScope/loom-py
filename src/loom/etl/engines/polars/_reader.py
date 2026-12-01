@@ -26,7 +26,6 @@ from loom.etl.declarative.source._specs import (
 )
 from loom.etl.engines._format_registry import resolve_format_handler
 from loom.etl.engines._path_template import resolve_file_uri
-from loom.etl.engines._predicate import predicate_to_polars
 from loom.etl.ports.contracts import SourceReader
 from loom.etl.schema._schema import ColumnSchema
 from loom.etl.storage._file_locator import FileLocator
@@ -35,6 +34,7 @@ from loom.etl.storage._locator import StorageLocator
 from ._dtype import frame_type_to_polars
 from ._frame import FrameT
 from ._json_decoder import JsonDecoder
+from ._predicate import predicate_to_polars
 
 _log = logging.getLogger(__name__)
 
