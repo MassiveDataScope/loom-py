@@ -38,7 +38,7 @@
 
 - **rest, prefect (type hints):** `names_query_spec` (`loom.rest.compiler`) and `is_datetime_annotation` (`loom.prefect.flow._signature`) are gone, with no alias: ask the annotation, `Annotation(hint).admits(QuerySpec)` and `Annotation(hint).admits(datetime)` (`loom.core.model.inference`), which also gains `alternatives`, `without(absent)` and `mentions(predicate)`; `admits` looks through `Annotated`, qualifiers and unions, as `admits_none` does, so `Annotated[QuerySpec, ...]` is a query spec.
 
-  What changes: a path parameter whose `execute` annotation is `Required[int]` or `int | UnsetType` validates as `int`; it validated as `str`.
+  What changes: a path parameter whose `execute` annotation is `Required[int]` or `int | UnsetType` validates as `int`; it validated as `str`. A field typed `AwsClientConfig` inherits from `aws:` now also when its annotation carries `UnsetType` or a `Required`, `NotRequired`, `ReadOnly` or `Final` qualifier (only `None` and `Annotated` were looked through before). A config field typed `UnsetType | list[Dsn | None] | None` now blanks an empty address inside its list; the union's first member that is neither `None` nor `UnsetType` is the one read, where `UnsetType` used to be read and hid the list.
 
 ## ✨ Features
 

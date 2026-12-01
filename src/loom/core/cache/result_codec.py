@@ -151,7 +151,9 @@ def build_call_codec(func: Callable[..., Any]) -> ResultCodec | None:
     The msgspec grammar :func:`build_result_codec` implements is tried first;
     a pydantic type falls through to a single ``TypeAdapter``. A mapping is
     refused — parameterised, bare, a ``TypedDict``, or nested
-    anywhere inside the annotation — as are ``Any``, a missing annotation, a
+    anywhere inside the annotation, since ``dict[str, Any] | None`` and
+    ``list[dict[str, Any]]`` fall through the msgspec grammar and a ``TypeAdapter``
+    would build for them — as are ``Any``, a missing annotation, a
     coroutine declared ``-> None`` (which has nothing to cache; ``get_type_hints``
     normalises it to ``NoneType``, so the missing-annotation guard does not
     cover it), an unresolvable forward reference and any pydantic annotation in

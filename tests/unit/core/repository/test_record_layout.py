@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import patch
 
 import msgspec
+import pytest
 
 from loom.core.command import Command
 from loom.core.model import BaseModel, Cardinality, ColumnField, RelationField
@@ -118,16 +119,23 @@ class TestRecordLayout:
     def test_a_plain_annotated_field_left_unset_is_left_out(self) -> None:
         assert RecordLayout.from_struct(_Plain).to_values(_Plain()) == {}
 
-    def test_an_unset_value_in_an_unset_capable_field_is_left_out(self) -> None:
-        layout = RecordLayout.from_struct(_Optional)
-
-        assert layout.to_values(_Optional(count=msgspec.UNSET)) == {}
-        assert layout.to_values(_Optional()) == {"count": 3}
-
-    def test_an_unset_inside_a_list_does_not_make_the_field_unset_capable(self) -> None:
-        values = RecordLayout.from_struct(_Listed).to_values(_Listed(counts=msgspec.UNSET))
-
-        assert values == {"counts": msgspec.UNSET}
+    @pytest.mark.parametrize(
+        ("struct_type", "row", "values"),
+        [
+            pytest.param(_Optional, _Optional(count=msgspec.UNSET), {}, id="unset-capable-unset"),
+            pytest.param(_Optional, _Optional(), {"count": 3}, id="unset-capable-set"),
+            pytest.param(
+                _Listed,
+                _Listed(counts=msgspec.UNSET),
+                {"counts": msgspec.UNSET},
+                id="unset-inside-a-list",
+            ),
+        ],
+    )
+    def test_only_a_field_that_admits_unset_has_its_unset_value_left_out(
+        self, struct_type: type[msgspec.Struct], row: msgspec.Struct, values: dict[str, Any]
+    ) -> None:
+        assert RecordLayout.from_struct(struct_type).to_values(row) == values
 
     def test_a_tagged_struct_keeps_its_tag_field(self) -> None:
         assert RecordLayout.from_struct(_Tagged).to_values(_Tagged()) == {

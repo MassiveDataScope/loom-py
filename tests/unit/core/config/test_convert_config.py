@@ -15,6 +15,10 @@ class _Settings(msgspec.Struct, frozen=True, kw_only=True):
     headers: RedactedMap = msgspec.field(default_factory=RedactedMap.empty)
 
 
+class _Mirrors(msgspec.Struct, frozen=True, kw_only=True):
+    urls: msgspec.UnsetType | list[Dsn | None] | None = None
+
+
 class TestConvertConfig:
     def test_decode_builds_a_secret_and_an_address(self) -> None:
         settings = convert_config(
@@ -32,6 +36,11 @@ class TestConvertConfig:
         assert settings.url.reveal() == "postgresql://app:s3cr3t@db/app"
         assert settings.headers["Accept"] == "application/json"
         assert "s3cr3t" not in repr(settings)
+
+    def test_an_unset_member_does_not_hide_the_union_member_that_is_blanked(self) -> None:
+        mirrors = convert_config({"urls": [""]}, _Mirrors, strict=True)
+
+        assert mirrors.urls == [None]
 
     def test_an_absent_password_stays_absent(self) -> None:
         settings = convert_config({"url": "postgresql://db/app"}, _Settings, strict=True)
