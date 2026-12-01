@@ -63,7 +63,7 @@
 ## 💥 Breaking
 
 - **model:** `PartialUnique` (`loom.core.model`) is renamed `PartialIndex` and gains `kind: PartialKind`, a new `StrEnum` valued by the declaring attribute (`UNIQUE = "__partial_unique__"`, `NON_UNIQUE = "__partial_indexes__"`); `declared_partial_unique` returns `PartialIndex` items, and `PartialIndex.name_in(table)` gives the index name.
-- **stores (sqlalchemy):** two constraints or indexes of one table that resolve to the same name raise `ValueError` reading `has two constraints or indexes named '<name>'` (it read `has two constraints named`); when both come from model declarations it adds `, from <A> and <B>` (`__indexes__ (tenant_id, active)`, `__partial_indexes__ rule 'active'`), and the hint on the `fk` naming convention is added only when a foreign key is one of the two.
+- **stores (sqlalchemy):** two constraints or indexes of one table that resolve to the same name raise `ValueError` reading `has two constraints or indexes named '<name>'` (it read `has two constraints named`); when both come from model declarations it adds `, from <A> and <B>` (`__indexes__ (tenant_id, active)`, `__partial_indexes__ rule 'active'`), and the hint on the `fk` naming convention is added only when a foreign key is one of the two; the name-length refusal names an `__indexes__` entry the same way (`__indexes__ (a, b)`, it read `__indexes__ rule 'a, b'`).
 
 - **config:** `ConfigKey`, the enum of YAML section names in `loom.core.config.keys`, is renamed `ConfigSection` (values unchanged), and the log-key class `ConfigLogKey` of `loom.core.config.event` takes the free name `ConfigKey`, as every area names its log keys; a reference to the old `ConfigKey` now resolves to the log keys and fails on its first section name.
 

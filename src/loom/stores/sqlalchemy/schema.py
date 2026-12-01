@@ -442,10 +442,7 @@ def _check_distinct_names(struct_cls: type, table: Table) -> None:
         rules = [rule for side in clash if (rule := side.info.get(_RULE_KEY)) is not None]
         sides = ""
         if len(rules) == len(clash):
-            declarations = sorted(
-                f"{attr} ({label})" if attr == "__indexes__" else f"{attr} rule {label!r}"
-                for attr, label in rules
-            )
+            declarations = sorted(_declaration(attr, label) for attr, label in rules)
             sides = f", from {' and '.join(declarations)}"
         hint = ""
         if any(isinstance(side, ForeignKeyConstraint) for side in clash):
@@ -454,6 +451,13 @@ def _check_distinct_names(struct_cls: type, table: Table) -> None:
             f"{struct_cls.__name__}: table {table.name} has two constraints or indexes named "
             f"{name!r}{sides}; name them apart{hint}"
         )
+
+
+def _declaration(attr: str, label: str) -> str:
+    """How messages name a declaration: ``__indexes__ (a, b)``, else ``<attr> rule 'x'``."""
+    if attr == "__indexes__":
+        return f"{attr} ({label})"
+    return f"{attr} rule {label!r}"
 
 
 def _partial_index_of(table_name: str, partial: PartialIndex) -> Index:
@@ -493,11 +497,10 @@ def _check_declared_name_lengths(struct_cls: type, constraints: list[Constraint 
         declared = constraint.info.get(_RULE_KEY)
         if declared is None:
             continue
-        attr, rule = declared
         name = str(constraint.name)
         if len(name.encode()) > MAX_IDENTIFIER_LENGTH:
             raise InvalidValue(
-                f"{struct_cls.__name__}: {attr} rule {rule!r} is named {name!r}, longer than "
+                f"{struct_cls.__name__}: {_declaration(*declared)} is named {name!r}, longer than "
                 f"the {MAX_IDENTIFIER_LENGTH} bytes Postgres keeps; shorten it"
             )
 

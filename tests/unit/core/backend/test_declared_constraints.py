@@ -204,7 +204,7 @@ class TestDeclaredConstraints:
             long_column: int = ColumnField(Integer)
 
         metadata = MetaData()
-        with pytest.raises(ValueError, match=r"Indexed: __indexes__ rule 'long_column'.*63 bytes"):
+        with pytest.raises(ValueError, match=r"Indexed: __indexes__ \(long_column\).*63 bytes"):
             compile_all(Indexed, metadata=metadata)
 
 
