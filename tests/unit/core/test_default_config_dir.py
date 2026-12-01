@@ -74,15 +74,11 @@ class TestResolveConfigDir:
         assert "./config" not in message
 
 
-def _app_name(loaded: LoadedConfig) -> object:
-    return loaded.config.raw("app.name")
-
-
 class TestConfigSources:
     def test_without_a_source_the_resolved_directory_loads(self, variable_config: Path) -> None:
         loaded = LoadedConfig.from_sources(environment=Environment.PRODUCTION)
 
-        assert _app_name(loaded) == "elsewhere"
+        assert loaded.config.raw("app.name") == "elsewhere"
 
     def test_an_explicit_directory_wins_over_the_variable_and_the_local_directory(
         self, local_config: Path, variable_config: Path
@@ -91,7 +87,7 @@ class TestConfigSources:
 
         loaded = LoadedConfig.from_sources(str(explicit), environment=Environment.PRODUCTION)
 
-        assert _app_name(loaded) == "explicit"
+        assert loaded.config.raw("app.name") == "explicit"
 
     def test_a_directory_and_a_later_file_merge_in_order(self, local_config: Path) -> None:
         overlay = local_config / f"{Environment.PRODUCTION.value}.yaml"
@@ -103,7 +99,17 @@ class TestConfigSources:
             str(local_config), str(deploy), environment=Environment.PRODUCTION
         )
 
-        assert (loaded.config.raw("app.version"), _app_name(loaded)) == ("overlay", "deploy")
+        assert (loaded.config.raw("app.version"), loaded.config.raw("app.name")) == (
+            "overlay",
+            "deploy",
+        )
+
+    @pytest.mark.parametrize("name", ["config/base.yaml", "missing"], ids=["file", "missing"])
+    def test_a_config_dir_that_is_not_a_directory_is_refused(
+        self, local_config: Path, name: str
+    ) -> None:
+        with pytest.raises(ConfigError, match=r"^Project.load: config_dir .* is not a directory"):
+            Project.load(config_dir=str(local_config.parent / name))
 
 
 class TestProjectAndCheckShareTheDefault:

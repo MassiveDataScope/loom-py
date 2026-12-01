@@ -75,13 +75,13 @@ def plain_config(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def store_overlay(plain_config: Path) -> Path:
-    """An overlay declaring the store; *plain_config* becomes a base that declares none."""
-    document = yaml.safe_load(plain_config.read_text())
-    overlay = plain_config.with_name("deploy.yaml")
+def store_overlay(guarded_config: Path) -> Path:
+    """An overlay declaring the store; *guarded_config* becomes a base that declares none."""
+    document = yaml.safe_load(guarded_config.read_text())
+    overlay = guarded_config.with_name("deploy.yaml")
     overlay.write_text(yaml.safe_dump({"stores": document["stores"]}))
     document["stores"] = {"default": {"backend": "none"}}
-    plain_config.write_text(yaml.safe_dump(document))
+    guarded_config.write_text(yaml.safe_dump(document))
     return overlay
 
 
@@ -158,12 +158,12 @@ class TestSchemaCommands:
         assert "set LOOM_SUPERUSER_URL" in result.output
 
     def test_repeated_config_files_merge_left_to_right(
-        self, plain_config: Path, store_overlay: Path, monkeypatch: pytest.MonkeyPatch
+        self, guarded_config: Path, store_overlay: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("LOOM_SUPERUSER_URL", _URL)
+        monkeypatch.delenv("LOOM_DB_PASSWORD_NOTES_RW")
+        files = ["--config", str(guarded_config), "--config", str(store_overlay)]
 
-        result = runner.invoke(
-            app, ["schema", "verify", "--config", str(plain_config), "--config", str(store_overlay)]
-        )
+        result = runner.invoke(app, ["schema", "bootstrap", *files])
 
-        assert result.exit_code == 0, result.output
+        assert "LOOM_DB_PASSWORD_NOTES_RW" in result.output

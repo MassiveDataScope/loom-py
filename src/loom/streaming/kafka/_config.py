@@ -7,8 +7,9 @@ from typing import Literal, TypeAlias
 
 import msgspec
 
+from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigResolver
-from loom.core.config.overrides import load_application_config
+from loom.core.config.application import LoadedConfig
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import RedactedMap, Secret, reveal_for_driver
@@ -278,13 +279,17 @@ def load_kafka_settings(
 ) -> KafkaSettings:
     """Load Kafka settings from YAML as an application's configuration.
 
-    The ``LOOM__*`` variables merge last (see :mod:`loom.core.config.overrides`).
+    The files load through :meth:`~loom.core.config.application.LoadedConfig.from_sources`
+    with the built-in resolvers: merged left to right, a directory standing
+    for ``base.yaml`` and the ``LOOM_ENV`` overlay, the default config
+    directory when none is given, and the ``LOOM__*`` variables last.
 
     Args:
-        *config_files: One or more local paths or cloud URIs.
+        *config_files: Local paths, cloud URIs or config directories.
         section_name: Dot-separated config section path. Defaults to
             ``"kafka"``.
-        resolvers: Optional core config resolvers for custom placeholders.
+        resolvers: Resolvers for custom placeholders, registered before the
+            built-in ones; a resolver named like a built-in one replaces it.
 
     Returns:
         Validated Kafka settings.
@@ -294,9 +299,8 @@ def load_kafka_settings(
             is missing, or the section fails validation.
     """
 
-    return load_application_config(*config_files, resolvers=resolvers).section(
-        section_name, KafkaSettings
-    )
+    loaded = LoadedConfig.from_sources(*config_files, resolvers=with_built_in_resolvers(resolvers))
+    return loaded.config.section(section_name, KafkaSettings)
 
 
 def _merge_extra_config(

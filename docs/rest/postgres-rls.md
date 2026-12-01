@@ -870,8 +870,7 @@ shutil.copy(ENV_TEMPLATE_PATH, "alembic/data/env.py")
 ```
 
 The environment loads the application from `config.attributes["application"]` or, when
-that is absent, from the files or directories `config.attributes["config_paths"]` lists, else
-the default config directory (`LOOM_CONFIG_DIR`, else `./config`). It refuses offline mode, because the guard needs a
+that is absent, from the default config directory (`LOOM_CONFIG_DIR`, else `./config`). It refuses offline mode, because the guard needs a
 live connection.
 
 An application that writes its own `env.py` gets one store's metadata from the same

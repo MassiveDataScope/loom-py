@@ -282,8 +282,11 @@ def resolve_config_dir() -> Path:
 
 
 def select_config_sources(
-    config_paths: Sequence[str], config_dir: str | None, *, caller: str
-) -> tuple[str, ...]:
+    config_paths: Sequence[str],
+    config_dir: str | os.PathLike[str] | None,
+    *,
+    caller: str,
+) -> tuple[str | os.PathLike[str], ...]:
     """Return the sources an application factory loads: its files, else its directory.
 
     Args:
@@ -296,11 +299,16 @@ def select_config_sources(
         default directory loads.
 
     Raises:
-        ConfigError: When both *config_paths* and *config_dir* are given.
+        ConfigError: When both *config_paths* and *config_dir* are given, or
+            *config_dir* is not an existing directory.
     """
     if config_paths and config_dir is not None:
         raise ConfigError(f"{caller} takes config files or config_dir, not both.")
-    return tuple(config_paths) if config_dir is None else (config_dir,)
+    if config_dir is None:
+        return tuple(config_paths)
+    if not Path(config_dir).is_dir():
+        raise ConfigError(f"{caller}: config_dir {str(config_dir)!r} is not a directory")
+    return (config_dir,)
 
 
 __all__ = [

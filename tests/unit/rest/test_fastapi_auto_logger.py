@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -10,7 +10,6 @@ from omegaconf import OmegaConf
 from prometheus_client import CollectorRegistry
 from starlette.middleware.cors import CORSMiddleware
 
-from loom.core.config import ConfigContext
 from loom.core.discovery.base import DiscoveryResult
 from loom.core.environment import Environment
 from loom.core.observability.config import ObservabilityConfig, PrometheusObservabilityConfig
@@ -70,7 +69,10 @@ class TestRequestObservabilityStack:
             BodySizeLimitMiddleware,
         ]
 
-    def test_create_app_uses_observability_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_create_app_uses_observability_section(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = tmp_path / "config.yaml"
         raw = OmegaConf.create(
             {
                 "app": {"name": "demo"},
@@ -86,14 +88,9 @@ class TestRequestObservabilityStack:
                 },
             }
         )
+        OmegaConf.save(raw, config)
         captured: dict[str, Any] = {}
         runtime = Observability.noop()
-
-        def _fake_load(
-            *config_paths: str, resolvers: Any = (), keyed: Any = (), environment: Any = None
-        ) -> ConfigContext:
-            del config_paths, resolvers, keyed, environment
-            return ConfigContext.from_dict(cast(dict[str, Any], OmegaConf.to_container(raw)))
 
         def _fake_from_config(
             cls: type[Observability],
@@ -122,7 +119,6 @@ class TestRequestObservabilityStack:
             captured["runtime"] = observability
             return FastAPI()
 
-        monkeypatch.setattr("loom.core.config.application.load_application_config", _fake_load)
         monkeypatch.setattr(Observability, "from_config", classmethod(_fake_from_config))
         # The config names no interface module. An empty result lets recipe()
         # continue so create_app still mounts the middlewares under test.
@@ -142,7 +138,7 @@ class TestRequestObservabilityStack:
             lambda code_path, config_dir: Path(code_path),
         )
 
-        app = create_app("config.yaml", environment="development")
+        app = create_app(str(config), environment="development")
 
         assert captured["observability_config"].log.enabled is False
         assert captured["environment"] is Environment.DEVELOPMENT

@@ -97,7 +97,7 @@ def _load_context(
         path,
         environment=environment,
         resolvers=with_built_in_resolvers(resolvers),
-        keyed=STORAGE_KEYED_COLLECTIONS,
+        keyed_collections=STORAGE_KEYED_COLLECTIONS,
     ).config
 
 

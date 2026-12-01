@@ -66,6 +66,22 @@ streaming:
         assert settings.producer.brokers == ("kafka:9092",)
         assert settings.consumer is None
 
+    def test_a_config_directory_layers_the_overlay_of_the_environment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "base.yaml").write_text(
+            "kafka:\n  producer:\n    brokers: [localhost:9092]\n", encoding="utf-8"
+        )
+        (tmp_path / "staging.yaml").write_text(
+            "kafka:\n  producer:\n    brokers: [kafka:9092]\n", encoding="utf-8"
+        )
+        monkeypatch.setenv("LOOM_ENV", "staging")
+
+        settings = load_kafka_settings(str(tmp_path))
+
+        assert settings.producer is not None
+        assert settings.producer.brokers == ("kafka:9092",)
+
     def test_load_kafka_settings_supports_named_overrides(self, tmp_path: Path) -> None:
         path = tmp_path / "loom.yaml"
         path.write_text(

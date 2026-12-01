@@ -109,7 +109,7 @@ class LoadedConfig:
         *sources: str | os.PathLike[str],
         environment: Environment | str | None = None,
         resolvers: Sequence[ConfigResolver] = (),
-        keyed: Sequence[str] = (),
+        keyed_collections: Sequence[str] = (),
     ) -> LoadedConfig:
         """Load *sources* merged left to right, a later one winning, overrides applied last.
 
@@ -123,7 +123,7 @@ class LoadedConfig:
                 :func:`~loom.core.environment.resolve_environment` when ``None``.
             resolvers: Resolvers for ``${name:key}`` placeholders, registered as
                 given; loom's entry points pass the built-in ones.
-            keyed: Dotted paths of the collections merged by key.
+            keyed_collections: Dotted paths of the collections merged by key.
 
         Raises:
             ConfigError: When a source is missing, a directory has no
@@ -137,7 +137,7 @@ class LoadedConfig:
         ]
         return cls(
             config=load_application_config(
-                *files, resolvers=resolvers, keyed=keyed, environment=resolved
+                *files, resolvers=resolvers, keyed=keyed_collections, environment=resolved
             ),
             environment=resolved,
             config_root=Path(files[0]).resolve().parent,

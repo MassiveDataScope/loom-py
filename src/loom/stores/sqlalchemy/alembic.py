@@ -121,21 +121,17 @@ class StoreSchema:
             models=tuple(models),
             metadata=metadata,
             database=database,
-            bootstrap=_bootstrap(schema, spec.path) if cls._needs_guard(scoped, audited) else None,
+            bootstrap=_bootstrap(schema, spec.path) if scoped or audited else None,
             scoped=scoped,
             scope_sources=_scope_sources(schema, scoped, spec.path) if scoped else {},
             store=store,
             audited=audited,
         )
 
-    @staticmethod
-    def _needs_guard(scoped: ScopedTables, audited: AuditedTables) -> bool:
-        return bool(scoped or audited)
-
     @property
     def is_guarded(self) -> bool:
         """Whether the store needs the guard: it declares scoped or audited tables."""
-        return self._needs_guard(self.scoped, self.audited)
+        return bool(self.scoped or self.audited)
 
     @property
     def recording_audit_tables(self) -> AuditedTables:
