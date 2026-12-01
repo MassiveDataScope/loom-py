@@ -21,6 +21,7 @@ from loom.core.stores.profile import (
     WORKER_PROFILE,
     PoolDefaults,
 )
+from loom.testing import make
 
 _URL = "postgresql+asyncpg://app@db/app"
 
@@ -55,13 +56,19 @@ class TestDatabaseConfig:
 
     def test_with_url_keeps_every_key_and_clears_the_credentials(self) -> None:
         config = DatabaseConfig(
-            url=Dsn(_URL), username="app", password=Secret("p"), connect_timeout=3
+            url=Dsn(_URL),
+            username="app",
+            password=Secret("p"),
+            connect_timeout=3,
+            isolation_level=IsolationLevel.SERIALIZABLE,
         )
 
         moved = config.with_url("postgresql+asyncpg://migrator:m@db/app")
 
         assert moved == DatabaseConfig(
-            url=Dsn("postgresql+asyncpg://migrator:m@db/app"), connect_timeout=3
+            url=Dsn("postgresql+asyncpg://migrator:m@db/app"),
+            connect_timeout=3,
+            isolation_level=IsolationLevel.SERIALIZABLE,
         )
 
     def test_with_url_refuses_a_url_the_kept_timeouts_do_not_fit(self) -> None:
@@ -164,19 +171,32 @@ class TestDatabaseConfig:
 
 
 class TestIsolationLevel:
-    @pytest.mark.parametrize("level", list(IsolationLevel), ids=lambda level: level.name)
-    def test_an_ansi_level_decodes(self, level: IsolationLevel) -> None:
+    @pytest.mark.parametrize(
+        "written",
+        ["SERIALIZABLE", "REPEATABLE READ", "READ COMMITTED", "READ UNCOMMITTED"],
+        ids=["serializable", "repeatable-read", "read-committed", "read-uncommitted"],
+    )
+    def test_an_ansi_level_decodes(self, written: str) -> None:
         config = decode_database_config(
-            {"url": _URL, "isolation_level": level.value}, path="stores.default"
+            {"url": _URL, "isolation_level": written}, path="stores.default"
         )
 
-        assert config.isolation_level is level
+        assert config.isolation_level == written
 
     @pytest.mark.parametrize(
         "written",
         ["read committed", "SNAPSHOT", "AUTOCOMMIT"],
         ids=["lowercase", "unknown", "autocommit"],
     )
-    def test_a_level_loom_does_not_accept_is_refused(self, written: str) -> None:
+    def test_a_level_loom_does_not_accept_is_refused_when_decoded(self, written: str) -> None:
         with pytest.raises(ConfigError, match="isolation_level"):
             decode_database_config({"url": _URL, "isolation_level": written}, path="stores.default")
+
+    @pytest.mark.parametrize(
+        "written",
+        ["AUTOCOMMIT", "autocommit", "banana"],
+        ids=["autocommit", "lowercase-autocommit", "unknown"],
+    )
+    def test_a_level_loom_does_not_accept_is_refused_at_construction(self, written: str) -> None:
+        with pytest.raises(InvalidValue, match="isolation_level .* is not one of SERIALIZABLE"):
+            make(DatabaseConfig, isolation_level=written)

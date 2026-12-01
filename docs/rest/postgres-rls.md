@@ -179,7 +179,8 @@ platform_sessions = SessionManager(DatabaseConfig(url=Dsn(PLATFORM_URL)), store=
 - Postgres only. The mechanism relies on `set_config` and custom settings.
 - A store engine never runs in autocommit, which would discard the settings right after
   they are set: `stores.<name>.isolation_level` takes the four transactional levels
-  only, and `create_store_engine` refuses an `isolation_level` keyword, also inside
+  only, `connect_args` may not set `isolation_level` or `autocommit`, and
+  `create_store_engine` refuses an `isolation_level` keyword, also inside
   `execution_options`, because the section decides it. A per-statement
   `execution_options(isolation_level="AUTOCOMMIT")` is outside what it can check; do
   not use one on a protected table.

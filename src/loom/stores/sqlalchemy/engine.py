@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy.engine import make_url
@@ -36,8 +37,15 @@ def create_store_engine(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEn
 
         engine = create_store_engine(schema.database.with_url(url), poolclass=NullPool)
     """
-    if "isolation_level" in engine_kwargs.get("execution_options", {}):
-        raise TypeError("execution_options sets isolation_level, which the store section decides")
+    options = engine_kwargs.get("execution_options")
+    sets_isolation = "isolation_level" in engine_kwargs or (
+        isinstance(options, Mapping) and "isolation_level" in options
+    )
+    if sets_isolation:
+        raise TypeError(
+            "isolation_level is the store section's: set stores.<name>.isolation_level, "
+            "not an engine keyword or execution option"
+        )
     url = make_url(config.url.reveal())
     if config.username is not None:
         url = url.set(username=config.username)
