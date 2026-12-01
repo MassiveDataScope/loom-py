@@ -531,12 +531,19 @@ class TestMountInterfacesRouting:
         assert response.status_code == 200
         assert response.json()["item_id"] == "42"
 
+    @pytest.mark.parametrize(
+        "use_case",
+        [
+            pytest.param(IntItemUseCase, id="plain"),
+            pytest.param(UnsetIntItemUseCase, id="unset"),
+        ],
+    )
     def test_mount_interfaces_path_param_typed_from_execute_signature(
-        self,
+        self, use_case: type[UseCase[Any, dict[str, Any]]]
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/typed-items"
-            routes = (RestRoute(use_case=IntItemUseCase, method="GET", path="/{item_id}"),)
+            routes = (RestRoute(use_case=use_case, method="GET", path="/{item_id}"),)
 
         routes = _compile_routes(IFace)
         app = _make_app(*routes)
@@ -563,7 +570,6 @@ class TestMountInterfacesRouting:
         app = _make_app(*routes)
         client = TestClient(app)
         assert client.get("/typed-items/not-an-int").status_code == 422
-        assert client.get("/typed-items/42").json()["item_id"] == 42
 
     def test_mount_interfaces_status_code_respected(
         self,

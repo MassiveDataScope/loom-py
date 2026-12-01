@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, Required
+from typing import Annotated, Any, Final, NotRequired, Required
 from unittest.mock import MagicMock
 
 import msgspec
 import pytest
+from typing_extensions import ReadOnly
 
 from loom.connections.aws import SsmResolver
 from loom.core.config import ConfigContext, ConfigError, load_config
@@ -99,6 +100,9 @@ class TestDynamoDbAwsInheritance:
         [
             pytest.param(AwsClientConfig, id="plain"),
             pytest.param(Required[AwsClientConfig], id="required"),
+            pytest.param(NotRequired[AwsClientConfig], id="not-required"),
+            pytest.param(ReadOnly[AwsClientConfig], id="read-only"),
+            pytest.param(Final[AwsClientConfig], id="final"),
             pytest.param(AwsClientConfig | msgspec.UnsetType, id="unset"),
             pytest.param(Annotated[AwsClientConfig | None, "doc"], id="annotated-optional"),
         ],
