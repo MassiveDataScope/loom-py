@@ -118,7 +118,7 @@ class TestDefaultDepth:
 
         async def _nest() -> None:
             with pytest.raises(AgentRunError) as excinfo:
-                await host.run(_INNER, "hola", identity=identity)
+                await host.run(_INNER, "hello", identity=identity)
             assert excinfo.value.code is AgentRunErrorCode.AGENT_CALL_TOO_DEEP
             # Pins the exact message docs/rest/use-case-dsl.md quotes for
             # AGENT_CALL_TOO_DEEP; edit one without the other and this is the
@@ -129,7 +129,7 @@ class TestDefaultDepth:
 
         host = _host(max_agent_depth=1, outer_callback=_nest, deps=deps, container=container)
         async with host:
-            await host.run(_OUTER, "hola", identity=identity)
+            await host.run(_OUTER, "hello", identity=identity)
 
     async def test_a_nested_run_of_the_same_agent_is_a_cycle(
         self,
@@ -141,7 +141,7 @@ class TestDefaultDepth:
 
         async def _nest() -> None:
             with pytest.raises(AgentRunError) as excinfo:
-                await host.run(_OUTER, "hola", identity=identity)
+                await host.run(_OUTER, "hello", identity=identity)
             assert excinfo.value.code is AgentRunErrorCode.AGENT_CALL_CYCLE
             assert _OUTER in str(excinfo.value)
             # Pins the exact message docs/rest/use-case-dsl.md quotes for
@@ -150,7 +150,7 @@ class TestDefaultDepth:
 
         host = _host(max_agent_depth=5, outer_callback=_nest, deps=deps, container=container)
         async with host:
-            await host.run(_OUTER, "hola", identity=identity)
+            await host.run(_OUTER, "hello", identity=identity)
 
     async def test_two_consecutive_runs_of_the_same_agent_do_not_contaminate_each_other(
         self,
@@ -165,8 +165,8 @@ class TestDefaultDepth:
         """
         host = _host(max_agent_depth=1, outer_callback=None, deps=deps, container=container)
         async with host:
-            await host.run(_OUTER, "hola", identity=identity)
-            await host.run(_OUTER, "hola de nuevo", identity=identity)
+            await host.run(_OUTER, "hello", identity=identity)
+            await host.run(_OUTER, "hello again", identity=identity)
 
     async def test_a_failed_run_also_restores_the_chain(
         self,
@@ -187,10 +187,10 @@ class TestDefaultDepth:
         host = _host(max_agent_depth=1, outer_callback=_fail_once, deps=deps, container=container)
         async with host:
             with pytest.raises(RuntimeError, match="boom"):
-                await host.run(_OUTER, "hola", identity=identity)
+                await host.run(_OUTER, "hello", identity=identity)
             # Same agent, same task: succeeds only if the failed run's name
             # was popped from the chain despite the exception.
-            await host.run(_OUTER, "otra vez", identity=identity)
+            await host.run(_OUTER, "once more", identity=identity)
 
 
 class TestRaisedDepth:
@@ -205,12 +205,12 @@ class TestRaisedDepth:
         seen: list[str] = []
 
         async def _nest() -> None:
-            result = await host.run(_INNER, "hola", identity=identity)
+            result = await host.run(_INNER, "hello", identity=identity)
             seen.append("nested-ok")
             assert result.output == {}
 
         host = _host(max_agent_depth=2, outer_callback=_nest, deps=deps, container=container)
         async with host:
-            await host.run(_OUTER, "hola", identity=identity)
+            await host.run(_OUTER, "hello", identity=identity)
 
         assert seen == ["nested-ok"]

@@ -99,7 +99,7 @@ def _identity(**overrides: Any) -> Identity:
     return Identity(**params)
 
 
-# ── rotación de claves ──────────────────────────────────────────────────────
+# ── key rotation ────────────────────────────────────────────────────────────
 
 
 def _credentials(token: str) -> RequestCredentials:

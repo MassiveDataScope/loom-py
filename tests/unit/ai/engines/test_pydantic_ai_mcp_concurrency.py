@@ -90,8 +90,6 @@ class TestTheEngineAdapterDeclaresConcurrency:
     """``_ToolsetSession`` reference-counts a shared ``MCPToolset``: no lock needed."""
 
     def test_toolset_session_declares_a_concurrent_mcp_session(self) -> None:
-        # ``object()`` basta: la anotacion del toolset es solo de tipos (future
-        # annotations), y el constructor no toca el objeto que recibe.
         session = _ToolsetSession(_OpenToolset.from_toolset(object()))  # type: ignore[arg-type]
         assert isinstance(session, ConcurrentMcpSession)
 
@@ -118,7 +116,7 @@ class TestTheEngineAdapterDeclaresConcurrency:
 
 
 class TestTheErrorResultIsTranslated:
-    """``call_tool`` traduce el ``is_error`` del protocolo al ``ok`` propio."""
+    """``call_tool`` maps the protocol's ``is_error`` to its own ``ok``."""
 
     @pytest.fixture
     def error_result(self) -> Callable[..., Awaitable[Any]]:
@@ -143,13 +141,13 @@ class TestTheErrorResultIsTranslated:
 
 
 class TestCancellingDoesNotBlockTheSession:
-    """``_ToolsetSession.call_tool`` ya no escuda el viaje (B1, regresion de
-    ``tool_timeout_ms`` en la ruta ``kind: python``): sin candado que
-    sostener, cancelar una llamada corta de inmediato en lugar de esperar a
-    que el remoto termine. Lo que antes garantizaba
-    :func:`~loom.ai._concurrency.shield_and_drain` en esta clase ahora solo
-    hace falta donde hay un candado real -- :class:`~loom.ai.execution._mcp.SharedMcpSession`
-    (ver ``tests/unit/ai/execution/test_mcp_session.py``).
+    """``_ToolsetSession.call_tool`` no longer shields the round trip (B1, regression of
+    ``tool_timeout_ms`` on the ``kind: python`` path): with no lock to
+    hold, cancelling a call returns at once instead of waiting for the
+    remote to finish. What :func:`~loom.ai._concurrency.shield_and_drain`
+    used to guarantee in this class is now only needed where a real lock
+    exists -- :class:`~loom.ai.execution._mcp.SharedMcpSession`
+    (see ``tests/unit/ai/execution/test_mcp_session.py``).
     """
 
     @pytest.fixture

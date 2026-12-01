@@ -94,13 +94,13 @@ class TestShieldAndDrainDrainsOnCancel:
 
 
 class TestTheDrainedResultIsNotLeftUnretrieved:
-    """O4: mutar ``shield_and_drain`` quitando el descarte del resultado
-    drenado deja toda la suite en verde salvo este test -- el unico que
-    atraviesa el punto de llamada real en vez de probar el helper privado en
-    aislamiento. Una llamada que lanza, drenada tras cancelar a su llamante,
-    no debe reportarse nunca como "exception was never retrieved" en el
-    manejador de excepciones del bucle, que es donde el recolector de basura
-    la reportaria si nadie la hubiese consumido."""
+    """O4: mutating ``shield_and_drain`` to drop the discard of the drained
+    result leaves the whole suite green except this test -- the only one that
+    goes through the real call site instead of testing the private helper in
+    isolation. A call that raises, drained after its caller was cancelled,
+    must never be reported as "exception was never retrieved" in the loop's
+    exception handler, which is where the garbage collector would report it
+    if nobody had consumed it."""
 
     async def test_a_raising_call_is_not_reported_as_unretrieved(self) -> None:
         async def _raising(gate: CallGate) -> None:

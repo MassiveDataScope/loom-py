@@ -24,9 +24,9 @@ import msgspec
 
 
 class SellerReply(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    respuesta: Literal["acepta", "contraoferta", "evalua", "rechaza", "otro"]
-    motivo: Literal["ya_vendida", "precio", "competencia", "sin_motivo"] | None
-    confianza: Annotated[float, msgspec.Meta(ge=0, le=1)]
+    answer: Literal["accept", "counteroffer", "evaluating", "reject", "other"]
+    reason: Literal["already_sold", "price", "competition", "no_reason"] | None
+    confidence: Annotated[float, msgspec.Meta(ge=0, le=1)]
 ```
 
 The artifact, reviewed in pull requests like any other code.
@@ -41,8 +41,8 @@ model_role: classifier
 instructions:
   - name: guide
     text: |
-      Classify the seller's message as one of acepta, contraoferta, evalua,
-      rechaza or otro. Give a reason only when the answer is rechaza.
+      Classify the seller's message as one of accept, counteroffer, evaluating,
+      reject or other. Give a reason only when the answer is reject.
 output: {kind: type_ref, ref: "pipelines.respondio.agents.seller_reply:SellerReply"}
 policies: {retries: 2, run_timeout_ms: 60000, max_requests: 3, max_usd: 0.01, on_unpriced_spend: refuse}
 ```

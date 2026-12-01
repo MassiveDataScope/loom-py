@@ -4818,8 +4818,8 @@ Changes since v1.9.3:
 - fix(tests): call build_capabilities with the container the engine now requires (#169)
 - fix(streaming): que un nodo de destino se pueda usar sin cast (#165)
 - feat(ai): capacidad native para las herramientas que ejecuta el proveedor del modelo (#164)
-- feat(ai): admitir servidores MCP por stdio en la configuración del despliegue (#163)
-- fix(extras): que cada extra instale lo que importa y que un proyecto vacío arranque (#162)
+- feat(ai): accept MCP servers over stdio in the deployment configuration (#163)
+- fix(extras): make each extra install what matters and let an empty project start (#162)
 # 🚀 Release 1.9.3 ([#159](https://github.com/the-reacher-data/loom-py/pull/159)) ([`eedd32c`](https://github.com/the-reacher-data/loom-py/commit/eedd32ca67be84302292aab968b5fe6dd7eb3621))
 
 

@@ -29,8 +29,8 @@ def _payload_without_hook() -> dict[str, Any]:
     return {
         "spec_version": 1,
         "name": "incident-triage",
-        "description": "Clasifica un incidente a partir de su descripcion.",
-        "instructions": "Lee la descripcion del incidente y devuelve un informe.",
+        "description": "Classify an incident from its description.",
+        "instructions": "Read the incident description and return a report.",
         "output": {"kind": "type_ref", "ref": "myapp.domain.incidents:IncidentReport"},
     }
 

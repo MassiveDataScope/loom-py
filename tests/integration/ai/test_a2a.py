@@ -318,7 +318,7 @@ async def _serving_anonymously(
 def _rpc(
     method: str,
     *,
-    prompt: str = "hola",
+    prompt: str = "hello",
     request_id: int | str = 7,
     context_id: str | int | None = None,
     task_id: str | int | None = None,
@@ -709,7 +709,7 @@ class TestStreaming:
             deps=deps, container=container, engines=engines, with_http_endpoints=True
         ) as (_app, client):
             http = await client.post(
-                f"{_AGENTS_PREFIX}/{_AGENT}/stream", json={"prompt": "hola"}, headers=_auth()
+                f"{_AGENTS_PREFIX}/{_AGENT}/stream", json={"prompt": "hello"}, headers=_auth()
             )
             a2a = await client.post(
                 f"{_PREFIX}/{_AGENT}", json=_rpc("message/stream"), headers=_auth()

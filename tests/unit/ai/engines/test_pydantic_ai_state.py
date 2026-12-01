@@ -53,21 +53,21 @@ class TestStateReachesTheDependencyBundle:
         deps = _StateRecordingDeps()
         engine = _engine(deps)
 
-        await engine.run(_PROMPT, identity=_IDENTITY, state={"marca": "civic", "km": 12})
+        await engine.run(_PROMPT, identity=_IDENTITY, state={"brand": "civic", "km": 12})
 
-        assert deps.states == [{"marca": "civic", "km": 12}]
+        assert deps.states == [{"brand": "civic", "km": 12}]
 
     async def test_run_stream_forwards_state_unchanged(self) -> None:
         deps = _StateRecordingDeps()
         engine = _engine(deps)
 
         async with engine.run_stream(
-            _PROMPT, identity=_IDENTITY, state={"marca": "civic", "km": 3}
+            _PROMPT, identity=_IDENTITY, state={"brand": "civic", "km": 3}
         ) as events:
             async for _ in events:
                 pass
 
-        assert deps.states == [{"marca": "civic", "km": 3}]
+        assert deps.states == [{"brand": "civic", "km": 3}]
 
     async def test_a_run_with_no_state_forwards_none(self) -> None:
         deps = _StateRecordingDeps()

@@ -1,4 +1,4 @@
-"""ClickHouse integration tests for the SQL API (spec §2/§3/§7 "Integración").
+"""ClickHouse integration tests for the SQL API (spec §2/§3/§7 "Integration").
 
 Runs against the ``clickhouse`` service from ``docker-compose.local.yaml``, whose
 init SQL (``tests/integration/sql/init/01_users_roles.sql``) creates the canonical

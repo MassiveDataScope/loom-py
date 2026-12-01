@@ -499,7 +499,7 @@ class TestCommitTrackerGapsAndFloor:
         tracker.complete("orders.in", 0, 9)
         assert tracker.flush_partition("orders.in", 0) == [TopicPartition("orders.in", 0, 10)]
 
-        assert tracker.flush_partition("orders.in", 0) == []  # sin avance: nada que commitear
+        assert tracker.flush_partition("orders.in", 0) == []
         assert tracker.keepalive_partition("orders.in", 0) == [TopicPartition("orders.in", 0, 10)]
 
     def test_rebuilding_a_partition_clears_inflight_state(self) -> None:
