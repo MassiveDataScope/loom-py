@@ -29,6 +29,7 @@ from loom.stores.sqlalchemy.migrations import alembic_config, check
 from loom.stores.sqlalchemy.rls import (
     apply_bootstrap,
     create_schema,
+    detach_range_partitions,
     ensure_range_partitions,
     verify,
 )
@@ -78,6 +79,9 @@ _SITES: dict[str, Site] = {
     "ensure_partitions": lambda application, url, config: ensure_range_partitions(
         url, application, notes.NoteEvent, dt.date(2026, 1, 1), dt.date(2026, 2, 1)
     ),
+    "detach_partitions": lambda application, url, config: detach_range_partitions(
+        url, application, notes.NoteEvent, dt.date(2026, 1, 1), dt.date(2026, 2, 1)
+    ),
     "bootstrap": _bootstrap,
     "cli_migrator": _cli_migrator,
     "check": _check,
@@ -122,8 +126,9 @@ class TestIllFittingUrl:
             ("verify", "url"),
             ("create_schema", "migrator_url"),
             ("ensure_partitions", "target"),
+            ("detach_partitions", "target"),
         ],
-        ids=["verify", "create_schema", "ensure_partitions"],
+        ids=["verify", "create_schema", "ensure_partitions", "detach_partitions"],
     )
     async def test_a_url_the_section_does_not_fit_is_a_config_error_naming_its_source(
         self, refusing_store: tuple[StoreSchema, Path], site: str, source: str
@@ -133,3 +138,11 @@ class TestIllFittingUrl:
 
         with pytest.raises(ConfigError, match=f"^{source}: connect_timeout applies"):
             await _SITES[site](replace(application, database=timed), "sqlite+aiosqlite://", config)
+
+    async def test_a_url_that_is_not_one_reaches_the_dialect_refusal_before_the_driver(
+        self, refusing_store: tuple[StoreSchema, Path]
+    ) -> None:
+        application, config = refusing_store
+
+        with pytest.raises(ConfigError, match="dialect 'garbage' cannot protect scoped tables"):
+            await _SITES["create_schema"](application, "garbage", config)
