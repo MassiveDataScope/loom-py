@@ -344,14 +344,20 @@ as any other: one without the boundary column is refused with `LG002`.
 
 Names are final where loom builds them (`ix_...`, `uq_<table>_<rule>`) and follow
 `stores.default.schema.naming_convention` otherwise; see [Configuration](#configuration). A
-check, `__indexes__`, `__partial_unique__` or `__partial_indexes__` name longer than the 63 bytes Postgres keeps
-raises `ValueError` at compile time instead of being truncated, and so do two
-constraints or indexes of one table that resolve to the same name.
+check, `__indexes__`, `__partial_unique__` or `__partial_indexes__` name longer than the
+63 bytes Postgres keeps raises `ValueError` at compile time instead of being truncated,
+and so do two constraints or indexes of one table that resolve to the same name; the
+message names the two declarations. `__indexes__` and `__partial_indexes__` share the
+`ix_<table>_` names, so a rule named like the columns of an `__indexes__` entry
+(`"active"` and `("active",)`) is refused this way.
+
+A partial index restricts the index on SQLite too: loom passes the predicate as both
+`postgresql_where` and `sqlite_where`.
 
 Alembic's autogenerate does not compare `CHECK` constraints, and compares the columns of
-an index but not its `WHERE` predicate. A check or partial index declared with a
-new table is emitted inside its `create_table`, and a new partial index on an
-existing table as a `create_index`. Adding, changing or removing a check on an existing
+an index but not its `WHERE` predicate. A check declared with a new table is emitted
+inside its `create_table`; every partial index, on a new table or an existing one, is
+emitted as a separate `create_index`. Adding, changing or removing a check on an existing
 table, and changing a predicate, are written by hand in a revision; `check` does not
 report them as drift.
 

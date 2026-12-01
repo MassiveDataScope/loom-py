@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -388,11 +389,18 @@ class TestMigrations:
         assert "name=op.f('ck_seats_status_code')" in source
         assert "name=op.f('fk_seats_tenant_id_roster_id')" in source
         assert "name=op.f('uq_rosters_tenant_id_code')" in source
-        assert (
-            "op.create_index(op.f('uq_seats_owner'), 'seats', ['tenant_id', 'roster_id'], "
-            in source
+        seat_indexes = re.findall(
+            r"^ *(op\.create_index\(op\.f\('\w+'\), 'seats'.*)$", source, re.M
         )
-        assert "unique=True, postgresql_where=sa.text('is_owner'))" in source
+        assert sorted(seat_indexes) == [
+            "op.create_index(op.f('ix_seats_active'), 'seats', ['tenant_id', 'roster_id'], "
+            "unique=False, postgresql_where=sa.text(\"status_code = 'active'\"), "
+            "sqlite_where=sa.text(\"status_code = 'active'\"))",
+            "op.create_index(op.f('ix_seats_tenant_id_status_code'), 'seats', "
+            "['tenant_id', 'status_code'], unique=False)",
+            "op.create_index(op.f('uq_seats_owner'), 'seats', ['tenant_id', 'roster_id'], "
+            "unique=True, postgresql_where=sa.text('is_owner'), sqlite_where=sa.text('is_owner'))",
+        ]
         registered = "SELECT count(*) FROM loom_guard_rosters_auto.scoped_table"
         assert await scalar(database.superuser, registered) == 2
         constraints = (
@@ -402,10 +410,6 @@ class TestMigrations:
         assert await scalar(database.superuser, constraints) == (
             "ck_seats_status_code,fk_seats_tenant_id_roster_id,pk_rosters,pk_seats,uq_rosters_tenant_id_code"
         )
-        assert "op.create_index(op.f('ix_seats_active'), 'seats', ['tenant_id', 'roster_id'], " in (
-            source
-        )
-        assert "unique=False, postgresql_where=sa.text(\"status_code = 'active'\"))" in source
         partials = (
             "SELECT string_agg(c.relname || ' ' || i.indisunique || ' ' "
             "|| pg_get_expr(i.indpred, i.indrelid), ',' ORDER BY c.relname) "

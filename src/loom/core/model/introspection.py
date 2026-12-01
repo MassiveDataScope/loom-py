@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from typing import Any, cast, get_args, get_origin, get_type_hints
 
 import msgspec
@@ -31,25 +32,36 @@ from loom.core.model.scoped import ScopeColumn
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.schema_names import sql_identifier
 
-_PARTIAL_ATTRIBUTE = {True: "__partial_unique__", False: "__partial_indexes__"}
+
+class PartialKind(StrEnum):
+    """The kind of a partial index, valued by the model attribute that declares it."""
+
+    UNIQUE = "__partial_unique__"
+    INDEX = "__partial_indexes__"
+
+    @property
+    def is_unique(self) -> bool:
+        """Whether the index refuses two matching rows with the same columns."""
+        return self is PartialKind.UNIQUE
+
+    @property
+    def name_prefix(self) -> str:
+        """The prefix of the index name: ``uq`` for a unique index, else ``ix``."""
+        return "uq" if self.is_unique else "ix"
 
 
 @dataclass(frozen=True, slots=True)
 class PartialIndex:
-    """An index over ``columns`` restricted to the rows matching ``where``.
-
-    ``unique`` tells a ``__partial_unique__`` rule from a ``__partial_indexes__`` one.
-    """
+    """An index over ``columns`` restricted to the rows matching ``where``."""
 
     rule: str
     columns: tuple[str, ...]
     where: str
-    unique: bool
+    kind: PartialKind
 
-    @property
-    def attribute(self) -> str:
-        """The model attribute that declares this index."""
-        return _PARTIAL_ATTRIBUTE[self.unique]
+    def name_in(self, table: str) -> str:
+        """The index name on *table*: ``<prefix>_<table>_<rule>``."""
+        return f"{self.kind.name_prefix}_{table}_{self.rule}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -541,7 +553,7 @@ def declared_partial_unique(cls: type) -> tuple[PartialIndex, ...]:
     Each entry reads ``{rule: (columns, where)}``: ``columns`` is a tuple of
     column names, ``where`` the SQL predicate passed through verbatim.
     """
-    return _declared_partial(cls, unique=True)
+    return _declared_partial(cls, PartialKind.UNIQUE)
 
 
 def declared_partial_indexes(cls: type) -> tuple[PartialIndex, ...]:
@@ -549,23 +561,20 @@ def declared_partial_indexes(cls: type) -> tuple[PartialIndex, ...]:
 
     Each entry reads ``{rule: (columns, where)}``, as in ``__partial_unique__``.
     """
-    return _declared_partial(cls, unique=False)
+    return _declared_partial(cls, PartialKind.INDEX)
 
 
-def _declared_partial(cls: type, *, unique: bool) -> tuple[PartialIndex, ...]:
-    raw = _declared_mapping(cls, _PARTIAL_ATTRIBUTE[unique])
+def _declared_partial(cls: type, kind: PartialKind) -> tuple[PartialIndex, ...]:
+    raw = _declared_mapping(cls, kind)
     known = get_column_fields(cls)
-    return tuple(
-        _partial_index(cls, rule, entry, known, unique=unique) for rule, entry in raw.items()
-    )
+    return tuple(_parsed_partial(cls, kind, rule, entry, known) for rule, entry in raw.items())
 
 
-def _partial_index(
-    cls: type, rule: object, entry: object, known: Mapping[str, ColumnFieldInfo], *, unique: bool
+def _parsed_partial(
+    cls: type, kind: PartialKind, rule: object, entry: object, known: Mapping[str, ColumnFieldInfo]
 ) -> PartialIndex:
-    attr = _PARTIAL_ATTRIBUTE[unique]
-    name = _rule_identifier(cls, attr, rule)
-    prefix = f"{cls.__name__}: {attr} rule {rule!r}"
+    name = _rule_identifier(cls, kind, rule)
+    prefix = f"{cls.__name__}: {kind} rule {rule!r}"
     if not isinstance(entry, tuple):
         raise InvalidType(f"{prefix} must be a tuple")
     if len(entry) != 2:
@@ -582,7 +591,7 @@ def _partial_index(
     for column in columns:
         if column not in known:
             raise InvalidValue(f"{prefix} names unknown column {column!r}")
-    return PartialIndex(rule=name, columns=columns, where=where, unique=unique)
+    return PartialIndex(rule=name, columns=columns, where=where, kind=kind)
 
 
 _PARTITION_ATTR = "__partition_by__"

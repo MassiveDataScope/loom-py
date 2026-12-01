@@ -408,7 +408,7 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
         for columns in declared_indexes(struct_cls)
     ]
     constraints += [
-        _partial_index(table_name, partial)
+        _partial_index_of(table_name, partial)
         for partial in (
             *declared_partial_unique(struct_cls),
             *declared_partial_indexes(struct_cls),
@@ -424,39 +424,56 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
 def _check_distinct_names(struct_cls: type, table: Table) -> None:
     """Refuse a table where two constraints or indexes resolve to the same name.
 
-    Postgres would reject the second one at DDL time. Under a naming
-    convention the usual cause is ``fk_%(table_name)s_%(column_0_name)s``: every
-    composite FK of a scoped table starts with the boundary column.
+    Postgres would reject the second one at DDL time. The message names the
+    two declarations; when a foreign key is one of them it recommends
+    ``fk_%(table_name)s_%(column_0_N_name)s``, since every composite FK of a
+    scoped table starts with the boundary column.
     """
-    seen: set[str] = set()
+    seen: dict[str, Constraint | Index] = {}
     items: list[Constraint | Index] = [*table.constraints, *table.indexes]
     for item in items:
         if item.name is None:
             continue
         name = str(item.name)
-        if name in seen:
-            raise InvalidValue(
-                f"{struct_cls.__name__}: table {table.name} has two constraints named {name!r}; "
-                "name them apart, for FKs with fk_%(table_name)s_%(column_0_N_name)s"
-            )
-        seen.add(name)
+        first = seen.setdefault(name, item)
+        if first is item:
+            continue
+        clash = (first, item)
+        hint = ""
+        if any(isinstance(declared, ForeignKeyConstraint) for declared in clash):
+            hint = ", for FKs with fk_%(table_name)s_%(column_0_N_name)s"
+        declarations = " and ".join(sorted(_declaration_of(declared) for declared in clash))
+        raise InvalidValue(
+            f"{struct_cls.__name__}: table {table.name} has two constraints or indexes named "
+            f"{name!r}, from {declarations}; name them apart{hint}"
+        )
 
 
-def _partial_index(table_name: str, partial: PartialIndex) -> Index:
+def _declaration_of(item: Constraint | Index) -> str:
+    """The model declaration that produced *item*: its attribute and rule, else its kind."""
+    declared = item.info.get(_RULE_KEY)
+    if declared is None:
+        return type(item).__name__
+    attr, rule = declared
+    return f"{attr} rule {rule!r}"
+
+
+def _partial_index_of(table_name: str, partial: PartialIndex) -> Index:
     """The index of one ``__partial_unique__`` or ``__partial_indexes__`` rule.
 
-    A unique rule is named ``uq_<table>_<rule>``, a non-unique one
-    ``ix_<table>_<rule>``. ``partial.where`` is a DDL fragment the product
-    declared on its model. It must be a static literal with no runtime input;
-    loom checks only that it is a non-empty string.
+    The predicate restricts the index on Postgres and on SQLite.
+    ``partial.where`` is a DDL fragment the product declared on its model. It
+    must be a static literal with no runtime input; loom checks only that it is
+    a non-empty string.
     """
-    prefix = "uq" if partial.unique else "ix"
+    where = text(partial.where)
     return Index(
-        conv(f"{prefix}_{table_name}_{partial.rule}"),
+        conv(partial.name_in(table_name)),
         *partial.columns,
-        unique=partial.unique,
-        postgresql_where=text(partial.where),
-        info={_RULE_KEY: (partial.attribute, partial.rule)},
+        unique=partial.kind.is_unique,
+        postgresql_where=where,
+        sqlite_where=where,
+        info={_RULE_KEY: (partial.kind, partial.rule)},
     )
 
 

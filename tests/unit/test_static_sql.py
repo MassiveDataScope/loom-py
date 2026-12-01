@@ -57,7 +57,7 @@ DECLARED_DDL_FRAGMENTS = frozenset(
     {
         (
             "loom/stores/sqlalchemy/schema.py",
-            "_partial_index",
+            "_partial_index_of",
             "text(partial.where)",
         ),
         (
@@ -397,7 +397,7 @@ class TestStaticSql:
     @pytest.mark.parametrize(
         ("function", "violations"),
         [
-            ("_partial_index", ["3: CheckConstraint(expression, name=rule)"]),
+            ("_partial_index_of", ["3: CheckConstraint(expression, name=rule)"]),
             (
                 "anywhere_else",
                 ["2: text(partial.where)", "3: CheckConstraint(expression, name=rule)"],
