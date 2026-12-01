@@ -11,6 +11,7 @@ import pytest
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
+from loom.core.errors import InvalidType
 from loom.core.observability.observability import Observability
 from loom.etl import (
     ETLStep,
@@ -408,6 +409,22 @@ class TestSparkReaderWriterTypeGuards:
         assert [row["payload"]["store"] for row in result] == ["es", "uk"]
         assert [row["payload"]["itemCount"] for row in result] == [2, 1]
         assert [row["payload"]["amount"] for row in result] == pytest.approx([10.0, 7.5])
+
+    def test_unified_reader_refuses_a_scalar_json_contract_with_invalid_type(
+        self,
+        spark_reader: SparkSourceReader,
+        tmp_path: Path,
+    ) -> None:
+        source_path = tmp_path / "events.json"
+        source_path.write_text('{"event_id":1,"payload":"7"}\n', encoding="utf-8")
+        spec = (
+            FromFile(str(source_path), format=Format.JSON)
+            .parse_json("payload", LoomDtype.INT64)
+            ._to_spec("events")
+        )
+
+        with pytest.raises(InvalidType, match="struct or array"):
+            spark_reader.read(spec, None)
 
     def test_unified_components_reject_xlsx_without_plugin(
         self,
