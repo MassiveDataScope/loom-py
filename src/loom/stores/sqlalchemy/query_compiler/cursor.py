@@ -1,11 +1,7 @@
-"""Keyset predicate compilation and next-cursor extraction for SQLAlchemy.
+"""Keyset predicate compilation and one-row cursor positions for SQLAlchemy.
 
 Positions follow :mod:`loom.core.stores.repository.cursor`: every sort key plus
 the primary key as the final tie-breaker.
-
-The N+1 trick:  fetch ``limit + 1`` rows.  If the result set has exactly
-``limit + 1`` items, a next page exists — truncate to ``limit`` and take the
-last item's keys as the next position.
 """
 
 from __future__ import annotations
@@ -73,38 +69,22 @@ def compile_cursor_predicate(
     return or_(*branches)
 
 
-def extract_next_cursor(
-    items: list[Any],
+def cursor_position(
+    row: Any,
     sort: tuple[SortSpec, ...],
     id_attributes: Sequence[str],
-    limit: int,
     backend: str,
-) -> tuple[list[Any], Cursor | None, bool]:
-    """Apply the N+1 trick to detect the next page and take its position.
+) -> Cursor:
+    """The cursor position of one row.
 
-    Call this after fetching ``limit + 1`` rows.
-
-    Args:
-        items: Raw ORM objects fetched (may contain up to ``limit + 1``).
-        sort: Sort directives whose fields are read from the last row.
-        id_attributes: Primary-key attribute names on the row, in key order.
-        limit: Requested page size.
-        backend: Backend name stamped on the position.
-
-    Returns:
-        Tuple of ``(page_items, next_position, has_next)``.
-        ``page_items`` is truncated to ``limit``.
-        ``next_position`` is ``None`` on the last page.
+    Sort keys are the dotted fields of ``sort``, and ``backend`` is stamped
+    on the position. The tie-breaker is the values of ``id_attributes`` in
+    key order: one value stays a scalar, and more than one becomes a tuple.
     """
-    has_next = len(items) > limit
-    page_items = items[:limit]
-    if not has_next:
-        return page_items, None, has_next
-    last = page_items[-1]
-    keys = [_read_path(last, spec.field) for spec in sort]
-    ties = tuple(getattr(last, name) for name in id_attributes)
+    keys = tuple(_read_path(row, spec.field) for spec in sort)
+    ties = tuple(getattr(row, name) for name in id_attributes)
     tie_breaker = ties[0] if len(ties) == 1 else ties
-    return page_items, Cursor(backend=backend, keys=tuple(keys), tie_breaker=tie_breaker), has_next
+    return Cursor(backend=backend, keys=keys, tie_breaker=tie_breaker)
 
 
 def _column_value(column: Any, value: object) -> object:

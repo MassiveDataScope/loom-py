@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, ClassVar, Generic, Protocol, cast
 
 import msgspec
@@ -565,10 +566,11 @@ class MongoRepository(
             .limit(query.limit + 1)
             .to_list()
         )
-        has_next = len(documents) > query.limit
-        items = tuple(self._to_output(document) for document in documents[: query.limit])
-        next_cursor = self._encode(items[-1], query) if has_next else None
-        return CursorResult(items=items, next_cursor=next_cursor, has_next=has_next)
+        return CursorResult.from_probe(
+            [self._to_output(document) for document in documents],
+            query.limit,
+            partial(self._encode, query=query),
+        )
 
     def _query_filter(self, query: QuerySpec) -> MongoFilter:
         if query.filters is None:

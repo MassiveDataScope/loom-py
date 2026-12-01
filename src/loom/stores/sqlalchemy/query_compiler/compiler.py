@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.stores.repository.cursor import CursorCodec, require_cursor_sort
 from loom.core.stores.repository.query import (
+    CursorResult,
     FilterGroup,
     PaginationMode,
     QuerySpec,
@@ -17,7 +18,7 @@ from loom.core.stores.repository.query import (
 )
 from loom.stores.sqlalchemy.query_compiler.cursor import (
     compile_cursor_predicate,
-    extract_next_cursor,
+    cursor_position,
 )
 from loom.stores.sqlalchemy.query_compiler.filters import compile_filter_group
 from loom.stores.sqlalchemy.query_compiler.ordering import compile_order_by
@@ -190,23 +191,20 @@ class QuerySpecCompiler:
         stmt = stmt.order_by(*order_clauses, *self._id_columns)
         return stmt.limit(query.limit + 1)
 
-    def paginate_cursor(
-        self, items: list[Any], query: QuerySpec
-    ) -> tuple[list[Any], str | None, bool]:
-        """Truncate ``limit + 1`` rows to a page and issue the next token."""
-        page_items, position, has_next = extract_next_cursor(
-            items,
+    def paginate_cursor(self, items: list[Any], query: QuerySpec) -> CursorResult[Any]:
+        """Turn a probe of ``limit + 1`` rows into a cursor page."""
+        return CursorResult.from_probe(items, query.limit, lambda row: self._token_for(row, query))
+
+    def _token_for(self, row: Any, query: QuerySpec) -> str:
+        position = cursor_position(
+            row,
             query.sort,
             [column.key for column in self._id_columns],
-            query.limit,
             self._backend,
         )
-        if position is None:
-            return page_items, None, has_next
-        token = self._cursor_codec.encode(
+        return self._cursor_codec.encode(
             position, model=self._model, query=query, scope=self._scope
         )
-        return page_items, token, has_next
 
     async def execute(
         self,
@@ -264,5 +262,5 @@ class QuerySpecCompiler:
         result = await session.execute(stmt)
         raw_items: list[Any] = list(result.scalars().all())
 
-        page_items, next_cursor, has_next = self.paginate_cursor(raw_items, query)
-        return page_items, None, next_cursor, has_next
+        page = self.paginate_cursor(raw_items, query)
+        return list(page.items), None, page.next_cursor, page.has_next

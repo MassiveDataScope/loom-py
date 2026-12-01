@@ -4,6 +4,7 @@ import msgspec
 import pytest
 
 from loom.core.stores.repository import (
+    CursorResult,
     FilterGroup,
     FilterOp,
     FilterParams,
@@ -63,6 +64,41 @@ class TestPageResult:
             limit=limit,
             has_next=has_next,
         )
+
+
+class TestCursorResult:
+    @pytest.mark.parametrize(
+        ("row_count", "limit", "kept", "has_next", "next_cursor", "encoded_ids"),
+        [
+            pytest.param(1, 2, 1, False, None, (), id="short_page"),
+            pytest.param(2, 2, 2, False, None, (), id="exact_limit"),
+            pytest.param(3, 2, 2, True, "cursor-1", (1,), id="probe_row"),
+        ],
+    )
+    def test_from_probe_keeps_limit_rows_and_encodes_the_last_only_when_one_remains(
+        self,
+        row_count: int,
+        limit: int,
+        kept: int,
+        has_next: bool,
+        next_cursor: str | None,
+        encoded_ids: tuple[int, ...],
+    ) -> None:
+        rows = [AcmeQueryOutput(id=index) for index in range(row_count)]
+        encoded: list[int] = []
+
+        def encode_last(item: AcmeQueryOutput) -> str:
+            encoded.append(item.id)
+            return f"cursor-{item.id}"
+
+        result = CursorResult.from_probe(rows, limit, encode_last)
+
+        assert result == CursorResult(
+            items=tuple(rows[:kept]),
+            next_cursor=next_cursor,
+            has_next=has_next,
+        )
+        assert tuple(encoded) == encoded_ids
 
 
 class TestFilterParams:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from enum import StrEnum
 from typing import Annotated, Any, Generic, Literal, Self, TypeVar
 
@@ -171,6 +172,25 @@ class CursorResult(LoomFrozenStruct, Generic[OutputT], frozen=True, kw_only=True
     next_cursor: str | None
     has_next: bool
 
+    @classmethod
+    def from_probe(
+        cls,
+        rows: Sequence[OutputT],
+        limit: int,
+        encode_last: Callable[[OutputT], str],
+    ) -> Self:
+        """Build a cursor page from a probe of up to ``limit + 1`` rows.
+
+        ``has_next`` is true when ``rows`` is longer than ``limit``.
+        ``items`` keeps the first ``limit`` rows. When a next page exists,
+        ``next_cursor`` is ``encode_last`` of the last kept row; otherwise
+        it is ``None`` and ``encode_last`` is not called.
+        """
+        has_next = len(rows) > limit
+        items = tuple(rows[:limit])
+        next_cursor = encode_last(items[-1]) if has_next else None
+        return cls(items=items, next_cursor=next_cursor, has_next=has_next)
+
 
 class PageParams(LoomFrozenStruct, frozen=True, kw_only=True):
     """Pagination parameters for list queries.
@@ -227,7 +247,7 @@ class PageResult(LoomFrozenStruct, Generic[OutputT], frozen=True, kw_only=True, 
     @classmethod
     def from_page(
         cls,
-        items: list[OutputT],
+        items: Sequence[OutputT],
         total_count: int,
         page_params: PageParams,
     ) -> Self:

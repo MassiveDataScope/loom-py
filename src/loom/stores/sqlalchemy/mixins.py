@@ -656,11 +656,9 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
     ) -> CursorResult[OutputT]:
         cursor_stmt = compiler.compile_cursor(query, base_stmt=core_model.select(profile))
         loaded = await core_model.fetch_all(scoped_session, cursor_stmt, profile=profile)
-        items, next_cursor, has_next = compiler.paginate_cursor(cast(list[Any], loaded), query)
-        return CursorResult(
-            items=tuple(cast(list[OutputT], items)),
-            next_cursor=next_cursor,
-            has_next=has_next,
+        return cast(
+            CursorResult[OutputT],
+            compiler.paginate_cursor(cast(list[Any], loaded), query),
         )
 
     async def _list_with_query_offset(
