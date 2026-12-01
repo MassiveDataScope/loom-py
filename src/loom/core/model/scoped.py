@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import ClassVar
 
 from loom.core.errors import InvalidValue
@@ -69,16 +71,18 @@ class ScopedTables(Mapping[tuple[str | None, str], ScopedTable]):
     """
 
     tables: tuple[ScopedTable, ...] = ()
-    _by_key: dict[tuple[str | None, str], ScopedTable] = field(init=False, repr=False)
-    _by_name: dict[str, ScopedTable] = field(init=False, repr=False)
+    _by_key: Mapping[tuple[str | None, str], ScopedTable] = field(init=False, repr=False)
+    _by_name: Mapping[str, ScopedTable] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        by_name: dict[str, ScopedTable] = {}
-        for table in self.tables:
-            if by_name.setdefault(table.name, table) is not table:
-                raise InvalidValue(f"two scoped tables are named {table.name!r}")
-        object.__setattr__(self, "_by_name", by_name)
-        object.__setattr__(self, "_by_key", {(t.schema, t.name): t for t in self.tables})
+        by_name = {table.name: table for table in self.tables}
+        if len(by_name) != len(self.tables):
+            counts = Counter(table.name for table in self.tables)
+            repeated = next(name for name, count in counts.items() if count > 1)
+            raise InvalidValue(f"two scoped tables are named {repeated!r}")
+        object.__setattr__(self, "_by_name", MappingProxyType(by_name))
+        by_key = {(t.schema, t.name): t for t in self.tables}
+        object.__setattr__(self, "_by_key", MappingProxyType(by_key))
 
     def __getitem__(self, key: tuple[str | None, str]) -> ScopedTable:
         return self._by_key[key]

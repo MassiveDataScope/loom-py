@@ -21,6 +21,11 @@ class TestScopedTables:
     ) -> None:
         assert ScopedTables((NOTES, EVENTS)).partitioned(name) == table
 
-    def test_two_tables_may_not_share_a_name(self) -> None:
+    @pytest.mark.parametrize(
+        "repeated",
+        [ScopedTable("other", "notes", (), READ_WRITE), NOTES],
+        ids=["another-schema", "the-same-table"],
+    )
+    def test_two_tables_may_not_share_a_name(self, repeated: ScopedTable) -> None:
         with pytest.raises(InvalidValue, match="'notes'"):
-            ScopedTables((NOTES, ScopedTable("other", "notes", (), READ_WRITE)))
+            ScopedTables((NOTES, repeated))
