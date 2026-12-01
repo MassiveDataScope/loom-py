@@ -22,7 +22,6 @@ import functools
 import math
 import re
 import sys
-import typing
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, Protocol
 
@@ -35,6 +34,7 @@ from loom.core.errors import (
     UnsupportedBoundaryType,
 )
 from loom.core.model._json_schema import DEFS, definition, without_null
+from loom.core.model.inference import Annotation
 
 _LAX_TYPE_REASON = (
     "the type must reject unknown fields: forbid_unknown_fields=True or "
@@ -220,19 +220,14 @@ def _loom_type_of_cached(annotation: Any) -> LoomType:
 
 
 def _build_loom_type_of(annotation: Any) -> LoomType:
-    has_struct = _mentions(annotation, _is_struct_class)
-    has_model = _mentions(annotation, is_pydantic_model)
+    mentioned = Annotation(annotation)
+    has_struct = mentioned.mentions(_is_struct_class)
+    has_model = mentioned.mentions(is_pydantic_model)
     if has_struct and has_model:
         raise UnsupportedBoundaryType(f"{annotation!r} mixes msgspec and pydantic types")
     if has_model:
         return pydantic_type(annotation)
     return msgspec_type(annotation)
-
-
-def _mentions(annotation: Any, predicate: Callable[[Any], bool]) -> bool:
-    if predicate(annotation):
-        return True
-    return any(_mentions(argument, predicate) for argument in typing.get_args(annotation))
 
 
 def _is_struct_class(annotation: Any) -> bool:

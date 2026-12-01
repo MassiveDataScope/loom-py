@@ -1,15 +1,31 @@
-"""Resolve a ``module:symbol`` reference, offline.
+"""Name application code and resolve it back, offline.
 
-Neutral on purpose: the reference form is the convention every declarative
-surface of the framework uses to name application code, so the reader belongs
-where any pillar can reach it without depending on another one.
+``qualified_name`` names a class or function as ``module.QualName``;
+``import_symbol`` resolves a ``module:symbol`` reference. Neutral on purpose:
+both are conventions every declarative surface of the framework shares, so they
+belong where any pillar can reach them without depending on another one.
 """
 
 from __future__ import annotations
 
+import types
+from collections.abc import Callable
 from importlib import import_module
 
 from loom.core.errors import InvalidValue
+
+
+def qualified_name(obj: type | types.GenericAlias | Callable[..., object]) -> str:
+    """Return the ``module.QualName`` that names a class, function or generic alias.
+
+    Args:
+        obj: A class or function. A generic alias such as ``list[int]`` is
+            named by its origin, ``builtins.list``.
+
+    Returns:
+        The dotted name, identical for the same definition on every run.
+    """
+    return f"{obj.__module__}.{obj.__qualname__}"
 
 
 def import_symbol(ref: str) -> object:

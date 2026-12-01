@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Final, NotRequired, Required
 from unittest.mock import MagicMock
 
+import msgspec
 import pytest
+from typing_extensions import ReadOnly
 
 from loom.connections.aws import SsmResolver
 from loom.core.config import ConfigContext, ConfigError, load_config
-from loom.core.connections.aws import AwsClientConfig
+from loom.core.connections.aws import AwsClientConfig, AwsInheritance
 from loom.core.model.redaction import reveal_for_driver
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.etl.runner.config_loader import _parse_sections
@@ -92,6 +94,23 @@ class TestDynamoDbAwsInheritance:
         assert clients.calls == [("dynamodb", "eu-west-3")]
         assert clients.options[0]["endpoint_url"] == "http://localhost:4566"
         assert clients.options[0]["config"]["read_timeout"] == 9
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            pytest.param(AwsClientConfig, id="plain"),
+            pytest.param(Required[AwsClientConfig], id="required"),
+            pytest.param(NotRequired[AwsClientConfig], id="not-required"),
+            pytest.param(ReadOnly[AwsClientConfig], id="read-only"),
+            pytest.param(Final[AwsClientConfig], id="final"),
+            pytest.param(AwsClientConfig | msgspec.UnsetType, id="unset"),
+            pytest.param(Annotated[AwsClientConfig | None, "doc"], id="annotated-optional"),
+        ],
+    )
+    def test_a_field_inherits_through_the_layers_around_its_type(self, target: object) -> None:
+        inherited = AwsInheritance({"region": OTHER_REGION}).apply(target, {"read_timeout": 3}, "x")
+
+        assert inherited == {"region": OTHER_REGION, "read_timeout": 3}
 
     def test_a_dynamodb_store_overrides_aws_key_by_key(self, store: Store) -> None:
         own = {"backend": "dynamodb", "table": "t", "region": OTHER_REGION, "read_timeout": 3}
