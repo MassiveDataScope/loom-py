@@ -462,12 +462,12 @@ the connection returns.
 provider for programmatic use, for a session manager a script builds itself:
 
 ```python
-from loom.stores.sqlalchemy.alembic import load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.stores.sqlalchemy import SessionManager
 from loom.stores.sqlalchemy.rls import install_pool_reset, rls_session_settings
 
-schema = load_store_schema()
+schema = StoreSchema.from_config()
 sessions = SessionManager(
     schema.database, session_settings=rls_session_settings(schema), store=DEFAULT_STORE
 )
@@ -545,8 +545,8 @@ compilation refuses it with `ValueError`. `ck` takes the rule of `__checks__` as
 `%(constraint_name)s`. The names loom builds for `__indexes__`, `__partial_unique__` and
 `__partial_indexes__` are final and no convention renames them.
 
-{func}`~loom.stores.sqlalchemy.alembic.load_store_schema` reads this file (the path given, or
-the default config directory), adds `app.code_path` (default `src`, relative to the configuration file) to `sys.path` as the server does,
+{meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.from_config` reads this file (the paths given, or
+the default config directory), adds `app.code_path` (default `src`, relative to the first configuration file) to `sys.path` as the server does,
 discovers and compiles the models into a `MetaData` owned by the returned
 {class}`~loom.stores.sqlalchemy.alembic.StoreSchema` and builds the
 {class}`~loom.stores.sqlalchemy.rls.BootstrapConfig`. A missing key raises
@@ -618,7 +618,7 @@ Every name Postgres sees passes one validator,
 The roles, groups and users must have distinct names, and the two version tables must
 differ. A name Postgres would fold, truncate or resolve to something else never reaches
 the server: {meth}`~loom.stores.sqlalchemy.rls.BootstrapConfig.validated` and
-`SchemaNames.derived` raise `ValueError`, while `load_store_schema`, `apply_bootstrap`
+`SchemaNames.derived` raise `ValueError`, while `StoreSchema.from_config`, `apply_bootstrap`
 and the migration runners raise `ConfigError` naming `stores.default.schema`. A valid name
 still reaches Postgres only as a bound parameter, and the guard quotes it itself.
 
@@ -659,12 +659,12 @@ schema must run as the same role.
 import asyncio
 import os
 
-from loom.stores.sqlalchemy.alembic import load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.rls import apply_bootstrap
 
 
 async def main() -> None:
-    schema = load_store_schema()
+    schema = StoreSchema.from_config()
     bootstrap = schema.bootstrap
     if bootstrap is None:
         raise SystemExit("no RowScoped model in this application")
@@ -745,7 +745,7 @@ What it guarantees:
 - When the structural version table already exists, each bypass user is left with
   exactly `SELECT` on it.
 
-`load_store_schema` builds the
+`StoreSchema.from_config` builds the
 {class}`~loom.stores.sqlalchemy.rls.BootstrapConfig` with both defaults; set them
 on the returned value before applying it:
 
@@ -805,10 +805,10 @@ that may create event triggers.
 import asyncio
 import os
 
-from loom.stores.sqlalchemy.alembic import load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.rls import create_schema
 
-asyncio.run(create_schema(os.environ["MIGRATOR_URL"], load_store_schema()))
+asyncio.run(create_schema(os.environ["MIGRATOR_URL"], StoreSchema.from_config()))
 ```
 
 {func}`~loom.stores.sqlalchemy.rls.create_schema` always takes the migrator
@@ -826,13 +826,13 @@ the application with `mode: external` and the URL of a `read` or `write` user.
 
 ### Several Postgres stores
 
-`load_store_schema()` loads the `default` store. Each other Postgres store whose models
-are row-scoped is prepared and checked on its own: `load_store_schema(store=...)` loads
+`StoreSchema.from_config()` loads the `default` store. Each other Postgres store whose models
+are row-scoped is prepared and checked on its own: `StoreSchema.from_config(store=...)` loads
 that store's models and its `stores.<store>.schema` section, and the bootstrap,
 `create_schema` and `verify` take that `StoreSchema` with that store's URLs.
 
 ```python
-audit = load_store_schema(store="audit")
+audit = StoreSchema.from_config(store="audit")
 if audit.bootstrap is None:
     raise SystemExit("no RowScoped model in the audit store")
 superuser = audit.database.with_url(os.environ["AUDIT_SUPERUSER_URL"])
@@ -877,14 +877,15 @@ An application that writes its own `env.py` gets one store's metadata from the s
 package scan composition uses, with one import and one call:
 
 ```python
-from loom.stores.sqlalchemy.alembic import load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 
-target_metadata = load_store_schema(store="default").metadata
+target_metadata = StoreSchema.from_config(store="default").metadata
 ```
 
-{func}`~loom.stores.sqlalchemy.alembic.load_store_schema` takes an optional configuration
-file or directory, else the default config directory, and holds the models of the store
-named: those `app.packages` scans and the store serves. A store that is not declared
+{meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.from_config` takes configuration files or
+directories, else the default config directory, and loads them as the application's runtime does:
+merged left to right, a later file winning, with `${secrets:...}`, `${ssm:...}` and `${file:...}`
+resolved. It holds the models of the store named: those `app.packages` scans and the store serves. A store that is not declared
 with the SQLAlchemy backend is a `ConfigError` naming its section.
 
 The environment connects through
@@ -901,10 +902,10 @@ from alembic import context
 from sqlalchemy.pool import NullPool
 
 from loom.stores.sqlalchemy import create_store_engine
-from loom.stores.sqlalchemy.alembic import load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations import migration_database
 
-schema = load_store_schema(store="default")
+schema = StoreSchema.from_config(store="default")
 engine = create_store_engine(migration_database(context.config, schema), poolclass=NullPool)
 ```
 
@@ -913,11 +914,11 @@ Generate and apply structural revisions with the migrator URL:
 ```python
 from alembic import command
 
-from loom.stores.sqlalchemy.alembic import load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations import alembic_config
 
 config = alembic_config("alembic", MIGRATOR_URL)
-config.attributes["application"] = load_store_schema()
+config.attributes["application"] = StoreSchema.from_config()
 command.revision(config, message="add entries", autogenerate=True)
 command.upgrade(config, "head")
 ```
@@ -1008,7 +1009,7 @@ table or unmarking a scoped one is out of scope: no revision is generated for it
 lock, creates no version table and writes nothing.
 
 The migration package, the environment and
-{func}`~loom.stores.sqlalchemy.alembic.load_store_schema` work without the `rest` extra: they import
+{meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.from_config` work without the `rest` extra: they import
 nothing from FastAPI.
 
 ### Data migrations
@@ -1394,7 +1395,7 @@ Every `LG001` and `LG002` message starts with `loom_guard[<schema>]:`.
 | `LG002` | the assertion, `ddl_command_end`, `sql_drop`, `COMMIT` of a transaction that opened the hatch, C5 in `protect_scoped_table`, `unprotect_scoped_table` | a guard invariant is broken, the message naming the object to repair; DDL on the guard schema outside the bootstrap; or an unprotect without the hatch |
 | `22023` | `protect_scoped_table`, the bootstrap | an invalid declaration, a `char(n)` scope column or one with a nondeterministic collation, or a server below Postgres 14 |
 | `42501` | `open_hatch`, `protect_scoped_table`, `unprotect_scoped_table`, the bootstrap | wrong schema, wrong owner, a caller that is not a member of the owner, prior policies, a table not registered, a role that exists and this guard did not create, a recorded role that differs from the declaration, a reserved role prefix, an unexpected or `ADMIN` membership, a guard or application schema the bootstrap does not own, or a bootstrap by another installer |
-| `ConfigError` | startup, `load_store_schema`, `apply_bootstrap`, `create_schema`, the runners, the guard operations, `check` | a missing key or name, an invalid name or lock timeout, a missing or malformed scope binding, a missing guard or guard event trigger, a guard that differs from the released one, a guard revision this release does not know or below the minimum compatible one (`guard revision pending`), a guard operation outside `run_migrations`, a bootstrap without superuser, a wrong credential, a superuser or bypass application connection, a dialect that cannot protect, or drift; messages that call for a bootstrap point at `apply_bootstrap` |
+| `ConfigError` | startup, `StoreSchema.from_config`, `apply_bootstrap`, `create_schema`, the runners, the guard operations, `check` | a missing key or name, an invalid name or lock timeout, a missing or malformed scope binding, a missing guard or guard event trigger, a guard that differs from the released one, a guard revision this release does not know or below the minimum compatible one (`guard revision pending`), a guard operation outside `run_migrations`, a bootstrap without superuser, a wrong credential, a superuser or bypass application connection, a dialect that cannot protect, or drift; messages that call for a bootstrap point at `apply_bootstrap` |
 | `ValueError` | `compile_all`, the revision hook, `BootstrapConfig.validated`, `SchemaNames.derived` | a compile rule, an FK whose target is not compiled with it, a revision that would leave a table unprotected, or an invalid name |
 
 ### Other dialects
@@ -1573,7 +1574,8 @@ tables record nothing.
 | When listed | `loom schema audit drop-expired --config <yaml>` | `LOOM_MIGRATOR_URL` |
 
 Every command connects with the store's `connect_args` and timeouts, so the audit
-commands read the configuration too.
+commands read the configuration too. `--config` repeats on every command but `init`: the
+files merge left to right as the runtime merges them (`--config base.yaml --config prod.yaml`).
 
 The audit is guard revision 3. Run `loom schema bootstrap` from this release
 before marking any table: an application with audited tables refuses to
@@ -1660,7 +1662,7 @@ unmarked table pays nothing.
 - **`database.schema` as a string.** loom 2.11 ignored a scalar `database.schema`;
   from 2.12 the key is a section, so a string value fails at startup with a
   `ConfigError`. Move a schema name to `database.schema.name`.
-- **Discovery imports.** `load_store_schema` reuses the server's discovery, which
+- **Discovery imports.** `StoreSchema.from_config` reuses the server's discovery, which
   recognises REST interfaces only when the product's modules have already imported
   `loom.rest.model`; it never imports it itself.
 

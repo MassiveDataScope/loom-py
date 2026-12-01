@@ -31,7 +31,7 @@ from loom.core.authz.product import clear_authz_product, register_authz_product
 from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
 from loom.core.stores.database import DatabaseConfig
-from loom.stores.sqlalchemy.alembic import StoreSchema, load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
 from loom.stores.sqlalchemy.rls import create_schema, register_scope_source
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
@@ -307,7 +307,7 @@ def application_for(
     }
     path = tmp_path / f"{name}.yaml"
     path.write_text(yaml.safe_dump(config))
-    return load_store_schema(str(path), store=store)
+    return StoreSchema.from_config(str(path), store=store)
 
 
 def store_section(

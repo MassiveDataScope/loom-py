@@ -3,10 +3,11 @@
 The same file serves ``alembic/`` (structural tree) and ``alembic/data`` (data
 tree): ``alembic_config`` records which tree a script location is. The
 application comes from ``config.attributes["application"]`` or, failing that,
-from the default config directory (``LOOM_CONFIG_DIR`` or ``./config``) through
-``load_store_schema``. The engine connects to the URL ``alembic_config`` recorded with
-the store section's driver arguments (``migration_database``, ``create_store_engine``),
-as the runtime engine does. Offline mode is refused because the guard needs a connection.
+from ``config.attributes["config_path"]`` or the default config directory
+(``LOOM_CONFIG_DIR`` or ``./config``) through ``StoreSchema.from_config``. The
+engine connects to the URL ``alembic_config`` recorded with the store section's
+driver arguments (``migration_database``, ``create_store_engine``), as the
+runtime engine does. Offline mode is refused because the guard needs a connection.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from alembic import context
 from sqlalchemy.pool import NullPool
 
 from loom.stores.sqlalchemy import create_store_engine
-from loom.stores.sqlalchemy.alembic import load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations import (
     DATA_TREE,
     migration_database,
@@ -26,8 +27,9 @@ from loom.stores.sqlalchemy.migrations import (
 )
 
 config = context.config
-application = config.attributes.get("application") or load_store_schema(
-    config.attributes.get("config_path")
+config_path = config.attributes.get("config_path")
+application = config.attributes.get("application") or StoreSchema.from_config(
+    *(() if config_path is None else (config_path,))
 )
 runner = run_data_migrations if config.attributes.get("tree") == DATA_TREE else run_migrations
 

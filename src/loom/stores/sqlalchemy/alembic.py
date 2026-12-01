@@ -1,8 +1,8 @@
-"""Load one store schema from its configuration file for Alembic and the schema tools.
+"""Load one store schema from its configuration for Alembic and the schema tools.
 
-``load_store_schema`` is the single entry point the Alembic environment, the
-command line and the schema tools share: it reads the file or
-directory given, else the default config directory, discovers the models the same way the
+``StoreSchema.from_config`` is the single entry point the Alembic environment, the
+command line and the schema tools share: it loads the files given, in order, the
+way the application's runtime loads them, discovers the models the same way the
 server does, compiles them into a ``MetaData`` owned by the returned
 ``StoreSchema`` and builds the bootstrap declaration from one store's
 section, ``stores.default`` unless another is named. Only that store's models
@@ -12,15 +12,17 @@ are compiled. A missing key raises ``ConfigError`` naming it; nothing is default
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import get_args
 
 import msgspec
 from sqlalchemy import MetaData
 
+from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigError, ConfigSection
 from loom.core.config.entry_points import EntryPointGroup
 from loom.core.config.overrides import load_application_config
@@ -91,6 +93,69 @@ class StoreSchema:
     store: StoreKey = DEFAULT_STORE
     audited: AuditedTables = field(default_factory=dict)
 
+    @classmethod
+    def from_config(
+        cls, *paths: str | os.PathLike[str], store: StoreKey = DEFAULT_STORE
+    ) -> StoreSchema:
+        """Load, discover and compile the models of one store, as the application's runtime does.
+
+        *paths* merge left to right, so a later file wins. A file loads alone;
+        a directory loads ``base.yaml`` then the overlay of the environment
+        ``LOOM_ENV`` selects. With no path, the directory
+        :func:`~loom.core.environment.resolve_config_dir` returns is read.
+        ``${name:key}`` values resolve through the built-in resolvers and the
+        ``LOOM__*`` variables merge last. The models of other stores are left
+        out, and a log line names those stores.
+
+        Raises:
+            ConfigError: When a path is missing, a required key is absent or a
+                value has the wrong shape; the message names the key.
+        """
+        environment = resolve_environment()
+        files = [
+            file
+            for source in paths or (resolve_config_dir(),)
+            for file in config_source_paths(source, environment)
+        ]
+        context = load_application_config(
+            *files, resolvers=with_built_in_resolvers(), environment=environment
+        )
+        app = context.section(ConfigSection.APP, _AppSection)
+        catalog = load_catalog(context)
+        spec = catalog.require(
+            store, backend=SQLALCHEMY_BACKEND, purpose="the application's schema"
+        )
+        database = spec.decode(DatabaseConfig)
+        add_code_path(app.code_path, Path(files[0]).resolve().parent)
+        stores = catalog.models_by_store(
+            PackageScanner(app.packages, entry_points=app.entry_points).discover().models
+        )
+        models = stores.get(store, ())
+        skipped = sorted(key for key, held in stores.items() if held and key != store)
+        if skipped:
+            _log.info(
+                SqlalchemyEvent.STORES_NOT_LOADED,
+                extra={StoresKey.STORE: store, SqlalchemyKey.SKIPPED_STORES: skipped},
+            )
+        schema = database.schema
+        metadata = _compiled_metadata(models, schema, spec.path)
+        scoped = scoped_tables(metadata)
+        loaded = cls(
+            models=tuple(models),
+            metadata=metadata,
+            database=database,
+            bootstrap=None,
+            scoped=scoped,
+            scope_sources={},
+            store=store,
+            audited=audited_tables(metadata),
+        )
+        if not loaded.is_guarded:
+            return loaded
+        bootstrap = _bootstrap(schema, spec.path)
+        scope_sources = _scope_sources(schema, scoped, spec.path) if scoped else {}
+        return replace(loaded, bootstrap=bootstrap, scope_sources=scope_sources)
+
     @property
     def is_guarded(self) -> bool:
         """Whether the store needs the guard: it declares scoped or audited tables."""
@@ -119,59 +184,6 @@ class StoreSchema:
                 "in the configuration"
             )
         return self.bootstrap
-
-
-def load_store_schema(
-    config_path: str | None = None, *, store: StoreKey = DEFAULT_STORE
-) -> StoreSchema:
-    """Load, discover and compile the models of one store of ``config_path``'s application.
-
-    ``config_path``, else the directory :func:`~loom.core.environment.resolve_config_dir`
-    returns, is a file or a config directory:
-    a directory loads ``base.yaml`` then the overlay of the environment
-    ``LOOM_ENV`` selects, as the application factories do, and the
-    ``LOOM__*`` variables merge last. The models of other stores are left
-    out, and a log line names those stores.
-
-    Raises:
-        ConfigError: When the path is missing, a required key is absent or a
-            value has the wrong shape; the message names the key.
-    """
-    path = config_path or resolve_config_dir()
-    environment = resolve_environment()
-    paths = config_source_paths(path, environment)
-    context = load_application_config(*paths, environment=environment)
-    app = context.section(ConfigSection.APP, _AppSection)
-    catalog = load_catalog(context)
-    spec = catalog.require(store, backend=SQLALCHEMY_BACKEND, purpose="the application's schema")
-    database = spec.decode(DatabaseConfig)
-    add_code_path(app.code_path, Path(paths[0]).resolve().parent)
-    stores = catalog.models_by_store(
-        PackageScanner(app.packages, entry_points=app.entry_points).discover().models
-    )
-    models = stores.get(store, ())
-    skipped = sorted(key for key, held in stores.items() if held and key != store)
-    if skipped:
-        _log.info(
-            SqlalchemyEvent.STORES_NOT_LOADED,
-            extra={StoresKey.STORE: store, SqlalchemyKey.SKIPPED_STORES: skipped},
-        )
-    schema = database.schema
-    metadata = _compiled_metadata(models, schema, spec.path)
-    scoped = scoped_tables(metadata)
-    audited = audited_tables(metadata)
-    bootstrap = _bootstrap(schema, spec.path) if scoped or audited else None
-    scope_sources = _scope_sources(schema, scoped, spec.path) if scoped else {}
-    return StoreSchema(
-        models=tuple(models),
-        metadata=metadata,
-        database=database,
-        bootstrap=bootstrap,
-        scoped=scoped,
-        scope_sources=scope_sources,
-        store=store,
-        audited=audited,
-    )
 
 
 def _compiled_metadata(models: Sequence[type], schema: SchemaConfig, path: str) -> MetaData:

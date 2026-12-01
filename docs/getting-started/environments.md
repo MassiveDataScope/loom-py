@@ -194,7 +194,7 @@ Called with no path, every entry point loads the same directory: the one
 `LOOM_CONFIG_DIR` names, else `./config`. This covers `create_app()`,
 `bootstrap_worker()` and `Project.load()`, the Lambda handler, `loom check
 --deploy`, `loom deploy manifest`, `loom schema bootstrap` and `verify`, the
-Alembic `env.py` and `load_store_schema()`, and `LambdaTestClient()`.
+Alembic `env.py` and `StoreSchema.from_config()`, and `LambdaTestClient()`.
 
 ```bash
 LOOM_CONFIG_DIR=/srv/acme/config loom check --deploy

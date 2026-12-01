@@ -12,7 +12,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.event import StoresKey
-from loom.stores.sqlalchemy.alembic import StoreSchema, load_store_schema
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.rls import SchemaNames
 
@@ -20,6 +20,8 @@ SCOPED_MODULE = "tests.integration.agnosticism.notes"
 PLAIN_MODULE = "tests.unit.core.locator_fixtures.plain"
 TWO_STORES_MODULE = "tests.unit.core.locator_fixtures.two_stores"
 AUDIT_URL = "postgresql+asyncpg://u:p@localhost/audit"
+LOCAL_URL = "postgresql+asyncpg://u:p@localhost/db"
+STAGE_URL = "postgresql+asyncpg://u:p@stage/db"
 
 
 def _config(module: str, **schema: object) -> dict[str, object]:
@@ -31,7 +33,7 @@ def _config(module: str, **schema: object) -> dict[str, object]:
         "stores": {
             "default": {
                 "backend": "sqlalchemy",
-                "url": "postgresql+asyncpg://u:p@localhost/db",
+                "url": LOCAL_URL,
                 "schema": schema,
             }
         },
@@ -66,7 +68,7 @@ class TestScopedApplicationSchema:
         self,
         tmp_path: Path,
     ) -> None:
-        application = load_store_schema(
+        application = StoreSchema.from_config(
             _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **_scoped_schema()))
         )
 
@@ -95,7 +97,7 @@ class TestScopedApplicationSchema:
         }
 
     def test_access_is_parsed_for_every_database_user(self, tmp_path: Path) -> None:
-        application = load_store_schema(
+        application = StoreSchema.from_config(
             _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **_scoped_schema()))
         )
 
@@ -113,7 +115,7 @@ class TestScopedApplicationSchema:
         config_path = _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **schema))
 
         with pytest.raises(ConfigError, match=r"notes_ro.*admin"):
-            load_store_schema(config_path)
+            StoreSchema.from_config(config_path)
 
     @pytest.mark.parametrize(
         "missing",
@@ -126,7 +128,7 @@ class TestScopedApplicationSchema:
         config_path = _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **schema))
 
         with pytest.raises(ConfigError, match=rf"stores\.default\.schema\.{missing}"):
-            load_store_schema(config_path)
+            StoreSchema.from_config(config_path)
 
     def test_a_missing_name_points_at_schema_init(self, tmp_path: Path) -> None:
         schema = _scoped_schema()
@@ -135,7 +137,7 @@ class TestScopedApplicationSchema:
         config_path = _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **schema))
 
         with pytest.raises(ConfigError, match="loom schema init"):
-            load_store_schema(config_path)
+            StoreSchema.from_config(config_path)
 
     def test_groups_sharing_a_name_with_a_role_are_rejected(self, tmp_path: Path) -> None:
         schema = _scoped_schema()
@@ -144,7 +146,7 @@ class TestScopedApplicationSchema:
         config_path = _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **schema))
 
         with pytest.raises(ConfigError, match=r"stores\.default\.schema:.*distinct names"):
-            load_store_schema(config_path)
+            StoreSchema.from_config(config_path)
 
     def test_a_version_table_that_is_not_an_identifier_is_rejected(self, tmp_path: Path) -> None:
         schema = _scoped_schema()
@@ -155,7 +157,7 @@ class TestScopedApplicationSchema:
         with pytest.raises(
             ConfigError, match=r"stores\.default\.schema:.*not a usable SQL identifier"
         ):
-            load_store_schema(config_path)
+            StoreSchema.from_config(config_path)
 
     def test_a_declared_scope_without_a_source_names_the_scope(self, tmp_path: Path) -> None:
         schema = _scoped_schema()
@@ -164,7 +166,7 @@ class TestScopedApplicationSchema:
         config_path = _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **schema))
 
         with pytest.raises(ConfigError, match=r"stores\.default\.schema\.scopes\.editor"):
-            load_store_schema(config_path)
+            StoreSchema.from_config(config_path)
 
     @pytest.mark.parametrize(
         ("scopes", "match"),
@@ -186,12 +188,12 @@ class TestScopedApplicationSchema:
         config_path = _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **schema))
 
         with pytest.raises(ConfigError, match=match):
-            load_store_schema(config_path)
+            StoreSchema.from_config(config_path)
 
     def test_an_application_without_scoped_models_needs_no_schema_keys(
         self, tmp_path: Path
     ) -> None:
-        application = load_store_schema(
+        application = StoreSchema.from_config(
             _write(tmp_path, "p.yaml", _config(PLAIN_MODULE, mode="create_all"))
         )
 
@@ -201,10 +203,10 @@ class TestScopedApplicationSchema:
         assert set(application.metadata.tables) == {"widgets"}
 
     def test_two_applications_share_no_metadata(self, tmp_path: Path) -> None:
-        scoped = load_store_schema(
+        scoped = StoreSchema.from_config(
             _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **_scoped_schema()))
         )
-        plain = load_store_schema(
+        plain = StoreSchema.from_config(
             _write(tmp_path, "p.yaml", _config(PLAIN_MODULE, mode="create_all"))
         )
 
@@ -219,7 +221,7 @@ class TestLocatorConfigPath:
         _write(tmp_path, "base.yaml", _config(PLAIN_MODULE, mode="create_all"))
         monkeypatch.setenv("LOOM_CONFIG_DIR", str(tmp_path))
 
-        assert set(load_store_schema().metadata.tables) == {"widgets"}
+        assert set(StoreSchema.from_config().metadata.tables) == {"widgets"}
 
     def test_an_explicit_path_wins_over_the_config_dir_variable(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -230,7 +232,7 @@ class TestLocatorConfigPath:
         monkeypatch.setenv("LOOM_CONFIG_DIR", str(variable))
         explicit = _write(tmp_path, "p.yaml", _config(PLAIN_MODULE, mode="create_all"))
 
-        assert set(load_store_schema(explicit).metadata.tables) == {"widgets"}
+        assert set(StoreSchema.from_config(explicit).metadata.tables) == {"widgets"}
 
     def test_a_missing_default_directory_names_both_sources(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -239,7 +241,7 @@ class TestLocatorConfigPath:
         monkeypatch.chdir(tmp_path)
 
         with pytest.raises(ConfigError, match="LOOM_CONFIG_DIR"):
-            load_store_schema()
+            StoreSchema.from_config()
 
     def test_a_relative_code_path_resolves_against_the_config_directory(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -263,7 +265,7 @@ class TestLocatorConfigPath:
         monkeypatch.chdir(elsewhere)
         monkeypatch.setattr(sys, "path", list(sys.path))
 
-        application = load_store_schema(_write(project, "loom.yaml", config))
+        application = StoreSchema.from_config(_write(project, "loom.yaml", config))
 
         assert set(application.metadata.tables) == {"gadgets"}
 
@@ -275,7 +277,7 @@ class TestCompiledSchemaNaming:
         config_path = _write(tmp_path, "bad.yaml", _config(SCOPED_MODULE, **schema))
 
         with pytest.raises(ConfigError, match=r"stores\.default\.schema"):
-            load_store_schema(config_path)
+            StoreSchema.from_config(config_path)
 
     def test_a_naming_convention_names_the_constraints_of_the_compiled_metadata(
         self,
@@ -284,7 +286,7 @@ class TestCompiledSchemaNaming:
         convention = {"pk": "pk_%(table_name)s", "ck": "ck_%(table_name)s_%(constraint_name)s"}
         schema = {**_scoped_schema(), "naming_convention": convention}
 
-        application = load_store_schema(
+        application = StoreSchema.from_config(
             _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **schema))
         )
 
@@ -295,7 +297,7 @@ class TestCompiledSchemaNaming:
         self,
         tmp_path: Path,
     ) -> None:
-        application = load_store_schema(
+        application = StoreSchema.from_config(
             _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **_scoped_schema()))
         )
 
@@ -310,7 +312,7 @@ class TestCompiledSchemaNaming:
         with pytest.raises(
             ConfigError, match=r"stores\.default\.schema\.naming_convention.*unknown kind"
         ):
-            load_store_schema(config_path)
+            StoreSchema.from_config(config_path)
 
 
 class TestLocatorEnvironmentOverlay:
@@ -331,9 +333,49 @@ class TestLocatorEnvironmentOverlay:
         monkeypatch.setenv("LOOM_ENV", "staging")
         monkeypatch.setenv("LOOM_CONFIG_DIR", str(tmp_path))
 
-        application = load_store_schema()
+        application = StoreSchema.from_config()
 
         assert application.database.url == "postgresql+asyncpg://u:p@stage/db"
+
+
+class TestConfigFiles:
+    @pytest.mark.parametrize(
+        ("order", "url"),
+        [(("base", "stage"), STAGE_URL), (("stage", "base"), LOCAL_URL)],
+        ids=["stage-last", "base-last"],
+    )
+    def test_the_files_merge_left_to_right(
+        self, tmp_path: Path, order: tuple[str, ...], url: str
+    ) -> None:
+        files = {
+            "base": _write(tmp_path, "base.yaml", _config(PLAIN_MODULE, mode="create_all")),
+            "stage": _write(tmp_path, "stage.yaml", {"stores": {"default": {"url": STAGE_URL}}}),
+        }
+
+        application = StoreSchema.from_config(*(files[name] for name in order))
+
+        assert application.database.url == url
+
+    def test_a_store_only_the_last_file_declares_loads(self, tmp_path: Path) -> None:
+        base = {**_config(PLAIN_MODULE), "stores": {"default": {"backend": "none"}}}
+        overlay = {"stores": _config(PLAIN_MODULE, mode="create_all")["stores"]}
+
+        application = StoreSchema.from_config(
+            _write(tmp_path, "base.yaml", base), _write(tmp_path, "deploy.yaml", overlay)
+        )
+
+        assert set(application.metadata.tables) == {"widgets"}
+
+    @pytest.mark.usefixtures("clear_builtin_resolvers")
+    def test_a_value_resolves_through_the_built_in_resolvers(self, tmp_path: Path) -> None:
+        secret = tmp_path / "url"
+        secret.write_text(STAGE_URL)
+        base = _write(tmp_path, "base.yaml", _config(PLAIN_MODULE, mode="create_all"))
+        overlay = {"stores": {"default": {"url": f"${{file:{secret}}}"}}}
+
+        application = StoreSchema.from_config(base, _write(tmp_path, "deploy.yaml", overlay))
+
+        assert application.database.url == STAGE_URL
 
 
 class TestAddCodePath:
@@ -396,7 +438,7 @@ class TestStoreSections:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         with caplog.at_level(logging.INFO):
-            application = load_store_schema(two_stores, store=StoreKey(store))
+            application = StoreSchema.from_config(two_stores, store=StoreKey(store))
 
         loaded = (set(application.metadata.tables), application.store, application.path)
         left_out = [r for r in caplog.records if r.msg == SqlalchemyEvent.STORES_NOT_LOADED]
@@ -429,17 +471,17 @@ class TestStoreSchemaMetadata:
     ) -> None:
         path = str(three_stores_dir / "base.yaml")
 
-        metadata = load_store_schema(path, store=StoreKey(store)).metadata
+        metadata = StoreSchema.from_config(path, store=StoreKey(store)).metadata
 
         assert set(metadata.tables) == tables
 
     def test_an_undeclared_store_names_the_missing_section(self, three_stores_dir: Path) -> None:
         with pytest.raises(ConfigError, match=r"stores\.missing"):
-            load_store_schema(str(three_stores_dir / "base.yaml"), store=StoreKey("missing"))
+            StoreSchema.from_config(str(three_stores_dir / "base.yaml"), store=StoreKey("missing"))
 
     def test_reads_the_default_config_directory_without_a_path(
         self, three_stores_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("LOOM_CONFIG_DIR", str(three_stores_dir))
 
-        assert set(load_store_schema().metadata.tables) == {"widgets"}
+        assert set(StoreSchema.from_config().metadata.tables) == {"widgets"}

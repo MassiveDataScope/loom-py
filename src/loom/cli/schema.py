@@ -42,10 +42,13 @@ audit_app = typer.Typer(no_args_is_help=True, help="Operate the store's audit lo
 schema_app.add_typer(audit_app, name="audit")
 
 _ConfigOption = Annotated[
-    Path | None,
+    list[Path] | None,
     typer.Option(
         "--config",
-        help="A config directory or file; defaults to LOOM_CONFIG_DIR, else ./config.",
+        help=(
+            "A config file or directory; repeat it to merge several, later ones winning. "
+            "Defaults to LOOM_CONFIG_DIR, else ./config."
+        ),
     ),
 ]
 
@@ -219,7 +222,7 @@ def ensure_partitions(config: _ConfigOption = None) -> None:
 
 
 async def _as_migrator(
-    config: Path | None, action: Callable[[AsyncConnection], Awaitable[_T]]
+    config: list[Path] | None, action: Callable[[AsyncConnection], Awaitable[_T]]
 ) -> _T:
     """Run *action* in one transaction as the migrator (``LOOM_MIGRATOR_URL``).
 
@@ -238,10 +241,10 @@ async def _as_migrator(
         await engine.dispose()
 
 
-def _store_schema(config: Path | None) -> StoreSchema:
-    from loom.stores.sqlalchemy.alembic import load_store_schema
+def _store_schema(config: list[Path] | None) -> StoreSchema:
+    from loom.stores.sqlalchemy.alembic import StoreSchema
 
-    return load_store_schema(None if config is None else str(config))
+    return StoreSchema.from_config(*config or ())
 
 
 def _bootstrap_config(schema: StoreSchema) -> BootstrapConfig:
