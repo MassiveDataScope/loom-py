@@ -8,13 +8,15 @@ of the entry point's :class:`~loom.core.stores.profile.RuntimeProfile`.
 
 The section follows the connection standard of :mod:`loom.core.connections`:
 ``url``, ``connect_timeout`` and ``read_timeout`` in seconds, ``pool.size``
-and ``pool.timeout``. This module imports no driver: streaming resolves its
+and ``pool.timeout``; ``isolation_level`` pins the transaction isolation of
+every connection. This module imports no driver: streaming resolves its
 configuration without the SQLAlchemy extra installed.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, ClassVar, Final, Literal, Self, TypeVar
 
@@ -36,6 +38,16 @@ _ASYNCPG_TIMEOUTS: Final = {"connect_timeout": "timeout", "read_timeout": "comma
 """The standard timeouts, mapped to the asyncpg ``connect()`` argument each one sets."""
 _LOGIN_ARGUMENTS: Final = frozenset({"user", "password"})
 """Driver ``connect()`` arguments that would override the URL's login."""
+
+
+class IsolationLevel(StrEnum):
+    """``stores.<name>.isolation_level``: the levels SQLAlchemy accepts, spelt as it does."""
+
+    SERIALIZABLE = "SERIALIZABLE"
+    REPEATABLE_READ = "REPEATABLE READ"
+    READ_COMMITTED = "READ COMMITTED"
+    READ_UNCOMMITTED = "READ UNCOMMITTED"
+    AUTOCOMMIT = "AUTOCOMMIT"
 
 
 class SchemaRoles(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fields=True):
@@ -160,6 +172,9 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             URLs only (asyncpg ``timeout``).
         read_timeout: Seconds a statement may run; ``postgresql+asyncpg`` URLs
             only (asyncpg ``command_timeout``).
+        isolation_level: The transaction isolation of every connection; ``None``
+            keeps the server's default. Written exactly as
+            :class:`IsolationLevel` spells it.
 
     Raises:
         InvalidValue: When the URL is empty, a timeout is set for a URL that is
@@ -189,6 +204,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
     schema: SchemaConfig = msgspec.field(default_factory=SchemaConfig)
     connect_timeout: PositiveInt | None = None
     read_timeout: PositiveInt | None = None
+    isolation_level: IsolationLevel | None = None
 
     def __post_init__(self) -> None:
         require_text(self.url, "url")
@@ -264,8 +280,9 @@ def decode_database_config(data: Mapping[str, Any], *, path: str) -> DatabaseCon
 
     Raises:
         ConfigError: When a retired flat pool key is present (naming its
-            ``pool`` replacement), a key is unknown, a value is out of range,
-            the URL is empty or a timeout does not apply to the URL's driver.
+            ``pool`` replacement), a key is unknown, a value is out of range
+            or not one of the key's choices, the URL is empty or a timeout
+            does not apply to the URL's driver.
     """
     reject_retired_keys(data, path, DatabaseConfig)
     return convert_section(dict(data), path, DatabaseConfig)
@@ -312,6 +329,7 @@ def require_schema_key(value: _T | None, path: str, key: str) -> _T:
 __all__ = [
     "EXTERNAL",
     "DatabaseConfig",
+    "IsolationLevel",
     "PoolConfig",
     "SchemaConfig",
     "SchemaGroups",

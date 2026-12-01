@@ -2,17 +2,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
 
 import pytest
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from loom.core.errors import InvalidType
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import DatabaseConfig
+from loom.core.stores.database import DatabaseConfig, IsolationLevel
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.session_manager import (
     build_session_manager,
@@ -23,6 +22,7 @@ from loom.stores.sqlalchemy.session_settings import (
     install_session_settings,
     settings_statement,
 )
+from loom.testing import make
 from tests.helpers.persistence import SessionManagerAt, open_session_manager_at
 
 
@@ -92,23 +92,18 @@ class TestSessionSettings:
                 database=DEFAULT_STORE,
             )
 
-    @pytest.mark.parametrize(
-        "engine_kwargs",
-        [
-            {"isolation_level": "AUTOCOMMIT"},
-            {"isolation_level": "autocommit"},
-            {"execution_options": {"isolation_level": "AUTOCOMMIT"}},
-        ],
-    )
-    def test_session_settings_with_autocommit_is_rejected_at_construction(
+    def test_session_settings_with_an_autocommit_section_is_rejected_at_construction(
         self,
-        engine_kwargs: dict[str, Any],
     ) -> None:
-        with pytest.raises(ValueError, match="AUTOCOMMIT"):
-            open_session_manager_at(
-                "postgresql+asyncpg://user:secret@localhost/db",
-                session_settings=lambda: None,
-                **engine_kwargs,
+        config = make(
+            DatabaseConfig,
+            url=Dsn("postgresql+asyncpg://user:secret@localhost/db"),
+            isolation_level=IsolationLevel.AUTOCOMMIT,
+        )
+
+        with pytest.raises(InvalidValue, match="AUTOCOMMIT"):
+            build_session_manager(
+                config, SERVER_PROFILE, session_settings=lambda: None, database=DEFAULT_STORE
             )
 
     async def test_without_session_settings_sessions_carry_only_the_delegation_check(

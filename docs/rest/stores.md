@@ -528,6 +528,7 @@ stores:
     backend: sqlalchemy
     url: postgresql+asyncpg://app@db/app
     hide_parameters: true
+    isolation_level: READ COMMITTED
     connect_args:
       timeout: 5
       command_timeout: 10
@@ -542,6 +543,7 @@ stores:
 | Key | Meaning |
 |---|---|
 | `hide_parameters` | Passed to SQLAlchemy's engine: bound parameters are left out of its error messages and logs. Default `false`. The driver's own text, such as a Postgres `DETAIL:` line, is not affected. |
+| `isolation_level` | `stores.<name>.isolation_level`: the transaction isolation of every connection, passed to SQLAlchemy's engine. One of `SERIALIZABLE`, `REPEATABLE READ`, `READ COMMITTED`, `READ UNCOMMITTED` or `AUTOCOMMIT`, written exactly so; any other value, lowercase included, is a `ConfigError`. Absent, the server's default applies. `AUTOCOMMIT` cannot be combined with session settings (row-level security). |
 | `connect_args` | Passed to the driver's `connect()` as written. |
 | `connect_args.timeout` | asyncpg: seconds to establish a connection. |
 | `connect_args.command_timeout` | asyncpg: seconds per statement. |

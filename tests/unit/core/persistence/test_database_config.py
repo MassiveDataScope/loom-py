@@ -10,6 +10,7 @@ from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import (
     DatabaseConfig,
+    IsolationLevel,
     PoolConfig,
     decode_database_config,
     load_database_config,
@@ -160,3 +161,20 @@ class TestDatabaseConfig:
 
         with pytest.raises(ConfigError, match=r"stores\.default\.pool\.size"):
             load_database_config(ctx, DEFAULT_STORE)
+
+
+class TestIsolationLevel:
+    @pytest.mark.parametrize("level", list(IsolationLevel), ids=lambda level: level.name)
+    def test_a_level_sqlalchemy_accepts_decodes(self, level: IsolationLevel) -> None:
+        config = decode_database_config(
+            {"url": _URL, "isolation_level": level.value}, path="stores.default"
+        )
+
+        assert config.isolation_level is level
+
+    @pytest.mark.parametrize(
+        "written", ["read committed", "SNAPSHOT"], ids=["lowercase", "unknown"]
+    )
+    def test_a_level_outside_sqlalchemy_s_spelling_is_refused(self, written: str) -> None:
+        with pytest.raises(ConfigError, match="isolation_level"):
+            decode_database_config({"url": _URL, "isolation_level": written}, path="stores.default")
