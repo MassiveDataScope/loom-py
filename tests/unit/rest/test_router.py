@@ -49,7 +49,7 @@ from loom.rest.compiler import (
     RouteSources,
 )
 from loom.rest.fastapi.app import _register_openapi_components, create_fastapi_app
-from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.router import mount_interfaces, path_param_annotation
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
@@ -137,6 +137,13 @@ class ItemUseCase(UseCase[Any, dict[str, Any]]):
 class IntItemUseCase(UseCase[Any, dict[str, Any]]):
     async def execute(self, item_id: int, **kwargs: Any) -> dict[str, Any]:
         await asyncio.sleep(0)
+        return {"item_id": item_id}
+
+
+class UnsetIntItemUseCase(IntItemUseCase):
+    async def execute(  # type: ignore[override]
+        self, item_id: int | msgspec.UnsetType, **kwargs: Any
+    ) -> dict[str, Any]:
         return {"item_id": item_id}
 
 
@@ -495,6 +502,21 @@ class TestMountInterfacesRouting:
         response = client.get("/ping/")
         assert "application/json" in response.headers["content-type"]
 
+    @pytest.mark.parametrize(
+        ("annotation", "expected"),
+        [
+            pytest.param(int, int, id="plain"),
+            pytest.param(Annotated[int | None, "doc"], int, id="annotated-optional"),
+            pytest.param(int | msgspec.UnsetType, int, id="unset"),
+            pytest.param(int | str, str, id="union"),
+            pytest.param(Any, str, id="any"),
+        ],
+    )
+    def test_a_path_parameter_validates_as_the_class_its_annotation_stands_for(
+        self, annotation: object, expected: type
+    ) -> None:
+        assert path_param_annotation("id", {"id": annotation}) is expected
+
     def test_mount_interfaces_path_param_extracted(
         self,
     ) -> None:
@@ -509,12 +531,19 @@ class TestMountInterfacesRouting:
         assert response.status_code == 200
         assert response.json()["item_id"] == "42"
 
+    @pytest.mark.parametrize(
+        "use_case",
+        [
+            pytest.param(IntItemUseCase, id="plain"),
+            pytest.param(UnsetIntItemUseCase, id="unset"),
+        ],
+    )
     def test_mount_interfaces_path_param_typed_from_execute_signature(
-        self,
+        self, use_case: type[UseCase[Any, dict[str, Any]]]
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/typed-items"
-            routes = (RestRoute(use_case=IntItemUseCase, method="GET", path="/{item_id}"),)
+            routes = (RestRoute(use_case=use_case, method="GET", path="/{item_id}"),)
 
         routes = _compile_routes(IFace)
         app = _make_app(*routes)
@@ -523,18 +552,24 @@ class TestMountInterfacesRouting:
         assert response.status_code == 200
         assert response.json()["item_id"] == 42
 
+    @pytest.mark.parametrize(
+        "use_case",
+        [
+            pytest.param(IntItemUseCase, id="plain"),
+            pytest.param(UnsetIntItemUseCase, id="unset"),
+        ],
+    )
     def test_mount_interfaces_path_param_validation_uses_typed_signature(
-        self,
+        self, use_case: type[UseCase[Any, dict[str, Any]]]
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/typed-items"
-            routes = (RestRoute(use_case=IntItemUseCase, method="GET", path="/{item_id}"),)
+            routes = (RestRoute(use_case=use_case, method="GET", path="/{item_id}"),)
 
         routes = _compile_routes(IFace)
         app = _make_app(*routes)
         client = TestClient(app)
-        response = client.get("/typed-items/not-an-int")
-        assert response.status_code == 422
+        assert client.get("/typed-items/not-an-int").status_code == 422
 
     def test_mount_interfaces_status_code_respected(
         self,

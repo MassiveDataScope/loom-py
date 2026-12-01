@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from types import UnionType
-from typing import Any, TypeVar, Union, cast, get_args, get_origin
+from typing import Any, TypeVar, cast
 
 import msgspec
 import pydantic
@@ -14,6 +13,7 @@ from loom.core.command.introspection import (
     get_internal_fields,
     get_patch_fields,
 )
+from loom.core.model.inference import Annotation
 
 CommandT = TypeVar("CommandT", bound=Command)
 
@@ -68,7 +68,7 @@ class PydanticCommandParser:
             if name in excluded:
                 continue
 
-            annotation = _without_unset_type(sf.type)
+            annotation = Annotation(sf.type).without(msgspec.UnsetType)
             if name in patch_fields:
                 field_definitions[name] = (annotation, None)
             elif sf.default is msgspec.NODEFAULT:
@@ -110,23 +110,3 @@ class PydanticCommandParser:
 
         payload = validated.model_dump(mode="python", exclude_unset=True)
         return command_cls.from_payload(payload)
-
-
-def _without_unset_type(annotation: Any) -> Any:
-    if annotation is msgspec.UnsetType:
-        return Any
-
-    origin = get_origin(annotation)
-    if origin is None:
-        return annotation
-
-    if origin in (UnionType, Union):
-        args = tuple(arg for arg in get_args(annotation) if arg is not msgspec.UnsetType)
-        if not args:
-            return Any
-        result = args[0]
-        for arg in args[1:]:
-            result = result | arg
-        return result
-
-    return annotation

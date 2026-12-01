@@ -12,6 +12,7 @@ import msgspec
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.model.enums import ServerDefault, ServerOnUpdate
+from loom.core.model.inference import Annotation
 from loom.core.model.introspection import derived_key_of, get_column_fields, get_id_attributes
 
 
@@ -30,16 +31,7 @@ class RecordLayout:
         self._unsettable = tuple(
             field.name
             for field in msgspec.structs.fields(struct_type)
-            if field.default is msgspec.UNSET or self._admits_unset(field.type)
-        )
-
-    @staticmethod
-    def _admits_unset(annotation: Any) -> bool:
-        """Whether *annotation* names ``msgspec.UnsetType`` or a union holding it."""
-        if annotation is msgspec.UnsetType:
-            return True
-        return any(
-            RecordLayout._admits_unset(member) for member in getattr(annotation, "__args__", ())
+            if field.default is msgspec.UNSET or Annotation(field.type).admits(msgspec.UnsetType)
         )
 
     @classmethod
