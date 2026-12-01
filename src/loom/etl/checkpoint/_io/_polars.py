@@ -11,8 +11,7 @@ import fsspec.core
 import polars as pl
 
 from loom.core.errors import InvalidType
-from loom.etl._uri import is_cloud_path
-from loom.etl.checkpoint._cleaners import _join_path
+from loom.etl._uri import is_cloud_path, join_uri
 from loom.etl.checkpoint._options import CheckpointOptions, checkpoint_options
 from loom.etl.event import EtlEvent, EtlKey
 
@@ -83,11 +82,11 @@ class _PolarsCheckpointIO:
         """Return scan path for *name* under *base*, or None if absent."""
         single = _arrow_path(name, base)
         fs, bp = fsspec.core.url_to_fs(base, **self._options.fsspec)
-        if fs.exists(_join_path(bp, f"{name}.arrow")):
+        if fs.exists(join_uri(bp, f"{name}.arrow")):
             return single
-        dp = _join_path(bp, name)
-        if fs.exists(dp) and fs.glob(_join_path(dp, "*.arrow")):
-            return _join_path(base, name, "*.arrow")
+        dp = join_uri(bp, name)
+        if fs.exists(dp) and fs.glob(join_uri(dp, "*.arrow")):
+            return join_uri(base, name, "*.arrow")
         return None
 
 
@@ -97,11 +96,11 @@ def _checkpoint_key(name: str, base: str) -> str:
 
 
 def _arrow_path(name: str, base: str) -> str:
-    return _join_path(base, f"{name}.arrow")
+    return join_uri(base, f"{name}.arrow")
 
 
 def _arrow_part(name: str, base: str) -> str:
-    return _join_path(base, name, f"{uuid.uuid4().hex}.arrow")
+    return join_uri(base, name, f"{uuid.uuid4().hex}.arrow")
 
 
 def _align_lazy_to_schema(frame: pl.LazyFrame, schema: pl.Schema) -> pl.LazyFrame:

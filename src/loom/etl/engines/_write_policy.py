@@ -17,6 +17,7 @@ from functools import reduce
 from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, cast
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
+from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import (
     AppendSpec,
     ClientSpec,
@@ -51,7 +52,7 @@ from loom.etl.ports.contracts import TargetWriter
 from loom.etl.schema._schema import ColumnSchema, SchemaNotFoundError, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator
-from loom.etl.storage.routing import ResolvedTarget, TableRouteResolver
+from loom.etl.storage._locator import StorageLocator
 
 if TYPE_CHECKING:
     from loom.etl.lineage._records import WriteContext
@@ -81,8 +82,8 @@ class PhysicalTable(Protocol):
     """
 
     @property
-    def target(self) -> ResolvedTarget:
-        """Where the table lives: its catalog name or its path."""
+    def ref(self) -> TableRef:
+        """The logical table the write targets."""
         ...
 
     def exists(self) -> bool:
@@ -129,7 +130,7 @@ class _PreparedWrite(Generic[FrameT, PhysicalTableT]):
 
 def _ensure_can_create_missing_table(
     *,
-    target: ResolvedTarget,
+    ref: TableRef,
     schema_mode: SchemaMode,
     missing_table_policy: MissingTablePolicy,
 ) -> None:
@@ -139,7 +140,7 @@ def _ensure_can_create_missing_table(
     ):
         return
     advice = _missing_table_advice(missing_table_policy)
-    raise SchemaNotFoundError(f"Destination table does not yet exist: {target}. {advice}")
+    raise SchemaNotFoundError(f"Destination table does not yet exist: {ref.ref}. {advice}")
 
 
 def _missing_table_advice(missing_table_policy: MissingTablePolicy) -> str:
@@ -178,12 +179,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     def __init__(
         self,
         *,
-        resolver: TableRouteResolver,
+        locator: StorageLocator,
         missing_table_policy: MissingTablePolicy,
         audit_config: AuditConfig | None = None,
         file_locator: FileLocator | None = None,
     ) -> None:
-        self._resolver = resolver
+        self._locator = locator
         self._missing_table_policy = missing_table_policy
         self._audit_config: AuditConfig = audit_config or AuditConfig()
         self._file_locator = file_locator
@@ -244,7 +245,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             )
 
         frame = self._apply_audit_columns(frame, write_ctx, params_instance, self._audit_config)
-        table = self._physical_table(self._resolver.resolve(spec.table_ref))
+        table = self._physical_table(spec.table_ref)
         self._log_model_schema(spec)
         self._dispatch_table_write(frame, table, spec, params_instance, streaming)
 
@@ -326,7 +327,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             self._ensure_can_create(table, spec)
         aligned = self._align(frame, table, spec)
         with self._rows_for_write(
-            aligned, table.target, streaming=streaming, allow_empty=allow_empty
+            aligned, table.ref, streaming=streaming, allow_empty=allow_empty
         ) as rows:
             if exists:
                 yield self._prepared_at_latest_commit(table, rows, spec.schema_mode)
@@ -336,7 +337,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
 
     @contextmanager
     def _rows_for_write(
-        self, frame: InputFrameT, target: ResolvedTarget, *, streaming: bool, allow_empty: bool
+        self, frame: InputFrameT, ref: TableRef, *, streaming: bool, allow_empty: bool
     ) -> Iterator[WriteFrameT]:
         """The materialised rows of *frame*, kept for the block when *allow_empty* is ``False``.
 
@@ -346,12 +347,12 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             EmptyReplaceError: *allow_empty* is ``False`` and *frame* has no rows.
         """
         if allow_empty:
-            yield self._materialize_checked(frame, target, streaming)
+            yield self._materialize_checked(frame, ref, streaming)
             return
         pinned, empty = self._pin_rows(self._materialize_for_write(frame, streaming))
         try:
             if empty:
-                raise EmptyReplaceError(target.logical_ref.ref)
+                raise EmptyReplaceError(ref.ref)
             yield pinned
         finally:
             self._release_pinned(pinned)
@@ -375,7 +376,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
                 policy allows creating the table.
         """
         _ensure_can_create_missing_table(
-            target=table.target,
+            ref=table.ref,
             schema_mode=spec.schema_mode,
             missing_table_policy=self._missing_table_policy,
         )
@@ -400,7 +401,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         self._ensure_can_create(table, spec)
         aligned = self._align(frame, table, spec)
         self._create(
-            self._materialize_checked(aligned, table.target, streaming),
+            self._materialize_checked(aligned, table.ref, streaming),
             table,
             partitions=partitions,
         )
@@ -474,7 +475,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         """Replace the rows whose values of *columns* appear in the frame, nulls included."""
         frame = prepared.frame
         rows = self._distinct_rows(frame, columns)
-        predicate = self._rows_predicate(rows, columns, prepared.table.target)
+        predicate = self._rows_predicate(rows, columns, prepared.table.ref)
         if predicate is not None:
             self._replace_where(
                 prepared.with_frame(self._order_for_replace(frame, columns)),
@@ -487,16 +488,14 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         return frame
 
     def _rows_predicate(
-        self, rows: list[dict[str, Any]], columns: tuple[str, ...], target: ResolvedTarget
+        self, rows: list[dict[str, Any]], columns: tuple[str, ...], ref: TableRef
     ) -> str | None:
         """The predicate replacing the distinct *rows* of *columns*, ``None`` when there are none.
 
         A write with no rows replaces nothing, which is logged.
         """
         if not rows:
-            _log.warning(
-                EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.TABLE: target.logical_ref.ref}
-            )
+            _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.TABLE: ref.ref})
             return None
         return partition_predicate(rows, columns)
 
@@ -607,7 +606,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         """
         if not table.exists():
             raise SchemaNotFoundError(
-                f"Destination table does not exist: {table.target}. "
+                f"Destination table does not exist: {table.ref.ref}. "
                 "update() never inserts, so it cannot create the table — "
                 "create it first with append/replace/upsert."
             )
@@ -649,7 +648,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         """
         if not table.exists():
             self._ensure_can_create(table, spec)
-        materialized = self._materialize_checked(frame, table.target, streaming=False)
+        materialized = self._materialize_checked(frame, table.ref, streaming=False)
         table.refresh()
         existing = self._read_existing_data(table, materialized, spec) if table.exists() else None
         result, report = scd2_transform(
@@ -660,7 +659,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             _log.warning(
                 EtlEvent.HISTORIFY_RERUN_REQUIRED,
                 extra={
-                    EtlKey.TABLE: table.target.logical_ref.ref,
+                    EtlKey.TABLE: table.ref.ref,
                     EtlKey.RERUN_DATES: [str(d) for d in report.dates_requiring_rerun],
                 },
             )
@@ -708,8 +707,11 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         return frame
 
     @abstractmethod
-    def _physical_table(self, target: ResolvedTarget) -> PhysicalTableT:
-        """The physical table of *target* for one write; nothing is read until a write asks."""
+    def _physical_table(self, ref: TableRef) -> PhysicalTableT:
+        """The physical table of *ref*, located through the locator, for one write.
+
+        Nothing is read until asked.
+        """
 
     @abstractmethod
     def _read_existing_data(
@@ -781,7 +783,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         self,
         frame: WriteFrameT,
         spec: MergeSpec,
-        target: ResolvedTarget,
+        ref: TableRef,
         columns: tuple[str, ...],
     ) -> MergePlan:
         """The MERGE of *spec* for the source *frame* of *columns*.
@@ -790,7 +792,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         partition from *frame*; otherwise it prefilters on the partition
         combinations *frame* holds and logs how many it found.
         """
-        table_ref = target.logical_ref.ref
+        table_ref = ref.ref
         if not spec.partitions:
             _log.warning(EtlEvent.MERGE_PARTITIONS_UNDECLARED, extra={EtlKey.TABLE: table_ref})
             return MergePlan.from_spec(spec, [], columns)
@@ -876,19 +878,17 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         _ = frame
 
     def _materialize_checked(
-        self, frame: InputFrameT, target: ResolvedTarget, streaming: bool
+        self, frame: InputFrameT, ref: TableRef, streaming: bool
     ) -> WriteFrameT:
-        """Materialise *frame*, warning when the write to *target* carries no rows."""
+        """Materialise *frame*, warning when the write to *ref* carries no rows."""
         materialized = self._materialize_for_write(frame, streaming)
-        self._warn_when_empty(materialized, target)
+        self._warn_when_empty(materialized, ref)
         return materialized
 
-    def _warn_when_empty(self, frame: WriteFrameT, target: ResolvedTarget) -> None:
-        """Warn that the write to *target* carries no rows, when *frame* tells cheaply."""
+    def _warn_when_empty(self, frame: WriteFrameT, ref: TableRef) -> None:
+        """Warn that the write to *ref* carries no rows, when *frame* tells cheaply."""
         if self._row_count_if_cheap(frame) == 0:
-            _log.warning(
-                EtlEvent.WRITE_PRODUCED_NO_ROWS, extra={EtlKey.TABLE: target.logical_ref.ref}
-            )
+            _log.warning(EtlEvent.WRITE_PRODUCED_NO_ROWS, extra={EtlKey.TABLE: ref.ref})
 
     @abstractmethod
     def _materialize_for_write(self, frame: InputFrameT, streaming: bool) -> WriteFrameT:

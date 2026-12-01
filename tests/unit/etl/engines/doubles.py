@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Protocol
 
 import polars as pl
 from deltalake import DeltaTable, write_deltalake
@@ -19,9 +19,8 @@ from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter, pola
 from loom.etl.engines.polars._dtype import loom_to_polars
 from loom.etl.ports.contracts import SourceReader, TargetWriter
 from loom.etl.schema import FrameType, LoomDtype, StructType
-from loom.etl.storage import PathRouteResolver, PathTarget, PrefixLocator
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
-from loom.etl.storage.routing import ResolvedTarget
+from tests.unit.etl.doubles import lake
 
 
 @dataclass
@@ -49,7 +48,7 @@ class PassthroughTable:
     A refresh raises *refresh_error* when one is given.
     """
 
-    target: PathTarget
+    ref: TableRef
     present: bool = True
     stored_schema: PassthroughSchema = field(default_factory=PassthroughSchema)
     stored_partitions: tuple[str, ...] = ()
@@ -99,7 +98,7 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
         refresh_error: Exception | None = None,
     ) -> None:
         super().__init__(
-            resolver=PathRouteResolver(PrefixLocator("memory://lake")),
+            locator=lake("memory://lake"),
             missing_table_policy=missing_table_policy,
         )
         self._exists = exists
@@ -112,11 +111,11 @@ class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable])
 
     def table_of(self, ref: TableRef) -> PassthroughTable:
         """The physical table a write to *ref* reaches."""
-        return self._physical_table(self._resolver.resolve(ref))
+        return self._physical_table(ref)
 
-    def _physical_table(self, target: ResolvedTarget) -> PassthroughTable:
+    def _physical_table(self, ref: TableRef) -> PassthroughTable:
         return PassthroughTable(
-            cast(PathTarget, target),
+            ref,
             self._exists,
             self._schema,
             self._partition_columns,
@@ -218,9 +217,9 @@ class PolarsEngine:
 
     def __init__(self, root: Path, audit: AuditConfig | None = None) -> None:
         self._root = root
-        self.reader = PolarsSourceReader(str(root))
+        self.reader = PolarsSourceReader(lake(root))
         self.writer = PolarsTargetWriter(
-            str(root), missing_table_policy=MissingTablePolicy.CREATE, audit_config=audit
+            lake(root), missing_table_policy=MissingTablePolicy.CREATE, audit_config=audit
         )
 
     def frame(
@@ -274,8 +273,10 @@ class SparkEngine:
 
         self._spark = spark
         self._root = root
-        self.reader = SparkSourceReader(spark, str(root))
-        self.writer = SparkTargetWriter(spark, root, missing_table_policy=MissingTablePolicy.CREATE)
+        self.reader = SparkSourceReader(spark, lake(root))
+        self.writer = SparkTargetWriter(
+            spark, lake(root), missing_table_policy=MissingTablePolicy.CREATE
+        )
 
     def frame(
         self, columns: dict[str, list[Any]], schema: Mapping[str, LoomDtype] | None = None

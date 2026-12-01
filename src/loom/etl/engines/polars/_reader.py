@@ -29,8 +29,7 @@ from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.ports.contracts import SourceReader
 from loom.etl.schema._schema import ColumnSchema
 from loom.etl.storage._file_locator import FileLocator
-from loom.etl.storage._locator import TableLocator, _as_locator
-from loom.etl.storage.routing import PathRouteResolver, PathTarget, TableRouteResolver
+from loom.etl.storage._locator import StorageLocator
 
 from ._dtype import frame_type_to_polars
 from ._frame import FrameT
@@ -85,16 +84,14 @@ class PolarsSourceReader(SourceReader):
 
     def __init__(
         self,
-        locator: str | TableLocator,
+        locator: StorageLocator,
         *,
-        route_resolver: TableRouteResolver | None = None,
         file_locator: FileLocator | None = None,
         mongo_reader: MongoSourceReader | None = None,
         clickhouse_reader: ClickHouseSourceReader | None = None,
         dynamodb_reader: DynamoDBSourceReader | None = None,
     ) -> None:
-        self._locator = _as_locator(locator)
-        self._resolver = route_resolver or PathRouteResolver(self._locator)
+        self._locator = locator
         self._file_locator = file_locator
         self._mongo_reader: MongoSourceReader | None = mongo_reader
         self._clickhouse_reader: ClickHouseSourceReader | None = clickhouse_reader
@@ -196,17 +193,9 @@ class PolarsSourceReader(SourceReader):
 
     def _read_table(self, spec: TableSourceSpec, params: Any) -> pl.LazyFrame:
         """Read Delta table."""
-        target = self._resolver.resolve(spec.table_ref)
-        if not isinstance(target, PathTarget):
-            raise InvalidType(
-                "PolarsSourceReader requires path routing; "
-                f"got {type(target).__name__} for {spec.table_ref.ref!r}."
-            )
-
-        frame = pl.scan_delta(
-            target.location.uri,
-            storage_options=target.location.storage_options or None,
-        )
+        ref = spec.table_ref
+        location = self._locator.locate_path(ref)
+        frame = pl.scan_delta(location.uri, storage_options=location.driver_storage_options())
         return _finalize_source_frame(frame, spec, params)
 
     def _read_file(self, spec: FileSourceSpec, params_instance: Any) -> pl.LazyFrame:

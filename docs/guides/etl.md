@@ -120,6 +120,38 @@ class ReportPipeline(ETLPipeline[DailyParams]):
     processes = [ReportProcess]
 ```
 
+## Where a table lives
+
+`StorageLocator` reads `storage:` once and places each logical table:
+
+1. its `storage.tables` entry: a `path:` is the table's URI; a `ref:` is a
+   catalog table;
+2. else its path under `storage.defaults.table_path` (`raw.orders` is
+   `<uri>/raw/orders`);
+3. else the catalog table named by the ref.
+
+A catalog ref is `schema.table` or `catalog.schema.table`: two or three
+non-empty names, with no spaces around them. The engine that reads the table
+names it:
+
+| Ref | Spark | Polars |
+|---|---|---|
+| `catalog.schema.table` | as is | `uc://catalog.schema.table`, with that catalog's credentials |
+| `schema.table`, route with `catalog:` | `catalog.schema.table` | `uc://catalog.schema.table` |
+| `schema.table`, `default` declared | as is, in the session's current catalog | `uc://default.schema.table` |
+| any other name | as is, in the session's current catalog | `UnplacedTableError` |
+
+A route whose `catalog:` differs from the first part of its 3-part ref is a
+`ConfigError`. Polars needs the catalog it opens a table in declared in
+`storage.catalogs` with a `workspace` and a `token`. The lineage `database:`
+is a Spark destination: its tables are read by name, and Polars refuses it.
+Every route is checked when the config is validated, for the engine of the
+run: Spark when the runner is given a Spark session, else `storage.engine`.
+
+Maintenance opens path tables with delta-rs. A table Spark reads from a catalog
+by name is skipped under `missing_table_policy="skip"` and refused under
+`"error"`.
+
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
@@ -629,7 +661,7 @@ vacuum would delete.
 
 An operation is any class implementing `OpSpec`: a `name` class variable, which
 keys its result in `TableMaintenanceResult.op_results`, and
-`execute(maintainer, uri, location)`, returning a `VacuumResult` or an
+`execute(maintainer, location)`, which receives the table's `PathLocation` and returns a `VacuumResult` or an
 `OptimizeResult` (or a subclass). Each `OperationDeclaration` resolves to one
 `MaintenanceSpec(table_ref, ops)` per table, so a declaration that wraps
 another and appends the op to every spec runs it after the declared ones:
@@ -648,17 +680,16 @@ from loom.etl.maintenance import (
     OperationDeclaration,
     OptimizeResult,
 )
-from loom.etl.storage import StorageConfig, TableLocation
+from loom.etl.storage import PathLocation, StorageConfig
 
 
 @dataclass(frozen=True)
 class CheckpointSpec:
     name: ClassVar[str] = "checkpoint"
 
-    def execute(
-        self, maintainer: DeltaTableMaintainer, uri: str, location: TableLocation
-    ) -> OptimizeResult:
-        DeltaTable(uri, storage_options=location.storage_options).create_checkpoint()
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> OptimizeResult:
+        options = location.driver_storage_options()
+        DeltaTable(location.uri, storage_options=options).create_checkpoint()
         return OptimizeResult()
 
 

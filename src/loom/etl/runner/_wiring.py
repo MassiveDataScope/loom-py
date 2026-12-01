@@ -45,34 +45,35 @@ class _CheckpointConfig(Protocol):
     def checkpoint_storage_options(self) -> dict[str, str]: ...
 
 
-def make_backends(
-    config: StorageConfig,
-    spark: Any = None,
-) -> tuple[SourceReader, TargetWriter]:
-    """Instantiate reader and writer from *config*.
-
-    Args:
-        config: Resolved storage config.
-        spark: Active SparkSession. Required for Unity Catalog.
-
-    Returns:
-        Pair ``(reader, writer)``.
-
-    Selection rule:
-        * ``spark is not None`` -> Spark backends.
-        * ``spark is None`` -> Polars backends.
+def resolve_engine(config: StorageConfig, spark: Any) -> StorageEngine:
+    """The engine of a run: Spark when a session is given, else the one *config* declares.
 
     Raises:
-        InvalidUse: If ``storage.engine='spark'`` but ``spark`` is not provided.
+        InvalidUse: *config* declares Spark and no session is given.
     """
-    if config.engine == "spark" and spark is None:
+    if spark is not None:
+        return StorageEngine.SPARK
+    if config.engine == StorageEngine.SPARK.value:
         raise InvalidUse(
             "A SparkSession is required when storage.engine='spark'. "
             "Pass spark=<session> to ETLRunner.from_yaml() or ETLRunner.from_config()."
         )
-    engine = _resolve_engine(config, spark)
-    provider = load_etl_engine(engine)
-    return provider.create_backends(config, spark)
+    return StorageEngine(config.engine)
+
+
+def make_backends(
+    config: StorageConfig,
+    engine: StorageEngine,
+    spark: Any = None,
+) -> tuple[SourceReader, TargetWriter]:
+    """The reader and writer *engine* builds from *config*.
+
+    Args:
+        config: Resolved storage config.
+        engine: The engine of the run (see :func:`resolve_engine`).
+        spark: Active SparkSession, which the Spark engine requires.
+    """
+    return load_etl_engine(engine).create_backends(config, spark)
 
 
 def make_checkpoint_store(
@@ -102,51 +103,46 @@ def make_checkpoint_store(
 def make_lineage_writer(
     storage: StorageConfig,
     lineage: LineageConfig,
+    engine: StorageEngine,
     spark: Any = None,
 ) -> LineageWriter | None:
-    """Build a lineage writer from storage/lineage config."""
+    """The lineage writer *engine* builds, or ``None`` when lineage is disabled."""
     if not lineage.enabled:
         return None
     lineage.validate()
-    engine = _resolve_engine(storage, spark)
-    provider = load_etl_engine(engine)
-    return provider.create_lineage_writer(storage, lineage, spark)
+    return load_etl_engine(engine).create_lineage_writer(storage, lineage, spark)
 
 
 def make_lineage_store(
     storage: StorageConfig,
     lineage: LineageConfig,
+    engine: StorageEngine,
     spark: Any = None,
 ) -> LineageStore | None:
-    """Build a lineage store from storage/lineage config."""
-    if not lineage.enabled:
+    """The lineage store *engine* writes through, or ``None`` when lineage is disabled."""
+    writer = make_lineage_writer(storage, lineage, engine, spark)
+    if writer is None:
         return None
-    lineage.validate()
-    engine = _resolve_engine(storage, spark)
-    provider = load_etl_engine(engine)
-    writer = provider.create_lineage_writer(storage, lineage, spark)
-    if lineage.database:
-        return TableLineageStore(writer, database=lineage.database)
-    return TableLineageStore(writer, database="")
+    return TableLineageStore(writer, database=lineage.database.strip())
 
 
 def make_client_executor(
     config: StorageConfig,
+    engine: StorageEngine,
     spark: Any = None,
 ) -> ClientCommandExecutor | None:
     """Build a client command executor from config or return ``None``.
 
     Args:
         config: Resolved storage config.
+        engine: The engine of the run (see :func:`resolve_engine`).
         spark: Active SparkSession. Required for the Spark engine.
 
     Returns:
         An executor when the engine and config support client steps,
         or ``None`` when no client backend is configured.
     """
-    engine = _resolve_engine(config, spark)
-    provider = load_etl_engine(engine)
-    return provider.create_client_executor(config, spark)
+    return load_etl_engine(engine).create_client_executor(config, spark)
 
 
 class _AgentsIsland(Protocol):
@@ -156,7 +152,7 @@ class _AgentsIsland(Protocol):
 
 
 def make_agent_runner(
-    context: ConfigContext, root: Path, *, config: StorageConfig, spark: Any = None
+    context: ConfigContext, root: Path, *, engine: StorageEngine
 ) -> AgentBatchRunner | None:
     """Build the agent runner of the config's ``ai:`` section, or return ``None``.
 
@@ -167,8 +163,7 @@ def make_agent_runner(
     Args:
         context: Config the runner was built from.
         root: Directory holding the YAML; ``ai.root`` resolves against it.
-        config: Resolved storage config, which decides the engine.
-        spark: Active SparkSession, when one is given.
+        engine: The engine of the run (see :func:`resolve_engine`).
 
     Returns:
         The runner, or ``None`` when the config declares no ``ai:`` section.
@@ -178,29 +173,26 @@ def make_agent_runner(
     """
     if not context.has(ConfigSection.AI):
         return None
-    engine = _resolve_engine(config, spark)
-    if engine != StorageEngine.POLARS:
+    if engine is not StorageEngine.POLARS:
         return UnservedAgents(engine)
     island = cast(_AgentsIsland, import_optional(_AGENTS_ISLAND, extra="etl-polars"))
     return island.agent_runner(context, root=root)
 
 
 def agents_for_engine(
-    agents: AgentBatchRunner | None, config: StorageConfig, spark: Any = None
+    agents: AgentBatchRunner | None, engine: StorageEngine
 ) -> AgentBatchRunner | None:
     """Return *agents*, or a runner refusing every ``WithAgent`` when the engine is not Polars.
 
     Args:
         agents: Agent runner given to the ETL runner, if any.
-        config: Resolved storage config, which decides the engine.
-        spark: Active SparkSession, when one is given.
+        engine: The engine of the run (see :func:`resolve_engine`).
 
     Returns:
         *agents* on Polars, when it is ``None`` or when it already refuses;
         otherwise the refusing runner.
     """
-    engine = _resolve_engine(config, spark)
-    if agents is None or engine == StorageEngine.POLARS or isinstance(agents, UnservedAgents):
+    if agents is None or engine is StorageEngine.POLARS or isinstance(agents, UnservedAgents):
         return agents
     return UnservedAgents(engine)
 
@@ -217,13 +209,8 @@ def _make_checkpoint_backend(spark: Any, storage_options: dict[str, str]) -> Any
     return _PolarsCheckpointIO(storage_options)
 
 
-def _resolve_engine(config: StorageConfig, spark: Any) -> str:
-    if spark is not None:
-        return "spark"
-    return config.engine
-
-
 __all__ = [
+    "resolve_engine",
     "make_backends",
     "make_checkpoint_store",
     "make_agent_runner",

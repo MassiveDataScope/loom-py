@@ -7,9 +7,10 @@ from typing import Any, Literal
 
 import polars as pl
 import pyarrow as pa
-from deltalake import CommitProperties, WriterProperties, write_deltalake
+from deltalake import write_deltalake
 
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidValue
+from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import SchemaMode, UpsertDeleteFlagError
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._history import HistorifySpec
@@ -32,15 +33,11 @@ from loom.etl.lineage._records import WriteContext
 from loom.etl.schema._schema import ColumnSchema, SchemaError, StructType
 from loom.etl.storage import (
     MissingTablePolicy,
-    PathRouteResolver,
-    PathTarget,
-    ResolvedTarget,
-    TableLocation,
-    TableRouteResolver,
+    PathLocation,
+    StorageLocator,
 )
 from loom.etl.storage._config import AuditConfig
 from loom.etl.storage._file_locator import FileLocator
-from loom.etl.storage._locator import TableLocator, _as_locator
 
 from ._dtype import frame_type_to_polars
 from ._file_writer import PolarsFileWriter
@@ -54,7 +51,7 @@ _DELTA_SCHEMA_MODES: dict[SchemaMode, Literal["merge", "overwrite"]] = {
 """delta-rs ``schema_mode`` per Loom mode; STRICT has no entry."""
 
 
-def _log_write_start(mode: str, location: TableLocation, rows: int | None) -> None:
+def _log_write_start(mode: str, location: PathLocation, rows: int | None) -> None:
     """Log that a write of *mode* of *rows* rows to the table at *location* starts."""
     _log.info(
         EtlEvent.DELTA_WRITE_STARTED,
@@ -62,7 +59,7 @@ def _log_write_start(mode: str, location: TableLocation, rows: int | None) -> No
     )
 
 
-def _log_write_commit(mode: str, location: TableLocation, commit: DeltaCommit) -> None:
+def _log_write_commit(mode: str, location: PathLocation, commit: DeltaCommit) -> None:
     """Log the *commit* a write of *mode* made to the table at *location*."""
     _log.info(
         EtlEvent.DELTA_WRITE_COMMITTED,
@@ -161,54 +158,19 @@ def _check_null_dtype_columns(frame: pl.LazyFrame | pl.DataFrame) -> None:
     )
 
 
-def _require_path_target(target: ResolvedTarget) -> PathTarget:
-    """Narrow a resolved target to the path target Polars writes to.
-
-    Raises:
-        InvalidType: When the target resolved to a catalog table.
-    """
-    if isinstance(target, PathTarget):
-        return target
-    raise InvalidType(
-        "PolarsTargetWriter requires path-resolved targets. "
-        "Configure routing so catalog refs resolve to PathTarget "
-        "(e.g. uc://catalog.schema.table)."
-    )
-
-
-def _delta_properties(location: TableLocation) -> dict[str, Any]:
-    """Return the delta-rs writer and commit properties a table location declares."""
-    return {
-        "writer_properties": WriterProperties(**location.writer) if location.writer else None,
-        "commit_properties": CommitProperties(**location.commit) if location.commit else None,
-    }
-
-
-def _delta_write_kwargs(location: TableLocation) -> dict[str, Any]:
-    """Return the delta-rs write keyword arguments a table location declares."""
-    return {
-        "storage_options": location.storage_options or None,
-        "configuration": location.delta_config or None,
-        "target_file_size": location.target_file_size,
-        **_delta_properties(location),
-    }
-
-
 class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysicalTable]):
     """Polars target writer using delta-rs for Delta tables."""
 
     def __init__(
         self,
-        locator: str | TableLocator,
+        locator: StorageLocator,
         *,
-        route_resolver: TableRouteResolver | None = None,
         missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
         file_locator: FileLocator | None = None,
         audit_config: AuditConfig | None = None,
     ) -> None:
-        self._locator = _as_locator(locator)
         super().__init__(
-            resolver=route_resolver or PathRouteResolver(self._locator),
+            locator=locator,
             missing_table_policy=missing_table_policy,
             audit_config=audit_config,
             file_locator=file_locator,
@@ -242,9 +204,9 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         """*column* equal to *value*, null equal to null."""
         return pl.col(column).eq_missing(value)
 
-    def _physical_table(self, target: ResolvedTarget) -> PolarsPhysicalTable:
-        """The physical Delta table of the path *target*."""
-        return PolarsPhysicalTable(_require_path_target(target))
+    def _physical_table(self, ref: TableRef) -> PolarsPhysicalTable:
+        """The physical Delta table at the path of *ref*."""
+        return PolarsPhysicalTable(ref, self._locator.locate_path(ref))
 
     def _physical_of(self, schema: StructType) -> PolarsPhysicalSchema:
         """The Polars schema of the lake *schema*."""
@@ -298,7 +260,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         """Replace the rows of ``spec.columns`` *frame* holds, streaming it from a spool file."""
         with spool_lazy_to_arrow_reader(frame) as spool:
             rows = distinct_rows_from_spool(spool.spool_path, spec.columns)
-            predicate = self._rows_predicate(rows, spec.columns, table.target)
+            predicate = self._rows_predicate(rows, spec.columns, table.ref)
             if predicate is not None:
                 prepared = self._prepared_at_latest_commit(table, spool.reader, spec.schema_mode)
                 self._overwrite(prepared, mode=spec.method, predicate=predicate)
@@ -329,10 +291,10 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
                 f"_create: partition columns not found in frame schema: "
                 f"{list(missing)}. Cannot create a partitioned Delta table."
             )
-        if location.uri.lower().startswith("uc://"):
+        if location.is_unity_catalog:
             _log.warning(
                 EtlEvent.UNITY_CATALOG_CREATE_UNREGISTERED,
-                extra={EtlKey.TABLE: table.target.logical_ref.ref, EtlKey.URI: location.uri},
+                extra={EtlKey.TABLE: table.ref.ref, EtlKey.URI: location.uri},
             )
         _log_write_start("create", location, frame.height)
         write_deltalake(
@@ -340,7 +302,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             frame,
             mode="error",
             partition_by=list(partitions) or None,
-            **_delta_write_kwargs(location),
+            storage_options=location.driver_storage_options(),
+            **location.write_options.delta_rs_kwargs(),
         )
         _log_write_commit("create", location, DeltaCommit.first_write(frame.height))
 
@@ -353,7 +316,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             prepared.frame,
             mode="append",
             schema_mode=_DELTA_SCHEMA_MODES.get(prepared.schema_mode),
-            **_delta_write_kwargs(table.location),
+            storage_options=table.location.driver_storage_options(),
+            **table.location.write_options.delta_rs_kwargs(),
         )
         _log_last_commit("append", table)
 
@@ -396,7 +360,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             mode="overwrite",
             predicate=predicate,
             schema_mode=_DELTA_SCHEMA_MODES.get(prepared.schema_mode),
-            **_delta_write_kwargs(table.location),
+            storage_options=table.location.driver_storage_options(),
+            **table.location.write_options.delta_rs_kwargs(),
         )
         _log_last_commit(mode, table)
 
@@ -428,7 +393,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         source = frame.collect()
         aligned = self._align(source.drop(flag), table, spec)
         _check_null_dtype_columns(aligned)
-        self._warn_when_empty(aligned, table.target)
+        self._warn_when_empty(aligned, table.ref)
         merge_source = aligned.with_columns(source.get_column(flag))
         del source, aligned
         self._merge(self._prepared_at_latest_commit(table, merge_source, spec.schema_mode), spec)
@@ -444,7 +409,7 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
         MERGE that changes nothing makes no commit, and is logged as unchanged.
         """
         frame, table = prepared.frame, prepared.table
-        plan = self._merge_plan(frame, spec, table.target, tuple(frame.columns))
+        plan = self._merge_plan(frame, spec, table.ref, tuple(frame.columns))
         _log_write_start(spec.method, table.location, frame.height)
         delta = table.delta_table()
         before = delta.version()
@@ -453,7 +418,8 @@ class PolarsTargetWriter(_WritePolicy[pl.LazyFrame, pl.DataFrame, PolarsPhysical
             predicate=plan.predicate,
             source_alias=SOURCE_ALIAS,
             target_alias=TARGET_ALIAS,
-            **_delta_properties(table.location),
+            writer_properties=table.location.write_options.writer_properties(),
+            commit_properties=table.location.write_options.commit_properties(),
         )
         if plan.matched_delete_predicate is not None:
             merger = merger.when_matched_delete(predicate=plan.matched_delete_predicate)

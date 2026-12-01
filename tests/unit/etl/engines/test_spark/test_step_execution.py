@@ -35,6 +35,7 @@ from loom.etl.lineage._records import EventName, RunStatus
 from loom.etl.schema._schema import ColumnSchema, LoomDtype, SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.testing import RecordingRunObserver
+from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import NoParams, table_path
 from tests.unit.etl.models import Buyer
 
@@ -95,7 +96,7 @@ class TestSparkWriterFirstWrite:
         spark_root: Path,
     ) -> None:
         spark_writer = SparkTargetWriter(
-            spark, spark_root, missing_table_policy=MissingTablePolicy.CREATE
+            spark, lake(spark_root), missing_table_policy=MissingTablePolicy.CREATE
         )
         frame = spark.createDataFrame([(1, 10.0)], ["id", "v"])
         spark_writer.append(frame, TableRef("staging.append_first"), None)

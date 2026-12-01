@@ -46,12 +46,3 @@ class FsspecTempCleaner:
                 extra={EtlKey.URI: path},
                 exc_info=exc,
             )
-
-
-def _join_path(base: str, *parts: str) -> str:
-    """Join *base* and *parts* into a single path, preserving cloud URI schemes."""
-    root = base.rstrip("/")
-    suffix = "/".join(part.strip("/") for part in parts if part)
-    if not root:
-        return f"/{suffix}" if suffix else "/"
-    return f"{root}/{suffix}" if suffix else root

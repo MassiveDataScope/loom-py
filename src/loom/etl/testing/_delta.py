@@ -12,7 +12,7 @@ from loom.etl.declarative.source import TableSourceSpec
 from loom.etl.declarative.target import MergeSpec, ReplaceSpec, SchemaMode, TargetSpec
 from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 from loom.etl.engines.polars._schema import DeltaCommit, PolarsPhysicalTable
-from loom.etl.storage import MissingTablePolicy, PathTarget, PrefixLocator
+from loom.etl.storage import MissingTablePolicy, PathLocation, StorageLocator
 from loom.etl.testing._result import MergeMetrics
 
 
@@ -28,10 +28,11 @@ class _DeltaRoot:
     """
 
     def __init__(self, root: str | Path) -> None:
-        self._root = str(root)
-        self._locator = PrefixLocator(self._root)
-        self.reader = PolarsSourceReader(self._root)
-        self.writer = PolarsTargetWriter(self._root, missing_table_policy=MissingTablePolicy.CREATE)
+        self._locator = StorageLocator(PathLocation(str(root)))
+        self.reader = PolarsSourceReader(self._locator)
+        self.writer = PolarsTargetWriter(
+            self._locator, missing_table_policy=MissingTablePolicy.CREATE
+        )
         self.last_merge: MergeMetrics | None = None
 
     def seed(self, ref: str, frame: pl.LazyFrame) -> None:
@@ -68,17 +69,15 @@ class _DeltaRoot:
         self.last_merge = _merge_metrics(before, table.load_last_commit())
 
     def _merged_table(self, spec: TargetSpec) -> PolarsPhysicalTable | None:
-        """The existing table an upsert or update *spec* merges into; else ``None``.
+        """The existing table an upsert or update *spec* merges into, at its current commit.
 
-        The table is opened here, apart from the writer's own open, because
-        its version before the write is what tells a MERGE that changed
-        nothing, and so committed nothing, from one that committed.
+        Returns:
+            ``None`` when *spec* is not a merge or the table does not exist.
         """
         if not isinstance(spec, MergeSpec):
             return None
-        table = PolarsPhysicalTable(
-            PathTarget(spec.table_ref, self._locator.locate(spec.table_ref))
-        )
+        ref = spec.table_ref
+        table = PolarsPhysicalTable(ref, self._locator.locate_path(ref))
         return table if table.exists() else None
 
 

@@ -12,6 +12,7 @@ from deltalake import DeltaTable
 from deltalake.exceptions import TableNotFoundError
 from polars.datatypes import DataTypeClass
 
+from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.engines._schema_aligner import SchemaAlignmentPolicy
 from loom.etl.engines.polars._dtype import frame_type_to_polars
@@ -21,7 +22,7 @@ from loom.etl.engines.polars._schema_aligner import (
     PolarsSchemaAligner,
 )
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError, StructType
-from loom.etl.storage import PathTarget, TableLocation
+from loom.etl.storage import PathLocation
 
 __all__ = [
     "DeltaCommit",
@@ -169,15 +170,12 @@ class PolarsPhysicalTable:
     commit. An absent table stays absent for this write.
 
     Args:
-        target: Where the table lives.
+        ref: The logical table.
+        location: The table's URI and how it is read and written.
     """
 
-    target: PathTarget
-
-    @property
-    def location(self) -> TableLocation:
-        """The table's URI and how it is read and written."""
-        return self.target.location
+    ref: TableRef
+    location: PathLocation
 
     def delta_table(self) -> DeltaTable:
         """The Delta table, opened the first time any fact of the table is asked for.
@@ -227,7 +225,7 @@ class PolarsPhysicalTable:
     def _opened(self) -> DeltaTable | None:
         try:
             return DeltaTable(
-                self.location.uri, storage_options=self.location.storage_options or None
+                self.location.uri, storage_options=self.location.driver_storage_options()
             )
         except TableNotFoundError:
             return None

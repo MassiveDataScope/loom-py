@@ -13,6 +13,7 @@ from loom.core.model.redaction import RedactedMap
 from loom.etl.runner.core import ETLRunner
 from loom.etl.storage import (
     STORAGE_KEYED_COLLECTIONS,
+    DeltaWriteOptions,
     StorageConfig,
     StorageProfile,
     normalise_storage_section,
@@ -165,8 +166,12 @@ class TestDefaultsTablePathProfile:
 
         location = config.defaults.table_path
         assert location is not None
-        assert location.to_location().writer == _LARGE["writer"]
-        assert location.to_location().target_file_size == _LARGE["target_file_size"]
+        assert location.to_location().write_options == DeltaWriteOptions(
+            writer=_LARGE["writer"],
+            commit=_LARGE["commit"],
+            table_properties=_LARGE["delta_config"],
+            target_file_size=_LARGE["target_file_size"],
+        )
 
     def test_unknown_profile_on_defaults_names_the_defaults_path(self) -> None:
         raw = _with_profiles(defaults={"table_path": {"uri": "/lake", "profile": "missing"}})
@@ -232,9 +237,9 @@ class TestProfileAcrossIncludes:
 
         assert config.tables[0].name == "sales.orders"
         assert config.tables[0].path is not None
-        location = config.tables[0].path.to_location()
-        assert location.target_file_size == 512
-        assert location.writer == {"compression": "ZSTD"}
+        options = config.tables[0].path.to_location().write_options
+        assert options.target_file_size == 512
+        assert options.writer == {"compression": "ZSTD"}
 
 
 class TestProfileValidation:

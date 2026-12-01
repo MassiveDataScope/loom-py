@@ -10,6 +10,14 @@ from loom.core.config import ConfigError
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap
 from loom.core.observability.config import LogObservabilityConfig, ObservabilityConfig
+from loom.etl.storage import (
+    Catalogs,
+    DeltaWriteOptions,
+    PathLocation,
+    StorageConfig,
+    StorageEngine,
+    StorageLocator,
+)
 
 
 class LineageConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -31,6 +39,33 @@ class LineageConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         has_database = bool(self.database.strip())
         if has_root == has_database:
             raise ConfigError("lineage requires exactly one destination: root or database")
+
+    def locator(self, storage: StorageConfig, engine: StorageEngine) -> StorageLocator:
+        """Where *engine* writes the lineage tables, whatever the routes and root of *storage*.
+
+        With :attr:`database`, a Spark session writes them by name in the
+        catalogs of *storage*; otherwise they live under :attr:`root` with
+        these write settings.
+
+        Raises:
+            ConfigError: :attr:`database` is set and *engine* is Polars.
+        """
+        if self.root is not None:
+            return StorageLocator(
+                PathLocation(
+                    uri=self.root.reveal(),
+                    storage_options=self.storage_options,
+                    write_options=DeltaWriteOptions(
+                        writer=self.writer, commit=self.commit, table_properties=self.delta_config
+                    ),
+                )
+            )
+        if engine is StorageEngine.POLARS:
+            raise ConfigError(
+                "observability.lineage.database is only supported with the Spark engine; "
+                "with Polars, configure observability.lineage.root."
+            )
+        return StorageLocator(Catalogs(storage.catalogs, engine))
 
 
 class ETLObservabilityConfig(ObservabilityConfig, frozen=True, kw_only=True):

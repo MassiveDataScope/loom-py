@@ -14,6 +14,7 @@ from loom.etl.declarative.target import (
 from loom.etl.engines.polars import _writer as writer_mod
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.storage._config import MissingTablePolicy
+from tests.unit.etl.doubles import lake
 
 
 class TestPolarsStreamingWrite:
@@ -21,7 +22,7 @@ class TestPolarsStreamingWrite:
 
     @pytest.fixture
     def writer(self, delta_root: Path) -> PolarsTargetWriter:
-        return PolarsTargetWriter(str(delta_root), missing_table_policy=MissingTablePolicy.CREATE)
+        return PolarsTargetWriter(lake(delta_root), missing_table_policy=MissingTablePolicy.CREATE)
 
     @pytest.fixture
     def initial_frame(self) -> pl.DataFrame:

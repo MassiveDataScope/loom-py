@@ -13,25 +13,21 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.engines._write_policy import _WritePolicy
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.event import EtlEvent
-from loom.etl.storage._locator import TableLocation
-from loom.etl.storage.routing import PathTarget
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.version_limited_extras import require_pyspark
+from tests.unit.etl.doubles import lake
 
 _WARNING_EVENT = EtlEvent.WRITE_PRODUCED_NO_ROWS
 
 
 @pytest.fixture
 def writer() -> PolarsTargetWriter:
-    return PolarsTargetWriter("/tmp/loom-empty-write-test")
+    return PolarsTargetWriter(lake("/tmp/loom-empty-write-test"))
 
 
 @pytest.fixture
-def target() -> PathTarget:
-    return PathTarget(
-        logical_ref=TableRef("silver.players"),
-        location=TableLocation(uri="/tmp/players"),
-    )
+def ref() -> TableRef:
+    return TableRef("silver.players")
 
 
 class TestRowCountIfCheap:
@@ -43,8 +39,8 @@ class TestRowCountIfCheap:
 
 
 class TestMaterializeChecked:
-    def test_an_empty_frame_warns_naming_the_target(
-        self, writer: PolarsTargetWriter, target: PathTarget, caplog: pytest.LogCaptureFixture
+    def test_an_empty_frame_warns_naming_the_table(
+        self, writer: PolarsTargetWriter, ref: TableRef, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Asserted through stdlib logging, which is where a configured app emits.
 
@@ -55,33 +51,33 @@ class TestMaterializeChecked:
         empty = pl.DataFrame({"a": []}, schema={"a": pl.Int64}).lazy()
 
         with caplog.at_level(logging.WARNING):
-            writer._materialize_checked(empty, target, streaming=False)
+            writer._materialize_checked(empty, ref, streaming=False)
 
         emitted = CapturedLog(caplog).rendered_text
         assert _WARNING_EVENT in emitted
         assert "silver.players" in emitted
 
     def test_a_populated_frame_stays_quiet(
-        self, writer: PolarsTargetWriter, target: PathTarget, caplog: pytest.LogCaptureFixture
+        self, writer: PolarsTargetWriter, ref: TableRef, caplog: pytest.LogCaptureFixture
     ) -> None:
         populated = pl.DataFrame({"a": [1]}).lazy()
 
         with caplog.at_level(logging.WARNING):
-            writer._materialize_checked(populated, target, streaming=False)
+            writer._materialize_checked(populated, ref, streaming=False)
 
         assert _WARNING_EVENT not in CapturedLog(caplog).rendered_text
 
     def test_the_frame_is_returned_unchanged(
-        self, writer: PolarsTargetWriter, target: PathTarget
+        self, writer: PolarsTargetWriter, ref: TableRef
     ) -> None:
         frame = pl.DataFrame({"a": [1, 2]}).lazy()
 
-        materialized = writer._materialize_checked(frame, target, streaming=False)
+        materialized = writer._materialize_checked(frame, ref, streaming=False)
 
         assert materialized.to_dicts() == [{"a": 1}, {"a": 2}]
 
     def test_the_frame_is_collected_exactly_once(
-        self, writer: PolarsTargetWriter, target: PathTarget
+        self, writer: PolarsTargetWriter, ref: TableRef
     ) -> None:
         """The check reads an already collected frame; it never re-runs the plan."""
         collected: list[int] = []
@@ -91,7 +87,7 @@ class TestMaterializeChecked:
                 collected.append(1)
                 return pl.DataFrame({"a": []}, schema={"a": pl.Int64})
 
-        writer._materialize_checked(_CountingFrame(), target, streaming=False)  # type: ignore[arg-type]
+        writer._materialize_checked(_CountingFrame(), ref, streaming=False)  # type: ignore[arg-type]
 
         assert collected == [1]
 

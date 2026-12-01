@@ -14,6 +14,7 @@ from polars.io.plugins import register_io_source
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.engines.polars import PolarsTargetWriter
 from loom.etl.storage._config import MissingTablePolicy
+from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import table_path
 
 
@@ -33,7 +34,7 @@ def make_polars_writer(
     *,
     missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
 ) -> PolarsTargetWriter:
-    return PolarsTargetWriter(str(root), missing_table_policy=missing_table_policy)
+    return PolarsTargetWriter(lake(root), missing_table_policy=missing_table_policy)
 
 
 class RecordedStep:

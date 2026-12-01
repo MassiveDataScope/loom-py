@@ -17,7 +17,7 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.engines.polars import PolarsTargetWriter
 from loom.etl.schema._schema import SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
-from tests.unit.etl.doubles import UPDATE
+from tests.unit.etl.doubles import UPDATE, lake
 from tests.unit.etl.engines.doubles import table_path
 
 from .doubles import read_delta_table, seed_delta_table
@@ -30,7 +30,7 @@ def _last_merge_metrics(root: Path, ref: str) -> dict[str, int]:
 
 
 def _writer(root: Path) -> PolarsTargetWriter:
-    return PolarsTargetWriter(str(root), missing_table_policy=MissingTablePolicy.SCHEMA_MODE)
+    return PolarsTargetWriter(lake(root), missing_table_policy=MissingTablePolicy.SCHEMA_MODE)
 
 
 class TestMatchedRowUpdate:
@@ -110,7 +110,7 @@ class TestPartitionedUpdate:
 
 class TestUpdateOfMissingTable:
     def test_update_missing_table_raises(self, tmp_path: Path) -> None:
-        writer = PolarsTargetWriter(str(tmp_path), missing_table_policy=MissingTablePolicy.CREATE)
+        writer = PolarsTargetWriter(lake(tmp_path), missing_table_policy=MissingTablePolicy.CREATE)
         frame = pl.LazyFrame({"id": [1], "name": ["alice"]})
         spec = replace(UPDATE, table_ref=TableRef("test.orders"))
 

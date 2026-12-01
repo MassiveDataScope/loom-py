@@ -19,6 +19,7 @@ from loom.etl.declarative._write_options import (
     JsonWriteOptions,
     ParquetWriteOptions,
 )
+from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target import (
     AppendSpec,
     MergeSpec,
@@ -37,13 +38,7 @@ from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema._schema import ColumnSchema, StructType
 from loom.etl.storage._config import MissingTablePolicy
 from loom.etl.storage._file_locator import FileLocator
-from loom.etl.storage._locator import TableLocator, _as_locator
-from loom.etl.storage.routing import (
-    CatalogRouteResolver,
-    PathRouteResolver,
-    ResolvedTarget,
-    TableRouteResolver,
-)
+from loom.etl.storage._locator import StorageLocator
 
 _log = logging.getLogger(__name__)
 
@@ -54,24 +49,14 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
     def __init__(
         self,
         spark: SparkSession,
-        locator: str | TableLocator | None = None,
+        locator: StorageLocator,
         *,
-        route_resolver: TableRouteResolver | None = None,
         missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
         file_locator: FileLocator | None = None,
     ) -> None:
         self._spark = spark
-
-        if route_resolver is None:
-            if locator is None:
-                resolver: TableRouteResolver = CatalogRouteResolver()
-            else:
-                resolver = PathRouteResolver(_as_locator(locator))
-        else:
-            resolver = route_resolver
-
         super().__init__(
-            resolver=resolver,
+            locator=locator,
             missing_table_policy=missing_table_policy,
             file_locator=file_locator,
         )
@@ -109,9 +94,9 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         """*column* equal to *value*, null equal to null."""
         return F.col(column).eqNullSafe(value)
 
-    def _physical_table(self, target: ResolvedTarget) -> SparkPhysicalTable:
-        """The physical Delta table of *target*, by catalog name or by path."""
-        return SparkPhysicalTable(self._spark, target)
+    def _physical_table(self, ref: TableRef) -> SparkPhysicalTable:
+        """The physical Delta table of *ref*, by catalog name or by path."""
+        return SparkPhysicalTable(self._spark, ref, self._locator.locate_table(ref))
 
     def _physical_of(self, schema: StructType) -> SparkPhysicalSchema:
         """The Spark schema of the lake *schema*."""
@@ -233,7 +218,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         table = prepared.table
         _log.info(
             EtlEvent.DELTA_WRITE_STARTED,
-            extra={EtlKey.MODE: mode, EtlKey.TABLE: table.target.logical_ref.ref},
+            extra={EtlKey.MODE: mode, EtlKey.TABLE: table.ref.ref},
         )
         writer = (
             prepared.frame.write.format("delta").option("optimizeWrite", "true").mode("overwrite")
@@ -253,7 +238,7 @@ class SparkTargetWriter(_WritePolicy[DataFrame, DataFrame, SparkPhysicalTable]):
         ``spec.inserts_unmatched``.
         """
         frame, table = prepared.frame, prepared.table
-        plan = self._merge_plan(frame, spec, table.target, tuple(frame.columns))
+        plan = self._merge_plan(frame, spec, table.ref, tuple(frame.columns))
         merger = (
             table.delta_table()
             .alias(TARGET_ALIAS)
