@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING, Any, Final
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.pool import NullPool
 
 from loom.core.model.introspection import declared_privileges, get_table_name, is_row_scoped
 from loom.core.model.privilege import READ_WRITE, Privilege
@@ -125,7 +124,7 @@ async def verify(url: str, schema: StoreSchema) -> Report:
         return Report(ok=True, findings=())
     guard = {"guard": bootstrap.names.guard}
     database = schema.database_at(url, source="url")
-    async with connect_store(database, poolclass=NullPool) as connection:
+    async with connect_store(database) as connection:
         await connection.execute(_GUARD_FIRST, guard)
         findings = await _guard_integrity(connection, bootstrap)
         audit = await audit_state(connection, bootstrap.schema, bootstrap.names.guard)

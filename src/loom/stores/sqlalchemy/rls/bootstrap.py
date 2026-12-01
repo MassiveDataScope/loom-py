@@ -24,7 +24,6 @@ from typing import Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE_PATH
@@ -112,7 +111,7 @@ async def apply_bootstrap(
         )
         for user, password in passwords.items()
     }
-    async with connect_store(superuser, poolclass=NullPool) as connection, connection.begin():
+    async with connect_store(superuser) as connection, connection.begin():
         await connection.execute(_QUIET_LOGS)
         await connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
         await connection.execute(_SCHEMA_LOCK, {"schema": config.schema})

@@ -226,12 +226,11 @@ async def _as_migrator(
 
     The migrator connects with the store's driver arguments.
     """
-    from sqlalchemy.pool import NullPool
 
     from loom.stores.sqlalchemy.engine import connect_store
 
     migrator = _login(_store_schema(config), MIGRATOR_URL_VARIABLE)
-    async with connect_store(migrator, poolclass=NullPool) as connection, connection.begin():
+    async with connect_store(migrator) as connection, connection.begin():
         return await action(connection)
 
 

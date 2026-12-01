@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.stores.sqlalchemy.engine import connect_store
@@ -69,18 +69,17 @@ async def create_schema(
     except ValueError as exc:
         raise ConfigError(f"create_schema: {exc}") from exc
     database = schema.database_at(migrator_url, source="migrator_url")
-    async with connect_store(database, poolclass=NullPool) as connection:
-        check_dialect(
-            connection.dialect.name,
-            schema.scoped,
-            allow_unprotected=schema.database.schema.allow_unprotected_dialect,
-            path=schema.path,
-        )
-        async with connection.begin():
-            if schema.bootstrap is None:
-                await connection.run_sync(schema.metadata.create_all)
-            else:
-                await _create_protected(connection, schema, schema.bootstrap, lock_timeout)
+    check_dialect(
+        make_url(database.url.reveal()).get_backend_name(),
+        schema.scoped,
+        allow_unprotected=schema.database.schema.allow_unprotected_dialect,
+        path=schema.path,
+    )
+    async with connect_store(database) as connection, connection.begin():
+        if schema.bootstrap is None:
+            await connection.run_sync(schema.metadata.create_all)
+        else:
+            await _create_protected(connection, schema, schema.bootstrap, lock_timeout)
 
 
 async def _create_protected(
