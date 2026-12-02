@@ -14,7 +14,8 @@ Two request-path rules:
 * The body is capped **while it is read**. The declared ``Content-Length`` is a
   fast path for honest clients, never the cap.
 
-Both are enforced by :mod:`loom.ai._transport`, which the A2A surface shares:
+The caller check comes from :mod:`loom.ai._transport` and the cap from
+:class:`~loom.http.asgi.RequestBodyLimit`, both shared with the A2A surface:
 they are properties of an agent transport, not of this wire protocol.
 """
 
@@ -37,7 +38,6 @@ from loom.ai._transport import (
     always_closed,
     annotate_usage,
     project_output,
-    read_body_capped,
     require_caller,
     with_projected_output,
 )
@@ -65,8 +65,9 @@ from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.observability.span import LoomSpan
 from loom.core.tracing import get_trace_id
+from loom.http.asgi import RequestBodyLimit
 from loom.rest.auth.abc import Authenticator
-from loom.rest.errors import _INTERNAL_ERROR_MESSAGE, _public_message
+from loom.rest.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 
 _logger = logging.getLogger(__name__)
 
@@ -133,7 +134,7 @@ def _run_error_response(error: AgentRunError) -> Response:
     return error_response(
         status,
         str(error.code),
-        _public_message(status, str(error)),
+        HttpErrorMapper.public_message(status, str(error)),
         interaction_id=error.interaction_id,
     )
 
@@ -188,8 +189,8 @@ async def _read_request(
     request: Request,
     *,
     name: str,
-    max_prompt_bytes: int,
-    max_state_bytes: int,
+    config: AiConfig,
+    body_limit: RequestBodyLimit,
     state_shape: StateShape | None,
 ) -> tuple[_AgentRunRequest, Mapping[str, Any] | None]:
     """Read and validate the body of one invocation, decoding ``state`` once.
@@ -197,9 +198,10 @@ async def _read_request(
     Args:
         request: Incoming HTTP request.
         name: Agent this request targets.
-        max_prompt_bytes: Cap on the ``prompt`` field alone.
-        max_state_bytes: Cap on the raw ``state`` bytes alone, measured
-            before decode — cheap, and independent of the prompt's own cap.
+        config: The ``ai:`` section: ``max_prompt_bytes`` caps the ``prompt``
+            field alone, ``max_state_bytes`` the raw ``state`` bytes alone,
+            measured before decode.
+        body_limit: Cap on the whole body, bound once at mount.
         state_shape: The agent's declared state shape, read once by the
             caller through :meth:`~loom.ai.execution.AgentHost.state_shape`.
 
@@ -212,24 +214,20 @@ async def _read_request(
             its own cap; 422 when the body is not the documented shape, or
             ``state`` does not fit the artefact's declared shape.
     """
-    body = await read_body_capped(
-        request, max_bytes=max_prompt_bytes + max_state_bytes + BODY_OVERHEAD_BYTES
-    )
+    body = await body_limit.read(request)
+    if body is None:
+        raise TransportError.prompt_too_large(body_limit.max_bytes)
     try:
         parsed = _REQUEST_DECODER.decode(body)
     except msgspec.DecodeError as exc:
         raise TransportError(422, "INVALID_REQUEST", str(exc)) from exc
-    if len(parsed.prompt.encode("utf-8")) > max_prompt_bytes:
-        raise TransportError(
-            413,
-            "PROMPT_TOO_LARGE",
-            f"Request body exceeds the maximum accepted size ({max_prompt_bytes} bytes)",
-        )
-    if len(bytes(parsed.state)) > max_state_bytes:
+    if len(parsed.prompt.encode("utf-8")) > config.max_prompt_bytes:
+        raise TransportError.prompt_too_large(config.max_prompt_bytes)
+    if len(bytes(parsed.state)) > config.max_state_bytes:
         raise TransportError(
             413,
             "STATE_TOO_LARGE",
-            f"'state' exceeds the maximum accepted size ({max_state_bytes} bytes)",
+            f"'state' exceeds the maximum accepted size ({config.max_state_bytes} bytes)",
         )
     state = _decode_state(name, state_shape, parsed.state)
     return parsed, state
@@ -296,6 +294,7 @@ def _make_run_handler(
     config: AiConfig,
     exposed: Mapping[str, AgentEndpointConfig],
     *,
+    body_limit: RequestBodyLimit,
     path: str,
     observability: Observability,
 ) -> Callable[[Request, str], object]:
@@ -308,8 +307,8 @@ def _make_run_handler(
             body, state = await _read_request(
                 request,
                 name=name,
-                max_prompt_bytes=config.max_prompt_bytes,
-                max_state_bytes=config.max_state_bytes,
+                config=config,
+                body_limit=body_limit,
                 state_shape=host.state_shape(name),
             )
             span = observability.open_span(
@@ -332,7 +331,7 @@ def _make_run_handler(
             return _run_error_response(exc)
         except Exception:
             _logger.exception(AiEvent.ENDPOINT_FAILED, extra={AiKey.AGENT: name})
-            return error_response(500, "INTERNAL_ERROR", _INTERNAL_ERROR_MESSAGE)
+            return error_response(500, "INTERNAL_ERROR", INTERNAL_ERROR_MESSAGE)
 
     return run_agent
 
@@ -425,6 +424,7 @@ def _make_stream_handler(
     config: AiConfig,
     exposed: Mapping[str, AgentEndpointConfig],
     *,
+    body_limit: RequestBodyLimit,
     path: str,
     observability: Observability,
 ) -> Callable[[Request, str], object]:
@@ -437,8 +437,8 @@ def _make_stream_handler(
             body, state = await _read_request(
                 request,
                 name=name,
-                max_prompt_bytes=config.max_prompt_bytes,
-                max_state_bytes=config.max_state_bytes,
+                config=config,
+                body_limit=body_limit,
                 state_shape=host.state_shape(name),
             )
         except TransportError as exc:
@@ -575,16 +575,28 @@ def mount_agent_endpoints(
         return
     if observability is None:
         observability = Observability.noop()
+    body_limit = RequestBodyLimit(
+        config.max_prompt_bytes + config.max_state_bytes + BODY_OVERHEAD_BYTES
+    )
     run_path = f"{prefix}/{{name}}/run"
     app.add_api_route(
         run_path,
-        _make_run_handler(host, config, exposed, path=run_path, observability=observability),
+        _make_run_handler(
+            host, config, exposed, body_limit=body_limit, path=run_path, observability=observability
+        ),
         methods=["POST"],
     )
     stream_path = f"{prefix}/{{name}}/stream"
     app.add_api_route(
         stream_path,
-        _make_stream_handler(host, config, exposed, path=stream_path, observability=observability),
+        _make_stream_handler(
+            host,
+            config,
+            exposed,
+            body_limit=body_limit,
+            path=stream_path,
+            observability=observability,
+        ),
         methods=["POST"],
     )
     app.add_api_route(

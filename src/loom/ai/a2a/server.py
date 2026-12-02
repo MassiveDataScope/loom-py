@@ -3,10 +3,11 @@
 Serves the A2A protocol on top of
 :class:`~loom.ai.execution.AgentHost`, reusing the pure projections of
 :mod:`loom.ai.a2a.card` and :mod:`loom.ai.a2a.events`. Nothing here re-derives
-the card or the event mapping: this module is transport only, and the rules
-every agent transport shares — the body cap, the caller check, the span that
-survives a disconnect and the heartbeat race — come from
-:mod:`loom.ai._transport` rather than from the HTTP surface's private names.
+the card or the event mapping: this module is transport only. The body cap is
+:class:`~loom.http.asgi.RequestBodyLimit`, and the rules every agent transport
+shares — the caller check, the span that survives a disconnect and the heartbeat
+race — come from :mod:`loom.ai._transport` rather than from the HTTP surface's
+private names.
 
 ``fasta2a.schema`` supplies the wire contract and the error taxonomy; the
 ready-made ``fasta2a`` application is not mounted. Every run goes through
@@ -34,7 +35,6 @@ from starlette.responses import Response
 from loom.ai._transport import (
     BODY_OVERHEAD_BYTES,
     TransportError,
-    read_body_capped,
     require_caller,
 )
 from loom.ai.a2a._binding import (
@@ -65,6 +65,7 @@ from loom.ai.execution import AgentHost
 from loom.ai.fastapi.response import error_response as flat_error_response
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
+from loom.http.asgi import RequestBodyLimit
 from loom.rest.auth.abc import Authenticator
 
 _logger = logging.getLogger(__name__)
@@ -84,12 +85,14 @@ def _make_rpc_handler(
     gave the same logical failure two shapes, since a prompt over the cap
     detected one layer later (``_extract_prompt``) already answers ``-32602``.
     """
-    body_cap = max_prompt_bytes + BODY_OVERHEAD_BYTES
+    body_limit = RequestBodyLimit(max_prompt_bytes + BODY_OVERHEAD_BYTES)
 
     async def dispatch(request: Request, identity: Identity) -> Response:
         request_id: int | str | None = None
         try:
-            body = await read_body_capped(request, max_bytes=body_cap)
+            body = await body_limit.read(request)
+            if body is None:
+                raise TransportError.prompt_too_large(body_limit.max_bytes)
             envelope = decode_envelope(body)
             request_id = envelope.id
             method = require_method(envelope)

@@ -8,8 +8,8 @@ link to the Pydantic documentation advertised the internals.
 
 Registering these handlers makes every error of the application look the same,
 correlatable by ``trace_id`` and free of internal detail.  The module also
-builds the ``400`` the router runtime and the SQL endpoint raise for a malformed
-body and the generic ``500`` they return for an unexpected failure.
+builds the generic ``500`` the router runtime and the SQL endpoint return for
+an unexpected failure.
 
 Internal module: consumed by :func:`loom.rest.fastapi.app.create_fastapi_app`,
 the router runtime and the SQL endpoint.
@@ -34,8 +34,8 @@ from loom.core.errors import BODY_FIELD
 from loom.core.errors.codes import ErrorCode
 from loom.core.log_names import LogField
 from loom.core.tracing import get_trace_id
-from loom.rest._body import malformed_body_detail
-from loom.rest.errors import _INTERNAL_ERROR_MESSAGE, ErrorField, _public_message
+from loom.http.asgi import ErrorField
+from loom.rest.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 from loom.rest.event import RestEvent
 from loom.rest.fastapi.response import MsgspecJSONResponse
 
@@ -56,15 +56,10 @@ def internal_error_response() -> MsgspecJSONResponse:
         status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
         content={
             ErrorField.CODE: _INTERNAL_ERROR_CODE,
-            ErrorField.MESSAGE: _INTERNAL_ERROR_MESSAGE,
+            ErrorField.MESSAGE: INTERNAL_ERROR_MESSAGE,
             ErrorField.TRACE_ID: get_trace_id() or "",
         },
     )
-
-
-def malformed_body_error() -> HTTPException:
-    """Return the ``400`` for a request body that is not well-formed JSON."""
-    return HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=malformed_body_detail())
 
 
 def register_error_handlers(app: Starlette) -> None:
@@ -127,7 +122,7 @@ def _detail(exc: HTTPException) -> dict[str, Any]:
         )
     return {
         ErrorField.CODE: _code_for(exc.status_code),
-        ErrorField.MESSAGE: _public_message(exc.status_code, message),
+        ErrorField.MESSAGE: HttpErrorMapper.public_message(exc.status_code, message),
         ErrorField.TRACE_ID: get_trace_id(),
     }
 
