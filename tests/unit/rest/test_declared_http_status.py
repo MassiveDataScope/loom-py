@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from loom.composition import create_app
 from loom.core.errors import (
     CodedError,
+    Forbidden,
     NotFound,
     PostCommitError,
     RateLimited,
@@ -27,6 +28,7 @@ from loom.core.errors import (
 )
 from loom.core.errors.codes import ErrorCode
 from loom.core.tracing import get_trace_id
+from loom.rest.constants import ErrorField
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent, RestKey
 from loom.rest.fastapi.runtime import FastAPIRuntime
@@ -97,6 +99,19 @@ class _OverridesEntity(NotFound):
 
     def public_detail(self) -> Mapping[str, Any]:
         return {"entity": "leaked-field-value"}
+
+
+class _MissingAndRefused(NotFound, Forbidden):
+    """A not-found that is also a refusal, whose public detail repeats the refusal's reason."""
+
+    public_message = True
+
+    def __init__(self) -> None:
+        CodedError.__init__(self, "User with id=1 not found", code=ErrorCode.NOT_FOUND)
+        self.entity, self.id, self.reason, self.missing = "User", 1, "owner-only", ()
+
+    def public_detail(self) -> Mapping[str, Any]:
+        return {"reason": "leaked-field-value"}
 
 
 def _assert_internal_fallback(exc: HTTPException, error: CodedError) -> None:
@@ -299,6 +314,12 @@ _MISDECLARED = (
 
 
 class TestDeclaredPublicErrorBody:
+    def test_the_detail_is_keyed_by_error_field(self) -> None:
+        """Every key of a mapped detail is an ``ErrorField`` member."""
+        detail = _detail(HttpErrorMapper().to_http(NotFound("User", id=1)))
+
+        assert {type(key) for key in detail} == {ErrorField}
+
     def test_a_query_failure_answers_502_with_exactly_its_public_fields(
         self,
     ) -> None:
@@ -377,8 +398,8 @@ class TestDeclaredPublicErrorBody:
 class TestMisdeclaredHttpStatus:
     @pytest.mark.parametrize(
         "error",
-        [_OverridesMessage(), _OverridesEntity("User", id=1)],
-        ids=["message", "entity"],
+        [_OverridesMessage(), _OverridesEntity("User", id=1), _MissingAndRefused()],
+        ids=["message", "entity", "second-typed-field"],
     )
     def test_a_public_detail_that_overrides_a_mapper_field_answers_500(
         self, error: CodedError, caplog: pytest.LogCaptureFixture

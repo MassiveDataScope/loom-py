@@ -1,4 +1,4 @@
-"""Pure ASGI request guards: the body size limit and the reply that refuses a request.
+"""Pure ASGI request guards: the body size limit and the standard error reply.
 
 Neither uvicorn nor Starlette caps the size of a request body: an endpoint that
 calls ``await request.body()`` will happily buffer whatever the client keeps
@@ -9,9 +9,11 @@ sending, and a chunked upload with no end takes the worker down with it.
 routes mounted by hand included; endpoints with a stricter budget, the SQL and
 agent endpoints for instance, read their body through their own limit on top.
 
-:class:`EarlyErrorResponse` is the standard error reply of a request refused
-before a route answers it: the body cap, the authentication middleware, and the
-malformed body. Nothing here imports FastAPI or Starlette.
+:class:`HttpErrorResponse` is the standard error reply: a status, its headers
+and the ``code``/``message``/``trace_id`` detail. The body cap and the
+authentication middleware send it as raw ASGI messages; the FastAPI layer turns
+it into an ``HTTPException`` through :class:`~loom.rest.errors.HttpErrorMapper`.
+Nothing here imports FastAPI or Starlette.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from typing import Any, Protocol
 import msgspec
 
 from loom.core.tracing import get_trace_id
-from loom.rest.middleware import _extract_header
+from loom.rest.constants import ErrorField
 
 _Scope = dict[str, Any]
 _Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -57,12 +59,12 @@ class _StreamedRequest(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class EarlyErrorResponse:
-    """The standard error reply of a request refused before a route answers it.
+class HttpErrorResponse:
+    """The standard error reply: a status, its headers and the error detail.
 
     Its body is ``{"detail": {"code", "message", "trace_id"}}``, the shape
-    :class:`~loom.rest.errors.HttpErrorMapper` gives every error, and its
-    ``trace_id`` is the active one, or ``null`` when there is none.
+    every error of the framework has, and its ``trace_id`` is the active one,
+    or ``null`` when there is none.
 
     Args:
         status: HTTP status of the reply.
@@ -77,7 +79,7 @@ class EarlyErrorResponse:
     headers: tuple[tuple[str, str], ...] = ()
 
     @classmethod
-    def payload_too_large(cls, max_bytes: int) -> EarlyErrorResponse:
+    def payload_too_large(cls, max_bytes: int) -> HttpErrorResponse:
         """Return the ``413`` of a body over *max_bytes*."""
         return cls(
             HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -86,7 +88,7 @@ class EarlyErrorResponse:
         )
 
     @classmethod
-    def malformed_body(cls) -> EarlyErrorResponse:
+    def malformed_body(cls) -> HttpErrorResponse:
         """Return the ``400`` of a body that is not well-formed JSON.
 
         The message is fixed, so the offending input is never echoed back.
@@ -94,8 +96,12 @@ class EarlyErrorResponse:
         return cls(HTTPStatus.BAD_REQUEST, "bad_request", "Request body is not valid JSON")
 
     def detail(self) -> dict[str, Any]:
-        """Return ``code``, ``message`` and the active trace id."""
-        return {"code": self.code, "message": self.message, "trace_id": get_trace_id()}
+        """Return ``code``, ``message`` and the active trace id, keyed by :class:`ErrorField`."""
+        return {
+            ErrorField.CODE: self.code,
+            ErrorField.MESSAGE: self.message,
+            ErrorField.TRACE_ID: get_trace_id(),
+        }
 
     async def send(self, send: _Send) -> None:
         """Write this reply as the two ASGI messages of a response.
@@ -130,7 +136,7 @@ class BodyTooLarge(Exception):
 
     def __init__(self, max_bytes: int) -> None:
         self.max_bytes = max_bytes
-        super().__init__(EarlyErrorResponse.payload_too_large(max_bytes).message)
+        super().__init__(HttpErrorResponse.payload_too_large(max_bytes).message)
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,10 +157,12 @@ class RequestBodyLimit:
         """Whether *size* bytes are over the limit."""
         return size > self.max_bytes
 
-    def is_exceeded_by_content_length(self, raw: str | None) -> bool:
+    def is_exceeded_by_content_length(self, raw: str | bytes | None) -> bool:
         """Whether the declared ``Content-Length`` is over the limit.
 
-        An absent or unusable header is not: the counted read still applies.
+        *raw* is the header value as the server gave it: ``bytes`` from an ASGI
+        scope, ``str`` from a Starlette request. An absent or unusable header is
+        not over the limit: the counted read still applies.
         """
         if raw is None:
             return False
@@ -207,7 +215,7 @@ class BodySizeLimitMiddleware:
         self._app = app
         self._limit = RequestBodyLimit(max_bytes)
         self._refusal = replace(
-            EarlyErrorResponse.payload_too_large(max_bytes), headers=_CLOSE_CONNECTION
+            HttpErrorResponse.payload_too_large(max_bytes), headers=_CLOSE_CONNECTION
         )
 
     async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
@@ -216,7 +224,10 @@ class BodySizeLimitMiddleware:
             await self._app(scope, receive, send)
             return
 
-        content_length = _extract_header(scope.get("headers", []), _RAW_CONTENT_LENGTH)
+        headers: list[tuple[bytes, bytes]] = scope.get("headers", [])
+        content_length = next(
+            (value for name, value in headers if name.lower() == _RAW_CONTENT_LENGTH), None
+        )
         if self._limit.is_exceeded_by_content_length(content_length):
             await self._refusal.send(send)
             return
@@ -243,18 +254,15 @@ class _CappedRequest:
         receive: _Receive,
         send: _Send,
         limit: RequestBodyLimit,
-        refusal: EarlyErrorResponse,
+        refusal: HttpErrorResponse,
     ) -> None:
         self._receive = receive
         self._send = send
         self._limit = limit
         self._refusal = refusal
         self._received = 0
+        self._exceeded = False
         self._answered = False
-
-    @property
-    def _is_cut(self) -> bool:
-        return self._limit.is_exceeded_by(self._received)
 
     async def receive(self) -> dict[str, Any]:
         """Return the next ASGI message, refusing to read past the limit."""
@@ -262,13 +270,14 @@ class _CappedRequest:
         if message["type"] != _REQUEST_MESSAGE:
             return message
         self._received += len(message.get("body", b""))
-        if self._is_cut:
+        if self._limit.is_exceeded_by(self._received):
+            self._exceeded = True
             raise BodyTooLarge(self._limit.max_bytes)
         return message
 
     async def send(self, message: dict[str, Any]) -> None:
         """Forward *message*, or replace the response once the limit was crossed."""
-        if not self._is_cut:
+        if not self._exceeded:
             await self._send(message)
             return
         if message["type"] == "http.response.start":

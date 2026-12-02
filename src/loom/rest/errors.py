@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from enum import StrEnum
 from http import HTTPStatus
 from typing import Any, ClassVar
 
@@ -22,8 +21,13 @@ from loom.core.errors import (
     RuleViolationsError,
 )
 from loom.core.errors.codes import ErrorCode
-from loom.rest._asgi import EarlyErrorResponse
-from loom.rest.constants import BEARER_CHALLENGE, RETRY_AFTER_HEADER, WWW_AUTHENTICATE_HEADER
+from loom.rest._asgi import HttpErrorResponse
+from loom.rest.constants import (
+    BEARER_CHALLENGE,
+    RETRY_AFTER_HEADER,
+    WWW_AUTHENTICATE_HEADER,
+    ErrorField,
+)
 from loom.rest.event import RestEvent, RestKey
 
 _DESCRIPTION_MAX_LENGTH = 256
@@ -31,35 +35,6 @@ INTERNAL_ERROR_MESSAGE = "An unexpected error occurred"
 """The fixed text of a ``5xx`` that does not opt into showing its own."""
 _UNAVAILABLE_MESSAGE = "The service is temporarily unavailable"
 _logger = logging.getLogger(__name__)
-
-
-class ErrorField(StrEnum):
-    """Keys used in all HTTP error response bodies.
-
-    Using ``StrEnum`` guarantees JSON serialisation produces plain strings
-    while keeping references typo-proof and IDE-navigable.
-
-    Example response body::
-
-        {
-            "code": "not_found",
-            "message": "User with id=42 not found",
-            "entity": "User",
-            "id": 42,
-            "trace_id": "abc-123"
-        }
-    """
-
-    CODE = "code"
-    MESSAGE = "message"
-    TRACE_ID = "trace_id"
-    ENTITY = "entity"
-    ID = "id"
-    VIOLATIONS = "violations"
-    FIELD = "field"
-    COMMITTED = "committed"
-    REASON = "reason"
-    MISSING = "missing"
 
 
 class HttpErrorMapper:
@@ -172,20 +147,22 @@ class HttpErrorMapper:
                 exc_info=True,
             )
             return self.http_exception_of(
-                EarlyErrorResponse(
+                HttpErrorResponse(
                     HTTPStatus.INTERNAL_SERVER_ERROR, error.code, INTERNAL_ERROR_MESSAGE
                 )
             )
 
     @staticmethod
-    def http_exception_of(reply: EarlyErrorResponse) -> HTTPException:
-        """Return *reply* as the ``HTTPException`` a FastAPI handler raises.
+    def http_exception_of(response: HttpErrorResponse) -> HTTPException:
+        """Return *response* as the ``HTTPException`` a FastAPI handler raises.
 
         Args:
-            reply: Standard error reply to answer with.
+            response: Standard error response to answer with.
         """
         return HTTPException(
-            status_code=reply.status, detail=reply.detail(), headers=dict(reply.headers) or None
+            status_code=response.status,
+            detail=response.detail(),
+            headers=dict(response.headers) or None,
         )
 
     @staticmethod
@@ -207,7 +184,7 @@ class HttpErrorMapper:
     def _convert(self, error: CodedError) -> HTTPException:
         status = self._status_for(error)
         message = self.public_message(status, error.message, reveal=error.public_message is True)
-        detail = EarlyErrorResponse(status, error.code, message).detail()
+        detail = HttpErrorResponse(status, error.code, message).detail()
         detail.update(self._typed_fields(error))
         detail.update(self._public_detail(error, owned=detail))
         return HTTPException(
@@ -233,37 +210,35 @@ class HttpErrorMapper:
 
     @staticmethod
     def _typed_fields(error: CodedError) -> dict[str, Any]:
-        """Return the detail fields of the error's own type."""
-        match error:
-            case NotFound():
-                return {ErrorField.ENTITY: error.entity, ErrorField.ID: error.id}
-            case Forbidden():
-                fields: dict[str, Any] = {}
-                if error.reason is not None:
-                    fields[ErrorField.REASON] = error.reason
-                if error.missing:
-                    fields[ErrorField.MISSING] = list(error.missing)
-                return fields
-            case RuleViolationError():
-                return {ErrorField.FIELD: error.field}
-            case RuleViolationsError():
-                return {
-                    ErrorField.VIOLATIONS: [
-                        {ErrorField.FIELD: violation.field, ErrorField.MESSAGE: violation.message}
-                        for violation in error.violations
-                    ]
-                }
-            case BoundaryValidationError():
-                return {
-                    ErrorField.VIOLATIONS: [
-                        {ErrorField.FIELD: field, ErrorField.MESSAGE: message}
-                        for field, message in error.violations
-                    ]
-                }
-            case PostCommitError():
-                return {ErrorField.COMMITTED: error.committed}
-            case _:
-                return {}
+        """Return the detail fields of every typed error *error* is, in a fixed order.
+
+        An error class may combine several of these types, and then carries
+        the fields of each.
+        """
+        fields: dict[str, Any] = {}
+        if isinstance(error, NotFound):
+            fields[ErrorField.ENTITY] = error.entity
+            fields[ErrorField.ID] = error.id
+        if isinstance(error, Forbidden):
+            if error.reason is not None:
+                fields[ErrorField.REASON] = error.reason
+            if error.missing:
+                fields[ErrorField.MISSING] = list(error.missing)
+        if isinstance(error, RuleViolationError):
+            fields[ErrorField.FIELD] = error.field
+        if isinstance(error, RuleViolationsError):
+            fields[ErrorField.VIOLATIONS] = [
+                {ErrorField.FIELD: violation.field, ErrorField.MESSAGE: violation.message}
+                for violation in error.violations
+            ]
+        if isinstance(error, BoundaryValidationError):
+            fields[ErrorField.VIOLATIONS] = [
+                {ErrorField.FIELD: field, ErrorField.MESSAGE: message}
+                for field, message in error.violations
+            ]
+        if isinstance(error, PostCommitError):
+            fields[ErrorField.COMMITTED] = error.committed
+        return fields
 
     @staticmethod
     def _public_detail(error: CodedError, *, owned: Mapping[str, Any]) -> Mapping[str, Any]:

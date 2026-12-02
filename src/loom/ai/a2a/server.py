@@ -3,10 +3,11 @@
 Serves the A2A protocol on top of
 :class:`~loom.ai.execution.AgentHost`, reusing the pure projections of
 :mod:`loom.ai.a2a.card` and :mod:`loom.ai.a2a.events`. Nothing here re-derives
-the card or the event mapping: this module is transport only, and the rules
-every agent transport shares — the body cap, the caller check, the span that
-survives a disconnect and the heartbeat race — come from
-:mod:`loom.ai._transport` rather than from the HTTP surface's private names.
+the card or the event mapping: this module is transport only. The body cap is
+:class:`~loom.rest._asgi.RequestBodyLimit`, and the rules every agent transport
+shares — the caller check, the span that survives a disconnect and the heartbeat
+race — come from :mod:`loom.ai._transport` rather than from the HTTP surface's
+private names.
 
 ``fasta2a.schema`` supplies the wire contract and the error taxonomy; the
 ready-made ``fasta2a`` application is not mounted. Every run goes through
@@ -89,7 +90,10 @@ def _make_rpc_handler(
     async def dispatch(request: Request, identity: Identity) -> Response:
         request_id: int | str | None = None
         try:
-            body = await body_limit.read(request)
+            try:
+                body = await body_limit.read(request)
+            except BodyTooLarge as exc:
+                raise TransportError.prompt_too_large(exc.max_bytes) from exc
             envelope = decode_envelope(body)
             request_id = envelope.id
             method = require_method(envelope)
@@ -97,8 +101,8 @@ def _make_rpc_handler(
             if handler is None:
                 return error_response(request_id, method_not_found_error(method))
             return await handler(Call(agent, request_id, envelope.params, identity))
-        except BodyTooLarge as exc:
-            return error_response(request_id, invalid_params_error(str(exc)))
+        except TransportError as exc:
+            return error_response(request_id, invalid_params_error(exc.message))
         except RpcFault as exc:
             return error_response(request_id, exc.error)
         except Exception:

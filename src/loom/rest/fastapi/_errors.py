@@ -34,7 +34,8 @@ from loom.core.errors import BODY_FIELD
 from loom.core.errors.codes import ErrorCode
 from loom.core.log_names import LogField
 from loom.core.tracing import get_trace_id
-from loom.rest.errors import INTERNAL_ERROR_MESSAGE, ErrorField, HttpErrorMapper
+from loom.rest.constants import ErrorField
+from loom.rest.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 from loom.rest.event import RestEvent
 from loom.rest.fastapi.response import MsgspecJSONResponse
 

@@ -44,7 +44,7 @@ from loom.core.tracing import get_trace_id
 from loom.rest._asgi import (
     MALFORMED_BODY_ERRORS,
     BodyTooLarge,
-    EarlyErrorResponse,
+    HttpErrorResponse,
     RequestBodyLimit,
 )
 from loom.rest.auth.abc import Authenticator
@@ -111,7 +111,7 @@ def _decode_request(body: bytes, connection: SqlConnectionConfig) -> _SqlQueryRe
     except msgspec.ValidationError as exc:
         raise _invalid_request(BODY_FIELD, str(exc)) from exc
     except MALFORMED_BODY_ERRORS as exc:
-        raise _error_mapper.http_exception_of(EarlyErrorResponse.malformed_body()) from exc
+        raise _error_mapper.http_exception_of(HttpErrorResponse.malformed_body()) from exc
     if not connection.admits_statement(query.sql):
         raise _invalid_request(
             "sql", f"SQL statement exceeds max_sql_bytes ({connection.max_sql_bytes})"
@@ -139,7 +139,11 @@ def _make_sql_handler(
 
     async def _handler(request: Request) -> Response:
         try:
-            body = await body_limit.read(request)
+            try:
+                body = await body_limit.read(request)
+            except BodyTooLarge as exc:
+                too_large = HttpErrorResponse.payload_too_large(exc.max_bytes)
+                raise _error_mapper.http_exception_of(too_large) from exc
             query = _decode_request(body, connection)
             identity = current_identity()
             requested = (
@@ -170,9 +174,6 @@ def _make_sql_handler(
             return _SqlJSONResponse(content=result)
         except HTTPException:
             raise
-        except BodyTooLarge as exc:
-            reply = EarlyErrorResponse.payload_too_large(exc.max_bytes)
-            raise _error_mapper.http_exception_of(reply) from exc
         except CodedError as exc:
             http_error = _error_mapper.to_http(exc)
             if http_error.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:

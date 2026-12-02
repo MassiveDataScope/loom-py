@@ -28,6 +28,7 @@ import pytest
 from a2a.compat.v0_3.types import AgentCard
 from fastapi import FastAPI
 
+from loom.ai._transport import TransportError
 from loom.ai.a2a.card import card_path
 from loom.ai.a2a.server import mount_a2a_endpoints
 from loom.ai.abc import (
@@ -1211,30 +1212,6 @@ class TestBodyLimit:
 
         assert response.json()["error"]["code"] == -32602
 
-    async def test_refuses_the_json_rpc_body_when_it_exceeds_the_cap(
-        self, deps: StubDepsFactory, container: LoomContainer
-    ) -> None:
-        """An oversized body answers ``-32602`` inside JSON-RPC, like the oversized prompt.
-
-        The body cap and the prompt cap are the same logical refusal caught one
-        layer apart. Answering the outer one with a flat ``{"code","message"}``
-        413 handed a JSON-RPC client a body it cannot parse, and made the shape
-        of the answer depend on where the size was noticed.
-        """
-        body = b'{"jsonrpc":"2.0","id":7,"method":"message/send","padding":"' + b"x" * 200_000
-        async with _serving(deps=deps, container=container, max_prompt_bytes=1024) as (
-            _app,
-            client,
-        ):
-            response = await client.post(f"{_PREFIX}/{_AGENT}", content=body, headers=_auth())
-
-        payload = response.json()
-        assert (response.status_code, payload["jsonrpc"], payload["error"]["code"]) == (
-            200,
-            "2.0",
-            -32602,
-        )
-
     async def test_a_read_cut_by_the_application_cap_is_no_endpoint_failure(
         self, deps: StubDepsFactory, container: LoomContainer, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -1252,6 +1229,26 @@ class TestBodyLimit:
             413,
             [],
         )
+
+    async def test_a_transport_refusal_while_the_body_is_read_answers_invalid_params(
+        self, deps: StubDepsFactory, container: LoomContainer
+    ) -> None:
+        """A ``TransportError`` raised by the body read is the caller's ``-32602``."""
+
+        def refusing_receive(app: Any) -> Any:
+            async def serve(scope: Any, receive: Any, send: Any) -> None:
+                async def refuse() -> dict[str, Any]:
+                    raise TransportError(400, "REFUSED", "refused by the transport")
+
+                await app(scope, refuse, send)
+
+            return serve
+
+        async with _serving(deps=deps, container=container) as (app, client):
+            app.add_middleware(refusing_receive)
+            response = await client.post(f"{_PREFIX}/{_AGENT}", content=b"{}", headers=_auth())
+
+        assert response.json()["error"]["code"] == -32602
 
 
 class TestResponseProtocol:
@@ -1314,7 +1311,10 @@ class TestResponseProtocol:
         ):
             response = await client.post(f"{_PREFIX}/{_AGENT}", content=body, headers=_auth())
 
-        assert response.status_code == 200
         payload = response.json()
-        assert payload["jsonrpc"] == "2.0"
-        assert payload["error"]["code"] == expected_code
+        assert (response.status_code, payload["jsonrpc"], payload["error"]["code"]) == (
+            200,
+            "2.0",
+            expected_code,
+        )
+        assert "code" not in payload

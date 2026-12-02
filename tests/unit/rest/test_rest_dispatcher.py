@@ -47,8 +47,9 @@ from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.etl import Format, UnsupportedFormatError
 from loom.rest.auth import AuthenticationUnavailable
+from loom.rest.constants import ErrorField
 from loom.rest.dispatcher import RestUseCaseDispatcher
-from loom.rest.errors import ErrorField, HttpErrorMapper
+from loom.rest.errors import HttpErrorMapper
 from loom.rest.fastapi._errors import register_error_handlers
 from tests.helpers.loggers import CapturedLog
 

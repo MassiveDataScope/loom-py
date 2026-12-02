@@ -34,7 +34,7 @@ from loom.rest._asgi import (
     DEFAULT_MAX_BODY_BYTES,
     BodySizeLimitMiddleware,
     BodyTooLarge,
-    EarlyErrorResponse,
+    HttpErrorResponse,
     RequestBodyLimit,
 )
 from loom.rest.compiler import RestInterfaceCompiler
@@ -43,6 +43,7 @@ from loom.rest.fastapi._exclusions import verify_exclusion_paths
 from loom.rest.fastapi.router import mount_interfaces
 from loom.rest.middleware import TraceIdMiddleware, _accepted_trace_id
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.testing import make
 
 _METRICS = "/metrics"
 _TRACE_HEADER = "x-request-id"
@@ -242,7 +243,7 @@ class TestRequestBodySize:
         async def _send(message: dict[str, Any]) -> None:
             sent.append(message)
 
-        await EarlyErrorResponse.payload_too_large(64).send(_send)
+        await HttpErrorResponse.payload_too_large(64).send(_send)
 
         start, body = sent
         assert (type(start["status"]), start["status"]) == (int, 413)
@@ -285,37 +286,59 @@ class TestRequestBodySize:
 
         assert seen == ["lifespan"]
 
+    @pytest.mark.parametrize(
+        ("max_bytes", "headers"),
+        [
+            (8, [(b"content-length", b"\x1c9")]),
+            (8, [(b"content-length", "\uff19".encode())]),
+            (-1, []),
+        ],
+        ids=["control-char-before-digit", "fullwidth-digit", "negative-cap-without-a-read"],
+    )
+    async def test_the_route_answers_when_no_read_crossed_the_limit(
+        self, max_bytes: int, headers: list[tuple[bytes, bytes]]
+    ) -> None:
+        """A header ``int`` cannot read, or a cap no received byte crossed, refuses nothing."""
+        sent: list[dict[str, Any]] = []
+
+        async def _no_content(scope: _Scope, receive: _Receive, send: _Send) -> None:
+            await send({"type": "http.response.start", "status": 204, "headers": []})
+
+        async def _record(message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        middleware = BodySizeLimitMiddleware(_no_content, max_bytes=max_bytes)
+        await middleware({"type": "http", "headers": headers}, _unused_receive, _record)
+
+        assert sent[0]["status"] == 204
+
 
 class TestRequestBodyLimit:
-    @pytest.mark.parametrize(
-        ("chunks", "content_length"),
-        [([b"x"], "9"), ([b"xxxx"] * 3, None), ([b"xxxx"] * 3, "1")],
-        ids=["declared", "chunked", "lying-header"],
-    )
-    async def test_a_body_over_the_limit_is_refused(
-        self, chunks: list[bytes], content_length: str | None
-    ) -> None:
-        """The declared size and the received size are each enough to refuse."""
-        request, _ = _streamed(chunks, content_length)
+    async def test_a_short_body_declared_over_the_limit_is_refused_unread(self) -> None:
+        """The declared size alone is enough to refuse, before any byte is read."""
+        request, unread = _streamed([b"x"], "9")
 
         with pytest.raises(BodyTooLarge, match=r"\(8 bytes\)"):
-            await RequestBodyLimit(8).read(request)
+            await make(RequestBodyLimit, max_bytes=8).read(request)
 
-    async def test_the_read_stops_at_the_chunk_that_crosses_the_limit(self) -> None:
-        """Nothing past the limit is ever buffered."""
-        request, unread = _streamed([b"xxxx"] * 5)
+        assert len(unread) == 2
+
+    async def test_a_lying_header_buys_no_more_than_the_chunk_that_crosses(self) -> None:
+        """The counted read refuses at the crossing chunk and buffers nothing past it."""
+        request, unread = _streamed([b"xxxx"] * 5, "1")
 
         with pytest.raises(BodyTooLarge):
-            await RequestBodyLimit(8).read(request)
+            await make(RequestBodyLimit, max_bytes=8).read(request)
 
         assert len(unread) == 3
 
-    @pytest.mark.parametrize("content_length", [None, "abc"], ids=["absent", "unusable"])
-    async def test_a_body_at_the_limit_is_returned_whole(self, content_length: str | None) -> None:
-        """An absent or unusable header leaves the counted read to decide."""
-        request, _ = _streamed([b"xxxx", b"xxxx"], content_length)
+    async def test_a_body_at_the_limit_is_returned_whole_despite_an_unusable_header(
+        self,
+    ) -> None:
+        """An unusable header leaves the counted read to decide."""
+        request, _ = _streamed([b"xxxx", b"xxxx"], "abc")
 
-        assert await RequestBodyLimit(8).read(request) == b"x" * 8
+        assert await make(RequestBodyLimit, max_bytes=8).read(request) == b"x" * 8
 
 
 class TestQueryBounds:

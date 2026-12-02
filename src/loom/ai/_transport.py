@@ -12,8 +12,9 @@ neither has to reimplement the race. Everything above the frame — which frames
 exist, what they are named, how many an agent event projects to — stays with
 the transport that defines it.
 
-Nothing here renders a response: the two surfaces encode their own bodies, so
-this module imports Starlette's ``Request`` and nothing else from either.
+Nothing here renders a response: the two surfaces encode their own bodies. The
+body cap is :class:`~loom.rest._asgi.RequestBodyLimit`, which each surface reads
+through and answers as :meth:`TransportError.prompt_too_large`.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.core.identity import Identity, current_identity
 from loom.core.model import LoomType
 from loom.core.observability.span import LoomSpan
+from loom.rest._asgi import HttpErrorResponse
 
 _WireResultT = TypeVar("_WireResultT", AgentResult, FinalEvent)
 
@@ -79,6 +81,14 @@ class TransportError(Exception):
         self.status_code = status_code
         self.code = code
         self.message = message
+
+    @classmethod
+    def prompt_too_large(cls, max_bytes: int) -> TransportError:
+        """Return the ``413 PROMPT_TOO_LARGE`` of a body or prompt over *max_bytes*.
+
+        The message is the framework's standard ``413`` text.
+        """
+        return cls(413, "PROMPT_TOO_LARGE", HttpErrorResponse.payload_too_large(max_bytes).message)
 
 
 def require_caller(name: str, endpoint: AgentEndpointConfig | None) -> Identity:

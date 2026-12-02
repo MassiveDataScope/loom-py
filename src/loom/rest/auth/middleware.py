@@ -19,7 +19,7 @@ from typing import Any
 from loom.core.errors.codes import ErrorCode
 from loom.core.identity import reset_identity, set_identity
 from loom.core.log_names import LogField
-from loom.rest._asgi import EarlyErrorResponse
+from loom.rest._asgi import HttpErrorResponse
 from loom.rest.auth.abc import AuthenticationUnavailable, Authenticator, RequestCredentials
 from loom.rest.auth.config import JwtAuthConfig
 from loom.rest.auth.jwt import JwtAuthenticator
@@ -32,13 +32,13 @@ _Send = Callable[[dict[str, Any]], Awaitable[None]]
 _ASGIApp = Callable[[_Scope, _Receive, _Send], Awaitable[None]]
 
 _HTTP_SCOPE = "http"
-_UNAUTHORIZED = EarlyErrorResponse(
+_UNAUTHORIZED = HttpErrorResponse(
     HTTPStatus.UNAUTHORIZED,
     ErrorCode.UNAUTHENTICATED,
     "Authentication required: missing or invalid credentials.",
     tuple(BEARER_CHALLENGE.items()),
 )
-_UNAVAILABLE = EarlyErrorResponse(
+_UNAVAILABLE = HttpErrorResponse(
     HTTPStatus.SERVICE_UNAVAILABLE,
     ErrorCode.SERVICE_UNAVAILABLE,
     "Authentication is temporarily unavailable.",
