@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from loom.ai.abc import AgentResult
-from loom.ai.compiler._plan import AgentPlan, CompiledInstruction
+from loom.ai.compiler import AgentPlan, CompiledInstruction
 from loom.ai.declarative import PolicySpec
 from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.inference import InferenceTarget

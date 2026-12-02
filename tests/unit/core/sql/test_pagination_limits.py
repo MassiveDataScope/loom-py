@@ -6,6 +6,9 @@ in ``test_clickhouse_executor.py``; this module pins the service-side policy.
 
 from __future__ import annotations
 
+import pytest
+
+from loom.core.stores.sql.abc import SqlExecutionOptions
 from tests.unit.core.sql._fakes import FakeSqlExecutor, make_connection_config
 from tests.unit.core.sql.conftest import ServiceFactory
 
@@ -76,3 +79,8 @@ class TestPaginationLimits:
         service = make_service(fake_executor, make_connection_config())
         result = await service.execute("SELECT 1", connection="analytics")
         assert result is fake_executor.result
+
+    def test_execution_options_require_the_bounded_limit(self) -> None:
+        """The executor never picks a limit: options without one cannot be built."""
+        with pytest.raises(TypeError, match="limit"):
+            SqlExecutionOptions(roles=("role_viz_reader",))

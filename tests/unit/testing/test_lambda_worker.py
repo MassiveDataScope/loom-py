@@ -23,7 +23,7 @@ from moto import mock_aws
 from loom.connections.aws import AwsClients
 from loom.core.config import ConfigError
 from loom.core.identity import Identity
-from loom.core.job.envelope import JobEnvelope, decode_job_envelope
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.plugins.optional import MissingExtraError
 from loom.jobs.aws.sqs import SQSConfig
@@ -248,7 +248,7 @@ class TestDelivery:
             worker.deliver(_job("FlakyOrderJob"), {"customer": "c-7"})
 
             (message,) = _messages(worker, worker.queue_url)
-            envelope = decode_job_envelope(message["Body"])
+            envelope = JobEnvelope.from_json(message["Body"])
             assert message["Attributes"]["MessageGroupId"] == hashlib.sha256(b"c-7").hexdigest()
             assert message["Attributes"]["MessageDeduplicationId"] == envelope.task_id
 
@@ -286,7 +286,7 @@ class TestRecords:
             worker.deliver(_job("FlakyEmailJob"), identity=Identity(subject="alice"))
 
             (message,) = _messages(worker, worker.queue_url)
-        assert decode_job_envelope(message["Body"]).identity["subject"] == "alice"  # type: ignore[index]
+        assert JobEnvelope.from_json(message["Body"]).identity["subject"] == "alice"  # type: ignore[index]
 
     def test_redeliver_takes_ten_messages_by_default(
         self, config: Config, body: Callable[..., str]

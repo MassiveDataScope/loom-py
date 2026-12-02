@@ -14,7 +14,7 @@ import msgspec
 import pytest
 
 from loom.ai.abc import AgentHandle
-from loom.ai.compiler._plan import AgentPlan, CompiledInstruction, CompiledOutput
+from loom.ai.compiler import AgentPlan, CompiledInstruction, CompiledOutput
 from loom.ai.declarative import PolicySpec
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.inference import InferenceTarget

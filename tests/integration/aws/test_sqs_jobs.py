@@ -14,7 +14,7 @@ import pytest
 from botocore.client import BaseClient  # type: ignore[import-untyped]
 
 from loom.composition import Application, Project
-from loom.core.job.envelope import decode_job_envelope
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
 from loom.core.use_case.use_case import UseCase
@@ -185,7 +185,7 @@ def _drain(sqs: Any, queue: _Queue, count: int) -> list[str]:
     deadline = time.monotonic() + 30
     while len(markers) < count and time.monotonic() < deadline:
         for message in _receive(sqs, queue, wait=1):
-            markers.append(str(decode_job_envelope(message["Body"]).params["marker"]))
+            markers.append(str(JobEnvelope.from_json(message["Body"]).params["marker"]))
             sqs.delete_message(QueueUrl=queue.url, ReceiptHandle=message["ReceiptHandle"])
     return markers
 
@@ -198,7 +198,7 @@ class TestSQSJobs:
         job_id = _dispatch(producer, job_type)
 
         (message,) = _receive(sqs, queues.queue_for(job_type))
-        envelope = decode_job_envelope(message["Body"])
+        envelope = JobEnvelope.from_json(message["Body"])
         assert (envelope.job_name, envelope.params, envelope.payload) == (
             job_type.__qualname__,
             {"marker": "m-1"},

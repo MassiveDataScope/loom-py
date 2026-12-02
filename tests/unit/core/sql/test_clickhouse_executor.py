@@ -12,7 +12,9 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 from loom.core.errors import RuleViolationError
 from loom.core.errors import SystemError as LoomSystemError
 from loom.core.stores.sql.abc import SqlColumn, SqlExecutionError, SqlExecutionOptions
+from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.stores.clickhouse import ClickHouseConnectionRegistry, ClickHouseSqlExecutor
+from loom.testing import make
 from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.extras import CLICKHOUSE_ISLAND
 from tests.unit.core.sql._fakes import (
@@ -25,17 +27,6 @@ from tests.unit.core.sql._fakes import (
 
 def _executor(client: FakeClickHouseClient, **overrides: Any) -> ClickHouseSqlExecutor:
     return ClickHouseSqlExecutor(client=client, config=make_connection_config(**overrides))
-
-
-def _options(**overrides: Any) -> SqlExecutionOptions:
-    params: dict[str, Any] = {
-        "roles": ("role_viz_reader",),
-        "readonly": True,
-        "limit": 3,
-        "offset": 0,
-    }
-    params.update(overrides)
-    return SqlExecutionOptions(**params)
 
 
 def _hide_modules(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
@@ -63,7 +54,9 @@ class TestClickHouseExecutor:
         """The SQL reaches the driver untouched and parameters travel apart (native binding)."""
         client = FakeClickHouseClient()
         sql = "SELECT * FROM t WHERE uid = {uid:UInt64}"
-        await _executor(client).execute(sql, parameters={"uid": 7}, options=_options())
+        await _executor(client).execute(
+            sql, parameters={"uid": 7}, options=make(SqlExecutionOptions)
+        )
         assert (client.queries[0].query, client.queries[0].parameters) == (sql, {"uid": 7})
 
     async def test_registry_sets_query_retries_zero_when_readonly_off(self) -> None:
@@ -77,7 +70,9 @@ class TestClickHouseExecutor:
     async def test_readonly_on_sends_readonly_1_per_query(self) -> None:
         """With ``readonly=True`` every query carries the native ``readonly=1`` setting."""
         client = FakeClickHouseClient()
-        await _executor(client).execute("SELECT 1", options=_options())
+        await _executor(client).execute(
+            "SELECT 1", options=make(SqlExecutionOptions, readonly=True)
+        )
         settings = client.queries[0].settings or {}
         assert settings["readonly"] == 1
 
@@ -85,7 +80,7 @@ class TestClickHouseExecutor:
         """With ``readonly=False`` the query is not forced into readonly=1."""
         client = FakeClickHouseClient()
         await _executor(client, readonly=False).execute(
-            "SELECT 1", options=_options(readonly=False)
+            "SELECT 1", options=make(SqlExecutionOptions, readonly=False)
         )
         settings = client.queries[0].settings or {}
         assert settings.get("readonly") in (None, 0)
@@ -93,14 +88,18 @@ class TestClickHouseExecutor:
     async def test_translates_limit_and_offset_to_native_settings_with_extra_row(self) -> None:
         """Pagination uses native settings: requests ``limit+1`` plus the given offset."""
         client = FakeClickHouseClient(rows=[(i, f"n{i}") for i in range(10)])
-        await _executor(client).execute("SELECT 1", options=_options(limit=3, offset=2))
+        await _executor(client).execute(
+            "SELECT 1", options=make(SqlExecutionOptions, limit=3, offset=2)
+        )
         settings = client.queries[0].settings or {}
         assert (settings["limit"], settings["offset"]) == (4, 2)
 
     async def test_trims_the_extra_row_and_flags_has_more(self) -> None:
         """When row ``limit+1`` arrives it is trimmed and the envelope flags ``has_more``."""
         client = FakeClickHouseClient(rows=[(i, f"n{i}") for i in range(10)])
-        result = await _executor(client).execute("SELECT 1", options=_options(limit=3))
+        result = await _executor(client).execute(
+            "SELECT 1", options=make(SqlExecutionOptions, limit=3)
+        )
         assert (len(result.rows), result.row_count, result.has_more, result.limit) == (
             3,
             3,
@@ -111,13 +110,26 @@ class TestClickHouseExecutor:
     async def test_no_extra_row_means_no_has_more(self) -> None:
         """When the backend returns fewer than ``limit+1`` rows there are no more pages."""
         client = FakeClickHouseClient(rows=[(1, "a"), (2, "b")])
-        result = await _executor(client).execute("SELECT 1", options=_options(limit=3))
+        result = await _executor(client).execute(
+            "SELECT 1", options=make(SqlExecutionOptions, limit=3)
+        )
         assert (result.row_count, result.has_more) == (2, False)
+
+    async def test_requests_the_limit_it_is_given_beyond_max_limit(self) -> None:
+        """The service bounds the limit; the executor runs the one it receives."""
+        client = FakeClickHouseClient()
+        executor = ClickHouseSqlExecutor(
+            client=client, config=make(SqlConnectionConfig, default_limit=10, max_limit=50)
+        )
+
+        await executor.execute("SELECT 1", options=make(SqlExecutionOptions, limit=100))
+
+        assert (client.queries[0].settings or {})["limit"] == 101
 
     async def test_backstop_max_result_rows_with_overflow_throw(self) -> None:
         """The backstop requests ``max_result_rows=max_limit+1`` and never truncates silently."""
         client = FakeClickHouseClient()
-        await _executor(client, max_limit=50).execute("SELECT 1", options=_options(limit=3))
+        await _executor(client, max_limit=50).execute("SELECT 1", options=make(SqlExecutionOptions))
         settings = client.queries[0].settings or {}
         assert (settings["max_result_rows"], settings["result_overflow_mode"]) == (51, "throw")
 
@@ -135,7 +147,12 @@ class TestClickHouseExecutor:
                 "max_result_rows": 5,
             },
         )
-        await executor.execute("SELECT 1", options=_options(limit=3, offset=2))
+        await executor.execute(
+            "SELECT 1",
+            options=make(
+                SqlExecutionOptions, roles=("role_viz_reader",), readonly=True, limit=3, offset=2
+            ),
+        )
         settings = client.queries[0].settings or {}
         assert (
             settings["role"],
@@ -148,7 +165,9 @@ class TestClickHouseExecutor:
     async def test_one_role_travels_as_a_scalar_setting(self) -> None:
         """A single role keeps the plain scalar form the driver has always sent."""
         client = FakeClickHouseClient()
-        await _executor(client).execute("SELECT 1", options=_options())
+        await _executor(client).execute(
+            "SELECT 1", options=make(SqlExecutionOptions, roles=("role_viz_reader",))
+        )
         settings = client.queries[0].settings or {}
         assert settings["role"] == "role_viz_reader"
 
@@ -156,7 +175,8 @@ class TestClickHouseExecutor:
         """Several roles reach the driver as a sequence: one HTTP parameter each."""
         client = FakeClickHouseClient()
         await _executor(client).execute(
-            "SELECT 1", options=_options(roles=("role_viz_reader", "role_viz_sales"))
+            "SELECT 1",
+            options=make(SqlExecutionOptions, roles=("role_viz_reader", "role_viz_sales")),
         )
         settings = client.queries[0].settings or {}
         assert settings["role"] == ("role_viz_reader", "role_viz_sales")
@@ -165,7 +185,7 @@ class TestClickHouseExecutor:
         """No effective role means no ``role`` setting at all (fail-closed)."""
         client = FakeClickHouseClient()
         await _executor(client, settings={"role": "role_admin_evil"}).execute(
-            "SELECT 1", options=_options(roles=())
+            "SELECT 1", options=make(SqlExecutionOptions, roles=())
         )
         settings = client.queries[0].settings or {}
         assert "role" not in settings
@@ -174,7 +194,7 @@ class TestClickHouseExecutor:
         """Extra CH settings not reserved by the policy do travel per query."""
         client = FakeClickHouseClient()
         await _executor(client, settings={"max_block_size": 5000}).execute(
-            "SELECT 1", options=_options()
+            "SELECT 1", options=make(SqlExecutionOptions)
         )
         settings = client.queries[0].settings or {}
         assert settings["max_block_size"] == 5000
@@ -182,14 +202,16 @@ class TestClickHouseExecutor:
     async def test_max_execution_time_travels_as_per_query_setting(self) -> None:
         """The ``max_execution_time`` from the options governs every query."""
         client = FakeClickHouseClient()
-        await _executor(client).execute("SELECT 1", options=_options(max_execution_time=7))
+        await _executor(client).execute(
+            "SELECT 1", options=make(SqlExecutionOptions, max_execution_time=7)
+        )
         settings = client.queries[0].settings or {}
         assert settings["max_execution_time"] == 7
 
     async def test_builds_columns_from_driver_names_and_native_types(self) -> None:
         """``columns`` comes from column_names/column_types with the backend native type."""
         client = FakeClickHouseClient(names=("id", "ts"), types=("UInt64", "DateTime64(3)"))
-        result = await _executor(client).execute("SELECT 1", options=_options())
+        result = await _executor(client).execute("SELECT 1", options=make(SqlExecutionOptions))
         assert result.columns == (
             SqlColumn(name="id", type="UInt64"),
             SqlColumn(name="ts", type="DateTime64(3)"),
@@ -204,7 +226,7 @@ class TestClickHouseExecutor:
             )
         )
         executor = _executor(client)
-        options = _options()
+        options = make(SqlExecutionOptions)
         with pytest.raises(SqlExecutionError) as exc_info:
             await executor.execute("SELEC 1", options=options)
         assert (str(exc_info.value), is_raised_unchained(exc_info.value)) == (
@@ -220,7 +242,7 @@ class TestClickHouseExecutor:
             )
         )
         executor = _executor(client)
-        options = _options()
+        options = make(SqlExecutionOptions)
         with pytest.raises(LoomSystemError) as exc_info:
             await executor.execute("SELECT 1", options=options)
         assert "secret-host" not in str(exc_info.value)

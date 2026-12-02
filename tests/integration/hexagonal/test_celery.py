@@ -15,10 +15,10 @@ from typing import Any
 import pytest
 from celery.signals import worker_init, worker_shutdown
 
-from loom.celery.constants import TASK_JOB_PREFIX
 from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.identity import Identity
 from loom.core.identity.wire import Delegation
+from loom.core.job.envelope import JobEnvelope
 from tests.helpers.celery import WorkerDouble, isolated_signals
 from tests.integration.hexagonal.conftest import (
     ANA,
@@ -42,7 +42,7 @@ def task(compose: Compose) -> Iterator[Any]:
     """The ``TrackShipmentJob`` task of the acme worker, started for the test, run eagerly."""
     _, celery_app = compose("celery")
     worker_init.send(sender=WorkerDouble())
-    yield celery_app.tasks[f"{TASK_JOB_PREFIX}.{TrackShipmentJob.__qualname__}"]
+    yield celery_app.tasks[JobEnvelope.wire_name_for(TrackShipmentJob)]
     worker_shutdown.send(sender=None)
 
 

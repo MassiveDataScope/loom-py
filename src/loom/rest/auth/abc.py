@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
-from loom.core.identity import Identity
+from loom.core.identity import AuthenticationMechanism, Identity
 from loom.rest.auth.errors import AuthenticationUnavailable
 
 __all__ = ["AuthenticationUnavailable", "Authenticator", "RequestCredentials"]
@@ -63,7 +63,7 @@ class RequestCredentials:
 
 
 @runtime_checkable
-class Authenticator(Protocol):
+class Authenticator(AuthenticationMechanism, Protocol):
     """Turns the credentials of one request into a verified identity.
 
     Implementations must be stateless with respect to the request and safe to
@@ -82,21 +82,6 @@ class Authenticator(Protocol):
                     return None
                 return Identity(subject=owner.id, roles=owner.roles, mechanism=self.name)
     """
-
-    @property
-    def name(self) -> str:
-        """Short label of the mechanism, recorded on every identity it issues."""
-        ...
-
-    @property
-    def provides_roles(self) -> bool:
-        """Whether the mechanism binds roles to the identity.
-
-        Startup gates rely on this: an endpoint whose authorization is
-        role-based refuses to mount behind a mechanism that issues none, rather
-        than letting every authenticated caller pick their own privileges.
-        """
-        ...
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         """Verify *credentials* and return the caller they identify.

@@ -43,7 +43,6 @@ from loom.rest.fastapi.router import (
     path_param_annotation,
 )
 from loom.rest.fastapi.runtime import RestDeclaration, compose_rest, mount_request_stack
-from loom.rest.fastapi.sql import mounted_sql_endpoints
 from loom.serverless.aws.lambda_._refusals import COMPONENT, LambdaUnservedConfigError
 from loom.serverless.aws.lambda_.interfaces import http_function
 
@@ -108,7 +107,7 @@ def _bind(declared: RestDeclaration, application: Application) -> LambdaHTTPHand
 
 def _refuse_sql_endpoints(ctx: ConfigContext) -> None:
     sql = ctx.section_optional(ConfigSection.SQL, SqlConfig)
-    mounted = mounted_sql_endpoints(sql) if sql is not None else ()
+    mounted = sql.mounted_endpoints() if sql is not None else ()
     if mounted:
         raise LambdaUnservedConfigError(
             f"sql.connections.{mounted[0]}.sql_endpoint",

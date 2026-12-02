@@ -7,9 +7,10 @@ caller: within the connection allowlist, a use case could then query with roles
 its caller does not hold.
 
 This module gives that second case its own collaborator. It resolves the
-effective roles through :func:`~loom.core.stores.sql.roles.resolve_query_roles`, the
-same function the agent capability and the REST endpoint use, and exposes no
-way to pass roles in.
+effective roles through
+:meth:`~loom.core.stores.sql.config.SqlConnectionConfig.roles_for_identity`, the same
+method the agent capability and the REST endpoint use, and exposes no way to
+pass roles in.
 
 The identity it is handed must be declared with the
 :func:`~loom.core.use_case.markers.Caller` marker, which the executor fills
@@ -34,9 +35,7 @@ from loom.core.identity import Identity
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.stores.sql.abc.contracts import SqlQueryResult
-from loom.core.stores.sql.abc.errors import RolesNotBoundError
 from loom.core.stores.sql.config import SqlConfig
-from loom.core.stores.sql.roles import resolve_query_roles
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
 
@@ -103,10 +102,7 @@ class CallerBoundSql:
     ) -> None:
         self._service = service
         self._observability = observability
-        self._allowed_roles: dict[str, frozenset[str]] = {
-            name: frozenset(connection.allowed_roles)
-            for name, connection in config.connections.items()
-        }
+        self._config = config
 
     async def execute(
         self,
@@ -144,12 +140,12 @@ class CallerBoundSql:
                 unknown. Both are refusals; only the wording differs.
             ConfigError: When the application has no ``sql:`` section.
         """
-        allowed_roles = self._allowed_roles.get(connection)
-        if allowed_roles is None:
+        connection_config = self._config.connections.get(connection)
+        if connection_config is None:
             return await self._service.execute(
                 sql, connection=connection, parameters=parameters, limit=limit, offset=offset
             )
-        roles = self._bound_roles(identity, connection, allowed_roles)
+        roles = connection_config.roles_for_identity(connection, identity, None)
         with self._audit_span(connection, identity, roles):
             return await self._service.execute(
                 sql,
@@ -159,36 +155,6 @@ class CallerBoundSql:
                 limit=limit,
                 offset=offset,
             )
-
-    def _bound_roles(
-        self,
-        identity: Identity,
-        connection: str,
-        allowed_roles: frozenset[str],
-    ) -> tuple[str, ...]:
-        """Derive the caller's roles; the shared ``default_role`` is unreachable.
-
-        ``roles_bound`` is hard-coded ``True``, because binding to the identity
-        is what this collaborator is.
-
-        The emptiness check that follows is defence in depth, not a reachable
-        branch: with ``roles_bound=True`` and no requested roles, the
-        resolution either returns a non-empty intersection or raises. It stays
-        because ``()`` is the one value that would be *accepted* downstream —
-        ``SqlQueryService.execute`` reads it as "no roles given" and falls back
-        to the connection's shared ``default_role``, turning a
-        refusal into a silent privilege swap.
-        """
-        roles = resolve_query_roles(
-            identity,
-            connection=connection,
-            roles_bound=True,
-            allowed_roles=allowed_roles,
-            requested_roles=None,
-        )
-        if not roles:  # pragma: no cover
-            raise RolesNotBoundError(connection)
-        return roles
 
     def _audit_span(
         self,

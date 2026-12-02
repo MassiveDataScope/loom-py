@@ -16,7 +16,7 @@ from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.models.typesafe import TypeSafeModel
 
-from loom.ai.compiler._plan import AgentPlan, CompiledInstruction
+from loom.ai.compiler import AgentPlan, CompiledInstruction
 from loom.ai.engines.pydantic_ai._models import SUPPORTED_PROVIDERS, resolve_model
 from loom.ai.engines.pydantic_ai._spec import build_agent_spec, build_output_type
 from loom.ai.engines.pydantic_ai.plugin import PydanticAIEnginePlugin

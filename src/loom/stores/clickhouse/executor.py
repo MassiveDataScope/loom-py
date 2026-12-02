@@ -67,8 +67,7 @@ class ClickHouseSqlExecutor:
             SystemError: When the backend is unreachable; the message never
                 carries the URL.
         """
-        limit = self._effective_limit(options.limit)
-        settings = self._query_settings(options, limit)
+        settings = self._query_settings(options)
         started = time.perf_counter()
         try:
             driver_result = await self._client.query(sql, parameters=parameters, settings=settings)
@@ -78,19 +77,15 @@ class ClickHouseSqlExecutor:
             raise SqlExecutionError(sanitize_backend_error(str(exc))) from None
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return _build_result(
-            driver_result, limit=limit, offset=options.offset, elapsed_ms=elapsed_ms
+            driver_result, limit=options.limit, offset=options.offset, elapsed_ms=elapsed_ms
         )
 
-    def _effective_limit(self, requested: int | None) -> int:
-        limit = requested if requested is not None else self._config.default_limit
-        return min(limit, self._config.max_limit)
-
-    def _query_settings(self, options: SqlExecutionOptions, limit: int) -> dict[str, Any]:
+    def _query_settings(self, options: SqlExecutionOptions) -> dict[str, Any]:
         """Merge the policy settings last so connection settings never win."""
         settings: dict[str, Any] = dict(self._config.settings)
         settings.pop("role", None)
         settings.update(
-            limit=limit + 1,
+            limit=options.limit + 1,
             offset=options.offset,
             max_execution_time=options.max_execution_time,
             max_result_rows=self._config.max_limit + 1,
