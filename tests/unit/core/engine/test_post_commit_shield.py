@@ -102,17 +102,18 @@ class TestPostCommitShield:
         )
         action = use_case(gate)
         task = asyncio.create_task(executor.execute(action, params={"value": "x"}))
-        async with asyncio.timeout(1):
-            await action.started.wait()
-        assert "uow.commit" in log.entries
-
-        task.cancel()
         try:
+            async with asyncio.timeout(1):
+                await action.started.wait()
+            assert "uow.commit" in log.entries
+
+            task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 async with asyncio.timeout(1):
                     await task
         finally:
             gate.set()
+            task.cancel()
         await action.ended()
 
         assert action.finished.is_set() is finishes
