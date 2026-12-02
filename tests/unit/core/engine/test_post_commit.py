@@ -16,6 +16,11 @@ from loom.core.errors import CodedError, PostCommitError
 
 
 class TestPostCommitChannel:
+    def test_log_never_ran_reports_a_skipped_action(self, caplog: pytest.LogCaptureFixture) -> None:
+        PostCommitChannel.log_never_ran(lambda: pytest.fail("Action ran"))
+
+        assert caplog.messages == ["loom.engine.post_commit_shielded_action_never_ran"]
+
     @pytest.mark.parametrize(("committed", "is_retryable"), [(True, False), (False, True)])
     def test_a_post_commit_error_is_retryable_only_without_a_commit(
         self, committed: bool, is_retryable: bool

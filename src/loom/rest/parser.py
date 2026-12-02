@@ -66,12 +66,15 @@ class PydanticCommandParser:
             if name in excluded:
                 continue
 
+            annotation = Annotation(sf.type).without(msgspec.UnsetType)
             default = sf.default if sf.default is not msgspec.NODEFAULT else ...
             if name in patch_fields:
                 default = None
             if sf.encode_name != name:
-                default = pydantic.Field(default, validation_alias=self._validation_alias(sf))
-            field_definitions[name] = (Annotation(sf.type).without(msgspec.UnsetType), default)
+                default = pydantic.Field(
+                    default, validation_alias=self._validation_alias(sf, annotation)
+                )
+            field_definitions[name] = (annotation, default)
 
         model = cast(
             type[pydantic.BaseModel],
@@ -84,9 +87,13 @@ class PydanticCommandParser:
         return model
 
     @staticmethod
-    def _validation_alias(field: msgspec.structs.FieldInfo) -> pydantic.AliasChoices:
+    def _validation_alias(
+        field: msgspec.structs.FieldInfo, annotation: Any
+    ) -> pydantic.AliasChoices:
         """Keep declared aliases in order and add the two field spellings as fallbacks."""
-        existing = FieldInfo.from_annotation(field.type).validation_alias
+        existing = FieldInfo.from_annotation(
+            Annotation(annotation).without_optional
+        ).validation_alias
         if existing is None:
             return pydantic.AliasChoices(field.name, field.encode_name)
         choices = existing.choices if isinstance(existing, pydantic.AliasChoices) else [existing]

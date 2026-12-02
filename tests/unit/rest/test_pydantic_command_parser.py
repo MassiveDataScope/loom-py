@@ -24,6 +24,9 @@ class UpdateUser(Command, frozen=True):
     tenant_id: Internal[str] = ""
 
 
+LegacyOrderId = Annotated[int, pydantic.Field(validation_alias="legacy")]
+
+
 class TestCompileSchema:
     def test_schema_has_exactly_the_public_fields(self) -> None:
         schema = PydanticCommandParser().compile_schema(CreateUser)
@@ -48,28 +51,42 @@ class TestRegister:
 
 class TestParse:
     @pytest.mark.parametrize(
-        ("alias", "default", "payload"),
+        ("annotation", "default", "payload"),
         [
-            ("legacy", 0, {"legacy": 7}),
-            ("legacy", msgspec.NODEFAULT, {"legacy": 7}),
-            (pydantic.AliasPath("legacy", "id"), 0, {"legacy": {"id": 7}}),
+            (LegacyOrderId, 0, {"legacy": 7}),
+            (LegacyOrderId, msgspec.NODEFAULT, {"legacy": 7}),
             (
-                pydantic.AliasChoices("legacy", pydantic.AliasPath("old", "id")),
+                Annotated[int, pydantic.Field(validation_alias=pydantic.AliasPath("legacy", "id"))],
+                0,
+                {"legacy": {"id": 7}},
+            ),
+            (
+                Annotated[
+                    int,
+                    pydantic.Field(
+                        validation_alias=pydantic.AliasChoices(
+                            "legacy", pydantic.AliasPath("old", "id")
+                        )
+                    ),
+                ],
                 0,
                 {"old": {"id": 7}},
             ),
+            (LegacyOrderId | msgspec.UnsetType, msgspec.UNSET, {"legacy": 7}),
+            (LegacyOrderId | None, None, {"legacy": 7}),
+            (LegacyOrderId, 0, {"legacy": 7, "order_id": 8, "orderId": 9}),
         ],
-        ids=["defaulted", "required", "path", "choices"],
+        ids=["defaulted", "required", "path", "choices", "unset-union", "optional", "precedence"],
     )
     def test_keeps_existing_validation_aliases(
         self,
-        alias: str | pydantic.AliasPath | pydantic.AliasChoices,
-        default: int | msgspec.NoDefaultType,
+        annotation: Any,
+        default: int | msgspec.NoDefaultType | msgspec.UnsetType | None,
         payload: dict[str, Any],
     ) -> None:
         command = msgspec.defstruct(
             "Order",
-            [("order_id", Annotated[int, pydantic.Field(validation_alias=alias)], default)],
+            [("order_id", annotation, default)],
             bases=(Command,),
         )
 

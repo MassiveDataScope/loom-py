@@ -295,10 +295,6 @@ class CommandStep:
             return fn(command, fields_set, bound)
         return fn(command, fields_set)
 
-    def check(self, command: Any, fields_set: frozenset[str], bound: Mapping[str, Any]) -> None:
-        """Run the rule, propagating its validation error."""
-        self.apply(command, fields_set, bound)
-
 
 _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
 

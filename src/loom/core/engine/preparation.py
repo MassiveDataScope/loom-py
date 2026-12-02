@@ -177,7 +177,7 @@ class ArgumentBinder:
             violations: list[RuleViolationError] = []
             for step, label in rules:
                 try:
-                    step.check(command, call.fields_set, call.bound)
+                    step.apply(command, call.fields_set, call.bound)
                     call.started.step(label)
                 except RuleViolationError as exc:
                     violations.append(exc)
