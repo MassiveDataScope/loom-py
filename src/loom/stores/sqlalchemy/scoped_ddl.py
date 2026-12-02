@@ -115,9 +115,11 @@ class SyncExecutor(Protocol):
 class GuardSearchPath:
     """The search path under which the guard of ``schema`` is called, and its schema-wide calls.
 
-    Every guard call resolves the guard first, so the application schema
-    never shadows a guard routine; table DDL needs the application schema
-    first, then the guard.
+    Each scoped-table call to the guard resolves the guard first, so the
+    application schema never shadows a guard routine; table DDL needs the
+    application schema first, then the guard. One call runs without it: the
+    DDL listener opens the hatch directly when no path is on the connection,
+    outside ``create_schema``, where the guard's name is unknown.
     """
 
     schema: str

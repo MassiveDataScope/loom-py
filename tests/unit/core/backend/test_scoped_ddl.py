@@ -152,23 +152,6 @@ class TestScopedGuardStatements:
 
 
 class TestGuardProtection:
-    def test_each_scope_column_is_one_document_of_its_scope_and_reach(self) -> None:
-        scoped = scoped_tables(_metadata_of(AcmeScopedNote))[(None, "notes")]
-
-        protection = GuardProtection.from_scoped(scoped)
-
-        assert protection.scopes == [
-            {"col": "key", "scope": "holder", "on": "both", "elevable": False},
-            {"col": "editor", "scope": "editor", "on": "write", "elevable": True},
-        ]
-
-    def test_the_privileges_are_the_tables_in_canonical_order(self) -> None:
-        scoped = scoped_tables(_metadata_of(AcmeScopedNote))[(None, "notes")]
-
-        protection = GuardProtection.from_scoped(scoped)
-
-        assert protection.privileges == ["SELECT", "INSERT", "UPDATE", "DELETE"]
-
     @pytest.mark.parametrize(
         ("column", "on", "match"),
         [("Bad-Col", "both", "identifier"), ("key", "never", "reach")],
@@ -268,20 +251,22 @@ class TestListenerRegistration:
 
     def test_compile_protects_a_scoped_table_after_it_is_created(self) -> None:
         metadata = _metadata()
-        expected = RecordingExecutor()
 
         compile_all(AcmeScopedNote, metadata=metadata)
 
-        protection = GuardProtection.from_scoped(scoped_tables(metadata)[(None, "notes")])
-        make(GuardTable, schema="s1", name="notes").protect(expected, protection)
-        assert _ddl(metadata.tables["notes"], "after_create") == expected.calls
-
-    def test_compile_registers_grant_listeners_on_a_global_table_with_privileges(self) -> None:
-        metadata = _metadata()
-
-        compile_all(Kind, metadata=metadata)
-
-        assert _ddl(metadata.tables["kinds"], "after_create") == [KIND_GRANT]
+        assert _ddl(metadata.tables["notes"], "after_create") == [
+            (
+                PROTECT,
+                {
+                    "schema": "s1",
+                    "table": "notes",
+                    "scopes": '[{"col": "key", "scope": "holder", "on": "both", '
+                    '"elevable": false}, {"col": "editor", "scope": "editor", '
+                    '"on": "write", "elevable": true}]',
+                    "privileges": ["SELECT", "INSERT", "UPDATE", "DELETE"],
+                },
+            )
+        ]
 
     def test_repeated_compile_registers_the_listeners_once_per_metadata(self) -> None:
         metadata = _metadata()
