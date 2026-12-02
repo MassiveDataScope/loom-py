@@ -5,10 +5,12 @@ from typing import Any
 
 import pytest
 from sqlalchemy import MetaData, Table, create_engine
+from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
 from loom.core.model.partition import PartitionRange
+from loom.core.model.scoped import ScopeColumn, ScopedTable
 from loom.core.model.types import Integer, String, Text
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 from loom.stores.sqlalchemy.scoped_ddl import (
@@ -112,6 +114,20 @@ class TestScopedGuardStatements:
             (APP_FIRST, ":guard"),
             (MISSING_EVENT_TRIGGERS, ":guard"),
         ],
+        ids=[
+            "protect-schema",
+            "protect-table",
+            "protect-scopes",
+            "protect-privileges",
+            "unprotect-schema",
+            "unprotect-table",
+            "grant-readers",
+            "grant-writers",
+            "guard-first-guard",
+            "app-first-schema",
+            "app-first-guard",
+            "event-triggers-guard",
+        ],
     )
     def test_every_guard_call_binds_its_parameters(self, statement: str, parameter: str) -> None:
         assert parameter in statement
@@ -135,23 +151,55 @@ class TestScopedGuardStatements:
         assert names == (["SELECT"], [])
 
 
-class TestGuardTable:
-    def test_protect_passes_the_table_the_scopes_json_and_the_privileges(
-        self, executor: RecordingExecutor
-    ) -> None:
+class TestGuardProtection:
+    def test_each_scope_column_is_one_document_of_its_scope_and_reach(self) -> None:
         scoped = scoped_tables(_metadata_of(AcmeScopedNote))[(None, "notes")]
 
-        make(GuardTable, schema="s1", name="notes").protect(
-            executor, GuardProtection.from_scoped(scoped)
-        )
+        protection = GuardProtection.from_scoped(scoped)
 
-        [(statement, parameters)] = executor.calls
-        assert (statement, parameters["schema"], parameters["table"]) == (PROTECT, "s1", "notes")
-        assert json.loads(parameters["scopes"]) == [
+        assert protection.scopes == [
             {"col": "key", "scope": "holder", "on": "both", "elevable": False},
             {"col": "editor", "scope": "editor", "on": "write", "elevable": True},
         ]
-        assert parameters["privileges"] == ["SELECT", "INSERT", "UPDATE", "DELETE"]
+
+    def test_the_privileges_are_the_tables_in_canonical_order(self) -> None:
+        scoped = scoped_tables(_metadata_of(AcmeScopedNote))[(None, "notes")]
+
+        protection = GuardProtection.from_scoped(scoped)
+
+        assert protection.privileges == ["SELECT", "INSERT", "UPDATE", "DELETE"]
+
+    @pytest.mark.parametrize(
+        ("column", "on", "match"),
+        [("Bad-Col", "both", "identifier"), ("key", "never", "reach")],
+        ids=["column-not-an-identifier", "unknown-reach"],
+    )
+    def test_an_invalid_scope_is_rejected(self, column: str, on: str, match: str) -> None:
+        scoped = make(ScopedTable, scopes=(make(ScopeColumn, column=column, on=on),))
+
+        with pytest.raises(ValueError, match=match):
+            GuardProtection.from_scoped(scoped)
+
+
+class TestGuardTable:
+    def test_protect_binds_the_table_and_the_protection(self, executor: RecordingExecutor) -> None:
+        scopes = [{"col": "key", "scope": "holder", "on": "both", "elevable": False}]
+
+        make(GuardTable, schema="s1", name="notes").protect(
+            executor, make(GuardProtection, scopes=scopes, privileges=["SELECT"])
+        )
+
+        assert executor.calls == [
+            (
+                PROTECT,
+                {
+                    "schema": "s1",
+                    "table": "notes",
+                    "scopes": json.dumps(scopes),
+                    "privileges": ["SELECT"],
+                },
+            )
+        ]
 
     def test_global_table_grants_go_to_the_groups_as_privilege_lists(
         self, executor: RecordingExecutor
@@ -293,6 +341,22 @@ class TestScopedListeners:
         _fire(metadata.tables["notes"], "after_create", connection)
 
         assert connection.statements == [GUARD_FIRST, PROTECT, APP_FIRST]
+
+    @pytest.mark.parametrize(
+        "error",
+        [DBAPIError(PROTECT, None, Exception("refused")), RuntimeError("refused")],
+        ids=["database-error", "python-error"],
+    )
+    def test_a_failed_guard_call_inside_create_schema_does_not_restore_the_path(
+        self, error: Exception
+    ) -> None:
+        metadata = _metadata_of(AcmeScopedNote)
+        connection = RecordingExecutor({PROTECT: [error]}, info={GUARD_PATH: make(GuardSearchPath)})
+
+        with pytest.raises(type(error)):
+            _fire(metadata.tables["notes"], "after_create", connection)
+
+        assert connection.statements == [GUARD_FIRST, PROTECT]
 
     def test_a_guard_call_outside_create_schema_runs_alone(self) -> None:
         metadata = _metadata_of(AcmeScopedNote)

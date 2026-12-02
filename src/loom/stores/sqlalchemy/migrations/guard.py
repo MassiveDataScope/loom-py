@@ -32,7 +32,6 @@ if TYPE_CHECKING:
 
 GUARD_SQLSTATE: Final = "LG002"
 _BYPASS_SELF: Final = "SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname = current_user"
-_PREPARE_VERSION_TABLES: Final = "SELECT prepare_version_tables()"
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,7 +131,7 @@ class SchemaGuard:
             return
         connection = session.connection
         self.path.put_guard_first(connection)
-        connection.execute(text(_PREPARE_VERSION_TABLES))
+        self.path.prepare_version_tables(connection)
         yield
         with session.own_transaction():
             self._reconcile_present(connection)

@@ -6,12 +6,11 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import ClassVar, get_args
+from typing import ClassVar
 
 from loom.core.errors import InvalidValue
 from loom.core.model.field import Reach
 from loom.core.model.privilege import READ_WRITE, Privilege
-from loom.core.schema_names import sql_identifier
 
 
 class RowScoped:
@@ -28,24 +27,12 @@ class RowScoped:
 
 @dataclass(frozen=True, slots=True)
 class ScopeColumn:
-    """One scoped column: which scope, which column, and how far it reaches.
-
-    Raises:
-        InvalidValue: When the column is not a usable SQL identifier or the
-            reach is unknown.
-    """
+    """One scoped column: which scope, which column, and how far it reaches."""
 
     scope: str
     column: str
     on: Reach
     elevable: bool
-
-    def __post_init__(self) -> None:
-        sql_identifier(self.column)
-        if self.on not in get_args(Reach):
-            raise InvalidValue(
-                f"scope {self.scope!r} has reach {self.on!r}; expected one of {get_args(Reach)}"
-            )
 
     @property
     def is_boundary(self) -> bool:

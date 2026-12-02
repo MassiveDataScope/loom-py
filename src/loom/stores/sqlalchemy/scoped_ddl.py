@@ -17,13 +17,14 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol, get_args
 
 from sqlalchemy import Connection, Table, event, text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
+from loom.core.model.field import Reach
 from loom.core.model.partition import PartitionRange
 from loom.core.model.privilege import Privilege
 from loom.core.model.scoped import ScopedTable, ScopedTables
@@ -40,6 +41,7 @@ _TIMEOUT: Final = re.compile(r"^\d+(ms|s|min)?$")
 _ORDER: Final = (Privilege.SELECT, Privilege.INSERT, Privilege.UPDATE, Privilege.DELETE)
 
 OPEN_HATCH: Final = "SELECT open_hatch()"
+PREPARE_VERSION_TABLES: Final = "SELECT prepare_version_tables()"
 PROTECT: Final = (
     "SELECT protect_scoped_table(to_regclass(quote_ident(:schema) || '.' || quote_ident(:table)), "
     "CAST(:scopes AS jsonb), CAST(:privileges AS text[]))"
@@ -95,6 +97,7 @@ _PROTECT: Final = text(PROTECT)
 _UNPROTECT: Final = text(UNPROTECT)
 _GRANT_TABLE: Final = text(GRANT_TABLE)
 _ASSERT_SCHEMA: Final = text(ASSERT_SCHEMA)
+_PREPARE_VERSION_TABLES: Final = text(PREPARE_VERSION_TABLES)
 _CREATE_RANGE_PARTITION: Final = text(CREATE_RANGE_PARTITION)
 _DETACH_PARTITION: Final = text(DETACH_PARTITION)
 _PARTITIONS: Final = text(PARTITIONS)
@@ -162,6 +165,10 @@ class GuardSearchPath:
         """Run the guard's assertion over ``schema``; the caller has put the guard first."""
         connection.execute(_ASSERT_SCHEMA)
 
+    def prepare_version_tables(self, connection: SyncExecutor) -> None:
+        """Let the guard prepare the version tables of ``schema``; the caller has put it first."""
+        connection.execute(_PREPARE_VERSION_TABLES)
+
     def table(self, name: str) -> GuardTable:
         """The table ``name`` of the application schema, as the guard is called about it."""
         return GuardTable(self.schema, name)
@@ -181,7 +188,19 @@ class GuardProtection:
 
     @classmethod
     def from_scoped(cls, scoped: ScopedTable) -> GuardProtection:
-        """The protection ``scoped`` declares."""
+        """The protection ``scoped`` declares, after validating each scope column and reach.
+
+        Raises:
+            InvalidValue: When a scope column is not a usable SQL identifier or
+                a scope's reach is unknown.
+        """
+        for scope in scoped.scopes:
+            sql_identifier(scope.column)
+            if scope.on not in get_args(Reach):
+                raise InvalidValue(
+                    f"scope {scope.scope!r} has reach {scope.on!r}; "
+                    f"expected one of {get_args(Reach)}"
+                )
         scopes = [
             {"col": s.column, "scope": s.scope, "on": s.on, "elevable": s.elevable}
             for s in scoped.scopes
@@ -325,8 +344,8 @@ def register_listeners(
         return
     table.info[_REGISTERED] = True
     if scoped is not None:
-        protection = GuardProtection.from_scoped(scoped)
-        protect = partial(GuardTable(schema, table.name).protect, protection=protection)
+        guarded = GuardTable(schema, table.name)
+        protect = partial(guarded.protect, protection=GuardProtection.from_scoped(scoped))
         event.listen(table, "before_create", _postgres_only(_open_hatch))
         event.listen(table, "after_create", _postgres_only(protect))
         return
@@ -353,7 +372,8 @@ def _postgres_only(call: Callable[[Connection], None]) -> Callable[..., None]:
         if path is None:
             call(connection)
             return
-        with path.guard_first(connection):
-            call(connection)
+        path.put_guard_first(connection)
+        call(connection)
+        path.put_application_first(connection)
 
     return listener

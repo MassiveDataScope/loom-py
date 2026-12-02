@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
@@ -113,3 +115,16 @@ class TestGuardFirstOperations:
             _run(ProtectScopedTableOp("notes", [], ["SELECT"]), bind)
 
         assert bind.statements == [GUARD_FIRST, PROTECT]
+
+
+class TestAlembicRegistration:
+    @pytest.mark.parametrize(
+        "operation_type", GuardOperation.__subclasses__(), ids=lambda kind: kind.__name__
+    )
+    def test_each_guard_operation_is_alembics_implementation_of_itself(
+        self, operation_type: type[GuardOperation]
+    ) -> None:
+        context = MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True})
+
+        with pytest.raises(ConfigError, match="run_alembic_env"):
+            Operations(context).invoke(operation_type.__new__(operation_type))
