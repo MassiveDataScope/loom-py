@@ -37,7 +37,7 @@ from loom.core.cache.event import CacheEvent, CacheKey
 from loom.core.cache.keys import call_key
 from loom.core.cache.result_codec import ResultCodec, build_call_codec
 from loom.core.di.container import LoomContainer
-from loom.core.model.introspection import resolve_type_hints
+from loom.core.model.inference import resolve_type_hints
 from loom.core.symbols import qualified_name
 
 AsyncCallable = Callable[..., Awaitable[Any]]

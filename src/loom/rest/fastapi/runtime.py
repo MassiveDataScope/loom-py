@@ -50,22 +50,16 @@ from loom.core.stores import (
 )
 from loom.core.stores.catalog import SQLALCHEMY_BACKEND, StoreKey, store_of
 from loom.core.use_case.constants import CrudOp
+from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
 from loom.prometheus import PrometheusExecutionObserver
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.prometheus.middleware import PrometheusMiddleware
-from loom.rest._body import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
 from loom.rest.auth import (
     Authenticator,
     JwtAuthConfig,
 )
 from loom.rest.auth.config import DEFAULT_EXCLUDE_PATHS
-from loom.rest.autocrud import (
-    CRUD_OP_CAPABILITY,
-    build_auto_routes,
-    crud_op_of,
-    registered_repository_type,
-    supported_crud_ops,
-)
+from loom.rest.autocrud import CRUD_OP_CAPABILITY, GeneratedCrud
 from loom.rest.compiler import RouteSources
 from loom.rest.config import (
     DisableRouteConfig,
@@ -246,12 +240,14 @@ def _gate_interface(
             f"{interface.__name__} generates CRUD routes over {model.__name__}, but "
             f"stores.{key}.backend {backend_name!r} serves no repositories."
         )
-    supported = supported_crud_ops(repository_type)
+    supported = GeneratedCrud.supported_crud_ops(repository_type)
     if interface.include:
         _reject_unsupported_include(interface, model, backend_name, supported)
         return frozenset()
-    generated = build_auto_routes(model, ())
-    interface.routes = tuple(r for r in generated if crud_op_of(r.use_case) in supported)
+    generated = GeneratedCrud(model).routes(())
+    interface.routes = tuple(
+        r for r in generated if GeneratedCrud.crud_op_of(r.use_case) in supported
+    )
     if not interface.routes:
         raise InvalidUse(
             f"{interface.__name__} generates CRUD routes over {model.__name__}, but "
@@ -264,7 +260,7 @@ def _gate_interface(
 
 def _serving_repository_type(model: type[Any], backend: StorePlugin) -> type[Any] | None:
     """Return the repository class that will serve *model* on *backend*."""
-    registered = registered_repository_type(model)
+    registered = GeneratedCrud(model).registered_repository_type()
     if registered is not None:
         return registered
     try:

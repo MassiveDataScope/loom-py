@@ -28,7 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from loom.core.model.introspection import declared_privileges, get_table_name, is_row_scoped
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.engine import connect_store
@@ -317,10 +317,10 @@ def _global_privileges(acl: Acl, schema: StoreSchema, bootstrap: BootstrapConfig
     groups = {"readers": bootstrap.names.readers, "writers": bootstrap.names.writers}
     findings: list[Finding] = []
     for model in schema.models:
-        if is_row_scoped(model):
+        if ModelDeclaration(model).is_row_scoped():
             continue
-        table = get_table_name(model)
-        declared = declared_privileges(model)
+        table = ModelDeclaration(model).table_name()
+        declared = ModelDeclaration(model).privileges()
         for group, role in groups.items():
             wanted = {p.value for p in declared.get(group, frozenset())}
             actual = acl[table].get(role, set())

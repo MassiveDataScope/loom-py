@@ -18,6 +18,7 @@ from loom.core.stores.repository import (
     Readable,
     Updatable,
 )
+from loom.testing import make
 
 from .conftest import (
     AcmeContractListing,
@@ -42,6 +43,17 @@ _DERIVED_ID = "f90f18f3-4e23-5dcc-b138-8fa5956aecbe"
 
 
 class TestContractDerivedKey:
+    @pytest.mark.parametrize("many", [False, True], ids=["create", "create_many"])
+    async def test_create_refuses_an_empty_business_key_part(
+        self, case: BackendCase, open_repository: OpenRepository, many: bool
+    ) -> None:
+        require(case, Creatable, BulkCreatable)
+        empty = make(CreateListing, portal="north", external_id="", id=None)
+
+        async with open_repository(AcmeContractListing) as listings:
+            with pytest.raises(BoundaryValidationError, match="'external_id' has no value"):
+                await (listings.create_many([empty]) if many else listings.create(empty))
+
     async def test_create_fills_the_id_the_business_key_derives(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:

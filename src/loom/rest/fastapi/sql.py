@@ -41,11 +41,14 @@ from loom.core.stores.event import StoresKey
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
-from loom.rest._body import MALFORMED_BODY_ERRORS, payload_too_large_detail
+from loom.http.asgi import (
+    MALFORMED_BODY_ERRORS,
+    HttpErrorResponse,
+    RequestBodyLimit,
+)
 from loom.rest.auth.abc import Authenticator
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent, RestKey
-from loom.rest.fastapi._errors import internal_error_response, malformed_body_error
 from loom.rest.fastapi.response import MsgspecJSONResponse
 
 _logger = logging.getLogger(__name__)
@@ -96,49 +99,8 @@ class _SqlJSONResponse(MsgspecJSONResponse):
 
 def _invalid_request(field: str, message: str) -> HTTPException:
     """Build a 422 with the framework standard error body."""
-    return _error_mapper.to_http(RuleViolationError(field, message))
-
-
-def _payload_too_large(max_bytes: int) -> HTTPException:
-    """Build a 413 with the framework standard error body."""
-    return HTTPException(
-        status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE, detail=payload_too_large_detail(max_bytes)
-    )
-
-
-def _declared_content_length(request: Request) -> int | None:
-    """Return the Content-Length header as an int, or ``None`` when unusable."""
-    header = request.headers.get("content-length")
-    if header is None:
-        return None
-    try:
-        return int(header)
-    except ValueError:
-        return None
-
-
-async def _read_body_capped(request: Request, *, max_bytes: int) -> bytes:
-    """Read the request body without ever buffering more than *max_bytes*.
-
-    The Content-Length check is only a fast path for honest clients; the
-    capped stream read is the authoritative defense — it also covers chunked
-    bodies and lying headers, aborting the read as soon as the cap is
-    exceeded.
-
-    Raises:
-        HTTPException: 413 with the standard error body when the cap is hit.
-    """
-    declared = _declared_content_length(request)
-    if declared is not None and declared > max_bytes:
-        raise _payload_too_large(max_bytes)
-    received = 0
-    chunks: list[bytes] = []
-    async for chunk in request.stream():
-        received += len(chunk)
-        if received > max_bytes:
-            raise _payload_too_large(max_bytes)
-        chunks.append(chunk)
-    return b"".join(chunks)
+    response = _error_mapper.response_for(RuleViolationError(field, message))
+    return response.to_exception(HTTPException)
 
 
 def _decode_request(body: bytes, connection: SqlConnectionConfig) -> _SqlQueryRequest:
@@ -148,7 +110,7 @@ def _decode_request(body: bytes, connection: SqlConnectionConfig) -> _SqlQueryRe
     except msgspec.ValidationError as exc:
         raise _invalid_request(BODY_FIELD, str(exc)) from exc
     except MALFORMED_BODY_ERRORS as exc:
-        raise malformed_body_error() from exc
+        raise HttpErrorResponse.malformed_body().to_exception(HTTPException) from exc
     if not connection.admits_statement(query.sql):
         raise _invalid_request(
             "sql", f"SQL statement exceeds max_sql_bytes ({connection.max_sql_bytes})"
@@ -172,11 +134,14 @@ def _make_sql_handler(
     alone. The service checks them again as the last barrier.
     """
     handler_name = f"execute_sql_{name}"
-    max_body_bytes = connection.max_sql_bytes + _BODY_OVERHEAD_BYTES
+    body_limit = RequestBodyLimit(connection.max_sql_bytes + _BODY_OVERHEAD_BYTES)
 
     async def _handler(request: Request) -> Response:
         try:
-            body = await _read_body_capped(request, max_bytes=max_body_bytes)
+            body = await body_limit.read(request)
+            if body is None:
+                too_large = HttpErrorResponse.payload_too_large(body_limit.max_bytes)
+                raise too_large.to_exception(HTTPException)
             query = _decode_request(body, connection)
             identity = current_identity()
             requested = (
@@ -208,8 +173,9 @@ def _make_sql_handler(
         except HTTPException:
             raise
         except CodedError as exc:
-            http_error = _error_mapper.to_http(exc)
-            if http_error.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
+            response = _error_mapper.response_for(exc)
+            http_error = response.to_exception(HTTPException)
+            if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 _logger.error(
                     RestEvent.SQL_ENDPOINT_FAILED,
                     extra={StoresKey.CONNECTION: name},
@@ -218,7 +184,7 @@ def _make_sql_handler(
             raise http_error from exc
         except Exception:
             _logger.exception(RestEvent.SQL_ENDPOINT_UNHANDLED, extra={StoresKey.CONNECTION: name})
-            return internal_error_response()
+            return MsgspecJSONResponse.internal_error()
 
     _handler.__name__ = handler_name
     return _handler

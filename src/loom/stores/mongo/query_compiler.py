@@ -25,7 +25,7 @@ from decimal import Decimal
 from typing import Any, ClassVar
 
 from loom.core.errors import UnsupportedQuery
-from loom.core.model.introspection import get_column_fields
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository.cursor import Cursor
 from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec, SortSpec
 from loom.stores.mongo.values import to_storage_value
@@ -125,7 +125,7 @@ class MongoQueryCompiler:
         self._model_name = model.__qualname__
         self._id_field = id_field
         self._id_to_storage = id_to_storage
-        columns = get_column_fields(model)
+        columns = ModelDeclaration(model).column_fields()
         self._fields = frozenset(columns)
         self._unordered = frozenset(
             name for name, info in columns.items() if info.python_type is Decimal

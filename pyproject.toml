@@ -444,7 +444,6 @@ extend-immutable-calls = [
 "tests/unit/prefect/test_notify.py" = ["TID251"]
 "tests/unit/prefect/test_run_params.py" = ["TID251"]
 "tests/unit/prefect/test_task_run_observer.py" = ["TID251"]
-"tests/unit/rest/test_rest_dispatcher.py" = ["TID251"]
 "tests/unit/testing/test_http_harness.py" = ["TID251"]
 "tests/unit/testing/test_runner.py" = ["TID251"]
 

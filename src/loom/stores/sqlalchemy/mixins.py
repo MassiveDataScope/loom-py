@@ -14,14 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from loom.core.errors import InternalError, InvalidUse, UnknownKey, UnsupportedQuery
 from loom.core.errors.codes import ErrorCode
 from loom.core.model.convert import to_column_value, to_struct
-from loom.core.model.introspection import (
-    ModelKeys,
-    get_column_fields,
-    get_id_attributes,
-    get_relations,
-    get_table_name,
-    scalar_column_annotations,
-)
+from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.stores.repository import (
     CursorCodec,
     CursorResult,
@@ -82,15 +75,15 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
                 f"Call compile_model() or compile_all() before creating a repository."
             )
         self._sa_model = sa
-        self._id_attrs = get_id_attributes(self.model)
-        column_fields = get_column_fields(self.model)
+        self._id_attrs = ModelDeclaration(self.model).id_attributes()
+        column_fields = ModelDeclaration(self.model).column_fields()
         column_field_names = frozenset(column_fields.keys())
         self._column_field_names = column_field_names
         self._json_column_names = frozenset(
             name for name in column_fields if is_json_column(getattr(sa, name, None))
         )
-        self._cursor_columns = scalar_column_annotations(self.model)
-        self._relations_cache = get_relations(self.model)
+        self._cursor_columns = ModelDeclaration(self.model).scalar_column_annotations()
+        self._relations_cache = ModelDeclaration(self.model).relations()
         self._core_model = get_compiled_core(self.model, metadata=metadata)
         if self._core_model is None:
             raise InvalidUse(
@@ -136,7 +129,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
     @property
     def entity_name(self) -> str:
         """Return normalized entity name for mutation tracking."""
-        return get_table_name(self.model)
+        return ModelDeclaration(self.model).table_name()
 
     def _id_columns(self) -> tuple[Any, ...]:
         sa_model = self._effective_sa_model
@@ -256,7 +249,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         relations = (
             self._relations_cache
             if self._relations_cache is not None
-            else get_relations(self.model)
+            else ModelDeclaration(self.model).relations()
         )
         for rel_name, rel in relations.items():
             if profile in rel.profiles and rel_name in obj.__dict__:
@@ -289,7 +282,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         return msgspec.convert(dict(payload), type=self.model)
 
     def _mutation_tags(self, obj: Any) -> frozenset[str]:
-        table_name = get_table_name(self.model)
+        table_name = ModelDeclaration(self.model).table_name()
         obj_id = self._key_of(obj)
         tags: set[str] = {f"{table_name}:list"}
         if obj_id is not None:

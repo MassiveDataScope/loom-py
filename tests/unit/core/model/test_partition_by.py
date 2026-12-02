@@ -6,9 +6,10 @@ import pytest
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
-from loom.core.model.introspection import declared_partition
+from loom.core.model.introspection import ModelConstraints
 from loom.core.model.partition import PartitionRange, RangePartition, range_partitions
 from loom.core.model.types import DateTime, Integer, String, Text
+from loom.testing import make
 
 
 class AcmePartitionEvent(BaseModel, RowScoped):
@@ -41,10 +42,12 @@ def _model(partition_by: object, **extra: object) -> type:
 
 class TestPartitionDeclaration:
     def test_a_range_partition_names_its_column(self) -> None:
-        assert declared_partition(AcmePartitionEvent) == RangePartition(column="at")
+        assert make(ModelConstraints, model=AcmePartitionEvent).partition() == RangePartition(
+            column="at"
+        )
 
     def test_a_model_without_partition_by_is_not_partitioned(self) -> None:
-        assert declared_partition(AcmePartitionPlain) is None
+        assert make(ModelConstraints, model=AcmePartitionPlain).partition() is None
 
     @pytest.mark.parametrize("strategy", ["LIST", "HASH", "list"])
     def test_list_and_hash_are_refused_by_name(self, strategy: str) -> None:
@@ -52,7 +55,7 @@ class TestPartitionDeclaration:
         with pytest.raises(
             InvalidValue, match=rf"Bad: __partition_by__ strategy {strategy!r}.*RANGE"
         ):
-            declared_partition(model)
+            make(ModelConstraints, model=model).partition()
 
     @pytest.mark.parametrize(
         ("value", "error"),
@@ -68,30 +71,30 @@ class TestPartitionDeclaration:
     ) -> None:
         model = _model(value)
         with pytest.raises(error, match=r"Bad: __partition_by__"):
-            declared_partition(model)
+            make(ModelConstraints, model=model).partition()
 
     def test_an_unknown_column_is_refused(self) -> None:
         model = _model(("RANGE", "when"))
         with pytest.raises(ValueError, match="names unknown column 'when'"):
-            declared_partition(model)
+            make(ModelConstraints, model=model).partition()
 
     def test_a_column_outside_the_primary_key_is_refused(self) -> None:
         model = _model(("RANGE", "at"), at=ColumnField(DateTime()))
 
         with pytest.raises(ValueError, match="'at' must be part of the primary key"):
-            declared_partition(model)
+            make(ModelConstraints, model=model).partition()
 
     def test_a_column_that_is_not_a_timestamp_is_refused(self) -> None:
         model = _model(("RANGE", "n"), n=ColumnField(Integer, primary_key=True))
 
         with pytest.raises(ValueError, match="'n' must be a DateTime column"):
-            declared_partition(model)
+            make(ModelConstraints, model=model).partition()
 
     def test_a_unique_key_without_the_partition_column_is_refused(self) -> None:
         model = _model(("RANGE", "at"), __unique__=(("owner_id", "code"),))
 
         with pytest.raises(ValueError, match=r"unique key \(owner_id, code\) lacks .* 'at'"):
-            declared_partition(model)
+            make(ModelConstraints, model=model).partition()
 
     def test_a_partial_unique_without_the_partition_column_is_refused(self) -> None:
         model = _model(
@@ -99,7 +102,7 @@ class TestPartitionDeclaration:
         )
 
         with pytest.raises(ValueError, match=r"unique key \(owner_id, code\) lacks .* 'at'"):
-            declared_partition(model)
+            make(ModelConstraints, model=model).partition()
 
     def test_an_unscoped_model_cannot_be_partitioned(self) -> None:
         class Loose(BaseModel):
@@ -111,7 +114,7 @@ class TestPartitionDeclaration:
         with pytest.raises(
             ValueError, match="Loose: __partition_by__ is only for row-scoped models"
         ):
-            declared_partition(Loose)
+            make(ModelConstraints, model=Loose).partition()
 
     def test_monthly_partitions_cover_the_range_from_the_month_of_start(self) -> None:
         partitions = range_partitions("events", dt.date(2026, 11, 15), dt.date(2027, 2, 1))

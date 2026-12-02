@@ -5,17 +5,20 @@
 - :class:`LoomFrozenStruct`: an immutable value that may carry unknown
   fields, such as an external row.
 - :class:`LoomStruct`: mutable, no options.
+
+Every one of them shows secret-named entries of its fields as ``***``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, dataclass_transform
+from reprlib import recursive_repr
+from typing import Any, ClassVar, dataclass_transform
 
 import msgspec
 
 from loom.core.errors import InvalidType, InvalidValue
-from loom.core.model.redaction import ensure_redacted
+from loom.core.model.redaction import Dsn, Secret, ensure_redacted, mask_structure
 from loom.core.symbols import qualified_name
 
 
@@ -85,7 +88,41 @@ class _RedactingStructMeta(msgspec.StructMeta):
         return super().__new__(cls, name, bases, namespace, **kwargs)
 
 
-class LoomStruct(msgspec.Struct):
+class _MaskedDisplay:
+    """How every Loom struct displays its fields: secret-named entries show as ``***``.
+
+    A base of :class:`LoomStruct` and :class:`LoomFrozenStruct` (and so of
+    :class:`StrictStruct`); it holds no state, so it adds no slot.
+    """
+
+    __slots__ = ()
+    __struct_fields__: ClassVar[tuple[str, ...]]
+
+    @recursive_repr()
+    def __repr__(self) -> str:
+        """Show every field as msgspec does, with secret-named entries masked as ``***``.
+
+        A struct met again inside its own fields shows as ``...``, as msgspec shows it.
+        """
+        shown = ", ".join(f"{name}={value!r}" for name, value in self.__rich_repr__())
+        return f"{type(self).__name__}({shown})"
+
+    def __rich_repr__(self) -> list[tuple[str, Any]]:
+        """Each field's name and displayed value; ``repr`` and rich show the same."""
+        return [(name, self._displayed(getattr(self, name))) for name in self.__struct_fields__]
+
+    @staticmethod
+    def _displayed(value: Any) -> Any:
+        """*value* with secret-named entries of its mappings, lists and tuples as ``***``.
+
+        A :class:`Secret` or :class:`Dsn` keeps its own display.
+        """
+        if isinstance(value, (Secret, Dsn)):
+            return value
+        return mask_structure(value)
+
+
+class LoomStruct(_MaskedDisplay, msgspec.Struct):
     """Base struct for Loom logical data types.
 
     ``LoomStruct`` is intentionally neutral. Specialised framework types such
@@ -103,7 +140,7 @@ class LoomStruct(msgspec.Struct):
 
 
 @dataclass_transform(frozen_default=True, field_specifiers=(msgspec.field,))
-class LoomFrozenStruct(msgspec.Struct, frozen=True, metaclass=_RedactingStructMeta):
+class LoomFrozenStruct(_MaskedDisplay, msgspec.Struct, frozen=True, metaclass=_RedactingStructMeta):
     """Base immutable struct for Loom value contracts.
 
     Use this for objects that cross a process boundary and are open

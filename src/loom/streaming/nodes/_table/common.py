@@ -99,7 +99,7 @@ from loom.core.connections import ClickHouseConnection
 from loom.core.errors import BoundaryValidationError, InvalidType, InvalidUse, InvalidValue
 from loom.core.errors.codes import ErrorCode
 from loom.core.model.convert import to_column_value
-from loom.core.model.introspection import get_column_fields
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn, RedactedMap
 from loom.core.plugins.optional import import_optional
 from loom.core.stores.database import DatabaseConfig
@@ -552,7 +552,7 @@ def _column_names(payload_type: type[Any]) -> list[str]:
 
     Relation and projection fields are not columns.
     """
-    return list(get_column_fields(payload_type))
+    return list(ModelDeclaration(payload_type).column_fields())
 
 
 def _set_column_values(item: Any, column_names: Sequence[str], target: str) -> list[Any]:
