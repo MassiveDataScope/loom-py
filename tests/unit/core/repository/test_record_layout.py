@@ -12,7 +12,7 @@ import pytest
 from loom.core.command import Command
 from loom.core.model import BaseModel, Cardinality, ColumnField, RelationField
 from loom.core.stores.repository.record import RecordLayout
-from loom.rest.autocrud import _derive_create_struct
+from loom.rest.autocrud import GeneratedCrud
 
 
 class _Shade(StrEnum):
@@ -144,7 +144,7 @@ class TestRecordLayout:
         }
 
     def test_a_derived_create_input_keeps_its_defaulted_fields(self) -> None:
-        create_input: type[Any] = _derive_create_struct(_Tray)
+        create_input: type[Any] = GeneratedCrud(_Tray).create_input()
 
         values = RecordLayout.from_struct(create_input).to_values(create_input(name="t"))
 

@@ -30,7 +30,7 @@ from loom.core.discovery.scanner import PackageScanner
 from loom.core.errors import InvalidValue
 from loom.core.locator import add_code_path
 from loom.core.model.audited import AuditedTables
-from loom.core.model.introspection import get_table_name
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.core.schema_names import SchemaNames, schema_identifier
 from loom.core.stores.catalog import (
@@ -235,7 +235,7 @@ class StoreSchema:
             ConfigError: When ``model`` is not a range-partitioned scoped table
                 of this store.
         """
-        name = model if isinstance(model, str) else get_table_name(model)
+        name = model if isinstance(model, str) else ModelDeclaration(model).table_name()
         table = self.scoped.partitioned(name)
         if table is None:
             raise ConfigError(

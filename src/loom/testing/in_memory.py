@@ -31,7 +31,7 @@ import msgspec
 
 from loom.core.errors import Conflict, InvalidValue
 from loom.core.model.convert import to_struct
-from loom.core.model.introspection import business_key_of, get_id_attributes, get_projections
+from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.projection.loaders import (
     build_memory_loader,
     find_relation_name_for_loader,
@@ -119,8 +119,8 @@ class InMemoryRepository(
         creator: Callable[[Any, int], T] | None = None,
     ) -> None:
         self._entity_type = entity_type
-        self._key = PrimaryKey(entity_type.__name__, get_id_attributes(entity_type))
-        business_key = business_key_of(entity_type)
+        self._key = PrimaryKey(entity_type.__name__, ModelDeclaration(entity_type).id_attributes())
+        business_key = ModelKeys.business_key(entity_type)
         self._business_key_fields = () if business_key is None else business_key.fields
         self._creator = creator
         self._stamps = ServerStamps.of(entity_type)
@@ -392,7 +392,7 @@ class InMemoryRepository(
         if profile in self._projection_plans:
             return self._projection_plans[profile]
 
-        model_projections = get_projections(self._entity_type)
+        model_projections = ModelDeclaration(self._entity_type).projections()
         active = {
             name: projection
             for name, projection in model_projections.items()

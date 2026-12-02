@@ -45,8 +45,7 @@ from uuid import UUID
 import msgspec
 
 from loom.core.model import LoomType, is_pydantic_model, loom_type_of, pydantic_type
-from loom.core.model.inference import Annotation
-from loom.core.model.introspection import resolve_type_hints
+from loom.core.model.inference import Annotation, resolve_type_hints
 
 _SCALAR_TYPES: frozenset[type] = frozenset(
     {bool, int, float, str, bytes, UUID, datetime, date, time, Decimal}
