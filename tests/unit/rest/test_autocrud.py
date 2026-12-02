@@ -1,13 +1,14 @@
 """Unit tests for loom.rest.autocrud."""
 
 from typing import Any
+from uuid import NAMESPACE_URL
 
 import msgspec
 import pytest
 
 from loom.core.command import Command
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.model import BaseModel, ColumnField, LoomStruct
+from loom.core.model import BaseModel, BusinessKey, ColumnField, KeyHash, LoomStruct
 from loom.core.model.enums import Cardinality, ServerDefault
 from loom.core.model.relation import RelationField
 from loom.core.use_case.constants import CrudOp
@@ -370,6 +371,27 @@ class TestDeriveUpdateStruct:
     def test_update_input_name(self) -> None:
         update_input = _derive_update_struct(_RichModel)
         assert update_input.__name__ == "_RichModelUpdateInput"
+
+
+class _CodedModel(BaseModel):
+    __tablename__ = "test_coded_model_autocrud"
+    __business_key__ = BusinessKey("portal")
+
+    id: str = ColumnField(primary_key=True, derived=KeyHash.sha256())
+    code: str = ColumnField(derived=KeyHash.uuid5(NAMESPACE_URL))
+    portal: str = ColumnField()
+
+
+class TestDerivedFieldsInWriteInputs:
+    @pytest.mark.parametrize(
+        "derive",
+        [_derive_create_struct, _derive_update_struct],
+        ids=["create", "update"],
+    )
+    def test_a_field_derived_beside_the_id_is_left_out(self, derive: Any) -> None:
+        field_names = {f.name for f in msgspec.structs.fields(derive(_CodedModel))}
+
+        assert field_names == {"portal"}
 
 
 # ---------------------------------------------------------------------------

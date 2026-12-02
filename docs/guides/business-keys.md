@@ -54,7 +54,8 @@ it when it drifted. Give it a formula other than the id's, or it only repeats th
 decode or convert, `make()`), if the id is unset and the model holds every business-key field.
 If a field is missing, or is empty text (`""`, or an `Enum` whose value is `""`), the id stays
 unset: two rows with an empty key part would otherwise share an id. Whitespace is text and is
-hashed as given. `key_for` and every repository create refuse such a row, naming the first
+hashed as given. `key_for` and every repository create given a struct (the model or a command)
+refuse such a row, naming the first
 business-key field, in key order, that has no value or no canonical form. A supplied id is never
 recomputed, so a row read from
 the database carries its stored id and pays no hashing. The id field is declared `str`: a reader

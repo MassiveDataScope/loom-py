@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from enum import StrEnum
 from typing import Any, cast, get_args, get_origin, get_type_hints
 
@@ -71,13 +72,14 @@ class ColumnFieldInfo:
 
     ``resolved`` carries how the column type was settled; ``column_type`` is
     ``None`` while the field is undeclared. ``derives_in_annotation`` is whether
-    its ``Annotated`` metadata declares ``derived=``.
+    its ``Annotated`` metadata declares ``derived=``; it records where the field
+    was declared, so it takes no part in equality, hashing or ``repr``.
     """
 
     python_type: type
     resolved: ResolvedField
     field: Field
-    derives_in_annotation: bool = False
+    derives_in_annotation: bool = dataclass_field(default=False, compare=False, repr=False)
 
     @classmethod
     def from_source(

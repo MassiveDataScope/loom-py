@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
@@ -19,6 +21,7 @@ from loom.core.model import (
     BusinessKey,
     ColumnField,
     CreatedAtField,
+    DerivedField,
     DerivedKey,
     Field,
     KeyHash,
@@ -32,6 +35,7 @@ from loom.core.model import (
 )
 from loom.core.model.enums import ServerDefault
 from loom.core.model.keys import canonical_form, is_canonical_type
+from loom.testing import make
 from tests.helpers.keys import derived_id
 
 NAMESPACE = UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
@@ -463,12 +467,18 @@ class TestDerivedDeclaration:
                 {"id": ColumnField(primary_key=True, derived=UUID5), "code": ColumnField()},
                 "code",
             ),
+            (
+                {"id": Annotated[str, Field(derived=SHA256), Field()], "portal": str},
+                {"id": ColumnField(primary_key=True, derived=SHA256)},
+                "id",
+            ),
         ],
         ids=[
             "primary-key",
             "beside-the-id",
             "primary-key-also-in-column-field",
             "beside-the-id-also-in-column-field",
+            "in-a-field-before-the-last",
         ],
     )
     def test_a_field_derived_through_annotated_is_refused(
@@ -505,6 +515,22 @@ class _FixedIdKey(DerivedKey):
 
 
 _FIXED_ID_KEY = _FixedIdKey("AcmeListing", "id", BusinessKey("portal", "external_id"), UUID5)
+
+
+@dataclass(frozen=True, slots=True)
+class _CountedIdKey(DerivedKey):
+    calls: list[object] = dataclass_field(default_factory=list)
+
+    def id_for(self, row: object) -> str:
+        self.calls.append(row)
+        return DerivedKey.id_for(self, row)
+
+
+class _CodedRow(msgspec.Struct):
+    portal: str
+    external_id: str
+    id: str | msgspec.UnsetType = msgspec.UNSET
+    code: str | msgspec.UnsetType = msgspec.UNSET
 
 
 class TestDerivedKey:
@@ -553,6 +579,22 @@ class TestDerivedKey:
             "the value given does not match the derived one",
             (("code", "does not match the derived value"),),
         )
+
+    def test_filling_a_derived_field_beside_a_supplied_id_does_not_recompute_the_id(
+        self,
+    ) -> None:
+        key = _CountedIdKey(
+            "AcmeCoded",
+            "id",
+            BusinessKey("portal", "external_id"),
+            UUID5,
+            companions=(DerivedField("code", SHA256),),
+        )
+        row = make(_CodedRow, portal="north", external_id="7", id="supplied", code=msgspec.UNSET)
+
+        key.fill_unset(row)
+
+        assert (row.id, row.code, key.calls) == ("supplied", _LISTING_CODE, [])
 
     def test_complete_stores_the_id_an_id_for_override_gives(self) -> None:
         assert _FIXED_ID_KEY.complete({"portal": "north", "external_id": "7"})["id"] == "fixed"

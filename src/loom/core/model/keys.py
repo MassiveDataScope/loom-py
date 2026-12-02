@@ -233,18 +233,18 @@ class DerivedKey:
         The derived fields stay unset while a business-key field has no value.
         """
         self.normalize_text(model)
-        if getattr(model, self.field) is not msgspec.UNSET and not self.companions:
-            return
-        unset = [
-            derived
-            for derived in self._derived_fields
-            if getattr(model, derived.name) is msgspec.UNSET
-        ]
+        if not self.companions:
+            unset = () if getattr(model, self.field) is not msgspec.UNSET else self._derived_fields
+        else:
+            unset = tuple(
+                derived
+                for derived in self._derived_fields
+                if getattr(model, derived.name) is msgspec.UNSET
+            )
         if not unset or not self.has_every_field(model):
             return
-        expected = self._expected_values(model)
-        for derived in unset:
-            msgspec.structs.force_setattr(model, derived.name, expected[derived.name])
+        for name, value in self._expected_values(model, unset).items():
+            msgspec.structs.force_setattr(model, name, value)
 
     def normalize_text(self, model: msgspec.Struct) -> None:
         """Store the NFC form of each ``str`` business-key field of *model*, in place.
@@ -276,7 +276,7 @@ class DerivedKey:
                 key, never the values.
         """
         values = self._with_normalized_text(values)
-        expected = self._expected_values(values)
+        expected = self._expected_values(values, self._derived_fields)
         for derived in self._derived_fields:
             supplied = values.get(derived.name)
             if (
@@ -287,13 +287,17 @@ class DerivedKey:
                 self._refuse_mismatch(derived)
         return {**values, **expected}
 
-    def _expected_values(self, row: object) -> dict[str, str]:
-        """The value each derived field of *row* should hold, the id through :meth:`id_for`."""
-        expected = {self.field: self.id_for(row)}
-        if self.companions:
+    def _expected_values(self, row: object, wanted: Iterable[DerivedField]) -> dict[str, str]:
+        """What *row* should hold in each *wanted* derived field, the id through :meth:`id_for`."""
+        if not self.companions:
+            return {self.field: self.id_for(row)}
+        names = {derived.name for derived in wanted}
+        expected = {self.field: self.id_for(row)} if self.field in names else {}
+        companions = [derived for derived in self.companions if derived.name in names]
+        if companions:
             canonical = self._canonical_values(row)
             expected.update(
-                (derived.name, derived.key_hash.digest(canonical)) for derived in self.companions
+                (derived.name, derived.key_hash.digest(canonical)) for derived in companions
             )
         return expected
 
@@ -342,7 +346,7 @@ class DerivedKey:
         """Report each derived field of *rows* that does not hold what its business key derives."""
         mismatches = []
         for row in rows:
-            expected = self._expected_values(row)
+            expected = self._expected_values(row, self._derived_fields)
             for derived in self._derived_fields:
                 if str(row.get(derived.name)) != expected[derived.name]:
                     mismatches.append(KeyMismatch(row, expected[derived.name], derived.name))

@@ -126,17 +126,18 @@ class FieldSource:
 
         A ``ColumnField`` supplies the ``Field``, and its column type wins over the
         one in ``Annotated``; without one, ``Annotated`` supplies both.
-        ``derives_in_annotation`` tells whether the ``Field`` in ``Annotated``
+        ``derives_in_annotation`` tells whether any ``Field`` in ``Annotated``
         declares ``derived=``, whichever ``Field`` wins.
         """
         column_type: ColumnType | None = None
         field = Field()
+        derives_in_annotation = False
         for entry in Annotation(self.annotation).column_base.metadata:
             if isinstance(entry, ColumnType):
                 column_type = entry
             elif isinstance(entry, Field):
                 field = entry
-        derives_in_annotation = field.derived is not None
+                derives_in_annotation = derives_in_annotation or entry.derived is not None
         if declared is None:
             return FieldDeclaration(column_type, field, derives_in_annotation)
         return FieldDeclaration(

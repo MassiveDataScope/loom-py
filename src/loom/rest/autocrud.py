@@ -113,7 +113,8 @@ def _id_annotation(model: type[Any]) -> Any:
 def _server_generated_names(model: type[Any]) -> frozenset[str]:
     """Return field names that are server-assigned and must not appear in write inputs.
 
-    Excludes primary keys, autoincrement columns, and columns with server defaults.
+    Excludes primary keys, autoincrement columns, columns with server defaults,
+    and fields derived from the business key.
 
     Args:
         model: Domain model type to inspect.
@@ -124,7 +125,7 @@ def _server_generated_names(model: type[Any]) -> frozenset[str]:
     excluded: set[str] = set()
     for name, info in get_column_fields(model).items():
         f = info.field
-        if f.primary_key or f.autoincrement or f.server_default is not None:
+        if f.primary_key or f.autoincrement or f.server_default is not None or f.derived:
             excluded.add(name)
     return frozenset(excluded)
 
