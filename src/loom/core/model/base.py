@@ -29,18 +29,13 @@ _COLUMN_NAMESPACE = "c"
 _DERIVES_KEY = "__derives_key__"
 
 
-def _set_derived_id(model: Any) -> None:
-    """Normalise the business-key text of *model*, then fill each derived field left unset."""
-    derived = derived_key_of(type(model))
-    if derived is not None:
-        derived.fill_unset(model)
-
-
 def _deriving_post_init(application_post_init: Any) -> Any:
-    """Build the ``__post_init__`` that derives the id, then runs the application's own."""
+    """Build the ``__post_init__`` that fills derived fields, then runs the application's own."""
 
     def __post_init__(self: Any) -> None:
-        _set_derived_id(self)
+        derived = derived_key_of(type(self))
+        if derived is not None:
+            derived.fill_unset(self)
         if application_post_init is not None:
             application_post_init(self)
 

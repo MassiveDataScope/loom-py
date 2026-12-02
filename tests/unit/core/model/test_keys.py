@@ -13,12 +13,13 @@ import msgspec
 import pytest
 
 from loom.core.config import ConfigError
-from loom.core.errors import BoundaryValidationError, InvalidType
+from loom.core.errors import BoundaryValidationError, InvalidType, InvalidValue
 from loom.core.model import (
     BaseModel,
     BusinessKey,
     ColumnField,
     CreatedAtField,
+    DerivedKey,
     Field,
     KeyHash,
     KeyMismatch,
@@ -452,8 +453,23 @@ class TestDerivedDeclaration:
                 {"id": ColumnField(primary_key=True, derived=UUID5)},
                 "code",
             ),
+            (
+                {"id": Annotated[str, Field(derived=SHA256)], "portal": str},
+                {"id": ColumnField(primary_key=True)},
+                "id",
+            ),
+            (
+                {"id": str, "code": Annotated[str, Field(derived=SHA256)], "portal": str},
+                {"id": ColumnField(primary_key=True, derived=UUID5), "code": ColumnField()},
+                "code",
+            ),
         ],
-        ids=["primary-key", "beside-the-id"],
+        ids=[
+            "primary-key",
+            "beside-the-id",
+            "primary-key-also-in-column-field",
+            "beside-the-id-also-in-column-field",
+        ],
     )
     def test_a_field_derived_through_annotated_is_refused(
         self, annotations: dict[str, Any], columns: dict[str, Any], field: str
@@ -466,7 +482,7 @@ class TestDerivedDeclaration:
         )
         message = f"AcmeDraft.{field}: declare a derived field with ColumnField(derived=...)"
 
-        with pytest.raises(ValueError, match=re.escape(message)):
+        with pytest.raises(InvalidValue, match=re.escape(message)):
             derived_key_of(model)
 
     def test_a_child_is_declared_while_its_parents_business_key_cannot_be_read_yet(
@@ -481,6 +497,14 @@ class TestDerivedDeclaration:
         child = LoomStructMeta("AcmeDraftChild", (parent,), {"__tablename__": "acme_children"})
 
         assert issubclass(child, parent)
+
+
+class _FixedIdKey(DerivedKey):
+    def id_for(self, row: object) -> str:
+        return "fixed"
+
+
+_FIXED_ID_KEY = _FixedIdKey("AcmeListing", "id", BusinessKey("portal", "external_id"), UUID5)
 
 
 class TestDerivedKey:
@@ -529,6 +553,12 @@ class TestDerivedKey:
             "the value given does not match the derived one",
             (("code", "does not match the derived value"),),
         )
+
+    def test_complete_stores_the_id_an_id_for_override_gives(self) -> None:
+        assert _FIXED_ID_KEY.complete({"portal": "north", "external_id": "7"})["id"] == "fixed"
+
+    def test_verify_expects_the_id_an_id_for_override_gives(self) -> None:
+        assert _FIXED_ID_KEY.verify([{"id": "fixed", "portal": "north", "external_id": "7"}]) == ()
 
     def test_updating_a_business_key_field_is_refused(self) -> None:
         derived = derived_key_of(AcmeListing)

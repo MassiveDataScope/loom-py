@@ -242,9 +242,9 @@ class DerivedKey:
         ]
         if not unset or not self.has_every_field(model):
             return
-        canonical = self._canonical_values(model)
+        expected = self._expected_values(model)
         for derived in unset:
-            msgspec.structs.force_setattr(model, derived.name, derived.key_hash.digest(canonical))
+            msgspec.structs.force_setattr(model, derived.name, expected[derived.name])
 
     def normalize_text(self, model: msgspec.Struct) -> None:
         """Store the NFC form of each ``str`` business-key field of *model*, in place.
@@ -276,18 +276,26 @@ class DerivedKey:
                 key, never the values.
         """
         values = self._with_normalized_text(values)
-        canonical = self._canonical_values(values)
-        filled: dict[str, str] = {}
+        expected = self._expected_values(values)
         for derived in self._derived_fields:
-            filled[derived.name] = derived.key_hash.digest(canonical)
             supplied = values.get(derived.name)
             if (
                 supplied is not None
                 and supplied is not msgspec.UNSET
-                and str(supplied) != filled[derived.name]
+                and str(supplied) != expected[derived.name]
             ):
                 self._refuse_mismatch(derived)
-        return {**values, **filled}
+        return {**values, **expected}
+
+    def _expected_values(self, row: object) -> dict[str, str]:
+        """The value each derived field of *row* should hold, the id through :meth:`id_for`."""
+        expected = {self.field: self.id_for(row)}
+        if self.companions:
+            canonical = self._canonical_values(row)
+            expected.update(
+                (derived.name, derived.key_hash.digest(canonical)) for derived in self.companions
+            )
+        return expected
 
     def _refuse_mismatch(self, derived: DerivedField) -> None:
         given = "id" if derived.name == self.field else "value"
@@ -334,11 +342,10 @@ class DerivedKey:
         """Report each derived field of *rows* that does not hold what its business key derives."""
         mismatches = []
         for row in rows:
-            canonical = self._canonical_values(row)
+            expected = self._expected_values(row)
             for derived in self._derived_fields:
-                expected = derived.key_hash.digest(canonical)
-                if str(row.get(derived.name)) != expected:
-                    mismatches.append(KeyMismatch(row, expected, derived.name))
+                if str(row.get(derived.name)) != expected[derived.name]:
+                    mismatches.append(KeyMismatch(row, expected[derived.name], derived.name))
         return tuple(mismatches)
 
     def _read(self, row: object) -> tuple[Any, ...]:

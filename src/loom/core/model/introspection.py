@@ -70,12 +70,14 @@ class ColumnFieldInfo:
     """Resolved metadata for a single column field.
 
     ``resolved`` carries how the column type was settled; ``column_type`` is
-    ``None`` while the field is undeclared.
+    ``None`` while the field is undeclared. ``derives_in_annotation`` is whether
+    its ``Annotated`` metadata declares ``derived=``.
     """
 
     python_type: type
     resolved: ResolvedField
     field: Field
+    derives_in_annotation: bool = False
 
     @classmethod
     def from_source(
@@ -88,6 +90,7 @@ class ColumnFieldInfo:
             python_type=Annotation(source.annotation).origin_type,
             resolved=resolved,
             field=_with_nullable(_with_struct_default(declaration.field, source.default), resolved),
+            derives_in_annotation=declaration.derives_in_annotation,
         )
 
     @property
@@ -458,22 +461,21 @@ def derived_key_of(cls: type) -> DerivedKey | None:
 
     Raises:
         InvalidType: If ``derived=`` is not on a ``str`` field.
-        InvalidValue: If ``derived=`` is declared outside ``ColumnField``,
+        InvalidValue: If ``derived=`` is declared in ``Annotated``,
             is not on the single primary-key field, the model declares no
             ``__business_key__``, or the key contains a derived field.
         ConfigError: If a key field is set by the store after the insert.
     """
     columns = get_column_fields(cls)
+    annotated = next((name for name, info in columns.items() if info.derives_in_annotation), None)
+    if annotated is not None:
+        raise InvalidValue(
+            f"{cls.__name__}.{annotated}: declare a derived field with ColumnField(derived=...)"
+        )
     derived = {name: info for name, info in columns.items() if info.field.derived}
     if not derived:
         business_key_of(cls)
         return None
-    declared_columns = _collect_inherited_dict_metadata(cls, "__loom_columns__")
-    undeclared = next((name for name in derived if name not in declared_columns), None)
-    if undeclared is not None:
-        raise InvalidValue(
-            f"{cls.__name__}.{undeclared}: declare a derived field with ColumnField(derived=...)"
-        )
     declared = getattr(cls, "__business_key__", None)
     if isinstance(declared, BusinessKey):
         _refuse_server_set_fields(cls, declared)

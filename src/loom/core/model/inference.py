@@ -109,6 +109,7 @@ class FieldDeclaration:
 
     column_type: ColumnType | None
     field: Field
+    derives_in_annotation: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +126,8 @@ class FieldSource:
 
         A ``ColumnField`` supplies the ``Field``, and its column type wins over the
         one in ``Annotated``; without one, ``Annotated`` supplies both.
+        ``derives_in_annotation`` tells whether the ``Field`` in ``Annotated``
+        declares ``derived=``, whichever ``Field`` wins.
         """
         column_type: ColumnType | None = None
         field = Field()
@@ -133,9 +136,12 @@ class FieldSource:
                 column_type = entry
             elif isinstance(entry, Field):
                 field = entry
+        derives_in_annotation = field.derived is not None
         if declared is None:
-            return FieldDeclaration(column_type, field)
-        return FieldDeclaration(declared.column_type or column_type, declared.field)
+            return FieldDeclaration(column_type, field, derives_in_annotation)
+        return FieldDeclaration(
+            declared.column_type or column_type, declared.field, derives_in_annotation
+        )
 
 
 @dataclass(frozen=True, slots=True)
