@@ -35,8 +35,7 @@ from loom.core.identity import Identity
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.stores.sql.abc.contracts import SqlQueryResult
-from loom.core.stores.sql.abc.errors import RolesNotBoundError
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.core.stores.sql.config import SqlConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
 
@@ -146,7 +145,7 @@ class CallerBoundSql:
             return await self._service.execute(
                 sql, connection=connection, parameters=parameters, limit=limit, offset=offset
             )
-        roles = self._bound_roles(identity, connection, connection_config)
+        roles = connection_config.roles_for_identity(connection, identity, None)
         with self._audit_span(connection, identity, roles):
             return await self._service.execute(
                 sql,
@@ -156,23 +155,6 @@ class CallerBoundSql:
                 limit=limit,
                 offset=offset,
             )
-
-    def _bound_roles(
-        self, identity: Identity, connection: str, config: SqlConnectionConfig
-    ) -> tuple[str, ...]:
-        """Derive the caller's roles; the shared ``default_role`` is unreachable.
-
-        The emptiness check that follows is defence in depth, not a reachable
-        branch: with no requested roles, the resolution either returns a
-        non-empty intersection or raises. It stays because ``()`` is the one
-        value that would be *accepted* downstream — ``SqlQueryService.execute``
-        reads it as "no roles given" and falls back to the connection's shared
-        ``default_role``, turning a refusal into a silent privilege swap.
-        """
-        roles = config.roles_for_identity(connection, identity, None)
-        if not roles:  # pragma: no cover
-            raise RolesNotBoundError(connection)
-        return roles
 
     def _audit_span(
         self,

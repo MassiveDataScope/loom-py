@@ -220,7 +220,9 @@ class TestSqlResultBoundMissing:
                 type=CapabilitySpec,
             )
 
-    @pytest.mark.parametrize("bound_field", ["max_rows", "max_result_bytes"])
+    @pytest.mark.parametrize(
+        "bound_field", ["max_rows", "max_result_bytes"], ids=["max_rows", "max_result_bytes"]
+    )
     def test_decode_rejects_sql_capability_when_a_bound_is_not_positive(
         self, bound_field: str
     ) -> None:

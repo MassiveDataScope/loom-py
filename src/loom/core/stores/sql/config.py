@@ -281,10 +281,13 @@ class SqlConnectionConfig(ClickHouseConnection, frozen=True, kw_only=True):
             requested: Roles asked for in the body; they may only narrow.
 
         Returns:
-            The effective roles for this single request, without repeats.
+            The effective roles for this single request, without repeats and
+            never empty: an empty result would read downstream as "no role
+            asked for" and fall back to the shared ``default_role``.
 
         Raises:
-            RolesNotBoundError: The identity is anonymous or holds no allowlisted role.
+            RolesNotBoundError: The identity is anonymous or holds no allowlisted
+                role, so no role could be derived.
             RoleNotAllowedError: A requested role is not one the caller holds.
         """
         held = self._roles_held_by(connection, identity)

@@ -118,18 +118,12 @@ class CompiledSqlCapability(LoomFrozenStruct, frozen=True, kw_only=True):
                 bound to this connection, or none of its roles is allowlisted.
         """
         try:
-            roles = self.config.roles_for_identity(self.connection, identity, None)
+            return self.config.roles_for_identity(self.connection, identity, None)
         except (RolesNotBoundError, RoleNotAllowedError) as exc:
             raise AgentRunError(
                 AgentRunErrorCode.UNAUTHORIZED,
                 f"the caller may not query the {self.connection!r} connection",
             ) from exc
-        if not roles:
-            raise AgentRunError(
-                AgentRunErrorCode.UNAUTHORIZED,
-                f"no role of the caller is allowlisted on the {self.connection!r} connection",
-            )
-        return roles
 
 
 class CompiledRemoteAuth(LoomFrozenStruct, frozen=True, kw_only=True):

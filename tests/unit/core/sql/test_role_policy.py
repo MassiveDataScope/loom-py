@@ -5,10 +5,12 @@ from __future__ import annotations
 import pytest
 
 from loom.core.errors import Forbidden, NotFound
+from loom.core.identity import ANONYMOUS, Identity
 from loom.core.model.redaction import RedactedMap
 from loom.core.stores.sql.abc import (
     RoleNotAllowedError,
     RoleRequiredError,
+    RolesNotBoundError,
     UnknownConnectionError,
 )
 from loom.core.stores.sql.config import SqlConnectionConfig
@@ -174,3 +176,21 @@ class TestSqlRolePolicy:
     def test_unknown_connection_inherits_from_not_found(self) -> None:
         """UnknownConnectionError reuses NotFound to map to 404 without touching the API."""
         assert issubclass(UnknownConnectionError, NotFound)
+
+
+class TestCallerRoles:
+    @pytest.mark.parametrize(
+        "identity",
+        [
+            ANONYMOUS,
+            Identity(subject="user-1", roles=(), mechanism="jwt"),
+            Identity(subject="user-1", roles=("role_intruder",), mechanism="jwt"),
+        ],
+        ids=["anonymous", "no_role", "no_allowlisted_role"],
+    )
+    def test_refuses_rather_than_return_no_role(self, identity: Identity) -> None:
+        """An empty result would fall back to the shared role downstream, so it raises."""
+        connection = make(SqlConnectionConfig, allowed_roles=("role_viz_sales",))
+
+        with pytest.raises(RolesNotBoundError):
+            connection.roles_for_identity("analytics", identity, None)
