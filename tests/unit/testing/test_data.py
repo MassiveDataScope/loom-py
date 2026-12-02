@@ -318,9 +318,15 @@ class _CartFactory(SampleFactory[_Cart]):
 
 
 @dataclass(frozen=True)
+class _Leaf:
+    size: int
+
+
+@dataclass(frozen=True)
 class _Node:
     name: str
     child: _Node | None = None
+    branch: _Node | _Leaf | None = None
 
 
 @dataclass(frozen=True)
@@ -382,6 +388,9 @@ class TestDeclaredDefaults:
                 lambda: make(_Node, child={"name": "inner"}).child.name,
                 "inner",
                 id="recursive-optional",
+            ),
+            pytest.param(
+                lambda: make(_Node, branch={"size": 3}).branch, _Leaf(size=3), id="optional-union"
             ),
         ],
     )

@@ -11,7 +11,6 @@ from polyfactory.factories.base import BaseFactory, BuildContext
 from polyfactory.factories.dataclass_factory import DataclassFactory
 from polyfactory.factories.msgspec_factory import MsgspecFactory
 from polyfactory.field_meta import FieldMeta, Null
-from polyfactory.utils.helpers import unwrap_optional
 from polyfactory.utils.predicates import is_optional
 
 from loom.core.model.base import BaseModel
@@ -79,20 +78,24 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
     ) -> Any:
         """Build a ``Secret[T]`` around a generated ``T``; any other field as polyfactory does.
 
-        An optional field the caller passed build parameters for is built from
-        them as its inner type, since polyfactory's union branch drops them for
-        a type already being built (``child: Node | None`` on ``Node``).
+        An optional of one type the caller passed build parameters for is built
+        from them as that type, since polyfactory's union branch drops them for a
+        type already being built (``child: Node | None`` on ``Node``). An
+        optional of several types keeps polyfactory's choice of member.
         """
-        if field_build_parameters is not None and is_optional(field_meta.annotation):
-            inner = FieldMeta.from_type(
-                unwrap_optional(field_meta.annotation), name=field_meta.name
-            )
+        if field_build_parameters is not None and cls._is_optional_of_one(field_meta):
+            (inner,) = field_meta.children or ()
             return super().get_field_value(inner, field_build_parameters, build_context)
         if get_origin(field_meta.annotation) is not Secret:
             return super().get_field_value(field_meta, field_build_parameters, build_context)
         (revealed,) = get_args(field_meta.annotation)
         inner = FieldMeta.from_type(revealed, name=field_meta.name)
         return Secret(super().get_field_value(inner, field_build_parameters, build_context))
+
+    @staticmethod
+    def _is_optional_of_one(field_meta: FieldMeta) -> bool:
+        """Report whether *field_meta* is ``T | None`` for a single ``T``."""
+        return is_optional(field_meta.annotation) and len(field_meta.children or ()) == 1
 
     @classmethod
     def extract_field_build_parameters(
