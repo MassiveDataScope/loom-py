@@ -571,7 +571,7 @@ class TestMigrations:
     async def test_a_guard_below_the_minimum_revision_stops_the_runner(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        database = await scoped_database("books_pending", revisions=GUARD_REVISIONS.through(2))
+        database = await scoped_database("books_pending", revisions=GUARD_REVISIONS.as_of(2))
         application = application_for(bookkeeping, database, tmp_path, schema="books_pending")
         trees = Trees(tmp_path, application)
         config = trees.config(trees.structural, database.migrator)

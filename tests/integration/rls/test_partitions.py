@@ -69,7 +69,7 @@ async def first_revision_install(
     scoped_database: BootstrapFactory, tmp_path: Path
 ) -> tuple[str, ScopedDatabase, StoreSchema]:
     """A schema created over a guard that holds only revision 1."""
-    return await _installed(scoped_database, tmp_path, GUARD_REVISIONS.through(1))
+    return await _installed(scoped_database, tmp_path, GUARD_REVISIONS.as_of(1))
 
 
 async def _scoped_count(url: str, table: str, owner: str | None) -> int:

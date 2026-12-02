@@ -81,6 +81,6 @@ class TestStartupAudit:
     async def test_an_audited_application_on_revision_two_does_not_start(
         self, scoped_database: BootstrapFactory
     ) -> None:
-        database = await scoped_database("books_old", revisions=GUARD_REVISIONS.through(2))
+        database = await scoped_database("books_old", revisions=GUARD_REVISIONS.as_of(2))
 
         assert await _problems(database, audited=True) == {"audit.guard_revision"}

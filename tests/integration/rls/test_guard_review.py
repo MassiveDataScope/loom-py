@@ -383,7 +383,7 @@ class TestGuardReview:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         schema = _name()
-        database = await scoped_database(schema, revisions=GUARD_REVISIONS.through(2))
+        database = await scoped_database(schema, revisions=GUARD_REVISIONS.as_of(2))
         application = application_for(bookkeeping, database, tmp_path, schema=schema)
 
         with pytest.raises(ConfigError, match="guard revision pending"):
@@ -407,7 +407,7 @@ class TestGuardReview:
         schema = _name()
         created_roles.update({f"{schema}_{s}" for s in ("owner", "migrator", "readers", "writers")})
         created_roles.update({f"{schema}_{s}" for s in ("ro", "rw", "ops")})
-        needs_a_newer_guard = replace(GUARD_REVISIONS.through(2), minimum_compatible=3)
+        needs_a_newer_guard = replace(GUARD_REVISIONS.as_of(2), minimum_compatible=3)
 
         with pytest.raises(ConfigError, match="guard.revision"):
             await apply_bootstrap(

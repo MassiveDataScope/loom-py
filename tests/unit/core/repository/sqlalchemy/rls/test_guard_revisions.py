@@ -101,7 +101,7 @@ class TestRequiredFor:
     def test_a_set_that_stops_before_the_audit_revision_still_asks_for_it(
         self, revisions: GuardRevisions
     ) -> None:
-        assert revisions.through(2).required_for(True) == 3
+        assert revisions.as_of(2).required_for(True) == 3
 
 
 class TestRequireFunctions:
@@ -192,9 +192,9 @@ class TestPending:
             GUARD_REVISIONS.pending(applied)
 
 
-class TestThrough:
+class TestAsOf:
     def test_it_keeps_the_revisions_up_to_the_number(self, revisions: GuardRevisions) -> None:
-        older = revisions.through(2)
+        older = revisions.as_of(2)
 
         assert [revision.number for revision in older.released] == [1, 2]
 
@@ -204,14 +204,14 @@ class TestThrough:
     def test_the_minimum_compatible_revision_is_one_of_the_kept(
         self, revisions: GuardRevisions, number: int, expected: int
     ) -> None:
-        assert revisions.through(number).minimum_compatible == expected
+        assert revisions.as_of(number).minimum_compatible == expected
 
     @pytest.mark.parametrize("number", [0, -1], ids=["zero", "negative"])
     def test_a_number_that_leaves_no_revision_is_refused(
         self, revisions: GuardRevisions, number: int
     ) -> None:
         with pytest.raises(InvalidValue, match="no guard revision"):
-            revisions.through(number)
+            revisions.as_of(number)
 
 
 class TestCatalogProblemsMinimum:

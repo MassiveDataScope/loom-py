@@ -137,16 +137,17 @@ class GuardRevisions:
                 raise ConfigError(f"guard revision {number} was recorded with a different digest")
         return tuple(revision for revision in self.released if revision.number not in applied)
 
-    def through(self, number: int) -> GuardRevisions:
-        """These revisions up to ``number``, for installing an older guard.
+    def as_of(self, number: int) -> GuardRevisions:
+        """These revisions as they were when ``number`` was the latest.
 
-        ``minimum_compatible`` is lowered to ``number`` when it was above it.
+        It is what installs an older guard. ``minimum_compatible`` is lowered to ``number``
+        when it was above it.
 
         Raises:
             InvalidValue: When ``number`` is below 1, which would leave no revision.
         """
         if number < 1:
-            raise InvalidValue(f"through({number}) would leave no guard revision")
+            raise InvalidValue(f"as_of({number}) would leave no guard revision")
         return replace(
             self,
             released=tuple(r for r in self.released if r.number <= number),
