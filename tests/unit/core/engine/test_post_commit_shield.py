@@ -107,9 +107,12 @@ class TestPostCommitShield:
         assert "uow.commit" in log.entries
 
         task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        gate.set()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                async with asyncio.timeout(1):
+                    await task
+        finally:
+            gate.set()
         await action.ended()
 
         assert action.finished.is_set() is finishes
@@ -122,17 +125,22 @@ class TestPostCommitShield:
             UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: factory})
         )
 
+        entered = asyncio.Event()
+
         class _Hang(UseCase[Any, str]):
             async def execute(self, value: str) -> str:
+                entered.set()
                 await asyncio.Event().wait()
                 return value
 
         task = asyncio.create_task(executor.execute(_Hang(), params={"value": "x"}))
-        await asyncio.sleep(0.01)
+        async with asyncio.timeout(1):
+            await entered.wait()
         task.cancel()
 
         with pytest.raises(asyncio.CancelledError):
-            await task
+            async with asyncio.timeout(1):
+                await task
 
         assert "uow.commit" not in log.entries
         assert "uow.rollback" in log.entries
