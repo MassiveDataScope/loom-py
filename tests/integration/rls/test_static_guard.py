@@ -21,9 +21,8 @@ from sqlalchemy.pool import NullPool
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
-from loom.stores.sqlalchemy.rls import create_schema, verify
-from loom.stores.sqlalchemy.rls.integrity import startup_problems
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin, _startup_problems
+from loom.stores.sqlalchemy.rls import verify
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources, register_scope_source
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
@@ -70,7 +69,7 @@ async def _install(
     name = schema or f"n{secrets.token_hex(3)}"
     database = await scoped_database(name)
     application = application_for(notes, database, tmp_path, schema=name)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     return Installed(name, f"loom_guard_{name}", database, application)
 
 
@@ -90,11 +89,13 @@ async def _checks(product: Installed) -> set[str]:
     return {finding.check for finding in report.findings}
 
 
-async def _startup_problems(product: Installed) -> set[str]:
+async def _startup_checks(product: Installed) -> set[str]:
     engine = create_async_engine(product.database.write, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
-            problems = await startup_problems(connection, product.guard, product.application.scoped)
+            problems = await _startup_problems(
+                connection, product.guard, product.application.scoped
+            )
     finally:
         await engine.dispose()
     return {problem.check for problem in problems}
@@ -313,7 +314,7 @@ class TestStaticGuard:
 
         assert check in await _checks(installed)
         if visible_at_startup:
-            assert check in await _startup_problems(installed)
+            assert check in await _startup_checks(installed)
 
     async def test_the_bootstrap_never_adopts_a_guard_schema_it_did_not_create(
         self, scoped_database: BootstrapFactory, module_database_uri: str, created_roles: set[str]

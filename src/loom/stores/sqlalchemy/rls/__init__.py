@@ -26,7 +26,6 @@ from loom.stores.sqlalchemy.rls.partitions import (
     ensure_range_partitions,
 )
 from loom.stores.sqlalchemy.rls.provider import install_pool_reset, rls_session_settings
-from loom.stores.sqlalchemy.rls.schema import create_schema
 from loom.stores.sqlalchemy.rls.sources import register_scope_source
 from loom.stores.sqlalchemy.rls.verify import Report, verify
 
@@ -41,7 +40,6 @@ __all__ = [
     "SQLAlchemyStoreElevation",
     "SchemaNames",
     "apply_bootstrap",
-    "create_schema",
     "detach_range_partitions",
     "elevate",
     "ensure_range_partitions",

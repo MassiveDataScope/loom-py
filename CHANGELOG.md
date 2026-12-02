@@ -2,6 +2,18 @@
 
 ## 💥 Breaking
 
+- **stores (sqlalchemy):** a module-level function that reads or threads a loom object is a method of that object. Removed, with no alias:
+  - `check(config, schema)` (`loom.stores.sqlalchemy.migrations`) is `schema.check(config)` (`StoreSchema.check`).
+  - `run_alembic_env(*, kind)` is `RevisionLine.run_alembic_env(*, kind)`. The shipped `env.py` calls that. A guard operation outside it raises `ConfigError` (`guard operations run only through loom's RevisionLine.run_alembic_env`).
+  - `create_schema(migrator_url, schema, *, lock_timeout=...)` (`loom.stores.sqlalchemy.rls`) is `schema.create_tables(migrator_url, *, lock_timeout=...)`. `rls/schema.py` is gone. The refusal prefix stays `create_schema:`, and startup still names `create_schema(migrator_url, schema)`.
+  - `ensure_audit_partitions(connection)` and `drop_expired_audit_partition(connection)` are `AuditLog.on(connection).ensure_partitions()` and `AuditLog.on(connection).drop_expired_partition()`. `rls/audit.py` is gone. The SQL routines keep those names.
+  - `audit_problems(...)` is `AuditLog.on(connection, schema=schema, guard=guard).startup_problems(audited=...)`. `audit_months_covered(connection, schema)` is `AuditLog.on(connection, schema=schema).months_covered()`.
+  - `guard_problems`, `catalog_problems`, `owner_problems` and `access_problems` are `GuardCatalog.read` and `GuardCatalog.problems`. Startup reads the landing schema, the catalogue, the scoped tables and the audit log, and reads recording triggers only when the rest is clean; that order lives in the SQLAlchemy plugin's startup check, not on `GuardCatalog`.
+  - `table_problems(...)` is `GuardCatalog.table_problems(...)`. The expected policy names (`loom_select`, `loom_<write>`) are `GuardProtection.expected_policies`.
+  - `require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)` is `SchemaGuard.require_installed(...)`, which reads the function catalogue once and calls `GuardRevisions.require_functions`.
+
+  `alembic_config(script_location, url)` stays a function. `audit_shape_problems(lines)` stays a function. `Problem` and `AsyncConnection` stay as they are.
+
 - **jobs:** the job envelope owns its JSON wire form. Removed from `loom.core.job.envelope`, with no alias: `wire_job_name(qualname)` is `JobEnvelope.wire_name_for(job_type)`; `encode_job_message(job_type, payload=, params=, identity=, trace_id=, task_id=)` is `JobEnvelope.for_job(job_type, delegation=, payload=, params=, trace_id=, task_id=).encode()` (pass `Delegation(identity, None)` for a bare identity); `decode_job_envelope(body)` is `JobEnvelope.from_json(body)`, which also takes bytes; `job_context(trace_id, identity)` is `envelope.act_as_caller()`, and `resumed_delegation` now yields the caller. `loom.celery.constants.TASK_JOB_PREFIX` is gone: import it from `loom.core.job.envelope`. `JobEnvelope` is a `LoomFrozenStruct`. The Celery worker still rebuilds the envelope from its task kwargs in `loom.celery.runner`. Same wire bytes and field names.
 
 - **sql:** the SQL connection rules and role resolution have one owner, `SqlConnectionConfig` (`loom.core.stores.sql.config`). Removed with no alias:

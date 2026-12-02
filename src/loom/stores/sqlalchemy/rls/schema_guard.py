@@ -18,9 +18,13 @@ from loom.core.config import ConfigError
 from loom.core.model.audited import AuditedTables
 from loom.core.schema_names import schema_identifier, sql_identifier
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls.audit import AUDIT_HORIZON_MONTHS, ENSURE_AUDIT_PARTITIONS
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from loom.stores.sqlalchemy.rls.integrity import AUDIT_SUPPORTED, require_installed_revision
+from loom.stores.sqlalchemy.rls.catalog import CATALOG, catalog_parameters
+from loom.stores.sqlalchemy.rls.guard_manifest import FUNCTIONS, GUARD_REVISIONS, GuardRevisions
+from loom.stores.sqlalchemy.rls.integrity import (
+    AUDIT_HORIZON_MONTHS,
+    AUDIT_SUPPORTED,
+    ENSURE_AUDIT_PARTITIONS,
+)
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.scoped_ddl import (
     GUARD_PATH,
@@ -30,6 +34,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     MISSING_EVENT_TRIGGERS_STATE,
     SCHEMA_LOCK,
     GuardSearchPath,
+    SyncExecutor,
 )
 
 if TYPE_CHECKING:
@@ -149,7 +154,7 @@ class SchemaGuard:
                 f"found {user!r} in {landed!r}: run apply_bootstrap"
             )
         needed = GUARD_REVISIONS.required_for(audited=bool(self.store.audited), minimum=minimum)
-        require_installed_revision(connection, self.name, minimum=needed)
+        self.require_installed(connection, self.name, minimum=needed)
         rows = connection.execute(_MISSING_EVENT_TRIGGERS, {"guard": self.name})
         missing = sorted(str(row[0]) for row in rows)
         if missing:
@@ -157,6 +162,33 @@ class SchemaGuard:
                 f"the guard of schema {self.schema!r} has {MISSING_EVENT_TRIGGERS_STATE} "
                 f"event triggers {missing}: run apply_bootstrap again"
             )
+
+    @classmethod
+    def require_installed(
+        cls,
+        connection: SyncExecutor,
+        guard: str,
+        *,
+        minimum: int | None = None,
+        revisions: GuardRevisions = GUARD_REVISIONS,
+    ) -> None:
+        """Read the functions of ``guard`` and refuse a revision below ``minimum``.
+
+        The one revision check. ``revisions`` are the released guard revisions
+        the catalogue lines are judged against. Async callers enter through
+        ``AsyncConnection.run_sync``.
+
+        Args:
+            connection: A synchronous executor; a migrator's connection serves.
+            guard: The guard schema's name.
+            minimum: The revision the call needs, raised to the minimum compatible one.
+            revisions: The released guard revisions.
+
+        Raises:
+            ConfigError: When the guard is unknown or its revision is pending.
+        """
+        rows = connection.execute(CATALOG, catalog_parameters(guard, (FUNCTIONS,)))
+        revisions.require_functions((str(row.line) for row in rows), guard, minimum=minimum)
 
     def create_tables(self, connection: Connection, lock_timeout: str) -> None:
         """Create the store's tables as the migrator, each protected in the caller's transaction.

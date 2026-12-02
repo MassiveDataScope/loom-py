@@ -9,7 +9,7 @@ import pytest
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.rls import create_schema, rls_session_settings
+from loom.stores.sqlalchemy.rls import rls_session_settings
 from loom.stores.sqlalchemy.schema import compile_all, reset_registry
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import devices
@@ -28,7 +28,7 @@ class TestColumnTypes:
     ) -> None:
         database = await scoped_database(devices.SCHEMA)
         application = application_for(devices, database, tmp_path)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         reset_registry()
         compile_all(*devices.MODELS)
         manager = open_session_manager_at(

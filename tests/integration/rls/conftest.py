@@ -34,7 +34,7 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
-from loom.stores.sqlalchemy.rls import DatabaseRoles, create_schema, register_scope_source
+from loom.stores.sqlalchemy.rls import DatabaseRoles, register_scope_source
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
 from loom.testing import make
@@ -351,7 +351,7 @@ def create_store(
         database = await servers[server](schema)
         store = store_of(product.MODELS[0])
         application = application_for(product, database, tmp_path, schema=schema, store=store)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         return database
 
     return create
@@ -425,9 +425,9 @@ def downgrade() -> None:
 '''
 
 
-_DATA_ENV = """from loom.stores.sqlalchemy.migrations import RevisionKind, run_alembic_env
+_DATA_ENV = """from loom.stores.sqlalchemy.migrations import RevisionKind, RevisionLine
 
-run_alembic_env(kind=RevisionKind.DATA)
+RevisionLine.run_alembic_env(kind=RevisionKind.DATA)
 """
 
 
@@ -540,7 +540,7 @@ async def damaged_guard(
     schema = f"dg{secrets.token_hex(3)}"
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     await execute(
         database.superuser,
         f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE",

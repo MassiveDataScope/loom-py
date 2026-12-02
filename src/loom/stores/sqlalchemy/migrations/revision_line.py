@@ -7,6 +7,7 @@ differently, and :meth:`RevisionLine.from_store` picks one once.
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -22,6 +23,7 @@ from sqlalchemy import Connection
 
 from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
+from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
 from loom.stores.sqlalchemy.migrations.operations import GUARD_OPTION
@@ -32,7 +34,6 @@ from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, DEFAULT_STAT
 if TYPE_CHECKING:
     from loom.core.schema_names import SchemaNames
     from loom.core.stores.database import DatabaseConfig
-    from loom.stores.sqlalchemy.alembic import StoreSchema
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,26 @@ class RevisionLine(ABC):
                 return DataLine(store, read_only)
             case _:
                 assert_never(kind)
+
+    @classmethod
+    def run_alembic_env(cls, *, kind: RevisionKind) -> None:
+        """Run the Alembic command that loaded this ``env.py`` on the store's line of *kind*.
+
+        A run ``check`` started (``AlembicAttribute.READ_ONLY``) takes no lock and
+        changes nothing.
+
+        Raises:
+            ConfigError: When the store, its URL or its guard does not allow the run.
+            SystemExit: In offline mode, because the guard needs a live connection.
+        """
+        if context.is_offline_mode():
+            raise SystemExit("offline mode is not supported: the guard needs a live connection")
+        config = context.config
+        schema = StoreSchema.from_alembic_config(config)
+        database = schema.migration_database(config)
+        read_only = bool(config.attributes.get(AlembicAttribute.READ_ONLY))
+        line = cls.from_store(schema, kind, read_only=read_only)
+        asyncio.run(line.run_online(database))
 
     @property
     @abstractmethod

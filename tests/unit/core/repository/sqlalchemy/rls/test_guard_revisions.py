@@ -19,7 +19,8 @@ from loom.stores.sqlalchemy.rls.guard_manifest import (
     GuardRevisions,
     catalog_digest,
 )
-from loom.stores.sqlalchemy.rls.integrity import catalog_problems, require_installed_revision
+from loom.stores.sqlalchemy.rls.integrity import GuardCatalog
+from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
 from loom.testing import make
 
 GUARD = "loom_guard_s1"
@@ -150,7 +151,7 @@ class TestRequireInstalledRevision:
     ) -> None:
         executor = ScriptedExecutor(function_lines[2])
 
-        accepted = require_installed_revision(executor, GUARD, revisions=revisions)
+        accepted = SchemaGuard.require_installed(executor, GUARD, revisions=revisions)
 
         assert accepted is None
 
@@ -160,7 +161,7 @@ class TestRequireInstalledRevision:
         executor = ScriptedExecutor(["a function nobody released"])
 
         with pytest.raises(ConfigError, match="not one this release"):
-            require_installed_revision(executor, GUARD, revisions=revisions)
+            SchemaGuard.require_installed(executor, GUARD, revisions=revisions)
 
     def test_a_guard_below_the_minimum_is_pending(
         self, revisions: GuardRevisions, function_lines: dict[int, list[str]]
@@ -168,7 +169,7 @@ class TestRequireInstalledRevision:
         executor = ScriptedExecutor(function_lines[1])
 
         with pytest.raises(ConfigError, match="guard revision pending"):
-            require_installed_revision(executor, GUARD, revisions=revisions)
+            SchemaGuard.require_installed(executor, GUARD, revisions=revisions)
 
 
 class TestPending:
@@ -229,7 +230,14 @@ class TestCatalogProblemsMinimum:
         installed: int,
         findings: list[tuple[str, str]],
     ) -> None:
-        problems = catalog_problems({FUNCTIONS: function_lines[installed]}, GUARD, revisions)
+        catalog = make(
+            GuardCatalog,
+            guard=GUARD,
+            lines={FUNCTIONS: tuple(function_lines[installed])},
+            objects=(),
+            missing_event_triggers=(),
+        )
+        problems = catalog.problems(owner="owner", revisions=revisions)
 
         assert [(problem.check, problem.actual) for problem in problems] == findings
 

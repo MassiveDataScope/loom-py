@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.rls import create_schema, verify
+from loom.stores.sqlalchemy.rls import verify
 from tests.integration.agnosticism import ledger, notes
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
 
@@ -56,7 +56,7 @@ async def products(
     for product in (notes, ledger):
         database = await scoped_database(product.SCHEMA)
         application = application_for(product, database, tmp_dir)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         built[product.SCHEMA] = (database, application)
     return built
 

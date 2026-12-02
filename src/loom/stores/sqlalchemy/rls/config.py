@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, get_args
 
+from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.schema_names import SchemaNames, schema_identifier, sql_identifier
+from loom.core.stores.database import SchemaConfig, SchemaUser, require_schema_key
 
 Access = Literal["read", "write", "bypass"]
 
@@ -32,6 +34,24 @@ class DatabaseUser:
     login: bool
     access: Access
 
+    @classmethod
+    def from_section(cls, user: str, section: SchemaUser, path: str) -> DatabaseUser:
+        """The database user ``section`` declares.
+
+        Raises:
+            ConfigError: When ``access`` is not one of the declared choices.
+        """
+        choices: tuple[Access, ...] = get_args(Access)
+        access: Access | None = next(
+            (choice for choice in choices if choice == section.access), None
+        )
+        if access is None:
+            raise ConfigError(
+                f"{path}.schema.database_users.{user}.access {section.access!r} "
+                f"is not one of {', '.join(choices)}"
+            )
+        return cls(login=section.login, access=access)
+
 
 @dataclass(frozen=True, slots=True)
 class BootstrapConfig:
@@ -54,6 +74,40 @@ class BootstrapConfig:
     scram_iterations: int = POSTGRES_SCRAM_ITERATIONS
     auditor: str | None = None
     audit_retention_months: int | None = None
+
+    @classmethod
+    def from_schema_config(cls, schema: SchemaConfig, path: str) -> BootstrapConfig:
+        """The guard declaration ``schema`` names, validated.
+
+        Raises:
+            ConfigError: When a required key is missing or a declared name is invalid.
+        """
+        name = require_schema_key(schema.name, path, "name")
+        roles = require_schema_key(schema.roles, path, "roles")
+        users = require_schema_key(schema.database_users, path, "database_users")
+        groups = require_schema_key(schema.groups, path, "groups")
+        version_tables = require_schema_key(schema.version_tables, path, "version_tables")
+        config = cls(
+            schema=name,
+            roles=DatabaseRoles(owner=roles.owner, migrator=roles.migrator),
+            database_users={
+                user: DatabaseUser.from_section(user, section, path)
+                for user, section in users.items()
+            },
+            names=SchemaNames(
+                guard=require_schema_key(schema.guard, path, "guard"),
+                readers=groups.readers,
+                writers=groups.writers,
+                version_table=version_tables.structure,
+                data_version_table=version_tables.data,
+            ),
+            auditor=schema.audit.reader,
+            audit_retention_months=schema.audit.retention_months,
+        )
+        try:
+            return config.validated()
+        except ValueError as exc:
+            raise ConfigError(f"{path}.schema: {exc}") from exc
 
     @property
     def auditor_role(self) -> str:

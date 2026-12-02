@@ -9,9 +9,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.model.scoped import ScopedTables
-from loom.stores.sqlalchemy.rls import create_schema
+from loom.stores.sqlalchemy.plugin import _startup_problems
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from loom.stores.sqlalchemy.rls.integrity import startup_problems
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
 from tests.integration.rls.test_audit_verify import _drift
@@ -25,7 +24,7 @@ async def _problems(
     engine = create_async_engine(database.write, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
-            problems = await startup_problems(
+            problems = await _startup_problems(
                 connection,
                 f"loom_guard_{database.schema}",
                 ScopedTables(),
@@ -42,10 +41,9 @@ class TestStartupAudit:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("books_start")
-        await create_schema(
-            database.migrator,
-            application_for(bookkeeping, database, tmp_path, schema=database.schema),
-        )
+        await application_for(
+            bookkeeping, database, tmp_path, schema=database.schema
+        ).create_tables(database.migrator)
 
         assert await _problems(database, audited=True) == set()
 
@@ -53,10 +51,9 @@ class TestStartupAudit:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("books_unmigrated")
-        await create_schema(
-            database.migrator,
-            application_for(bookkeeping, database, tmp_path, schema=database.schema),
-        )
+        await application_for(
+            bookkeeping, database, tmp_path, schema=database.schema
+        ).create_tables(database.migrator)
 
         protected = await _problems(database, audited=True, recording=("accounts", "memos"))
         unmigrated = await _problems(database, audited=True, recording=("memos", "drafts"))
@@ -68,10 +65,9 @@ class TestStartupAudit:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("books_shape")
-        await create_schema(
-            database.migrator,
-            application_for(bookkeeping, database, tmp_path, schema=database.schema),
-        )
+        await application_for(
+            bookkeeping, database, tmp_path, schema=database.schema
+        ).create_tables(database.migrator)
         await _drift(database, "ALTER TABLE books_shape.audit_log ADD COLUMN note text")
         try:
             assert "audit.shape" in await _problems(database, audited=False)

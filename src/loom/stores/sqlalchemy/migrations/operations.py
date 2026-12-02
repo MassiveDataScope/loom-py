@@ -18,7 +18,7 @@ from alembic.operations import MigrateOperation, Operations
 from loom.core.config import ConfigError
 from loom.core.model.partition import Interval, as_date, range_partitions, validate_interval
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from loom.stores.sqlalchemy.rls.integrity import require_installed_revision
+from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
 from loom.stores.sqlalchemy.scoped_ddl import GuardProtection, GuardSearchPath, SyncExecutor
 
 _IMPORT = "import loom.stores.sqlalchemy.migrations.operations"
@@ -54,22 +54,24 @@ class GuardOperation(MigrateOperation):
     def run(self, operations: GuardOperations) -> None:
         """Make the call with the guard resolved before the application schema.
 
-        The guard name comes from ``run_alembic_env``; outside it the operation
+        The guard name comes from ``RevisionLine.run_alembic_env``; outside it the operation
         is refused, so a revision can never reach a routine the application
         schema shadows.
 
         Raises:
-            ConfigError: Outside ``run_alembic_env``, or when the guard is below
+            ConfigError: Outside ``RevisionLine.run_alembic_env``, or when the guard is below
                 ``minimum_revision``.
         """
         opts = operations.get_context().opts
         schema, guard = opts.get("version_table_schema"), opts.get(GUARD_OPTION)
         if not schema or not guard:
-            raise ConfigError("guard operations run only through loom's run_alembic_env")
+            raise ConfigError(
+                "guard operations run only through loom's RevisionLine.run_alembic_env"
+            )
         path = GuardSearchPath(str(schema), str(guard))
         connection = operations.get_bind()
         if self.minimum_revision is not None:
-            require_installed_revision(connection, path.guard, minimum=self.minimum_revision)
+            SchemaGuard.require_installed(connection, path.guard, minimum=self.minimum_revision)
         with path.guard_first(connection):
             self.call_guard(connection, path)
 

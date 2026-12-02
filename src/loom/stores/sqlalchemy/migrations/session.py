@@ -27,7 +27,7 @@ class MigrationSession:
     """One synchronous connection migrating ``schema``, the owner of its lock, timeouts and commits.
 
     The schema lock is the session advisory lock the bootstrap and
-    ``create_schema`` take as a transaction lock, so none of them runs next to
+    ``StoreSchema.create_tables`` take as a transaction lock, so none of them runs next to
     a migration. Once SQLAlchemy invalidates the connection the session touches
     it no more: the backend died with its lock, and any statement would
     reconnect to a new one.

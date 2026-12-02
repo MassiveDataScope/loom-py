@@ -13,7 +13,6 @@ from sqlalchemy.pool import NullPool
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.stores.database import PoolConfig
 from loom.stores.sqlalchemy.rls import (
-    create_schema,
     install_pool_reset,
     register_scope_source,
     rls_session_settings,
@@ -58,7 +57,7 @@ class TestPoolResidue:
     ) -> None:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         await _seed(database.bypass)
 
         manager = open_session_manager_at(

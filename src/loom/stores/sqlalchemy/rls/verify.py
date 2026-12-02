@@ -41,11 +41,7 @@ from loom.stores.sqlalchemy.rls.audit_verify import (
 from loom.stores.sqlalchemy.rls.config import BYPASS_VERSION_PRIVILEGES, BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Acl, Finding
 from loom.stores.sqlalchemy.rls.findings import diff as _diff
-from loom.stores.sqlalchemy.rls.integrity import (
-    Problem,
-    guard_problems,
-    table_problems,
-)
+from loom.stores.sqlalchemy.rls.integrity import GuardCatalog, Problem
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.scoped_ddl import GuardSearchPath
 
@@ -158,9 +154,8 @@ async def _guard_integrity(
 ) -> list[Finding]:
     row = (await connection.execute(_GUARD_CONFIG)).one_or_none()
     installer = None if row is None else str(row.installer)
-    problems = await guard_problems(
-        connection, bootstrap.names.guard, bootstrap.roles.owner, installer
-    )
+    catalog = await GuardCatalog.read(connection, bootstrap.names.guard)
+    problems = catalog.problems(owner=bootstrap.roles.owner, installer=installer)
     return [_finding(problem) for problem in problems] + _config_findings(row, bootstrap)
 
 
@@ -226,7 +221,9 @@ async def _protection(
     scoped: ScopedTables,
     bootstrap: BootstrapConfig,
 ) -> list[Finding]:
-    problems = await table_problems(connection, bootstrap.names.guard, bootstrap.schema, scoped)
+    problems = await GuardCatalog.table_problems(
+        connection, guard=bootstrap.names.guard, schema=bootstrap.schema, scoped=scoped
+    )
     return [_finding(problem, problem.subject) for problem in problems]
 
 

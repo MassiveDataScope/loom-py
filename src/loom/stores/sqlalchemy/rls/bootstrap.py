@@ -6,7 +6,7 @@ that the guard quotes itself. Passwords never reach the server: only
 SCRAM-SHA-256 verifiers computed on the client do, and the transaction turns
 statement logging off before sending them. The bootstrap takes the schema's
 advisory lock before creating anything, the same lock the revision lines
-and ``create_schema`` take, and re-verifies the guard before it commits.
+and ``StoreSchema.create_tables`` take, and re-verifies the guard before it commits.
 
 Passwords are not SASLprep-normalised: a password must already be in its
 SASLprep normal form, which every ASCII password is.
@@ -31,7 +31,7 @@ from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls.config import POSTGRES_SCRAM_ITERATIONS, BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions, preflight_sql
-from loom.stores.sqlalchemy.rls.integrity import guard_problems
+from loom.stores.sqlalchemy.rls.integrity import GuardCatalog
 from loom.stores.sqlalchemy.scoped_ddl import (
     DEFAULT_LOCK_TIMEOUT,
     LOCK_TIMEOUT,
@@ -153,7 +153,8 @@ async def _reverify(
 ) -> None:
     guard = config.names.guard
     installer = str((await connection.execute(_INSTALLER)).scalar())
-    problems = await guard_problems(connection, guard, config.roles.owner, installer, revisions)
+    catalog = await GuardCatalog.read(connection, guard)
+    problems = catalog.problems(owner=config.roles.owner, installer=installer, revisions=revisions)
     if problems:
         details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
         raise ConfigError(f"the guard {guard} differs from the released one: {details}")

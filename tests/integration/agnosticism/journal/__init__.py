@@ -1,6 +1,6 @@
 """Synthetic product: one range-partitioned table that is both scoped and audited.
 
-Its partitions are created through the guard, after ``create_schema``; each
+Its partitions are created through the guard, after ``StoreSchema.create_tables``; each
 must carry exactly one effective audit trigger, the one the parent clones.
 """
 

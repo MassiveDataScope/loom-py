@@ -25,10 +25,9 @@ from loom.cli.app import app
 from loom.core.config import ConfigError
 from loom.core.model.redaction import RedactedMap
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.migrations import alembic_config, check
+from loom.stores.sqlalchemy.migrations import alembic_config
 from loom.stores.sqlalchemy.rls import (
     apply_bootstrap,
-    create_schema,
     detach_range_partitions,
     ensure_range_partitions,
     verify,
@@ -70,12 +69,12 @@ async def _check(application: StoreSchema, url: str, config: Path) -> object:
     tree = config.parent / "drift_tree"
     tree.mkdir()
     (tree / "env.py").write_text(_SILENT_ENV)
-    return await asyncio.to_thread(check, alembic_config(str(tree), url), application)
+    return await asyncio.to_thread(application.check, alembic_config(str(tree), url))
 
 
 _SITES: dict[str, Site] = {
     "verify": lambda application, url, config: verify(url, application),
-    "create_schema": lambda application, url, config: create_schema(url, application),
+    "create_schema": lambda application, url, config: application.create_tables(url),
     "ensure_partitions": lambda application, url, config: ensure_range_partitions(
         url, application, notes.NoteEvent, dt.date(2026, 1, 1), dt.date(2026, 2, 1)
     ),

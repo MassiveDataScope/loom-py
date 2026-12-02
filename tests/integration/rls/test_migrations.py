@@ -26,7 +26,7 @@ from loom.core.config import ConfigError
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.core.model.redaction import RedactedMap
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
-from loom.stores.sqlalchemy.migrations import alembic_config, check
+from loom.stores.sqlalchemy.migrations import alembic_config
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from tests.integration.agnosticism import bookkeeping, notes, sites
 from tests.integration.rls.conftest import (
@@ -348,11 +348,11 @@ class TestMigrations:
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_check")
         config = trees.config(trees.structural, database.migrator)
 
-        await asyncio.to_thread(check, config, trees.application)
+        await asyncio.to_thread(trees.application.check, config)
 
         await execute(database.superuser, "ALTER TABLE notes_check.notes DROP COLUMN body")
         with pytest.raises(ConfigError, match="body"):
-            await asyncio.to_thread(check, config, trees.application)
+            await asyncio.to_thread(trees.application.check, config)
 
         await execute(
             database.superuser,
@@ -364,17 +364,17 @@ class TestMigrations:
         await execute(database.superuser, f"INSERT INTO {registry} VALUES ({extra}, '[]', '{{}}')")
         extra_only = r"missing \[\], unexpected \['alembic_version'\]"
         with pytest.raises(ConfigError, match=extra_only):
-            await asyncio.to_thread(check, config, trees.application)
+            await asyncio.to_thread(trees.application.check, config)
 
         with streamed_results(), pytest.raises(ConfigError, match=extra_only):
-            await asyncio.to_thread(check, config, trees.application)
+            await asyncio.to_thread(trees.application.check, config)
 
         await execute(
             database.superuser,
             f"DELETE FROM {registry} WHERE rel IN ({extra}, 'notes_check.note_events'::regclass)",
         )
         with pytest.raises(ConfigError, match="registry.*note_events"):
-            await asyncio.to_thread(check, config, trees.application)
+            await asyncio.to_thread(trees.application.check, config)
 
         await execute(
             database.superuser,
@@ -424,7 +424,7 @@ class TestMigrations:
         config = trees.config(trees.structural, database.migrator)
 
         with pytest.raises(ConfigError):
-            await asyncio.to_thread(check, config, application)
+            await asyncio.to_thread(application.check, config)
 
         tables = "SELECT count(*) FROM pg_tables WHERE schemaname = 'notes_readonly'"
         assert await scalar(database.superuser, tables) == 0
@@ -512,7 +512,7 @@ class TestMigrations:
         config = trees.config(trees.structural, database.migrator)
         config.attributes[AlembicAttribute.STORE_SCHEMA] = "a stale schema"
 
-        await asyncio.to_thread(check, config, trees.application)
+        await asyncio.to_thread(trees.application.check, config)
 
         assert config.attributes[AlembicAttribute.STORE_SCHEMA] is trees.application
 
@@ -623,7 +623,7 @@ class TestMigrations:
         assert await scalar(database.superuser, partitions) == (
             "note_events_p202601,note_events_p202602,note_events_p202603"
         )
-        await asyncio.to_thread(check, config, trees.application)
+        await asyncio.to_thread(trees.application.check, config)
         report = await verify(database.superuser, trees.application)
         assert report.ok, report.findings
 
@@ -713,4 +713,4 @@ class TestRostersUpgrade:
         database, trees = rosters_upgraded
         config = trees.config(trees.structural, database.migrator)
 
-        await asyncio.to_thread(check, config, trees.application)
+        await asyncio.to_thread(trees.application.check, config)

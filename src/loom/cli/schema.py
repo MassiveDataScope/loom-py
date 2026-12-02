@@ -195,10 +195,14 @@ def _print_report(report: Report) -> None:
 @audit_app.command("drop-expired")
 def drop_expired(config: _ConfigOption = None) -> None:
     """Drop the oldest audit partition past the retention, as the migrator; one per run."""
-    from loom.stores.sqlalchemy.rls.audit import drop_expired_audit_partition
+    from loom.stores.sqlalchemy.rls.integrity import AuditLog
 
     try:
-        dropped = asyncio.run(_as_migrator(config, drop_expired_audit_partition))
+        dropped = asyncio.run(
+            _as_migrator(
+                config, lambda connection: AuditLog.on(connection).drop_expired_partition()
+            )
+        )
     except ConfigError as exc:
         _fail(exc)
     typer.echo(f"dropped {dropped}" if dropped else "no audit partition is past the retention")
@@ -210,10 +214,12 @@ def ensure_partitions(config: _ConfigOption = None) -> None:
 
     Idempotent; meant for a scheduler between deploys (monthly is enough).
     """
-    from loom.stores.sqlalchemy.rls.audit import ensure_audit_partitions
+    from loom.stores.sqlalchemy.rls.integrity import AuditLog
 
     try:
-        created = asyncio.run(_as_migrator(config, ensure_audit_partitions))
+        created = asyncio.run(
+            _as_migrator(config, lambda connection: AuditLog.on(connection).ensure_partitions())
+        )
     except ConfigError as exc:
         _fail(exc)
     typer.echo(f"created {created} audit partition(s)")

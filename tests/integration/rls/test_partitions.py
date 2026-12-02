@@ -24,7 +24,6 @@ from loom.core.schema_names import sql_identifier
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.rls import (
-    create_schema,
     detach_range_partitions,
     ensure_range_partitions,
     verify,
@@ -59,7 +58,7 @@ async def _installed(
     schema = f"np{secrets.token_hex(3)}"
     database = await scoped_database(schema, revisions=revisions)
     application = application_for(notes, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     return schema, database, application
 
 

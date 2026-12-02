@@ -39,11 +39,14 @@ from loom.stores.sqlalchemy.registry import (
 )
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.integrity import (
+    _LANDING,
     AUDIT_HORIZON_WARNING_MONTHS,
     OWNER_TRIGGER,
-    audit_months_covered,
-    startup_problems,
+    AuditLog,
+    GuardCatalog,
+    Problem,
 )
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
 from loom.stores.sqlalchemy.schema import (
@@ -434,6 +437,41 @@ async def _require_tables(connection: AsyncConnection, store: _Store) -> None:
         )
 
 
+async def _startup_problems(
+    connection: AsyncConnection,
+    guard: str,
+    scoped: ScopedTables,
+    *,
+    audited: bool = False,
+    recording: Sequence[str] = (),
+    revisions: GuardRevisions = GUARD_REVISIONS,
+) -> list[Problem]:
+    """Everything the application user can check before this store serves traffic.
+
+    The landing schema, the guard's catalogue, each scoped table's protection
+    and the audit log, in that order. The audit log is checked whenever it
+    exists, marked tables or not, and an application with audited tables needs
+    revision 3 and the log. ``recording`` names the tables that must carry
+    their audit trigger, so a model marked but never migrated does not write
+    unrecorded rows; those triggers are read only when nothing else differs.
+    ``revisions`` are the guard revisions the catalogue is judged against.
+    """
+    landing = (await connection.execute(_LANDING)).one_or_none()
+    if landing is None:
+        return [Problem("schema.landing", "current_schema()", "an existing schema", "none")]
+    schema = str(landing.schema)
+    catalog = await GuardCatalog.read(connection, guard)
+    problems = catalog.problems(owner=str(landing.owner), revisions=revisions)
+    problems += await GuardCatalog.table_problems(
+        connection, guard=guard, schema=schema, scoped=scoped
+    )
+    log = AuditLog.on(connection, schema=schema, guard=guard)
+    problems += await log.startup_problems(audited=audited)
+    if not problems:
+        problems += await log.trigger_problems(recording)
+    return problems
+
+
 async def _check_guard(
     connection: AsyncConnection,
     scoped: ScopedTables,
@@ -450,7 +488,7 @@ async def _check_guard(
     configuration row is not readable here; ``verify`` checks it.
     """
     guard = require_schema_key(store.schema.guard, store.path, "guard")
-    problems = await startup_problems(
+    problems = await _startup_problems(
         connection, guard, scoped, audited=audited, recording=recording
     )
     if problems:
@@ -459,7 +497,7 @@ async def _check_guard(
             f"the guard {guard} or the scoped tables differ from what this release of loom "
             f"ships: {details}"
         )
-    _warn_audit_horizon(store.key, await audit_months_covered(connection))
+    _warn_audit_horizon(store.key, await AuditLog.on(connection).months_in_current_schema())
 
 
 def _warn_audit_horizon(store: StoreKey, covered: int | None) -> None:

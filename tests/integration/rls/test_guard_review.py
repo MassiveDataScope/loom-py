@@ -22,13 +22,12 @@ from loom.core.model.redaction import Dsn
 from loom.core.schema_names import SchemaNames
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.plugin import _startup_problems
 from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
     DatabaseUser,
     apply_bootstrap,
-    create_schema,
-    integrity,
     verify,
 )
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
@@ -130,7 +129,7 @@ async def _installed(
     schema = _name()
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     return database, application
 
 
@@ -142,7 +141,7 @@ async def _startup_checks(
     engine = create_async_engine(url, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
-            problems = await integrity.startup_problems(
+            problems = await _startup_problems(
                 connection, bootstrap.names.guard, schema.scoped, revisions=revisions
             )
     finally:
@@ -387,7 +386,7 @@ class TestGuardReview:
         application = application_for(bookkeeping, database, tmp_path, schema=schema)
 
         with pytest.raises(ConfigError, match="guard revision pending"):
-            await create_schema(database.migrator, application)
+            await application.create_tables(database.migrator)
 
     async def test_arch1_startup_reports_a_guard_below_the_minimum_revision(
         self, scoped_database: BootstrapFactory, tmp_path: Path

@@ -13,7 +13,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
-from loom.stores.sqlalchemy.rls import create_schema, verify
+from loom.stores.sqlalchemy.rls import verify
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -45,7 +45,7 @@ class TestCreateSchema:
             lambda *_, **__: loom_statements.append("create_all"),
         )
 
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
 
         before_create_all = loom_statements[: loom_statements.index("create_all")]
         assert [label for label in before_create_all if label != "table_check"] == [
@@ -64,8 +64,8 @@ class TestCreateSchema:
         database = await scoped_database("notes_twice")
         application = application_for(notes, database, tmp_path, schema="notes_twice")
 
-        await create_schema(database.migrator, application)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
+        await application.create_tables(database.migrator)
 
         registered = "SELECT count(*) FROM loom_guard_notes_twice.scoped_table"
         assert await scalar(database.superuser, registered) == 3
@@ -94,7 +94,7 @@ class TestCreateSchema:
         await execute(database.superuser, landing_path)
 
         with results(), pytest.raises(ConfigError) as refused:
-            await create_schema(getattr(database, login), application)
+            await application.create_tables(getattr(database, login))
 
         assert str(refused.value) == (
             "the migrator must act as 'notes_land_owner' inside schema 'notes_land', "
@@ -107,7 +107,7 @@ class TestCreateSchema:
         database, shared = hand_built(roles=SHARED_ROLES)
 
         with pytest.raises(ConfigError) as refused:
-            await create_schema(database.migrator, shared)
+            await shared.create_tables(database.migrator)
 
         assert str(refused.value) == (
             f"{shared.path}.schema: database roles must have distinct names; "
@@ -120,14 +120,11 @@ class TestCreateSchema:
         from loom.core.config import ConfigContext
         from loom.core.identity import Identity, reset_identity, set_identity
         from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
-        from loom.stores.sqlalchemy.rls.sources import (
-            clear_scope_sources,
-            register_scope_source,
-        )
+        from loom.stores.sqlalchemy.rls.sources import clear_scope_sources, register_scope_source
 
         database = await scoped_database("notes_wired")
         application = application_for(notes, database, tmp_path, schema="notes_wired")
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         seed = (
             "INSERT INTO notes_wired.notes (owner_id, editor, body) "
             "VALUES ('u1', 'e', 'mine'), ('u2', 'e', 'theirs')"
@@ -189,7 +186,7 @@ class TestCreateSchema:
         guard = f"loom_guard_{database.schema}"
 
         with pytest.raises(ConfigError) as refused:
-            await create_schema(database.migrator, application)
+            await application.create_tables(database.migrator)
 
         assert str(refused.value) == (
             f"the guard of schema '{database.schema}' has missing or misconfigured event "
@@ -240,7 +237,7 @@ class TestCreateSchema:
         await execute(database.superuser, stray)
 
         with pytest.raises(ConfigError, match="is not one this release of loom ships"):
-            await create_schema(database.migrator, application)
+            await application.create_tables(database.migrator)
 
     async def test_external_mode_refuses_a_bypass_connection_without_scoped_tables(
         self,

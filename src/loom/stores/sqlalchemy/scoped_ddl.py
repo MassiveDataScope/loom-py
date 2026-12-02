@@ -120,7 +120,7 @@ class GuardSearchPath:
     application schema never shadows a guard routine; table DDL needs the
     application schema first, then the guard. One call runs without it: the
     DDL listener opens the hatch directly when no path is on the connection,
-    outside ``create_schema``, where the guard's name is unknown.
+    outside ``StoreSchema.create_tables``, where the guard's name is unknown.
     """
 
     schema: str
@@ -209,6 +209,14 @@ class GuardProtection:
             for s in scoped.scopes
         ]
         return cls(scopes, privilege_names(scoped.privileges))
+
+    @property
+    def expected_policies(self) -> frozenset[str]:
+        """The policy names this protection creates: ``loom_select`` and ``loom_<write>``."""
+        writes = {
+            f"loom_{name.lower()}" for name in self.privileges if name != Privilege.SELECT.value
+        }
+        return frozenset({"loom_select", *writes})
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,7 +369,7 @@ def register_listeners(
 def _open_hatch(connection: Connection) -> None:
     """Open the guard's hatch before a scoped table is created.
 
-    A DDL listener's call: outside ``create_schema`` no ``GuardSearchPath`` is
+    A DDL listener's call: outside ``StoreSchema.create_tables`` no ``GuardSearchPath`` is
     on the connection, so the hatch is opened without one.
     """
     connection.execute(_OPEN_HATCH)

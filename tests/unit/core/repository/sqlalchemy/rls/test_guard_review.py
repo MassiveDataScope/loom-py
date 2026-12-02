@@ -4,16 +4,22 @@ import dataclasses
 import re
 from collections import Counter
 from importlib.resources import files
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
 from loom.core.schema_names import SchemaNames
 from loom.stores.sqlalchemy.rls import BootstrapConfig, DatabaseRoles, DatabaseUser
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS, scram_sha256_verifier
-from loom.stores.sqlalchemy.rls.guard_manifest import CATALOG_CHECKS, preflight_sql
-from loom.stores.sqlalchemy.rls.integrity import access_problems, catalog_problems
+from loom.stores.sqlalchemy.rls.guard_manifest import (
+    CATALOG_CHECKS,
+    FUNCTIONS,
+    GuardRevision,
+    GuardRevisions,
+    catalog_digest,
+    preflight_sql,
+)
+from loom.stores.sqlalchemy.rls.integrity import GuardCatalog, GuardObject
+from loom.testing import make
 
 GUARD = files("loom.stores.sqlalchemy.rls") / "guard"
 LITERAL = re.compile(r"'(?:[^']|'')*'")
@@ -36,16 +42,49 @@ def _repeated_literals(text: str) -> dict[str, int]:
     return {literal: count for literal, count in counts.items() if count > MAX_REPEATS}
 
 
-def _function(**overrides: Any) -> Any:
-    row = {
-        "kind": "function",
-        "subject": "protect_scoped_table(tbl regclass)",
-        "name": "protect_scoped_table",
-        "owner": "postgres",
-        "grants": ["o:EXECUTE"],
-        "config": ["search_path=pg_catalog, g, pg_temp"],
-    }
-    return SimpleNamespace(**{**row, **overrides})
+def _function(
+    *,
+    name: str = "protect_scoped_table",
+    grants: tuple[str, ...] = ("o:EXECUTE",),
+    config: tuple[str, ...] = ("search_path=pg_catalog, g, pg_temp",),
+) -> GuardObject:
+    return make(
+        GuardObject,
+        kind="function",
+        subject="protect_scoped_table(tbl regclass)",
+        name=name,
+        owner="postgres",
+        grants=grants,
+        config=config,
+    )
+
+
+def _schema_row() -> GuardObject:
+    return make(
+        GuardObject,
+        kind="schema",
+        name="g",
+        subject="g",
+        owner="postgres",
+        grants=("o:USAGE",),
+        config=(),
+    )
+
+
+def _reviewed(*objects: GuardObject) -> tuple[GuardCatalog, GuardRevisions]:
+    lines = dict.fromkeys(CATALOG_CHECKS, ())
+    lines[FUNCTIONS] = ("present",)
+    catalog = {check: catalog_digest(held) for check, held in lines.items()}
+    revision = make(GuardRevision, number=1, catalog=catalog)
+    revisions = GuardRevisions(released=(revision,), minimum_compatible=1)
+    reviewed = make(
+        GuardCatalog,
+        guard="g",
+        lines=lines,
+        objects=objects,
+        missing_event_triggers=(),
+    )
+    return reviewed, revisions
 
 
 class TestGuardReview:
@@ -69,31 +108,43 @@ class TestGuardReview:
         assert "SET search_path = pg_catalog, pg_temp" in preflight_sql()
 
     def test_a_catalog_that_differs_is_named_by_check(self) -> None:
-        lines = {check: [] for check in CATALOG_CHECKS}
-        lines["constraints"] = ["config.extra"]
+        lines = dict.fromkeys(CATALOG_CHECKS, ())
+        lines[FUNCTIONS] = ("present",)
+        lines["constraints"] = ("config.extra",)
+        catalog = make(
+            GuardCatalog,
+            guard="g",
+            lines=lines,
+            objects=(),
+            missing_event_triggers=(),
+        )
 
-        problems = catalog_problems(lines, "g")
+        problems = catalog.problems(owner="postgres")
 
         assert "guard.constraints" in {problem.check for problem in problems}
 
     def test_a_function_search_path_puts_pg_catalog_first(self) -> None:
-        row = _function(config=["search_path=g, pg_catalog, pg_temp"])
+        catalog, revisions = _reviewed(
+            _schema_row(), _function(config=("search_path=g, pg_catalog, pg_temp",))
+        )
 
-        problems = access_problems([row], "g", "o")
+        problems = catalog.problems(owner="o", revisions=revisions)
 
         assert {problem.check for problem in problems} == {"guard.function_config"}
 
     def test_execute_granted_to_a_foreign_role_is_reported(self) -> None:
-        row = _function(grants=["o:EXECUTE", "r:EXECUTE"])
+        catalog, revisions = _reviewed(_schema_row(), _function(grants=("o:EXECUTE", "r:EXECUTE")))
 
-        problems = access_problems([row], "g", "o")
+        problems = catalog.problems(owner="o", revisions=revisions)
 
         assert {problem.check for problem in problems} == {"guard.function_grants"}
 
     def test_the_password_function_pins_log_statement(self) -> None:
-        row = _function(name="set_password_verifier", grants=[])
+        catalog, revisions = _reviewed(
+            _schema_row(), _function(name="set_password_verifier", grants=())
+        )
 
-        problems = access_problems([row], "g", "o")
+        problems = catalog.problems(owner="o", revisions=revisions)
 
         assert {problem.check for problem in problems} == {"guard.function_config"}
 

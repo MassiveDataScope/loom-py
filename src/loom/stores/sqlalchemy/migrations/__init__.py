@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from loom.core.stores.migrations import RevisionKind
-from loom.stores.sqlalchemy.migrations.alembic_env import alembic_config, check, run_alembic_env
+from loom.stores.sqlalchemy.migrations.alembic_env import alembic_config
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
 from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine
 
@@ -22,7 +22,5 @@ __all__ = [
     "RevisionKind",
     "RevisionLine",
     "alembic_config",
-    "check",
-    "run_alembic_env",
     "scope_protection_hook",
 ]

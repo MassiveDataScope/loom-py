@@ -28,7 +28,7 @@ from loom.core.identity.context import current_identity
 from loom.core.identity.identity import ON_BEHALF_OF_ATTRIBUTE
 from loom.core.model.scoped import ScopedTables
 from loom.core.tracing.context import get_trace_id
-from loom.stores.sqlalchemy.rls.sources import ScopeSource, bind_sources
+from loom.stores.sqlalchemy.rls.sources import _BINDING, ScopeSource, bind_sources
 from loom.stores.sqlalchemy.session_settings import SessionSettings
 
 if TYPE_CHECKING:
@@ -84,12 +84,11 @@ def scoped_session_settings(
         ConfigError: When a declared scope has no binding, or any binding is
             malformed or unregistered.
     """
-    scopes = scoped.declared_scopes
-    missing = sorted(scope for scope in scopes if scope not in scope_sources)
+    missing = sorted(scope for scope in scoped.declared_scopes if scope not in scope_sources)
     if missing:
         raise ConfigError(f"{path}.schema.scopes is missing bindings for {missing}")
     sources = bind_sources(scope_sources, path=path)
-    return _ScopedProvider(scopes, sources, product)
+    return _ScopedProvider(scoped.declared_scopes, sources, product)
 
 
 class _ScopedProvider:
@@ -137,6 +136,29 @@ class DeferredScopedSettings:
         self._scope_sources = dict(scope_sources)
         self._path = path
         self._provide: Callable[[], Mapping[str, str]] | None = None
+
+    def declared_bindings(self, scoped: ScopedTables) -> dict[str, str]:
+        """The bindings of the scopes ``scoped`` declares.
+
+        Request sources are not resolved, so loading a schema does not require
+        them to be registered. Every binding is checked for shape, then each
+        declared scope must have one; the first that does not is named on its own.
+
+        Raises:
+            ConfigError: When a binding has another shape, or a declared scope
+                has none.
+        """
+        for scope, binding in sorted(self._scope_sources.items()):
+            if _BINDING.fullmatch(binding) is None:
+                raise ConfigError(
+                    f"{self._path}.schema.scopes.{scope} {binding!r} must be "
+                    "identity.<attribute> or request.<name>"
+                )
+        declared = sorted(scoped.declared_scopes)
+        for scope in declared:
+            if scope not in self._scope_sources:
+                raise ConfigError(f"{self._path}.schema.scopes.{scope} is missing")
+        return {scope: self._scope_sources[scope] for scope in declared}
 
     def attach(self, scoped: ScopedTables) -> None:
         """Build the provider for the compiled scoped tables; validates every binding."""

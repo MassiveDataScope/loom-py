@@ -11,7 +11,6 @@ import yaml
 from typer.testing import CliRunner
 
 from loom.cli.app import app
-from loom.stores.sqlalchemy.rls import create_schema
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import (
     FIXTURE_USERS,
@@ -92,8 +91,8 @@ class TestSchemaCommands:
         assert await scalar(module_database_uri, RETENTION) == 6
 
         # the migrator logs in with the password the command set
-        await create_schema(
-            database.migrator, application_for(bookkeeping, database, tmp_path, schema=SCHEMA)
+        await application_for(bookkeeping, database, tmp_path, schema=SCHEMA).create_tables(
+            database.migrator
         )
         _set_retention(config, 6)  # application_for rewrote the file without the audit block
 
