@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import msgspec
 
-from loom.ai.compiler._plan import AgentPlan, CompiledInstruction, CompiledOutput
+from loom.ai.compiler import AgentPlan, CompiledInstruction, CompiledOutput
 from loom.ai.declarative import PolicySpec
 from loom.ai.inference import InferenceTarget
 from loom.core.model import msgspec_type

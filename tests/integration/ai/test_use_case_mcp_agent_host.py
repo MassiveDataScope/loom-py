@@ -15,9 +15,8 @@ from __future__ import annotations
 import pytest
 
 from loom.ai.errors import AgentCompilationError, AgentErrorCode, AgentRunError, AgentRunErrorCode
-from loom.ai.execution import AgentHost
+from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.ai.execution._grants import McpGrantView
-from loom.ai.execution._lifecycle import UseCaseMcpGrant
 from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
