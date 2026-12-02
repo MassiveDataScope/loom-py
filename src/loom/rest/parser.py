@@ -65,13 +65,14 @@ class PydanticCommandParser:
             if name in excluded:
                 continue
 
-            annotation = Annotation(sf.type).without(msgspec.UnsetType)
+            default = sf.default if sf.default is not msgspec.NODEFAULT else ...
             if name in patch_fields:
-                field_definitions[name] = (annotation, None)
-            elif sf.default is msgspec.NODEFAULT:
-                field_definitions[name] = (annotation, ...)
-            else:
-                field_definitions[name] = (annotation, sf.default)
+                default = None
+            if sf.encode_name != name:
+                default = pydantic.Field(
+                    default, validation_alias=pydantic.AliasChoices(name, sf.encode_name)
+                )
+            field_definitions[name] = (Annotation(sf.type).without(msgspec.UnsetType), default)
 
         model = cast(
             type[pydantic.BaseModel],

@@ -53,6 +53,12 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
         """Return the note added to the error of each retired key that needs one."""
         return cls._RETIRED_HINTS
 
+    def reserved_option_names(
+        self, built: Mapping[str, Any], reserved: Collection[str] = ()
+    ) -> set[str]:
+        """Return connection fields, built options and any additional reserved names."""
+        return {*self.__struct_fields__, *built, *reserved}
+
     def merge_extra(
         self,
         built: Mapping[str, Any],
@@ -60,29 +66,13 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
         *,
         reserved: Collection[str] = (),
     ) -> dict[str, Any]:
-        """Merge a context's own client options into the options built from a connection.
-
-        A context passes options its connection does not declare (``tz_aware`` for
-        the Mongo repository, ``query_retries`` for the SQL service). It never
-        replaces what the connection decides: the connection is the one place a
-        timeout, a credential or an address is set.
-
-        Args:
-            built: Options the builder derived from this connection: those of its
-                ``client_options()`` and the driver objects the island made of them.
-            extra: The context's options.
-            reserved: Further option names the island decides outside *built*
-                (the boto3 session's ``region_name``...).
-
-        Returns:
-            *built* updated with *extra*.
+        """Merge context options into the driver options built from this connection.
 
         Raises:
-            InvalidValue: When *extra* names a field of this connection, an option of
-                *built* or a reserved option, naming each.
+            InvalidValue: When an extra name matches a connection field, a built
+                option or an explicitly reserved name, listing the collisions.
         """
-        taken = {*self.__struct_fields__, *built, *reserved}
-        clashes = sorted(taken.intersection(extra))
+        clashes = sorted(self.reserved_option_names(built, reserved).intersection(extra))
         if clashes:
             raise InvalidValue(
                 f"{type(self).__name__} already decides {', '.join(clashes)}; "

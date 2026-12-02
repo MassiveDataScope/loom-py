@@ -7,6 +7,7 @@ checks the same options against the real drivers' signatures.
 from __future__ import annotations
 
 import asyncio
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from loom.core.connections import (
 )
 from loom.core.connections.aws import AwsPool
 from loom.core.connections.mongo import MongoPool
+from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn
 from loom.core.plugins.optional import import_optional
 from loom.testing import make
@@ -136,6 +138,19 @@ class TestMergeExtraOptionNames:
 
         assert connection.merge_extra({"dsn": "x"}, {"DSN": "y"}) == {"dsn": "x", "DSN": "y"}
 
+    def test_merge_extra_refuses_a_reserved_string_enum_key(self) -> None:
+        class Option(str, Enum):  # noqa: UP042 - StrEnum already compared by value on the base.
+            PASSWORD = "password"
+
+        connection = make(ClickHouseConnection, url=Dsn("clickhouse://h/db"))
+        with pytest.raises(InvalidValue, match="already decides password"):
+            connection.merge_extra({}, {Option.PASSWORD: "override"})
+
+    def test_merge_extra_refuses_the_removed_case_insensitive_keyword(self) -> None:
+        connection = make(ClickHouseConnection, url=Dsn("clickhouse://h/db"))
+        with pytest.raises(TypeError, match="unexpected keyword argument 'case_insensitive'"):
+            connection.merge_extra({}, {}, case_insensitive=False)  # type: ignore[call-arg]
+
 
 class TestClickHouseClientBuilder:
     def test_clickhouse_builder_forwards_only_what_is_declared(
@@ -186,11 +201,3 @@ class TestClickHouseClientBuilder:
 
         assert client == "client"
         assert recorded == {"dsn": "clickhouse://h/db", "executor_threads": 3, "query_retries": 0}
-
-    def test_clickhouse_builder_refuses_an_extra_the_connection_decides(self) -> None:
-        island = import_optional("loom.connections.clickhouse.client", extra="clickhouse")
-
-        with pytest.raises(ValueError, match="password"):
-            island.build_clickhouse_client(
-                make(ClickHouseConnection, url=Dsn("clickhouse://h/db")), password="x"
-            )

@@ -34,6 +34,18 @@ class TestCommandFields:
         with pytest.raises(TypeError):
             markers["copy"] = markers["tenant_id"]  # type: ignore[index]
 
+    def test_constructor_snapshots_the_supplied_markers(self) -> None:
+        markers = dict(CommandFields.of(MixedCommand).by_name)
+        fields = CommandFields(MixedCommand, markers)
+        markers.clear()
+
+        assert set(fields.by_name) == {"tenant_id", "is_adult"}
+
+    def test_constructor_refuses_assignment(self) -> None:
+        fields = CommandFields(MixedCommand, {})
+        with pytest.raises(TypeError):
+            fields.by_name["copy"] = CommandFields.of(MixedCommand).by_name["tenant_id"]  # type: ignore[index]
+
     def test_empty_for_no_command_fields(self) -> None:
         assert CommandFields.of(PlainCommand).by_name == {}
 
@@ -46,11 +58,11 @@ class TestCommandFields:
     def test_only_internal(self) -> None:
         assert set(CommandFields.of(MixedCommand).internal) == {"tenant_id"}
 
-    def test_patch_true(self) -> None:
-        assert CommandFields.of(PatchCommand).is_patch is True
-
-    def test_patch_false(self) -> None:
-        assert CommandFields.of(PlainCommand).is_patch is False
-
-    def test_only_patch(self) -> None:
-        assert set(CommandFields.of(PatchCommand).patch) == {"email"}
+    @pytest.mark.parametrize(
+        ("command", "names"),
+        [(PatchCommand, {"email"}), (PlainCommand, set())],
+        ids=["patch", "plain"],
+    )
+    def test_patch_markers(self, command: type[Command], names: set[str]) -> None:
+        fields = CommandFields.of(command)
+        assert (set(fields.patch), fields.is_patch) == (names, bool(names))

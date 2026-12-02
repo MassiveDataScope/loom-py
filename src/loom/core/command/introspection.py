@@ -20,6 +20,9 @@ class CommandFields:
     command_type: type
     by_name: Mapping[str, CommandField]
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "by_name", MappingProxyType(dict(self.by_name)))
+
     @staticmethod
     def markers_from_annotations(command_type: type) -> dict[str, CommandField]:
         """Read the first command field marker on each annotated field."""
@@ -39,7 +42,7 @@ class CommandFields:
     def of(command_type: type, /) -> CommandFields:
         """Snapshot the field markers resolved on the struct's class hierarchy."""
         markers = getattr(command_type, "__command_fields__", {})
-        return CommandFields(command_type, MappingProxyType(dict(markers)))
+        return CommandFields(command_type, markers)
 
     @property
     def input(self) -> dict[str, CommandField]:

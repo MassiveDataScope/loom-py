@@ -42,8 +42,8 @@ class PartitionInterval(StrEnum):
             return day.replace(day=1)
         return day
 
-    def following(self, period: dt.date) -> dt.date:
-        """Return the first day of the next period."""
+    def _following(self, period: dt.date) -> dt.date:
+        """Advance from a period start to the next period start."""
         if self is PartitionInterval.YEAR:
             return period.replace(year=period.year + 1)
         if self is PartitionInterval.MONTH:
@@ -96,7 +96,7 @@ class PartitionRange:
         stop = as_date(end)
         partitions: list[Self] = []
         while period < stop:
-            following = interval.following(period)
+            following = interval._following(period)
             partitions.append(cls._from_bounds(table, period, following, interval))
             period = following
         return tuple(partitions)

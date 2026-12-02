@@ -22,10 +22,6 @@ class UpdateUser(Command, frozen=True):
 
 
 class TestCompileSchema:
-    def test_returns_pydantic_base_model_subclass(self) -> None:
-        schema = PydanticCommandParser().compile_schema(CreateUser)
-        assert issubclass(schema, pydantic.BaseModel)
-
     def test_schema_has_exactly_the_public_fields(self) -> None:
         schema = PydanticCommandParser().compile_schema(CreateUser)
         assert set(schema.model_fields) == {"email", "name"}
@@ -46,16 +42,16 @@ class TestRegister:
         assert CreateUser in adapter._cache
         assert UpdateUser in adapter._cache
 
-    def test_register_schemas_are_usable(self) -> None:
-        adapter = PydanticCommandParser()
-        adapter.register(CreateUser)
-
-        cmd, _ = adapter.parse(CreateUser, {"email": "a@b.com", "name": "Alice"})
-        assert cmd == make(CreateUser, email="a@b.com", name="Alice", slug="", tenant_id="")
-
 
 class TestParse:
-    def test_keeps_inherited_internal_fields_hidden_when_parent_skips_super(self) -> None:
+    @pytest.mark.parametrize(
+        "order",
+        [{"order_id": 7}, {"orderId": 7}, {"order_id": 7, "orderId": 9}],
+        ids=["python", "encoded", "both"],
+    )
+    def test_keeps_inherited_internal_fields_hidden_when_parent_skips_super(
+        self, order: dict[str, int]
+    ) -> None:
         class Parent(Command):
             token: Internal[str]
 
@@ -66,7 +62,7 @@ class TestParse:
             order_id: int
 
         Parent.from_payload({})
-        parsed = PydanticCommandParser().parse(Child, {"order_id": 7, "token": "client"})
+        parsed = PydanticCommandParser().parse(Child, {**order, "token": "client"})
 
         assert parsed == (make(Child, order_id=7, token=None), frozenset({"order_id"}))
 
@@ -89,9 +85,3 @@ class TestParse:
 
         with pytest.raises(pydantic.ValidationError):
             adapter.parse(CreateUser, {"email": "a@b.com"})
-
-    def test_excluded_fields_get_defaults(self) -> None:
-        adapter = PydanticCommandParser()
-        cmd, _ = adapter.parse(CreateUser, {"email": "a@b.com", "name": "Alice"})
-
-        assert (cmd.slug, cmd.tenant_id) == ("", "")

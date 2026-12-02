@@ -141,13 +141,51 @@ class ArgumentBinder:
                 for step in plan.exists_steps
             ),
         )
-        checks = (_computes(plan), _rules(plan))
+        checks = (self._computes(plan), self._rules(plan))
         return _PlanSteps(
             plan,
             _combined(binds),
             fetches,
             _combined(checks),
         )
+
+    @staticmethod
+    def _computes(plan: ExecutionPlan) -> Bind | None:
+        binding = plan.input_binding
+        if binding is None or not plan.compute_steps:
+            return None
+        computes = tuple((step, f"Compute {step.label}") for step in plan.compute_steps)
+
+        def apply(call: _ExecuteArguments) -> None:
+            command = call.bound[binding.name]
+            for step, label in computes:
+                command = step.apply(command, call.fields_set, call.bound)
+                call.started.step(label)
+            call.bound[binding.name] = command
+
+        return apply
+
+    @staticmethod
+    def _rules(plan: ExecutionPlan) -> Bind | None:
+        binding = plan.input_binding
+        if binding is None or not plan.rule_steps:
+            return None
+        rules = tuple((step, f"Rule {step.label}") for step in plan.rule_steps)
+
+        def check(call: _ExecuteArguments) -> None:
+            command = call.bound[binding.name]
+            violations: list[RuleViolationError] = []
+            for step, label in rules:
+                try:
+                    step.check(command, call.fields_set, call.bound)
+                    call.started.step(label)
+                except RuleViolationError as exc:
+                    violations.append(exc)
+                    call.started.rule_failed(step.label, exc)
+            if violations:
+                raise RuleViolationsError(violations)
+
+        return check
 
     def _executions(self, plan: ExecutionPlan) -> Bind | None:
         """Inject one value per execution binding, resolved in this execution.
@@ -326,41 +364,3 @@ def _command(plan: ExecutionPlan) -> Bind | None:
         call.started.step("Bind Input")
 
     return bind
-
-
-def _computes(plan: ExecutionPlan) -> Bind | None:
-    binding = plan.input_binding
-    if binding is None or not plan.compute_steps:
-        return None
-    computes = tuple((step, f"Compute {step.label}") for step in plan.compute_steps)
-
-    def apply(call: _ExecuteArguments) -> None:
-        command = call.bound[binding.name]
-        for step, label in computes:
-            command = step.apply(command, call.fields_set, call.bound)
-            call.started.step(label)
-        call.bound[binding.name] = command
-
-    return apply
-
-
-def _rules(plan: ExecutionPlan) -> Bind | None:
-    binding = plan.input_binding
-    if binding is None or not plan.rule_steps:
-        return None
-    rules = tuple((step, f"Rule {step.label}") for step in plan.rule_steps)
-
-    def check(call: _ExecuteArguments) -> None:
-        command = call.bound[binding.name]
-        violations: list[RuleViolationError] = []
-        for step, label in rules:
-            try:
-                step.check(command, call.fields_set, call.bound)
-                call.started.step(label)
-            except RuleViolationError as exc:
-                violations.append(exc)
-                call.started.rule_failed(step.label, exc)
-        if violations:
-            raise RuleViolationsError(violations)
-
-    return check
