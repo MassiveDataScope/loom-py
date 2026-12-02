@@ -49,8 +49,8 @@ class TestHttpImportContainment:
         [
             (["loom.http.asgi"], "fastapi,starlette"),
             (["loom.ai._transport"], "fastapi"),
-            (["loom.rest", "loom.rest.errors"], "fastapi,starlette"),
-            (_celery_modules(), "fastapi,starlette"),
+            (["loom.rest", "loom.rest.errors"], "fastapi,starlette,pydantic"),
+            (_celery_modules(), "fastapi,starlette,pydantic"),
         ],
         ids=["http-asgi", "ai-transport", "rest", "celery"],
     )

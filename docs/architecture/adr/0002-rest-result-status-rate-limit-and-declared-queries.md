@@ -119,7 +119,7 @@ class Created(Generic[T]):
   refuses `Created` on a route whose `status_code` is already 201. The
   result type and the type `Created` wraps are resolved once and held on
   `CompiledRoute` (`result_type`, `created_type`).
-- `LoomRestAdapter` unwraps `Created` the same way (201, the value, and
+- The generated route unwraps `Created` the same way (201, the value, and
   `Location` when given). Only the invoker, jobs and Celery receive the
   wrapper as is; a caller that only wants the value reads `.value`.
 - The span attribute `status_code` is set before the use case runs
@@ -601,7 +601,7 @@ turns into a status and a header.
 
 - `Created(value, location=None)`: when set, the 201 carries `Location`
   (RFC 9110 §15.3.2), and OpenAPI declares that header on every 201 it
-  documents. `LoomRestAdapter` answers a `Created` the same way. A location
+  documents. The generated route answers a `Created` the same way. A location
   must be non-empty and hold only characters allowed in an RFC 3986 URI
   reference (unreserved, reserved and percent-encoded); the check is per
   character, not structural. Anything else raises `ValueError`, and a

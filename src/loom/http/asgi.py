@@ -27,8 +27,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from http import HTTPStatus
-from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
 import msgspec
 
@@ -106,15 +105,21 @@ class HttpErrorResponse:
         code: Stable machine-readable code.
         message: Text safe to show the caller.
         headers: Headers sent after ``content-type`` and ``content-length``.
-        fields: Extra detail fields, in order, after ``trace_id``. The caller
-            hands over a snapshot it no longer changes.
+        fields: Extra detail ``(key, value)`` pairs, in order, after ``trace_id``.
     """
 
     status: HTTPStatus
     code: str
     message: str
     headers: tuple[tuple[str, str], ...] = ()
-    fields: Mapping[str, Any] = MappingProxyType({})
+    fields: tuple[tuple[str, Any], ...] = ()
+
+    RESERVED_KEYS: ClassVar[tuple[ErrorField, ...]] = (
+        ErrorField.CODE,
+        ErrorField.MESSAGE,
+        ErrorField.TRACE_ID,
+    )
+    """The detail keys every reply owns; a field may not take one."""
 
     @classmethod
     def payload_too_large(cls, max_bytes: int) -> HttpErrorResponse:
@@ -139,11 +144,12 @@ class HttpErrorResponse:
         The first three are keyed by :class:`ErrorField`; each field keeps the
         key object it was given.
         """
+        code_key, message_key, trace_key = self.RESERVED_KEYS
         return {
-            ErrorField.CODE: self.code,
-            ErrorField.MESSAGE: self.message,
-            ErrorField.TRACE_ID: get_trace_id(),
-            **self.fields,
+            code_key: self.code,
+            message_key: self.message,
+            trace_key: get_trace_id(),
+            **dict(self.fields),
         }
 
     async def send(self, send: _Send) -> None:

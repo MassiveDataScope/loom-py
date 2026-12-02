@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Collection, Mapping
 from http import HTTPStatus
-from types import MappingProxyType
 from typing import Any, ClassVar
 
 from loom.core.errors import (
@@ -31,7 +30,6 @@ INTERNAL_ERROR_MESSAGE = "An unexpected error occurred"
 _UNAVAILABLE_MESSAGE = "The service is temporarily unavailable"
 _logger = logging.getLogger(__name__)
 _FieldProjection = Callable[[Any], dict[str, Any]]
-_OWNED_FIELDS = (asgi.ErrorField.CODE, asgi.ErrorField.MESSAGE, asgi.ErrorField.TRACE_ID)
 
 
 class HttpErrorMapper:
@@ -206,14 +204,15 @@ class HttpErrorMapper:
     def _convert(self, error: CodedError) -> HttpErrorResponse:
         status = self._status_for(error)
         message = self.public_message(status, error.message, reveal=error.public_message is True)
+        code = error.code
         typed = self._typed_fields(error)
-        public = self._public_detail(error, owned=(*_OWNED_FIELDS, *typed))
+        public = self._public_detail(error, owned=(*HttpErrorResponse.RESERVED_KEYS, *typed))
         return HttpErrorResponse(
             status,
-            error.code,
+            code,
             message,
             self._headers(error, status),
-            MappingProxyType({**typed, **public}),
+            tuple({**typed, **public}.items()),
         )
 
     def _status_for(self, error: CodedError) -> HTTPStatus:

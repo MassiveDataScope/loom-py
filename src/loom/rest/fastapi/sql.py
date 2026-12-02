@@ -174,13 +174,14 @@ def _make_sql_handler(
             raise
         except CodedError as exc:
             response = _error_mapper.response_for(exc)
+            http_error = http_exception_of(response)
             if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 _logger.error(
                     RestEvent.SQL_ENDPOINT_FAILED,
                     extra={StoresKey.CONNECTION: name},
                     exc_info=exc,
                 )
-            raise http_exception_of(response) from exc
+            raise http_error from exc
         except Exception:
             _logger.exception(RestEvent.SQL_ENDPOINT_UNHANDLED, extra={StoresKey.CONNECTION: name})
             return internal_error_response()
