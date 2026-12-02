@@ -464,7 +464,8 @@ class TestMigrations:
         await asyncio.to_thread(command.upgrade, config, "head")
 
         assert loom_statements == [
-            *("landing", "other", "lock_timeout", "lock", "guard_first", "prepare", "commit"),
+            *("landing", "other", "other", "lock_timeout", "lock", "guard_first", "prepare"),
+            "commit",
             *("timeouts", "other", "other", "other", "other", "guard_first", "assert", "commit"),
             *("timeouts", "guard_first", "other", "other", "other", "assert", "commit"),
             *("timeouts", "unlock", "commit"),
