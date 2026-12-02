@@ -10,9 +10,14 @@
   - `required_guard_revision(audited)` is `GUARD_REVISIONS.required_for(audited)`.
   - `revision_of(functions_digest)` (`rls.integrity`) is `GUARD_REVISIONS.identify(functions_digest)`.
   - `require_revision`, `require_guard_revision` (async) and `require_guard_revision_sync` are `require_installed_revision`; the decision on the catalogue lines is `GuardRevisions.require_functions(lines, guard, *, minimum=None)`.
-  - `FUNCTIONS` and `CATALOG_CHECKS` move from `rls.integrity` to `rls.guard_manifest`, with `digest` and `catalog_digest`; the catalogue query `_CATALOG_SQL` is `rls.catalog.CATALOG`, with `catalog_parameters`, `guard_parameters` and `catalog_lines`. `SyncExecutor` stays in `rls.integrity`.
+  - `FUNCTIONS` and `CATALOG_CHECKS` move from `rls.integrity` to `rls.guard_manifest`, with `digest` and `catalog_digest`; the catalogue query `_CATALOG_SQL` is `rls.catalog.CATALOG`, with `catalog_parameters`, `guard_parameters` and `catalog_lines`. `SyncExecutor` lives in `loom.stores.sqlalchemy.scoped_ddl`, beside the guard calls that take it.
 
   New: `apply_bootstrap(..., revisions=GUARD_REVISIONS)` installs only the revisions given (`GUARD_REVISIONS.as_of(n)` installs an older guard, lowers `minimum_compatible` to `n` when it was above, and raises `InvalidValue` for `n` below 1), and `startup_problems` and `guard_problems` take `revisions=`, and `catalog_problems(lines, guard, revisions=GUARD_REVISIONS)` judges against them.
+
+- **stores (sqlalchemy):** every guard call goes through two objects of `loom.stores.sqlalchemy.scoped_ddl`: `GuardSearchPath(schema, guard)` puts the guard first (`put_guard_first`, `put_application_first`, the `guard_first(connection)` bracket that restores the application-first path unless a `DBAPIError` aborted the transaction), opens the hatch and runs the schema assertion, and `GuardTable(schema, name)`, which validates both names when built, protects, unprotects and grants a table and creates, detaches and lists its partitions. Each Alembic guard operation makes its own call (`call_guard(connection, path)`) and declares the guard revision it needs (`minimum_revision`); `run_guard_operation` takes any `GuardOperation`. Same statements, transactions, messages and error types. Removed from `scoped_ddl`, with no alias:
+  - `scope_documents(scoped)` is `ScopedTable.scope_documents()` (`loom.core.model.scoped`).
+  - `protect_parameters`, `grant_parameters`, `table_parameters`, `create_partition_parameters`, `detach_partition_parameters`, `create_partition_calls` and `detach_partition_calls` are the methods of `GuardTable`; the readers' and writers' privilege names of an unscoped table are `group_privilege_names(privileges)`.
+  - The type aliases `Parameters`, `GuardCall` and `PartitionCall` are gone.
 
 - **stores:** `build_page_result` is no longer exported from `loom.core.stores.repository` (nor `loom.core.stores.repository.query`), with no alias left behind. Build a page with the named constructor `PageResult.from_page(items, total_count, page_params)`.
 

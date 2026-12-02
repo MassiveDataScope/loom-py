@@ -47,7 +47,7 @@ from loom.stores.sqlalchemy.rls.integrity import (
     table_problems,
 )
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
-from loom.stores.sqlalchemy.scoped_ddl import ASSERT_SCHEMA, GUARD_FIRST
+from loom.stores.sqlalchemy.scoped_ddl import GuardSearchPath
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -94,8 +94,6 @@ _SERIALS: Final = text(SERIALS)
 _FOREIGN_KEYS: Final = text(FOREIGN_KEYS)
 _GUARD_CONFIG: Final = text(GUARD_CONFIG)
 _MEMBERS: Final = text(MEMBERS)
-_GUARD_FIRST: Final = text(GUARD_FIRST)
-_ASSERT_SCHEMA: Final = text(ASSERT_SCHEMA)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,10 +120,10 @@ async def verify(url: str, schema: StoreSchema) -> Report:
     bootstrap = schema.bootstrap
     if bootstrap is None:
         return Report(ok=True, findings=())
-    guard = {"guard": bootstrap.names.guard}
+    path = GuardSearchPath.from_bootstrap(bootstrap)
     database = schema.database_at(url, source="url")
     async with connect_store(database) as connection:
-        await connection.execute(_GUARD_FIRST, guard)
+        await connection.run_sync(path.put_guard_first)
         findings = await _guard_integrity(connection, bootstrap)
         audit = await audit_state(connection, bootstrap.schema, bootstrap.names.guard)
         findings += audit_findings(audit, schema.recording_audit_tables)
@@ -134,7 +132,7 @@ async def verify(url: str, schema: StoreSchema) -> Report:
         findings += await _registry(connection, schema.scoped, bootstrap)
         findings += await _protection(connection, schema.scoped, bootstrap)
         findings += await _assertion(connection)
-        await connection.execute(_GUARD_FIRST, guard)
+        await connection.run_sync(path.put_guard_first)
         acl, sequences = await _acl(connection, bootstrap.schema)
         findings += _group_privileges(acl, schema.scoped, bootstrap)
         findings += await _sequence_usage(connection, acl, schema.scoped, bootstrap)
@@ -234,7 +232,7 @@ async def _protection(
 
 async def _assertion(connection: AsyncConnection) -> list[Finding]:
     try:
-        await connection.execute(_ASSERT_SCHEMA)
+        await connection.run_sync(GuardSearchPath.assert_schema)
     except DBAPIError as exc:
         await connection.rollback()
         return [Finding(None, "assertion", "passes", str(exc.orig))]

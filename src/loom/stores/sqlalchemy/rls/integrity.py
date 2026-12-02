@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Protocol
+from typing import Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -38,7 +38,7 @@ from loom.stores.sqlalchemy.rls.guard_manifest import (
     GuardRevisions,
     catalog_digest,
 )
-from loom.stores.sqlalchemy.scoped_ddl import MISSING_EVENT_TRIGGERS
+from loom.stores.sqlalchemy.scoped_ddl import MISSING_EVENT_TRIGGERS, SyncExecutor
 
 AUDIT_SHAPE: Final = (
     "WITH log AS (SELECT to_regclass(quote_ident(:schema) || '.audit_log') AS rel) "
@@ -330,12 +330,6 @@ def _protection_problems(row: Any, table: ScopedTable) -> list[Problem]:
         for check, passed, wanted, got in checks
         if not passed
     ]
-
-
-class SyncExecutor(Protocol):
-    """A synchronous connection, or the bind Alembic hands an operation."""
-
-    def execute(self, statement: Any, parameters: Any = ..., /) -> Any: ...
 
 
 def require_installed_revision(

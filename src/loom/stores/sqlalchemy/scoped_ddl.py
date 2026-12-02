@@ -1,28 +1,36 @@
-"""Calls to the guard made next to a table's creation, so it is protected in the same transaction.
+"""Calls to the guard: the search path they run under, a table's calls, and the DDL listeners.
 
 Every statement is a constant; the schema, table, scopes and privileges travel
-as bound parameters and Postgres quotes them. loom names nothing. The
-listeners fire only on Postgres, so another dialect creates plain tables.
-Inside ``create_schema`` each guard call resolves the guard first and then
-restores the application-first path the table DDL needs.
+as bound parameters and Postgres quotes them. loom names nothing.
+:class:`GuardSearchPath` puts the guard first for a call and restores the
+application-first path table DDL needs; :class:`GuardTable` makes each call
+about one table. The listeners call the guard next to a table's creation, so
+it is protected in the same transaction; they fire only on Postgres, so
+another dialect creates plain tables.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import Any, Final, get_args
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from sqlalchemy import Connection, Table, event, text
+from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
-from loom.core.model.field import Reach
 from loom.core.model.partition import PartitionRange
 from loom.core.model.privilege import Privilege
 from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.core.schema_names import schema_identifier, sql_identifier
+
+if TYPE_CHECKING:
+    from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 
 SCHEMA_KEY: Final = "loom.schema"
 GUARD_PATH: Final = "loom.guard_path"
@@ -82,28 +90,153 @@ MISSING_EVENT_TRIGGERS: Final = (
     "AND p.proname = t.handler AND p.pronargs = 0)"
 )
 
-Parameters = dict[str, Any]
-GuardCall = Callable[[Connection, Parameters], None]
-PartitionCall = tuple[str, Parameters]
 _OPEN_HATCH: Final = text(OPEN_HATCH)
 _PROTECT: Final = text(PROTECT)
+_UNPROTECT: Final = text(UNPROTECT)
 _GRANT_TABLE: Final = text(GRANT_TABLE)
+_ASSERT_SCHEMA: Final = text(ASSERT_SCHEMA)
+_CREATE_RANGE_PARTITION: Final = text(CREATE_RANGE_PARTITION)
+_DETACH_PARTITION: Final = text(DETACH_PARTITION)
+_PARTITIONS: Final = text(PARTITIONS)
 _GUARD_FIRST: Final = text(GUARD_FIRST)
 _APP_FIRST: Final = text(APP_FIRST)
 
 
-def scope_documents(scoped: ScopedTable) -> list[dict[str, Any]]:
-    """The scopes of ``scoped`` as the guard reads them, after validating each column and reach."""
-    for scope in scoped.scopes:
-        sql_identifier(scope.column)
-        if scope.on not in get_args(Reach):
-            raise InvalidValue(
-                f"scope {scope.scope!r} has reach {scope.on!r}; expected one of {get_args(Reach)}"
-            )
-    return [
-        {"col": s.column, "scope": s.scope, "on": s.on, "elevable": s.elevable}
-        for s in scoped.scopes
-    ]
+class SyncExecutor(Protocol):
+    """A synchronous connection, or the bind Alembic hands an operation."""
+
+    def execute(self, statement: Any, parameters: Any = ..., /) -> Any: ...
+
+
+@dataclass(frozen=True, slots=True)
+class GuardSearchPath:
+    """The search path under which the guard of ``schema`` is called, and its schema-wide calls.
+
+    Every guard call resolves the guard first, so the application schema
+    never shadows a guard routine; table DDL needs the application schema
+    first, then the guard.
+    """
+
+    schema: str
+    guard: str
+
+    @classmethod
+    def from_bootstrap(cls, bootstrap: BootstrapConfig) -> GuardSearchPath:
+        """The search path of the guard ``bootstrap`` installs for its schema."""
+        return cls(bootstrap.schema, bootstrap.names.guard)
+
+    def put_guard_first(self, connection: SyncExecutor) -> None:
+        """Resolve the guard before any other schema, for the rest of the transaction."""
+        connection.execute(_GUARD_FIRST, {"guard": self.guard})
+
+    def put_application_first(self, connection: SyncExecutor) -> None:
+        """Restore the path table DDL needs: the application schema, then the guard."""
+        connection.execute(_APP_FIRST, {"schema": self.schema, "guard": self.guard})
+
+    @contextmanager
+    def guard_first(self, connection: SyncExecutor) -> Iterator[None]:
+        """Put the guard first for the block, then restore the application-first path.
+
+        A ``DBAPIError`` leaves the path as it is: it aborted the transaction,
+        whose rollback restores the path and refuses any further statement.
+        """
+        self.put_guard_first(connection)
+        aborted = False
+        try:
+            yield
+        except DBAPIError:
+            aborted = True
+            raise
+        finally:
+            if not aborted:
+                self.put_application_first(connection)
+
+    @staticmethod
+    def open_hatch(connection: SyncExecutor) -> None:
+        """Open the guard's hatch for the rest of the transaction; the guard is first."""
+        connection.execute(_OPEN_HATCH)
+
+    @staticmethod
+    def assert_schema(connection: SyncExecutor) -> None:
+        """Run the guard's assertion over the application schema; the guard is first."""
+        connection.execute(_ASSERT_SCHEMA)
+
+    def table(self, name: str) -> GuardTable:
+        """The table ``name`` of the application schema, as the guard is called about it."""
+        return GuardTable(self.schema, name)
+
+
+@dataclass(frozen=True, slots=True)
+class GuardTable:
+    """One table of an application schema, as guard calls name it.
+
+    The schema and the name travel as bound parameters; the guard quotes them.
+    Each call expects the guard first on the search path.
+
+    Raises:
+        InvalidValue: When the schema or the name is not an identifier Postgres
+            keeps as written.
+    """
+
+    schema: str
+    name: str
+
+    def __post_init__(self) -> None:
+        schema_identifier(self.schema)
+        sql_identifier(self.name)
+
+    def protect(
+        self,
+        connection: SyncExecutor,
+        scopes: Sequence[Mapping[str, Any]],
+        privileges: Sequence[str],
+    ) -> None:
+        """Register and protect the table with these scope documents and privileges."""
+        parameters = {**self._parameters, "scopes": json.dumps(scopes), "privileges": privileges}
+        connection.execute(_PROTECT, parameters)
+
+    def unprotect(self, connection: SyncExecutor) -> None:
+        """Unregister the table and drop its protection; the hatch is open."""
+        connection.execute(_UNPROTECT, self._parameters)
+
+    def grant(
+        self, connection: SyncExecutor, readers: Sequence[str], writers: Sequence[str]
+    ) -> None:
+        """Grant an unscoped table's privileges to the schema's reader and writer groups."""
+        connection.execute(
+            _GRANT_TABLE, {**self._parameters, "readers": readers, "writers": writers}
+        )
+
+    def create_partitions(
+        self, connection: SyncExecutor, partitions: Iterable[PartitionRange]
+    ) -> tuple[str, ...]:
+        """Create each partition, in order; the names of those the guard created."""
+        created: list[str] = []
+        for partition in partitions:
+            bounds = {"lower": partition.lower, "upper": partition.upper}
+            parameters = {**self._parameters, "partition": sql_identifier(partition.name), **bounds}
+            if connection.execute(_CREATE_RANGE_PARTITION, parameters).scalar():
+                created.append(partition.name)
+        return tuple(created)
+
+    def detach_partitions(
+        self, connection: SyncExecutor, names: Iterable[str], *, drop: bool
+    ) -> tuple[str, ...]:
+        """Detach, and with ``drop`` drop, each partition; the names of those that existed."""
+        detached: list[str] = []
+        for name in names:
+            parameters = {**self._parameters, "partition": sql_identifier(name), "drop": drop}
+            if connection.execute(_DETACH_PARTITION, parameters).scalar():
+                detached.append(name)
+        return tuple(detached)
+
+    def partition_names(self, connection: SyncExecutor) -> list[str]:
+        """The table's current partitions, by name."""
+        return [str(row[0]) for row in connection.execute(_PARTITIONS, self._parameters)]
+
+    @property
+    def _parameters(self) -> dict[str, str]:
+        return {"schema": self.schema, "table": self.name}
 
 
 def privilege_names(privileges: frozenset[Privilege]) -> list[str]:
@@ -111,68 +244,13 @@ def privilege_names(privileges: frozenset[Privilege]) -> list[str]:
     return [p.value for p in _ORDER if p in privileges]
 
 
-def protect_parameters(schema: str, table: str, scoped: ScopedTable) -> Parameters:
-    """Bound parameters of :data:`PROTECT` for ``schema.table``."""
-    return {
-        **table_parameters(schema, table),
-        "scopes": json.dumps(scope_documents(scoped)),
-        "privileges": privilege_names(scoped.privileges),
-    }
-
-
-def grant_parameters(
-    schema: str, table: str, privileges: Mapping[str, frozenset[Privilege]]
-) -> Parameters:
-    """Bound parameters of :data:`GRANT_TABLE` for an unscoped table."""
-    return {
-        **table_parameters(schema, table),
-        "readers": privilege_names(privileges.get("readers", frozenset())),
-        "writers": privilege_names(privileges.get("writers", frozenset())),
-    }
-
-
-def create_partition_parameters(schema: str, table: str, partition: PartitionRange) -> Parameters:
-    """Bound parameters of :data:`CREATE_RANGE_PARTITION` for one partition of ``schema.table``."""
-    return {
-        **table_parameters(schema, table),
-        "partition": sql_identifier(partition.name),
-        "lower": partition.lower,
-        "upper": partition.upper,
-    }
-
-
-def detach_partition_parameters(
-    schema: str, table: str, partition: str, *, drop: bool
-) -> Parameters:
-    """Bound parameters of :data:`DETACH_PARTITION` for one partition of ``schema.table``."""
-    return {**table_parameters(schema, table), "partition": sql_identifier(partition), "drop": drop}
-
-
-def create_partition_calls(
-    schema: str, table: str, partitions: Iterable[PartitionRange]
-) -> Iterator[PartitionCall]:
-    """Each partition's name and the parameters of :data:`CREATE_RANGE_PARTITION`, in order.
-
-    The guard answers each call with whether it created the partition.
-    """
-    for partition in partitions:
-        yield partition.name, create_partition_parameters(schema, table, partition)
-
-
-def detach_partition_calls(
-    schema: str, table: str, names: Iterable[str], *, drop: bool
-) -> Iterator[PartitionCall]:
-    """Each name and the parameters of :data:`DETACH_PARTITION`, in order.
-
-    The guard answers each call with whether the partition existed.
-    """
-    for name in names:
-        yield name, detach_partition_parameters(schema, table, name, drop=drop)
-
-
-def table_parameters(schema: str, table: str) -> Parameters:
-    """The validated schema and table a guard call resolves inside Postgres."""
-    return {"schema": schema_identifier(schema), "table": sql_identifier(table)}
+def group_privilege_names(
+    privileges: Mapping[str, frozenset[Privilege]],
+) -> tuple[list[str], list[str]]:
+    """The privileges of an unscoped table's readers and writers, each in canonical order."""
+    readers = privilege_names(privileges.get("readers", frozenset()))
+    writers = privilege_names(privileges.get("writers", frozenset()))
+    return readers, writers
 
 
 def validate_timeout(value: str) -> str:
@@ -219,42 +297,38 @@ def register_listeners(
     scoped: ScopedTable | None,
     privileges: Mapping[str, frozenset[Privilege]],
 ) -> None:
-    """Attach the Postgres-only listeners once per table."""
+    """Attach the Postgres-only listeners once per table.
+
+    The scope documents and the table's name are validated here, when the
+    model compiles.
+    """
     if table.info.get(_REGISTERED):
         return
     table.info[_REGISTERED] = True
     if scoped is not None:
-        event.listen(table, "before_create", _postgres_only(_open_hatch, {}))
-        parameters = protect_parameters(schema, table.name, scoped)
-        event.listen(table, "after_create", _postgres_only(_protect, parameters))
+        protect = partial(
+            GuardTable(schema, table.name).protect,
+            scopes=scoped.scope_documents(),
+            privileges=privilege_names(scoped.privileges),
+        )
+        event.listen(table, "before_create", _postgres_only(GuardSearchPath.open_hatch))
+        event.listen(table, "after_create", _postgres_only(protect))
         return
     if any(privileges.values()):
-        parameters = grant_parameters(schema, table.name, privileges)
-        event.listen(table, "after_create", _postgres_only(_grant_table, parameters))
+        readers, writers = group_privilege_names(privileges)
+        grant = partial(GuardTable(schema, table.name).grant, readers=readers, writers=writers)
+        event.listen(table, "after_create", _postgres_only(grant))
 
 
-def _open_hatch(connection: Connection, parameters: Parameters) -> None:
-    connection.execute(_OPEN_HATCH, parameters)
-
-
-def _protect(connection: Connection, parameters: Parameters) -> None:
-    connection.execute(_PROTECT, parameters)
-
-
-def _grant_table(connection: Connection, parameters: Parameters) -> None:
-    connection.execute(_GRANT_TABLE, parameters)
-
-
-def _postgres_only(call: GuardCall, parameters: Parameters) -> Callable[..., None]:
+def _postgres_only(call: Callable[[Connection], None]) -> Callable[..., None]:
     def listener(_target: Table, connection: Connection, **_: Any) -> None:
         if connection.dialect.name != POSTGRES_DIALECT:
             return
-        path = connection.info.get(GUARD_PATH)
+        path: GuardSearchPath | None = connection.info.get(GUARD_PATH)
         if path is None:
-            call(connection, parameters)
+            call(connection)
             return
-        connection.execute(_GUARD_FIRST, path)
-        call(connection, parameters)
-        connection.execute(_APP_FIRST, path)
+        with path.guard_first(connection):
+            call(connection)
 
     return listener

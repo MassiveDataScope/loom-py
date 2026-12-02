@@ -12,12 +12,11 @@ parameters; the guard quotes them.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.config import ConfigError
@@ -27,28 +26,19 @@ from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import require_installed_revision
 from loom.stores.sqlalchemy.scoped_ddl import (
-    APP_FIRST,
-    ASSERT_SCHEMA,
-    CREATE_RANGE_PARTITION,
     DEFAULT_LOCK_TIMEOUT,
-    DETACH_PARTITION,
-    GUARD_FIRST,
     LANDING,
     LOCK_TIMEOUT,
     SCHEMA_LOCK,
-    create_partition_calls,
-    detach_partition_calls,
+    GuardSearchPath,
+    GuardTable,
     validate_timeout,
 )
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
 
-_CREATE_RANGE_PARTITION: Final = text(CREATE_RANGE_PARTITION)
-_DETACH_PARTITION: Final = text(DETACH_PARTITION)
-_GUARD_FIRST: Final = text(GUARD_FIRST)
-_APP_FIRST: Final = text(APP_FIRST)
-_ASSERT_SCHEMA: Final = text(ASSERT_SCHEMA)
+_PartitionCall = Callable[[Connection, GuardTable], tuple[str, ...]]
 _LANDING: Final = text(LANDING)
 _LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
 _SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
@@ -83,13 +73,10 @@ async def ensure_range_partitions(
     """
     scoped = schema.require_partitioned(model)
     partitions = range_partitions(scoped.name, start, end, interval)
-    async with _guarded(target, schema, lock_timeout) as (connection, schema_name):
-        calls = create_partition_calls(schema_name, scoped.name, partitions)
-        changed: list[str] = []
-        for name, parameters in calls:
-            if (await connection.execute(_CREATE_RANGE_PARTITION, parameters)).scalar():
-                changed.append(name)
-        return tuple(changed)
+    run = _PartitionRun.from_store(schema, scoped.name, lock_timeout)
+    return await run.on(
+        target, lambda connection, table: table.create_partitions(connection, partitions)
+    )
 
 
 async def detach_range_partitions(
@@ -119,60 +106,80 @@ async def detach_range_partitions(
     """
     scoped = schema.require_partitioned(model)
     names = [p.name for p in range_partitions(scoped.name, start, end, interval)]
-    async with _guarded(target, schema, lock_timeout) as (connection, schema_name):
-        calls = detach_partition_calls(schema_name, scoped.name, names, drop=drop)
-        changed: list[str] = []
-        for name, parameters in calls:
-            if (await connection.execute(_DETACH_PARTITION, parameters)).scalar():
-                changed.append(name)
-        return tuple(changed)
-
-
-@asynccontextmanager
-async def _guarded(
-    target: str | AsyncConnection, schema: StoreSchema, lock_timeout: str
-) -> AsyncIterator[tuple[AsyncConnection, str]]:
-    bootstrap = schema.require_bootstrap("partitions")
-    try:
-        validate_timeout(lock_timeout)
-    except ValueError as exc:
-        raise ConfigError(f"partitions: {exc}") from exc
-    if isinstance(target, AsyncConnection):
-        await _prepared(target, bootstrap, lock_timeout)
-        aborted = False
-        try:
-            yield target, bootstrap.schema
-        except DBAPIError:
-            aborted = True
-            raise
-        finally:
-            if not aborted:
-                await target.execute(_APP_FIRST, _path(bootstrap))
-        return
-    database = schema.database_at(target, source="target")
-    async with connect_store(database) as connection, connection.begin():
-        yield await _prepared(connection, bootstrap, lock_timeout), bootstrap.schema
-        await connection.execute(_ASSERT_SCHEMA)
-
-
-async def _prepared(
-    connection: AsyncConnection, bootstrap: BootstrapConfig, lock_timeout: str
-) -> AsyncConnection:
-    schema, owner, guard = bootstrap.schema, bootstrap.roles.owner, bootstrap.names.guard
-    await connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
-    await connection.execute(_SCHEMA_LOCK, {"schema": schema})
-    user, landed = (await connection.execute(_LANDING)).one()
-    if user != owner or landed != schema:
-        raise ConfigError(
-            f"partitions are managed by the migrator acting as {owner!r} inside schema "
-            f"{schema!r}, found {user!r} in {landed!r}"
-        )
-    await connection.run_sync(
-        require_installed_revision, guard, minimum=GUARD_REVISIONS.partition_revision
+    run = _PartitionRun.from_store(schema, scoped.name, lock_timeout)
+    return await run.on(
+        target, lambda connection, table: table.detach_partitions(connection, names, drop=drop)
     )
-    await connection.execute(_GUARD_FIRST, _path(bootstrap))
-    return connection
 
 
-def _path(bootstrap: BootstrapConfig) -> dict[str, str]:
-    return {"schema": bootstrap.schema, "guard": bootstrap.names.guard}
+@dataclass(frozen=True, slots=True)
+class _PartitionRun:
+    """One partition command on ``table``: the migrator's checks, the schema lock, the guard call.
+
+    The whole command runs synchronously in one transaction, entered once
+    through ``AsyncConnection.run_sync``.
+    """
+
+    store: StoreSchema
+    bootstrap: BootstrapConfig
+    table: str
+    lock_timeout: str
+
+    @classmethod
+    def from_store(cls, store: StoreSchema, table: str, lock_timeout: str) -> _PartitionRun:
+        """The command on ``table`` of ``store``, after checking the bootstrap and the timeout.
+
+        Raises:
+            ConfigError: When the store has no bootstrap or ``lock_timeout`` is
+                not a Postgres duration.
+        """
+        bootstrap = store.require_bootstrap("partitions")
+        try:
+            validate_timeout(lock_timeout)
+        except ValueError as exc:
+            raise ConfigError(f"partitions: {exc}") from exc
+        return cls(store, bootstrap, table, lock_timeout)
+
+    async def on(self, target: str | AsyncConnection, call: _PartitionCall) -> tuple[str, ...]:
+        """Make ``call`` in the caller's transaction, or in one of its own at the URL ``target``.
+
+        Raises:
+            ConfigError: When ``target`` is a URL the store section does not
+                fit, or the connection is not the migrator on a guard that
+                supports partitions.
+        """
+        if isinstance(target, AsyncConnection):
+            return await target.run_sync(self._in_callers_transaction, call)
+        database = self.store.database_at(target, source="target")
+        async with connect_store(database) as connection, connection.begin():
+            return await connection.run_sync(self._in_own_transaction, call)
+
+    def _in_callers_transaction(
+        self, connection: Connection, call: _PartitionCall
+    ) -> tuple[str, ...]:
+        path = self._locked(connection)
+        with path.guard_first(connection):
+            return call(connection, path.table(self.table))
+
+    def _in_own_transaction(self, connection: Connection, call: _PartitionCall) -> tuple[str, ...]:
+        path = self._locked(connection)
+        path.put_guard_first(connection)
+        changed = call(connection, path.table(self.table))
+        path.assert_schema(connection)
+        return changed
+
+    def _locked(self, connection: Connection) -> GuardSearchPath:
+        schema, owner = self.bootstrap.schema, self.bootstrap.roles.owner
+        connection.execute(_LOCK_TIMEOUT, {"lock": self.lock_timeout})
+        connection.execute(_SCHEMA_LOCK, {"schema": schema})
+        user, landed = connection.execute(_LANDING).one()
+        if user != owner or landed != schema:
+            raise ConfigError(
+                f"partitions are managed by the migrator acting as {owner!r} inside schema "
+                f"{schema!r}, found {user!r} in {landed!r}"
+            )
+        path = GuardSearchPath.from_bootstrap(self.bootstrap)
+        require_installed_revision(
+            connection, path.guard, minimum=GUARD_REVISIONS.partition_revision
+        )
+        return path

@@ -20,7 +20,7 @@ from loom.stores.sqlalchemy.rls.audit import present_audited, reconcile_audited
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import require_installed_revision
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
-from loom.stores.sqlalchemy.scoped_ddl import ASSERT_SCHEMA, GUARD_FIRST, LANDING
+from loom.stores.sqlalchemy.scoped_ddl import LANDING, GuardSearchPath
 
 if TYPE_CHECKING:
     from alembic.runtime.migration import MigrationContext, MigrationInfo
@@ -72,6 +72,11 @@ class SchemaGuard:
     def name(self) -> str:
         """The guard's own schema."""
         return self.bootstrap.names.guard
+
+    @property
+    def path(self) -> GuardSearchPath:
+        """The search path the guard's calls run under."""
+        return GuardSearchPath.from_bootstrap(self.bootstrap)
 
     def require_migrator(self, connection: Connection) -> None:
         """Refuse a structural run that does not land as the owner on a compatible guard.
@@ -126,12 +131,12 @@ class SchemaGuard:
             yield
             return
         connection = session.connection
-        self._put_guard_first(connection)
+        self.path.put_guard_first(connection)
         connection.execute(text(_PREPARE_VERSION_TABLES))
         yield
         with session.own_transaction():
             self._reconcile_present(connection)
-            connection.execute(text(ASSERT_SCHEMA))
+            self.path.assert_schema(connection)
 
     def close_revision(
         self,
@@ -154,8 +159,8 @@ class SchemaGuard:
             return
         if self.store.recording_audit_tables and not self.read_only:
             self._reconcile_present(connection)
-        self._put_guard_first(connection)
-        connection.execute(text(ASSERT_SCHEMA))
+        self.path.put_guard_first(connection)
+        self.path.assert_schema(connection)
 
     async def require_matching_registry(self, connection: AsyncConnection) -> None:
         """Refuse a guard registry that differs from the application's scoped tables.
@@ -165,7 +170,7 @@ class SchemaGuard:
         Raises:
             ConfigError: Naming the missing and the unexpected tables.
         """
-        await connection.execute(text(GUARD_FIRST), {"guard": self.name})
+        await connection.run_sync(self.path.put_guard_first)
         registry = await GuardRegistry.read(connection, schema=self.schema)
         drift = registry.drift(self.store.scoped)
         if drift:
@@ -181,9 +186,6 @@ class SchemaGuard:
         empty schema, or an earlier revision) waits for the revision that does.
         """
         audited = self.store.recording_audit_tables
-        self._put_guard_first(connection)
+        self.path.put_guard_first(connection)
         present = present_audited(connection, self.schema, audited)
         reconcile_audited(connection, schema=self.schema, guard=self.name, declared=present)
-
-    def _put_guard_first(self, connection: Connection) -> None:
-        connection.execute(text(GUARD_FIRST), {"guard": self.name})

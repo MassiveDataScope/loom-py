@@ -6,11 +6,12 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import ClassVar
+from typing import ClassVar, get_args
 
 from loom.core.errors import InvalidValue
 from loom.core.model.field import Reach
 from loom.core.model.privilege import READ_WRITE, Privilege
+from loom.core.schema_names import sql_identifier
 
 
 class RowScoped:
@@ -56,6 +57,25 @@ class ScopedTable:
     @property
     def boundary(self) -> ScopeColumn:
         return next(scope for scope in self.scopes if scope.is_boundary)
+
+    def scope_documents(self) -> list[dict[str, str | bool]]:
+        """The scopes as the guard and the revision files store them, one document each.
+
+        Raises:
+            InvalidValue: When a scope column is not a usable SQL identifier or
+                a scope's reach is unknown.
+        """
+        for scope in self.scopes:
+            sql_identifier(scope.column)
+            if scope.on not in get_args(Reach):
+                raise InvalidValue(
+                    f"scope {scope.scope!r} has reach {scope.on!r}; "
+                    f"expected one of {get_args(Reach)}"
+                )
+        return [
+            {"col": s.column, "scope": s.scope, "on": s.on, "elevable": s.elevable}
+            for s in self.scopes
+        ]
 
 
 @dataclass(frozen=True, slots=True, eq=False)

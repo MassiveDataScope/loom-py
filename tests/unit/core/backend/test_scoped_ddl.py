@@ -8,27 +8,31 @@ from sqlalchemy import MetaData, Table, create_engine
 
 from loom.core.config import ConfigError
 from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
-from loom.core.model.scoped import ScopeColumn, ScopedTable
+from loom.core.model.partition import PartitionRange
 from loom.core.model.types import Integer, String, Text
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 from loom.stores.sqlalchemy.scoped_ddl import (
     APP_FIRST,
     ASSERT_SCHEMA,
+    CREATE_RANGE_PARTITION,
+    DETACH_PARTITION,
     GRANT_TABLE,
     GUARD_FIRST,
     GUARD_PATH,
     MISSING_EVENT_TRIGGERS,
     OPEN_HATCH,
+    PARTITIONS,
     PROTECT,
     SCHEMA_KEY,
     UNPROTECT,
+    GuardSearchPath,
+    GuardTable,
     check_dialect,
-    grant_parameters,
+    group_privilege_names,
     privilege_names,
-    protect_parameters,
-    scope_documents,
-    table_parameters,
 )
+from loom.testing import make
+from tests.helpers.recording_executor import RecordingExecutor
 
 
 class AcmeScopedNote(BaseModel, RowScoped):
@@ -52,6 +56,10 @@ KIND_PRIVILEGES = {
     "readers": frozenset({Privilege.SELECT}),
     "writers": frozenset({Privilege.INSERT}),
 }
+KIND_GRANT = (
+    GRANT_TABLE,
+    {"schema": "s1", "table": "kinds", "readers": ["SELECT"], "writers": ["INSERT"]},
+)
 
 
 def _metadata(schema: str = "s1") -> MetaData:
@@ -66,29 +74,20 @@ def _metadata_of(model: type) -> MetaData:
     return metadata
 
 
-class _Connection:
-    def __init__(self, info: dict[str, Any] | None = None) -> None:
-        self.dialect = type("Dialect", (), {"name": "postgresql"})()
-        self.info = info or {}
-        self.calls: list[tuple[str, Any]] = []
-
-    @property
-    def statements(self) -> list[str]:
-        return [statement for statement, _ in self.calls]
-
-    def execute(self, clause: object, parameters: object = None) -> None:
-        self.calls.append((str(clause), parameters))
-
-
-def _fire(table: Table, event: str, connection: _Connection) -> None:
+def _fire(table: Table, event: str, connection: RecordingExecutor) -> None:
     for listener in getattr(table.dispatch, event):
         listener(table, connection)
 
 
 def _ddl(table: Table, event: str) -> list[tuple[str, Any]]:
-    connection = _Connection()
+    connection = RecordingExecutor()
     _fire(table, event, connection)
     return connection.calls
+
+
+@pytest.fixture
+def executor() -> RecordingExecutor:
+    return RecordingExecutor()
 
 
 class TestScopedGuardStatements:
@@ -124,95 +123,112 @@ class TestScopedGuardStatements:
         assert "rolsuper" not in MISSING_EVENT_TRIGGERS
         assert "evtowner = n.nspowner" in MISSING_EVENT_TRIGGERS
 
-    def test_protect_passes_the_table_the_scopes_json_and_the_privileges(self) -> None:
+    def test_privileges_follow_the_guard_canonical_order(self) -> None:
+        names = privilege_names(frozenset({Privilege.DELETE, Privilege.SELECT}))
+
+        assert names == ["SELECT", "DELETE"]
+
+    def test_a_group_without_privileges_gets_an_empty_list(self) -> None:
+        names = group_privilege_names({"readers": frozenset({Privilege.SELECT})})
+
+        assert names == (["SELECT"], [])
+
+
+class TestGuardTable:
+    def test_protect_passes_the_table_the_scopes_json_and_the_privileges(
+        self, executor: RecordingExecutor
+    ) -> None:
         scoped = scoped_tables(_metadata_of(AcmeScopedNote))[(None, "notes")]
 
-        parameters = protect_parameters("s1", "notes", scoped)
+        make(GuardTable, schema="s1", name="notes").protect(
+            executor, scoped.scope_documents(), privilege_names(scoped.privileges)
+        )
 
-        assert parameters["schema"] == "s1"
-        assert parameters["table"] == "notes"
+        [(statement, parameters)] = executor.calls
+        assert (statement, parameters["schema"], parameters["table"]) == (PROTECT, "s1", "notes")
         assert json.loads(parameters["scopes"]) == [
             {"col": "key", "scope": "holder", "on": "both", "elevable": False},
             {"col": "editor", "scope": "editor", "on": "write", "elevable": True},
         ]
         assert parameters["privileges"] == ["SELECT", "INSERT", "UPDATE", "DELETE"]
 
-    def test_privileges_follow_the_guard_canonical_order(self) -> None:
-        names = privilege_names(frozenset({Privilege.DELETE, Privilege.SELECT}))
-
-        assert names == ["SELECT", "DELETE"]
-
-    def test_global_table_grants_go_to_the_groups_as_privilege_lists(self) -> None:
-        parameters = grant_parameters("s1", "kinds", KIND_PRIVILEGES)
-
-        assert parameters == {
-            "schema": "s1",
-            "table": "kinds",
-            "readers": ["SELECT"],
-            "writers": ["INSERT"],
-        }
-
-    def test_a_group_without_privileges_gets_an_empty_list(self) -> None:
-        parameters = grant_parameters("s1", "kinds", {"readers": frozenset({Privilege.SELECT})})
-
-        assert parameters["writers"] == []
-
-    @pytest.mark.parametrize("bad", ["my-schema", "1st", "a.b", "drop table", "pg_x", "public"])
-    def test_bad_schema_names_are_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError, match="identifier"):
-            table_parameters(bad, "notes")
-
-    def test_a_schema_longer_than_the_guard_allows_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="at most 47"):
-            table_parameters("s" * 48, "notes")
-
-    @pytest.mark.parametrize("bad", ["Notes", "a-b", "select"])
-    def test_bad_table_names_are_rejected(self, bad: str) -> None:
-        with pytest.raises(ValueError, match="identifier"):
-            table_parameters("s1", bad)
-
-    @pytest.mark.parametrize(
-        ("column", "on", "match"),
-        [
-            pytest.param(
-                "Bad-Col",
-                "both",
-                "identifier",
-                id="a_scope_column_that_is_not_an_identifier_is_rejected",
-            ),
-            pytest.param("key", "never", "reach", id="a_scope_with_an_unknown_reach_is_rejected"),
-        ],
-    )
-    def test_an_invalid_scope_is_rejected(self, column: str, on: str, match: str) -> None:
-        scoped = ScopedTable(
-            schema=None,
-            name="notes",
-            scopes=(ScopeColumn(column=column, scope="holder", on=on, elevable=False),),
-            privileges=frozenset({Privilege.SELECT}),
+    def test_global_table_grants_go_to_the_groups_as_privilege_lists(
+        self, executor: RecordingExecutor
+    ) -> None:
+        make(GuardTable, schema="s1", name="kinds").grant(
+            executor, *group_privilege_names(KIND_PRIVILEGES)
         )
 
-        with pytest.raises(ValueError, match=match):
-            scope_documents(scoped)
+        assert executor.calls == [KIND_GRANT]
 
+    @pytest.mark.parametrize(
+        ("schema", "name", "match"),
+        [
+            pytest.param("my-schema", "notes", "identifier", id="schema-dash"),
+            pytest.param("1st", "notes", "identifier", id="schema-digit"),
+            pytest.param("a.b", "notes", "identifier", id="schema-dot"),
+            pytest.param("drop table", "notes", "identifier", id="schema-space"),
+            pytest.param("pg_x", "notes", "identifier", id="schema-pg"),
+            pytest.param("public", "notes", "identifier", id="schema-public"),
+            pytest.param("s" * 48, "notes", "at most 47", id="schema-too-long"),
+            pytest.param("s1", "Notes", "identifier", id="table-upper"),
+            pytest.param("s1", "a-b", "identifier", id="table-dash"),
+            pytest.param("s1", "select", "identifier", id="table-reserved"),
+        ],
+    )
+    def test_a_name_postgres_would_not_keep_is_rejected(
+        self, schema: str, name: str, match: str
+    ) -> None:
+        with pytest.raises(ValueError, match=match):
+            GuardTable(schema, name)
+
+    def test_creating_partitions_answers_those_the_guard_created(self) -> None:
+        executor = RecordingExecutor({CREATE_RANGE_PARTITION: [[(False,)], [(True,)]]})
+        partitions = [make(PartitionRange, name=name) for name in ("p1", "p2")]
+
+        created = make(GuardTable, schema="s1", name="events").create_partitions(
+            executor, partitions
+        )
+
+        assert created == ("p2",)
+
+    def test_detaching_partitions_answers_those_that_existed(self) -> None:
+        executor = RecordingExecutor({DETACH_PARTITION: [[(True,)], [(False,)]]})
+
+        detached = make(GuardTable, schema="s1", name="events").detach_partitions(
+            executor, ["p1", "p2"], drop=True
+        )
+
+        assert detached == ("p1",)
+
+    def test_partition_names_are_the_tables_inheriting_from_it(self) -> None:
+        executor = RecordingExecutor({PARTITIONS: [[("events_2026_01",), ("events_2026_02",)]]})
+
+        names = make(GuardTable, schema="s1", name="events").partition_names(executor)
+
+        assert names == ["events_2026_01", "events_2026_02"]
+
+
+class TestListenerRegistration:
     def test_compile_registers_hatch_and_protect_listeners_on_a_scoped_table(self) -> None:
         metadata = _metadata()
 
         compile_all(AcmeScopedNote, metadata=metadata)
 
-        table = metadata.tables["notes"]
-        assert _ddl(table, "before_create") == [(OPEN_HATCH, {})]
-        assert _ddl(table, "after_create") == [
-            (PROTECT, protect_parameters("s1", "notes", scoped_tables(metadata)[(None, "notes")]))
-        ]
+        table, scoped = metadata.tables["notes"], scoped_tables(metadata)[(None, "notes")]
+        expected = RecordingExecutor()
+        make(GuardTable, schema="s1", name="notes").protect(
+            expected, scoped.scope_documents(), privilege_names(scoped.privileges)
+        )
+        assert _ddl(table, "before_create") == [(OPEN_HATCH, None)]
+        assert _ddl(table, "after_create") == expected.calls
 
     def test_compile_registers_grant_listeners_on_a_global_table_with_privileges(self) -> None:
         metadata = _metadata()
 
         compile_all(Kind, metadata=metadata)
 
-        assert _ddl(metadata.tables["kinds"], "after_create") == [
-            (GRANT_TABLE, grant_parameters("s1", "kinds", KIND_PRIVILEGES))
-        ]
+        assert _ddl(metadata.tables["kinds"], "after_create") == [KIND_GRANT]
 
     def test_repeated_compile_registers_the_listeners_once_per_metadata(self) -> None:
         metadata = _metadata()
@@ -267,7 +283,7 @@ class TestScopedListeners:
 
     def test_a_guard_call_inside_create_schema_resolves_the_guard_first(self) -> None:
         metadata = _metadata_of(AcmeScopedNote)
-        connection = _Connection({GUARD_PATH: {"schema": "s1", "guard": "g1"}})
+        connection = RecordingExecutor(info={GUARD_PATH: make(GuardSearchPath)})
 
         _fire(metadata.tables["notes"], "after_create", connection)
 
@@ -275,7 +291,7 @@ class TestScopedListeners:
 
     def test_a_guard_call_outside_create_schema_runs_alone(self) -> None:
         metadata = _metadata_of(AcmeScopedNote)
-        connection = _Connection()
+        connection = RecordingExecutor()
 
         _fire(metadata.tables["notes"], "before_create", connection)
 
