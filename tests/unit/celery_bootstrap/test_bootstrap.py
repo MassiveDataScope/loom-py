@@ -14,11 +14,11 @@ import loom.celery.bootstrap as boot
 import loom.celery.runtime as adapter
 from loom.celery.bootstrap import WorkerBootstrapResult
 from loom.celery.config import CeleryRuntimeConfig
-from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX, TASK_JOB_PREFIX
+from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX
 from loom.core.config import ConfigContext
 from loom.core.discovery.base import DiscoveryResult
 from loom.core.discovery.worker import DiscoveryEvent, DuplicateJobName
-from loom.core.job.envelope import wire_job_name
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.registry import UseCaseRegistry
@@ -163,7 +163,7 @@ class TestBootstrapWorkerTaskRegistration:
 
     def test_task_registered_with_correct_name(self, tmp_path: Any) -> None:
         result = self._run(tmp_path)
-        expected = f"{TASK_JOB_PREFIX}.{_SyncJob.__qualname__}"
+        expected = JobEnvelope.wire_name_for(_SyncJob)
         assert expected in result.celery_app.tasks
 
     def test_celery_app_is_configured(self, tmp_path: Any) -> None:
@@ -212,7 +212,7 @@ class TestBootstrapWorkerTaskRegistration:
         """The task's time limit comes from ``jobs:``; the ClassVars stay as declared."""
         result = self._run(tmp_path, extra_cfg={"jobs": {"_SyncJob": {"timeout": 9}}})
 
-        task = result.celery_app.tasks[wire_job_name(_SyncJob.__qualname__)]
+        task = result.celery_app.tasks[JobEnvelope.wire_name_for(_SyncJob)]
         assert task.soft_time_limit == 9
         assert _SyncJob.__timeout__ is None
 
@@ -240,7 +240,7 @@ class TestBootstrapWorkerTaskRegistration:
     def test_discovers_jobs_from_modules_when_jobs_not_passed(self, tmp_path: Any) -> None:
         cfg = {"app": {"packages": ["acme_worker_fixture"]}}
         result = self._run(tmp_path, extra_cfg=cfg, jobs=None)
-        expected = f"{TASK_JOB_PREFIX}.{_SyncJob.__qualname__}"
+        expected = JobEnvelope.wire_name_for(_SyncJob)
         assert expected in result.celery_app.tasks
 
     def test_warns_and_starts_when_no_job_is_discovered(
@@ -258,7 +258,7 @@ class TestBootstrapWorkerTaskRegistration:
             tmp_path, extra_cfg={"app": {"packages": ["acme_worker_fixture"]}}, jobs=None
         )
 
-        expected = f"{TASK_JOB_PREFIX}.{_SyncJob.__qualname__}"
+        expected = JobEnvelope.wire_name_for(_SyncJob)
         assert expected in result.celery_app.tasks
 
     def test_registers_the_discovered_callbacks_without_a_callbacks_argument(
@@ -269,7 +269,7 @@ class TestBootstrapWorkerTaskRegistration:
         )
 
         tasks = result.celery_app.tasks
-        assert f"{TASK_JOB_PREFIX}.{_SyncJob.__qualname__}" in tasks
+        assert JobEnvelope.wire_name_for(_SyncJob) in tasks
         assert f"{TASK_CALLBACK_PREFIX}._FixtureCallback" in tasks
         assert f"{TASK_CALLBACK_ERROR_PREFIX}._FixtureCallback" in tasks
 
@@ -327,4 +327,4 @@ class TestBootstrapWorkerTaskRegistration:
             result = self._run(tmp_path, jobs=None)
 
         assert DiscoveryEvent.NO_JOBS_DISCOVERED in caplog.text
-        assert f"{TASK_JOB_PREFIX}.{_SyncJob.__qualname__}" not in result.celery_app.tasks
+        assert JobEnvelope.wire_name_for(_SyncJob) not in result.celery_app.tasks

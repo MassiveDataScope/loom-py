@@ -1,52 +1,70 @@
-"""Typed configuration for the backend-agnostic ``sql:`` section.
+"""Typed configuration for the backend-agnostic ``sql:`` section, and the rules it owns.
 
 Parsed via ``ctx.section(ConfigSection.SQL, SqlConfig)``. Validation is fail-fast:
 invalid values abort the parse and surface as
 :class:`~loom.core.config.errors.ConfigError` through the config loader.
+
+A connection also answers which roles one query runs as. Work with no caller
+takes the roles it is given, each checked against the allowlist, or the
+``default_role``. Work on behalf of a caller derives the roles from the VERIFIED
+identity the authentication middleware published, never from the request
+body, which may only narrow them; that path is fail-closed and never falls
+back to ``default_role``. On both paths a role asked for twice runs once.
 """
 
 from __future__ import annotations
 
+import logging
 import re
-from collections.abc import Mapping, Sequence
-from typing import Literal
+from collections.abc import Collection, Mapping, Sequence
+from enum import StrEnum
+from typing import Literal, NoReturn
 
 import msgspec
 
 from loom.core.config import reject_retired_keys
+from loom.core.config.errors import ConfigError
 from loom.core.connections.clickhouse import ClickHouseConnection
 from loom.core.errors import InvalidValue
+from loom.core.identity import AuthenticationMechanism, Identity
+from loom.core.log_names import LogField
+from loom.core.logger.subject import SubjectHasher
 from loom.core.model import LoomFrozenStruct
-from loom.core.model.redaction import Dsn, RedactedMap
+from loom.core.model.redaction import RedactedMap
 from loom.core.model.types import PositiveInt
+from loom.core.stores.event import StoresEvent, StoresKey
+from loom.core.stores.sql.abc.errors import (
+    RoleNotAllowedError,
+    RoleRequiredError,
+    RolesNotBoundError,
+)
+
+_logger = logging.getLogger(__name__)
 
 _ROLE_PATTERN = re.compile(r"^\w+$", re.ASCII)
 
 _IDENTITY_BOUND_AUTH = "identity"
 
+_PINNED_DSN_OPTIONS = frozenset(
+    {
+        "autogenerate_session_id",
+        "session_id",
+        "query_retries",
+        "role",
+        "readonly",
+        "username",
+        "user",
+        "password",
+    }
+)
 
-def roles_need_identity_binding(
-    allowed_roles: Sequence[str],
-    *,
-    mechanism_binds_roles: bool,
-) -> bool:
-    """Report whether an allowlist would be left for the caller to pick from.
 
-    A connection allowing several roles only makes sense when something binds a
-    caller to a subset of them.  Without that binding the allowlist stops being
-    a ceiling and becomes a menu, so every layer that can mount such an endpoint
-    refuses to.  The predicate lives here, next to the config it judges; each
-    layer phrases its own error.
+class _Denial(StrEnum):
+    """Why a caller was denied its roles; recorded server-side only."""
 
-    Args:
-        allowed_roles: Connection allowlist.
-        mechanism_binds_roles: Whether the configured authentication mechanism
-            binds roles to the verified caller identity.
-
-    Returns:
-        ``True`` when the configuration is unsafe as it stands.
-    """
-    return bool(allowed_roles) and not mechanism_binds_roles
+    NO_IDENTITY = "no_identity"
+    NO_ROLE = "no_role"
+    NO_ALLOWLISTED_ROLE = "no_allowlisted_role"
 
 
 class SqlEndpointConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -78,6 +96,15 @@ class SqlEndpointConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkn
             ``True`` for ``"identity"``.
         """
         return self.auth == _IDENTITY_BOUND_AUTH
+
+    @property
+    def is_mounted(self) -> bool:
+        """Whether the endpoint is served: enabled, and with an explicit ``auth`` (double opt-in).
+
+        Returns:
+            ``True`` for an enabled endpoint of either auth mode.
+        """
+        return self.enabled and self.auth is not None
 
     def mount_path(self, name: str) -> str:
         """Return where the endpoint of connection ``name`` is mounted."""
@@ -153,10 +180,197 @@ class SqlConnectionConfig(ClickHouseConnection, frozen=True, kw_only=True):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        _refuse_pinned_dsn_options(self.url)
-        _validate_roles(self.allowed_roles, self.default_role)
-        _validate_limits(self.default_limit, self.max_limit)
-        _validate_endpoint(self.sql_endpoint, self.allowed_roles, self.default_role)
+        self._refuse_pinned_dsn_options()
+        self._check_roles()
+        self._check_limits()
+        self._check_endpoint()
+
+    def needs_identity_binding(self, *, mechanism_binds_roles: bool) -> bool:
+        """Whether the allowlist would be left for the caller to pick from.
+
+        A connection allowing several roles only makes sense when something
+        binds a caller to a subset of them; without that binding the allowlist
+        stops being a ceiling and becomes a menu.
+
+        Args:
+            mechanism_binds_roles: Whether the authentication mechanism binds
+                roles to the verified caller identity.
+
+        Returns:
+            ``True`` when the configuration is unsafe as it stands.
+        """
+        return bool(self.allowed_roles) and not mechanism_binds_roles
+
+    def require_identity_binding(
+        self, connection: str, mechanism: AuthenticationMechanism | None
+    ) -> None:
+        """Refuse a multi-role connection that no mechanism binds to the caller identity.
+
+        Args:
+            connection: Name of this connection, for the message.
+            mechanism: The mechanism authenticating callers; ``None`` when none
+                is configured.
+
+        Raises:
+            ConfigError: When :meth:`needs_identity_binding` holds; the message
+                names *mechanism* when there is one.
+        """
+        binds_roles = mechanism is not None and mechanism.provides_roles
+        if not self.needs_identity_binding(mechanism_binds_roles=binds_roles):
+            return
+        reason = (
+            "no authentication mechanism is configured"
+            if mechanism is None
+            else f"the {mechanism.name!r} authentication mechanism provides none"
+        )
+        raise ConfigError(
+            f"SQL connection {connection!r}: 'allowed_roles' is not empty but no role is "
+            f"bound to the caller identity ({reason}). Without that binding any "
+            "authenticated caller could pick any allowlisted role. Either configure a "
+            "mechanism that provides roles (for JWT: 'app.rest.auth.jwt.roles_claim'), or "
+            "leave 'allowed_roles' empty and pin a single 'default_role'."
+        )
+
+    def bound_mechanism(self, mechanism: AuthenticationMechanism | None) -> str | None:
+        """Name the mechanism binding this connection's roles to the caller, if any.
+
+        The mechanism is application-wide, the allowlist per connection: a
+        connection with an empty allowlist is single-role by config, so binding
+        its roles to the identity would intersect against nothing and deny
+        every request.
+
+        Returns:
+            The name of *mechanism* when it provides roles and this connection
+            allows some, else ``None``.
+        """
+        if mechanism is None or not mechanism.provides_roles or not self.allowed_roles:
+            return None
+        return mechanism.name
+
+    def roles_for_system(self, connection: str, requested: Sequence[str] | None) -> tuple[str, ...]:
+        """Roles for work with no caller: the requested ones if allowed, else the default.
+
+        A requested sequence is checked per role and never silently filtered.
+
+        Args:
+            connection: Name of this connection, for the errors.
+            requested: Roles the calling code asks for.
+
+        Returns:
+            The requested roles without repeats, or ``(default_role,)`` when
+            none is requested.
+
+        Raises:
+            RoleNotAllowedError: A requested role is outside the allowlist.
+            RoleRequiredError: Nothing was requested and there is no default role.
+        """
+        if requested:
+            return self._narrowed(connection, requested, self.allowed_roles)
+        if self.default_role is not None:
+            return (self.default_role,)
+        raise RoleRequiredError(connection)
+
+    def roles_for_identity(
+        self, connection: str, identity: Identity, requested: Sequence[str] | None
+    ) -> tuple[str, ...]:
+        """Roles for a caller: its own allowlisted roles, narrowed to ``requested``.
+
+        Args:
+            connection: Name of this connection, for the errors and the audit log.
+            identity: Verified caller published by the authentication middleware.
+            requested: Roles asked for in the body; they may only narrow.
+
+        Returns:
+            The effective roles for this single request, without repeats and
+            never empty: an empty result would read downstream as "no role
+            asked for" and fall back to the shared ``default_role``.
+
+        Raises:
+            RolesNotBoundError: The identity is anonymous or holds no allowlisted
+                role, so no role could be derived.
+            RoleNotAllowedError: A requested role is not one the caller holds.
+        """
+        held = self._roles_held_by(connection, identity)
+        if not requested:
+            return held
+        return self._narrowed(connection, requested, held)
+
+    def effective_limit(self, requested: int | None) -> int:
+        """The row limit of one query: ``min(requested or default_limit, max_limit)``."""
+        limit = requested if requested is not None else self.default_limit
+        return min(limit, self.max_limit)
+
+    def admits_statement(self, sql: str) -> bool:
+        """Whether *sql*, encoded as UTF-8, fits within ``max_sql_bytes``."""
+        return len(sql.encode("utf-8")) <= self.max_sql_bytes
+
+    def _roles_held_by(self, connection: str, identity: Identity) -> tuple[str, ...]:
+        if not identity.is_authenticated:
+            self._deny(connection, identity, _Denial.NO_IDENTITY)
+        if not identity.roles:
+            self._deny(connection, identity, _Denial.NO_ROLE)
+        held = tuple(role for role in identity.roles if role in self.allowed_roles)
+        if not held:
+            self._deny(connection, identity, _Denial.NO_ALLOWLISTED_ROLE)
+        return held
+
+    def _narrowed(
+        self, connection: str, requested: Sequence[str], permitted: Collection[str]
+    ) -> tuple[str, ...]:
+        for role in requested:
+            if role not in permitted:
+                raise RoleNotAllowedError(role, connection=connection)
+        return tuple(dict.fromkeys(requested))
+
+    def _deny(self, connection: str, identity: Identity, reason: _Denial) -> NoReturn:
+        """Log the precise reason of a denial server-side, then refuse with a generic error."""
+        _logger.warning(
+            StoresEvent.ROLE_AUTHORIZATION_DENIED,
+            extra={
+                StoresKey.CONNECTION: connection,
+                **SubjectHasher.installed().fields(identity.subject),
+                StoresKey.MECHANISM: identity.mechanism,
+                LogField.REASON: reason,
+            },
+        )
+        raise RolesNotBoundError(connection)
+
+    def _refuse_pinned_dsn_options(self) -> None:
+        pinned = sorted({name.lower() for name in self.url.query_names()} & _PINNED_DSN_OPTIONS)
+        if pinned:
+            raise InvalidValue(
+                f"the url's query sets {', '.join(pinned)}, which the SQL service decides; "
+                "remove it from the url (credentials go in 'username' and 'password')"
+            )
+
+    def _check_roles(self) -> None:
+        for role in (*self.allowed_roles, self.default_role):
+            if role is not None and not _ROLE_PATTERN.fullmatch(role):
+                raise InvalidValue(
+                    "An SQL role must contain only ASCII letters, digits or underscores"
+                )
+
+    def _check_limits(self) -> None:
+        if self.default_limit > self.max_limit:
+            raise InvalidValue("default_limit must not exceed max_limit")
+
+    def _check_endpoint(self) -> None:
+        if not self.sql_endpoint.enabled:
+            return
+        if not self.allowed_roles and self.default_role is None:
+            raise InvalidValue(
+                "sql_endpoint.enabled requires a 'default_role' or a non-empty "
+                "'allowed_roles' on the connection"
+            )
+        if self.allowed_roles and not self.sql_endpoint.is_identity_bound:
+            raise InvalidValue(
+                "sql_endpoint.enabled with a non-empty 'allowed_roles' requires "
+                f"'sql_endpoint.auth: {_IDENTITY_BOUND_AUTH}': it is the only mode whose "
+                "verified identity can bind a caller to a subset of the allowlist. With "
+                "another auth mode the endpoint would let any caller pick any "
+                "allowlisted role. Either switch the auth mode, or leave 'allowed_roles' "
+                "empty and pin a single 'default_role'"
+            )
 
 
 class SqlConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -167,6 +381,14 @@ class SqlConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fiel
     """
 
     connections: dict[str, SqlConnectionConfig]
+
+    def mounted_endpoints(self) -> tuple[str, ...]:
+        """Name the connections whose endpoint is mounted: enabled, with an explicit ``auth``."""
+        return tuple(
+            name
+            for name, connection in self.connections.items()
+            if connection.sql_endpoint.is_mounted
+        )
 
 
 def reject_retired_sql_keys(raw: object, path: str = "sql") -> None:
@@ -182,66 +404,3 @@ def reject_retired_sql_keys(raw: object, path: str = "sql") -> None:
         return
     for name, connection in connections.items():
         reject_retired_keys(connection, f"{path}.connections.{name}", SqlConnectionConfig)
-
-
-_PINNED_DSN_OPTIONS = frozenset(
-    {
-        "autogenerate_session_id",
-        "session_id",
-        "query_retries",
-        "role",
-        "readonly",
-        "username",
-        "user",
-        "password",
-    }
-)
-
-
-def _refuse_pinned_dsn_options(url: Dsn) -> None:
-    pinned = sorted({name.lower() for name in url.query_names()} & _PINNED_DSN_OPTIONS)
-    if pinned:
-        raise InvalidValue(
-            f"the url's query sets {', '.join(pinned)}, which the SQL service decides; "
-            "remove it from the url (credentials go in 'username' and 'password')"
-        )
-
-
-def _validate_roles(allowed_roles: tuple[str, ...], default_role: str | None) -> None:
-    for role in allowed_roles:
-        _validate_role_format(role)
-    if default_role is not None:
-        _validate_role_format(default_role)
-
-
-def _validate_role_format(role: str) -> None:
-    if not _ROLE_PATTERN.fullmatch(role):
-        raise InvalidValue("An SQL role must contain only ASCII letters, digits or underscores")
-
-
-def _validate_limits(default_limit: int, max_limit: int) -> None:
-    if default_limit > max_limit:
-        raise InvalidValue("default_limit must not exceed max_limit")
-
-
-def _validate_endpoint(
-    endpoint: SqlEndpointConfig,
-    allowed_roles: tuple[str, ...],
-    default_role: str | None,
-) -> None:
-    if not endpoint.enabled:
-        return
-    if not allowed_roles and default_role is None:
-        raise InvalidValue(
-            "sql_endpoint.enabled requires a 'default_role' or a non-empty "
-            "'allowed_roles' on the connection"
-        )
-    if allowed_roles and not endpoint.is_identity_bound:
-        raise InvalidValue(
-            "sql_endpoint.enabled with a non-empty 'allowed_roles' requires "
-            f"'sql_endpoint.auth: {_IDENTITY_BOUND_AUTH}': it is the only mode whose "
-            "verified identity can bind a caller to a subset of the allowlist. With "
-            "another auth mode the endpoint would let any caller pick any "
-            "allowlisted role. Either switch the auth mode, or leave 'allowed_roles' "
-            "empty and pin a single 'default_role'"
-        )

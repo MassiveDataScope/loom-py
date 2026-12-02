@@ -38,10 +38,10 @@ from loom.celery.service import CallbackLink
 from loom.core.async_bridge import AsyncBridge
 from loom.core.errors import InvalidType, InvalidUse
 from loom.core.execution import ExecutionScope
-from loom.core.identity import Acting, current_caller
+from loom.core.identity import Acting, Delegation, current_caller
 from loom.core.job.callback import CallbackOutcome, notify
 from loom.core.job.config import JobSettings
-from loom.core.job.envelope import JobEnvelope, job_context, wire_job_name
+from loom.core.job.envelope import JobEnvelope, resumed_delegation
 from loom.core.job.outcome import (
     Abandoned,
     Failed,
@@ -303,7 +303,7 @@ def _make_job_task(
                 raise abandoned.as_exception()
 
     @celery_app.task(  # type: ignore[untyped-decorator]
-        name=wire_job_name(job_type.__qualname__),
+        name=JobEnvelope.wire_name_for(job_type),
         shared=False,
         bind=True,
         acks_late=True,
@@ -398,7 +398,7 @@ def _make_callback_task(
         exc_code: str | None,
     ) -> None:
         with (
-            job_context(trace_id, identity),
+            resumed_delegation(Delegation.decoded(identity), trace_id),
             runtime.span(Scope.JOB, name, trace_id=trace_id, id=job_id, callback=outcome.value),
         ):
             await notify(
@@ -429,7 +429,7 @@ def _make_callback_task(
             )
             return
         with (
-            job_context(trace_id, identity),
+            resumed_delegation(Delegation.decoded(identity), trace_id),
             runtime.span(Scope.JOB, name, trace_id=trace_id, id=job_id, callback=outcome.value),
         ):
             arguments = {

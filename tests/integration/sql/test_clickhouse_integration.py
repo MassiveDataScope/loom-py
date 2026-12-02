@@ -43,6 +43,7 @@ pytestmark = pytest.mark.integration
 # clickhouse-connect driver at module import time.
 from loom.core.stores.sql.abc import SqlExecutionError, SqlExecutionOptions  # noqa: E402
 from loom.stores.clickhouse import ClickHouseConnectionRegistry  # noqa: E402
+from loom.testing import make  # noqa: E402
 
 URL_ENV_VAR = "LOOM_CLICKHOUSE_IT_URL"
 DEFAULT_URL = "http://loom_api:loom_api_pw@localhost:18123"
@@ -112,7 +113,7 @@ def _registry(url: str, *, allowed_roles: list[str] | None = None) -> ClickHouse
 
 
 def _options(**overrides: Any) -> SqlExecutionOptions:
-    return SqlExecutionOptions(**overrides)
+    return make(SqlExecutionOptions, **overrides)
 
 
 def _as_utc(value: datetime) -> datetime:

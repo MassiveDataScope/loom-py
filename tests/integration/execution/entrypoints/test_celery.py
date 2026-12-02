@@ -29,7 +29,7 @@ from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.identity import Delegation, Identity
 from loom.core.job.callback import CallbackOutcome, DispatchableCallbacks
 from loom.core.job.config import JobSettings
-from loom.core.job.envelope import wire_job_name
+from loom.core.job.envelope import JobEnvelope
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.markers import Caller
 from tests.helpers.celery import CeleryBroker
@@ -122,7 +122,7 @@ class TestCeleryJobTask:
             _make_job_task(
                 celery_app, AcmeProbeJob, factory, executor, runtime, settings=JobSettings()
             )
-            task = celery_app.tasks[wire_job_name(AcmeProbeJob.__qualname__)]
+            task = celery_app.tasks[JobEnvelope.wire_name_for(AcmeProbeJob)]
             result = task.apply(kwargs=link_from(BOB, until=time.time() + AN_HOUR))
             job = result.get()
         finally:

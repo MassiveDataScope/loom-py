@@ -28,17 +28,14 @@ from celery.signals import (
 )
 
 import loom.celery.runtime as adapter_module
-from loom.celery.constants import (
-    TASK_CALLBACK_ERROR_PREFIX,
-    TASK_CALLBACK_PREFIX,
-    TASK_JOB_PREFIX,
-)
+from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX
 from loom.celery.errors import WorkerNotOpenError
 from loom.celery.event import CeleryEvent
 from loom.celery.runner import _CeleryProcessBridge
 from loom.celery.runtime import CeleryRuntime, _connect_lifecycle_signals, _WorkerLifecycle
 from loom.composition import AppConfig, Application, ApplicationHost
 from loom.core.config import ConfigContext, ConfigError
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from tests.helpers import acme_callbacks
 from tests.helpers.acme_callbacks import AcmeSyncCallback
@@ -294,7 +291,7 @@ class TestFailedChildOpen:
     def test_every_task_fails_fast_naming_the_failure_to_open(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        task = self._worker(tmp_path).tasks[f"{TASK_JOB_PREFIX}.{_PingJob.__qualname__}"]
+        task = self._worker(tmp_path).tasks[JobEnvelope.wire_name_for(_PingJob)]
 
         with caplog.at_level(logging.ERROR, logger="loom.celery.runtime"):
             worker_process_init.send(sender=None)

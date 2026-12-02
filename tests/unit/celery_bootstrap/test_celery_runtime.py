@@ -9,7 +9,7 @@ import pytest
 from celery import Celery
 
 from loom.ai.abc import AgentHandle, McpHandle
-from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX, TASK_JOB_PREFIX
+from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX
 from loom.celery.runtime import CeleryRuntime
 from loom.composition import (
     AppConfig,
@@ -23,6 +23,7 @@ from loom.core.cache.gateway import CacheGateway
 from loom.core.checks import CheckScope
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.job.callback import JobCallback
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobEvent, JobKey
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
@@ -201,7 +202,7 @@ class TestBind:
         app = adapter.mount(_application(tmp_path, {}, adapter, acme_callbacks.MODULE))
 
         assert isinstance(app, Celery)
-        assert f"{TASK_JOB_PREFIX}.{_PingJob.__qualname__}" in app.tasks
+        assert JobEnvelope.wire_name_for(_PingJob) in app.tasks
         assert f"{TASK_CALLBACK_PREFIX}.{AcmePingCallback.__qualname__}" in app.tasks
         assert f"{TASK_CALLBACK_ERROR_PREFIX}.{AcmePingCallback.__qualname__}" in app.tasks
 

@@ -29,7 +29,7 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
-from loom.stores.sqlalchemy.scoped_ddl import privilege_names, scope_documents
+from loom.stores.sqlalchemy.scoped_ddl import GuardProtection, group_privilege_names
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -93,9 +93,7 @@ class _Rewriter:
         privileges = self._privileges.get(op.table_name)
         if privileges is None:
             return [op]
-        readers = privilege_names(privileges.get("readers", frozenset()))
-        writers = privilege_names(privileges.get("writers", frozenset()))
-        return [op, GrantTableOp(op.table_name, readers, writers)]
+        return [op, GrantTableOp(op.table_name, *group_privilege_names(privileges))]
 
     def _touches_scope(self, op: ops.ModifyTableOps) -> bool:
         scoped = self._scoped.get(op.table_name)
@@ -116,9 +114,8 @@ class _Rewriter:
         scoped = self._scoped.get(table_name)
         if scoped is None:
             raise InvalidValue(f"{table_name!r} is not a scoped table of this application")
-        return ProtectScopedTableOp(
-            table_name, scope_documents(scoped), privilege_names(scoped.privileges)
-        )
+        protection = GuardProtection.from_scoped(scoped)
+        return ProtectScopedTableOp(table_name, protection.scopes, protection.privileges)
 
     def _hand_written(self, table_name: str) -> HandWrittenProtectOp:
         return HandWrittenProtectOp(table_name)

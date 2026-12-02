@@ -25,8 +25,8 @@ from loom.celery.runtime import CeleryRuntime
 from loom.composition import Application, Project, Recipe, Runtime
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
-from loom.core.identity import ANONYMOUS, Delegation, Identity
-from loom.core.job.envelope import encode_job_message
+from loom.core.identity import ANONYMOUS, NO_DELEGATION, Delegation, Identity
+from loom.core.job.envelope import JobEnvelope
 from loom.core.use_case.kinds import AGENT, MCP
 from loom.rest.auth import RequestCredentials
 from loom.rest.fastapi import FastAPIRuntime
@@ -96,7 +96,7 @@ def acted_as(*identities: Identity) -> list[Call]:
 def job_body(identity: object) -> str:
     """The SQS body of a ``TrackShipmentJob`` envelope whose identity field is *identity*."""
     envelope = json.loads(
-        encode_job_message(TrackShipmentJob, payload=None, params=PARAMS, identity=None)
+        JobEnvelope.for_job(TrackShipmentJob, delegation=NO_DELEGATION, params=PARAMS).encode()
     )
     return json.dumps({**envelope, "identity": identity})
 

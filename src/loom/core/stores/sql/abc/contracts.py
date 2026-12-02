@@ -26,15 +26,16 @@ class SqlExecutionOptions(LoomFrozenStruct, frozen=True, kw_only=True):
             the connection allowlist. Several roles apply the union of their
             privileges; empty means no role at all (internal probes only).
         readonly: Whether the query must run in read-only mode.
-        limit: Maximum number of rows to return. The executor requests
-            ``limit + 1`` rows to compute ``has_more``.
+        limit: Maximum number of rows to return, already bounded by the
+            service policy. The executor requests ``limit + 1`` rows to
+            compute ``has_more``.
         offset: Number of rows to skip before returning results.
         max_execution_time: Per-query execution timeout in seconds.
     """
 
     roles: tuple[str, ...] = ()
     readonly: bool = True
-    limit: int | None = None
+    limit: int
     offset: int = 0
     max_execution_time: int = 30
 

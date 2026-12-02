@@ -11,7 +11,7 @@ import pytest
 from celery import Celery
 from celery.exceptions import Retry
 
-from loom.celery.constants import TASK_JOB_PREFIX, callback_task_name
+from loom.celery.constants import callback_task_name
 from loom.celery.errors import WorkerNotOpenError
 from loom.celery.runner import _CeleryProcessBridge, _make_callback_task
 from loom.core.engine.events import EventKind
@@ -25,6 +25,7 @@ from loom.core.identity import Identity, current_identity
 from loom.core.job.callback import CallbackOutcome
 from loom.core.job.config import JobConfig, JobOptions, JobSettings, RetryConfig
 from loom.core.job.delivery import JobDelivery
+from loom.core.job.envelope import TASK_JOB_PREFIX, JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.outcome import JobAbandonment, JobPostponement
 from loom.core.job.policy import Backoff
@@ -145,7 +146,7 @@ def worker() -> Iterator[CeleryWorker]:
 
 class TestRegistration:
     def test_the_task_is_named_after_the_job(self, worker: CeleryWorker) -> None:
-        assert worker.task(DoubleJob).name == f"{TASK_JOB_PREFIX}.{DoubleJob.__qualname__}"
+        assert worker.task(DoubleJob).name == JobEnvelope.wire_name_for(DoubleJob)
 
     @pytest.mark.parametrize(
         ("option", "expected"),
@@ -589,7 +590,7 @@ class TestTwoApplicationsInOneProcess:
 
     def test_each_job_task_belongs_to_its_own_application(self) -> None:
         first, second = CeleryWorker(initialized=False), CeleryWorker(initialized=False)
-        name = f"{TASK_JOB_PREFIX}.{TwinJob.__qualname__}"
+        name = JobEnvelope.wire_name_for(TwinJob)
         tasks = [worker.task(TwinJob) for worker in (first, second)]
 
         assert [first.broker.app.tasks[name], second.broker.app.tasks[name]] == tasks

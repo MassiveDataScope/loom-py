@@ -27,7 +27,7 @@ from loom.core.job.config import CANCEL_AT_SHUTDOWN, JobSettings, JobShutdown
 from loom.core.job.context import add_pending_publish
 from loom.core.job.delivery import JobDelivery
 from loom.core.job.dispatch import JobDispatch
-from loom.core.job.envelope import JobEnvelope, wire_job_name
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.handle import JobHandle
 from loom.core.job.job import Job
 from loom.core.job.policy import DEFAULT_RETRY, Countdown, RetryPolicy
@@ -86,7 +86,7 @@ class JobTestData:
 
         return make(
             JobEnvelope,
-            job=wire_job_name(self.job_type.__qualname__),
+            job=JobEnvelope.wire_name_for(self.job_type),
             payload=payload or {},
             params=params,
             task_id=task_id,

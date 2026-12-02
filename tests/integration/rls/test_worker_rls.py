@@ -21,11 +21,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.celery.bootstrap import bootstrap_worker
-from loom.celery.constants import TASK_JOB_PREFIX
 from loom.composition import Project
 from loom.core.environment import Environment
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.identity.wire import Delegation
+from loom.core.job.envelope import JobEnvelope
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.stores.sqlalchemy.rls import create_schema, register_scope_source
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
@@ -91,7 +91,7 @@ async def _through_the_api(config: str, subject: str) -> list[str]:
 
 def _through_the_worker(config: str, subjects: tuple[str, ...]) -> dict[str, list[str]]:
     result = bootstrap_worker(config, environment=Environment.TEST)
-    task = result.celery_app.tasks[f"{TASK_JOB_PREFIX}.{ListNoteBodiesJob.__qualname__}"]
+    task = result.celery_app.tasks[JobEnvelope.wire_name_for(ListNoteBodiesJob)]
     worker_init.send(sender=WorkerDouble())
     try:
         return {

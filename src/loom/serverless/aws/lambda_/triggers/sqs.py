@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from loom.core.errors import MalformedJobMessage, UnknownJob
-from loom.core.job.envelope import JobEnvelope, decode_job_envelope
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.outcome import (
     Failed,
     JobOutcome,
@@ -46,7 +46,7 @@ MALFORMED_JOB = "<malformed>"
 
 
 def _envelope(body: str) -> tuple[tuple[JobEnvelope, str | None]]:
-    return ((decode_job_envelope(body), None),)
+    return ((JobEnvelope.from_json(body), None),)
 
 
 @dataclass(frozen=True)
@@ -227,5 +227,5 @@ def _out_of_time(context: Any) -> bool:
 
 def _job_label(body: str) -> str:
     with suppress(MalformedJobMessage):
-        return decode_job_envelope(body).job_name
+        return JobEnvelope.from_json(body).job_name
     return MALFORMED_JOB
