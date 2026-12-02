@@ -13,6 +13,7 @@ from polyfactory.factories.msgspec_factory import MsgspecFactory
 from polyfactory.field_meta import FieldMeta, Null
 
 from loom.core.model.base import BaseModel
+from loom.core.model.class_store import stored_on_class
 from loom.core.model.inference import Annotation
 from loom.core.model.introspection import column_field_of
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
@@ -79,14 +80,15 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         """Generate an omitted field; a ``Secret[T]`` wraps a generated ``T``.
 
         A ``BaseModel`` column that awaits a value is generated from its type
-        without ``UnsetType``, so it never comes out ``UNSET``.
+        without ``UnsetType``, so it never comes out ``UNSET``; the rest of its
+        ``FieldMeta`` is kept.
         """
-        owed = cls._owed_value_type(field_meta)
-        if owed is not None:
-            field_meta = FieldMeta.from_type(owed, name=field_meta.name)
-        if get_origin(field_meta.annotation) is not Secret:
+        if cls._awaits_a_value(field_meta):
+            field_meta = cls._without_unset(field_meta)
+        hint = Annotation(field_meta.annotation).inner_layer or field_meta.annotation
+        if get_origin(hint) is not Secret:
             return super().get_field_value(field_meta, field_build_parameters, build_context)
-        (revealed,) = get_args(field_meta.annotation)
+        (revealed,) = get_args(hint)
         inner = FieldMeta.from_type(revealed, name=field_meta.name)
         return Secret(super().get_field_value(inner, field_build_parameters, build_context))
 
@@ -113,42 +115,36 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         factory declares a field to replace a default that is not valid on its
         own. So is a ``BaseModel`` column that awaits a value.
         """
-        if cls._declares(field_meta.name) or cls._owed_value_type(field_meta) is not None:
+        if cls._declares(field_meta.name) or cls._awaits_a_value(field_meta):
             return False
         return super().should_use_default_value(field_meta)
 
     @classmethod
-    def _owed_value_type(cls, field_meta: FieldMeta) -> Any | None:
-        """The type an awaiting ``BaseModel`` column is generated from, or ``None``.
-
-        It is the column's annotation without ``UnsetType``, inside an outer
-        ``Annotated`` whose metadata it keeps. ``None`` when the field does not
-        await a value or its type has no other member, so the default stands.
-        """
-        if not cls._awaits_a_value(field_meta):
-            return None
-        annotation = field_meta.annotation
-        hint, *metadata = (
-            get_args(annotation) if get_origin(annotation) is Annotated else (annotation,)
-        )
-        values = Annotation(hint)
-        if all(member is msgspec.UnsetType for member in values.alternatives):
-            return None
-        value_type = values.without(msgspec.UnsetType)
-        return Annotated[(value_type, *metadata)] if metadata else value_type
-
-    @classmethod
     def _awaits_a_value(cls, field_meta: FieldMeta) -> bool:
-        """Report whether *field_meta* is a ``BaseModel`` column left ``UNSET`` that nothing fills.
+        """Report whether *field_meta* is a ``BaseModel`` column ``make`` owes a value.
 
-        Loom or the store fills a column with a key fill (autoincrement, derived,
-        server default) or an on-update value; any other ``UNSET`` column is a
-        value the caller owes, so ``make`` generates it.
+        It is left ``UNSET``, loom or the store does not fill it (key fill,
+        on-update value), and its type has a member besides ``UnsetType``.
         """
-        if field_meta.default is not msgspec.UNSET or not issubclass(cls.__model__, BaseModel):
-            return False
-        column = column_field_of(cls.__model__, field_meta.name)
-        return column is not None and not column.field.is_filled_by_store
+        return (
+            field_meta.default is msgspec.UNSET
+            and issubclass(cls.__model__, BaseModel)
+            and field_meta.name in _awaiting_columns(cls.__model__)
+        )
+
+    @staticmethod
+    def _without_unset(field_meta: FieldMeta) -> FieldMeta:
+        """*field_meta* with ``UnsetType`` dropped from its type, or itself when it has none."""
+        value_type = _value_type(field_meta.annotation)
+        if value_type is field_meta.annotation:
+            return field_meta
+        return FieldMeta.from_type(
+            value_type,
+            name=field_meta.name,
+            constraints=field_meta.constraints,
+            examples=field_meta.examples,
+            required=field_meta.required,
+        )
 
     @classmethod
     def _declares(cls, name: str) -> bool:
@@ -166,6 +162,37 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         cls.seed_random(_SEED)
         for subclass in cls.__subclasses__():
             subclass.restart_sequence()
+
+
+def _value_type(annotation: Any) -> Any:
+    """*annotation* without ``UnsetType``, inside an outer ``Annotated`` whose metadata it keeps.
+
+    *annotation* itself when it has no ``UnsetType``; ``None`` when that is its only member.
+    """
+    hint, *metadata = get_args(annotation) if get_origin(annotation) is Annotated else (annotation,)
+    members = Annotation(hint).alternatives
+    if msgspec.UnsetType not in members:
+        return annotation
+    if all(member is msgspec.UnsetType for member in members):
+        return None
+    value_type = Annotation(hint).without(msgspec.UnsetType)
+    return Annotated[(value_type, *metadata)] if metadata else value_type
+
+
+@stored_on_class("__loom_awaiting_columns__")
+def _awaiting_columns(model: type) -> frozenset[str]:
+    """The ``BaseModel`` columns of *model* that ``make`` owes a value, stored on the model.
+
+    A column left ``UNSET`` that nothing fills, typed with a member besides ``UnsetType``.
+    """
+    return frozenset(
+        field.name
+        for field in msgspec.structs.fields(model)
+        if field.default is msgspec.UNSET
+        and (column := column_field_of(model, field.name)) is not None
+        and not column.field.is_filled_by_store
+        and _value_type(field.type) is not None
+    )
 
 
 def make(model: type[T], /, **fields: Any) -> T:
