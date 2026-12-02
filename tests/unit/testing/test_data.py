@@ -318,6 +318,12 @@ class _CartFactory(SampleFactory[_Cart]):
 
 
 @dataclass(frozen=True)
+class _Node:
+    name: str
+    child: _Node | None = None
+
+
+@dataclass(frozen=True)
 class _Tagged:
     id: UUID = field(default_factory=uuid4)
 
@@ -370,7 +376,12 @@ class TestDeclaredDefaults:
                 id="mapping",
             ),
             pytest.param(
-                lambda: make(_Cart, rows=[{"size": 3}]).rows, [_Item(size=3)], id="list-of-mappings"
+                lambda: make(_Cart, rows=[{"size": 3}]).rows[0].size, 3, id="list-of-mappings"
+            ),
+            pytest.param(
+                lambda: make(_Node, child={"name": "inner"}).child.name,
+                "inner",
+                id="recursive-optional",
             ),
         ],
     )

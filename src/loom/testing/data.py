@@ -11,6 +11,8 @@ from polyfactory.factories.base import BaseFactory, BuildContext
 from polyfactory.factories.dataclass_factory import DataclassFactory
 from polyfactory.factories.msgspec_factory import MsgspecFactory
 from polyfactory.field_meta import FieldMeta, Null
+from polyfactory.utils.helpers import unwrap_optional
+from polyfactory.utils.predicates import is_optional
 
 from loom.core.model.base import BaseModel
 from loom.core.model.introspection import ModelDeclaration
@@ -75,7 +77,17 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         field_build_parameters: Any | None = None,
         build_context: BuildContext | None = None,
     ) -> Any:
-        """Build a ``Secret[T]`` around a generated ``T``; any other field as polyfactory does."""
+        """Build a ``Secret[T]`` around a generated ``T``; any other field as polyfactory does.
+
+        An optional field the caller passed build parameters for is built from
+        them as its inner type, since polyfactory's union branch drops them for
+        a type already being built (``child: Node | None`` on ``Node``).
+        """
+        if field_build_parameters is not None and is_optional(field_meta.annotation):
+            inner = FieldMeta.from_type(
+                unwrap_optional(field_meta.annotation), name=field_meta.name
+            )
+            return super().get_field_value(inner, field_build_parameters, build_context)
         if get_origin(field_meta.annotation) is not Secret:
             return super().get_field_value(field_meta, field_build_parameters, build_context)
         (revealed,) = get_args(field_meta.annotation)
