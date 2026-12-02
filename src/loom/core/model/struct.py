@@ -103,35 +103,18 @@ class _MaskedDisplay:
         return f"{type(self).__name__}({shown})"
 
     def __rich_repr__(self) -> list[tuple[str, Any]]:
-        """Each field's name and displayed value; ``repr`` and rich show the same.
+        """Each field's name and displayed value; ``repr`` and rich show the same."""
+        return [(name, self._displayed(getattr(self, name))) for name in self.__struct_fields__]
 
-        Secret-named entries of mappings, lists and tuples are ``***``. A
-        :class:`Secret` or :class:`Dsn` field keeps its own display. Dicts,
-        lists and sets reached through dicts, lists, sets and tuples are copies,
-        so changing a displayed value leaves the struct as it was.
+    @staticmethod
+    def _displayed(value: Any) -> Any:
+        """*value* with secret-named entries of its mappings, lists and tuples as ``***``.
+
+        A :class:`Secret` or :class:`Dsn` keeps its own display.
         """
-        return [(name, _displayed(getattr(self, name))) for name in self.__struct_fields__]
-
-
-def _displayed(value: Any) -> Any:
-    """*value* masked, with the dicts, lists and sets it reaches copied."""
-    if isinstance(value, (Secret, Dsn)):
-        return value
-    return _detached(mask_structure(value))
-
-
-def _detached(value: Any) -> Any:
-    """*value* with every dict, list and set reached through builtin containers copied."""
-    kind = type(value)
-    if kind is dict:
-        return {key: _detached(item) for key, item in value.items()}
-    if kind is list:
-        return [_detached(item) for item in value]
-    if kind is tuple:
-        return tuple(_detached(item) for item in value)
-    if kind is set:
-        return set(value)
-    return value
+        if isinstance(value, (Secret, Dsn)):
+            return value
+        return mask_structure(value)
 
 
 class LoomStruct(_MaskedDisplay, msgspec.Struct):

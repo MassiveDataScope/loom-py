@@ -23,8 +23,6 @@ from loom.testing import make
 
 class Envelope(LoomFrozenStruct, frozen=True, kw_only=True):
     payload: dict[str, Any]
-    params: dict[str, Any]
-    identity: dict[str, Any]
 
 
 class StrictEnvelope(StrictStruct):
@@ -35,27 +33,16 @@ class MutableEnvelope(LoomStruct, kw_only=True):
     payload: dict[str, Any]
 
 
-class Holder(LoomFrozenStruct, frozen=True, kw_only=True):
-    rows: list[dict[str, Any]]
-    pair: tuple[dict[str, Any], ...]
-    inner: StrictEnvelope
-
-
 class Point(NamedTuple):
     x: int
     y: int
 
 
-class Plain(LoomFrozenStruct, frozen=True, kw_only=True):
-    counts: dict[int, str]
-    point: Point
-    names: list[str]
-
-
-class MutablePlain(LoomStruct, kw_only=True):
-    counts: dict[int, str]
-    point: Point
-    names: list[str]
+FAMILY_MEMBERS = [
+    pytest.param(Envelope, id="loom_frozen_struct"),
+    pytest.param(StrictEnvelope, id="strict_struct"),
+    pytest.param(MutableEnvelope, id="loom_struct"),
+]
 
 
 class Settings(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -204,66 +191,37 @@ class TestRedaction:
 
 
 class TestStructRepr:
-    @pytest.mark.parametrize(
-        ("model", "field"),
-        [
-            pytest.param(Envelope, "payload", id="payload"),
-            pytest.param(Envelope, "params", id="params"),
-            pytest.param(Envelope, "identity", id="identity"),
-            pytest.param(StrictEnvelope, "payload", id="strict_struct"),
-            pytest.param(MutableEnvelope, "payload", id="loom_struct"),
-        ],
-    )
+    @pytest.mark.parametrize("model", FAMILY_MEMBERS)
     def test_a_secret_named_entry_of_a_mapping_field_is_masked(
-        self, model: type[LoomStruct | LoomFrozenStruct], field: str
+        self, model: type[LoomStruct | LoomFrozenStruct]
     ) -> None:
-        struct = make(model, **{field: {"password": "hunter2"}})
+        struct = make(model, payload={"password": "hunter2"})
 
-        assert f"{field}={{'password': '***'}}" in repr(struct)
-
-    def test_a_secret_named_entry_of_a_nested_mapping_is_masked(self) -> None:
-        struct = make(Envelope, payload={"auth": {"api_key": "hunter2"}})
-
-        assert "payload={'auth': {'api_key': '***'}}" in repr(struct)
-
-    def test_an_entry_with_an_ordinary_name_is_shown_as_is(self) -> None:
-        struct = make(Envelope, payload={"order_id": "A-1"})
-
-        assert "payload={'order_id': 'A-1'}" in repr(struct)
+        assert "payload={'password': '***'}" in repr(struct)
 
     @pytest.mark.parametrize(
-        ("field", "value", "shown"),
+        ("value", "shown"),
         [
+            pytest.param({"auth": {"api_key": "x"}}, "{'auth': {'api_key': '***'}}", id="mapping"),
+            pytest.param({"rows": [{"token": "x"}]}, "{'rows': [{'token': '***'}]}", id="list"),
+            pytest.param({"pair": ({"token": "x"},)}, "{'pair': ({'token': '***'},)}", id="tuple"),
             pytest.param(
-                "rows", [{"password": "hunter2"}], "rows=[{'password': '***'}]", id="list_of_dicts"
-            ),
-            pytest.param("pair", ({"token": "hunter2"},), "pair=({'token': '***'},)", id="tuple"),
-            pytest.param(
-                "inner",
-                make(StrictEnvelope, payload={"api_key": "hunter2"}),
-                "inner=StrictEnvelope(payload={'api_key': '***'})",
-                id="nested_struct",
+                {"inner": make(StrictEnvelope, payload={"token": "x"})},
+                "{'inner': StrictEnvelope(payload={'token': '***'})}",
+                id="family_struct",
             ),
         ],
     )
-    def test_a_secret_named_entry_inside_a_container_field_is_masked(
-        self, field: str, value: object, shown: str
-    ) -> None:
-        struct = make(Holder, **{field: value})
+    def test_a_secret_named_entry_is_masked_at_any_depth(self, value: object, shown: str) -> None:
+        struct = make(Envelope, payload=value)
 
-        assert shown in repr(struct)
+        assert f"payload={shown}" in repr(struct)
 
-    @pytest.mark.parametrize(
-        "model",
-        [
-            pytest.param(Plain, id="loom_frozen_struct"),
-            pytest.param(MutablePlain, id="loom_struct"),
-        ],
-    )
+    @pytest.mark.parametrize("model", FAMILY_MEMBERS)
     def test_a_struct_without_secrets_shows_as_msgspec_shows_it(
         self, model: type[LoomStruct | LoomFrozenStruct]
     ) -> None:
-        struct = make(model, counts={1: "one"}, point=Point(1, 2), names=["a"])
+        struct = make(model, payload={1: "one", "point": Point(1, 2), "names": ["a"]})
 
         assert repr(struct) == msgspec.Struct.__repr__(struct)
 
@@ -271,13 +229,6 @@ class TestStructRepr:
         struct = make(StrictEnvelope, payload={"password": "hunter2"})
 
         assert dict(struct.__rich_repr__()) == {"payload": {"password": "***"}}
-
-    def test_changing_a_displayed_value_leaves_the_struct_as_it_was(self) -> None:
-        struct = make(Envelope, payload={"order": {"id": 1}})
-
-        dict(struct.__rich_repr__())["payload"]["order"]["id"] = 2
-
-        assert struct.payload == {"order": {"id": 1}}
 
     def test_typed_secret_fields_keep_their_own_display(self) -> None:
         struct = make(
@@ -294,15 +245,9 @@ class TestStructRepr:
 
 
 class TestMaskStructure:
-    @pytest.mark.parametrize(
-        "value",
-        [
-            pytest.param({"order": {"id": 1}}, id="mapping"),
-            pytest.param([{"id": 1}], id="list"),
-            pytest.param(({"id": 1},), id="tuple"),
-        ],
-    )
-    def test_a_value_with_nothing_to_mask_is_returned_as_it_is(self, value: object) -> None:
+    def test_a_value_with_nothing_to_mask_is_returned_as_it_is(self) -> None:
+        value = [({"order": {"id": 1}},)]
+
         assert mask_structure(value) is value
 
     @pytest.mark.parametrize(
