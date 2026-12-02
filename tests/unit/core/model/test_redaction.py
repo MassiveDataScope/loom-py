@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
-from loom.core.model import LoomFrozenStruct
+from loom.core.model import LoomFrozenStruct, StrictStruct
 from loom.core.model.redaction import (
     Dsn,
     RedactedMap,
@@ -12,6 +14,23 @@ from loom.core.model.redaction import (
     is_secret_name,
     mask_dsn,
 )
+from loom.testing import make
+
+
+class Envelope(LoomFrozenStruct, frozen=True, kw_only=True):
+    payload: dict[str, Any]
+    params: dict[str, Any]
+    identity: dict[str, Any]
+
+
+class StrictEnvelope(StrictStruct):
+    payload: dict[str, Any]
+
+
+class Settings(LoomFrozenStruct, frozen=True, kw_only=True):
+    password: Secret[str] | None = None
+    dsn: Dsn | None = None
+    options: RedactedMap | None = None
 
 
 class TestRedaction:
@@ -149,8 +168,46 @@ class TestRedaction:
         assert is_secret_name(name) is secret
 
     def test_a_plain_string_is_refused_on_a_secret_field(self) -> None:
-        class Settings(LoomFrozenStruct, frozen=True, kw_only=True):
-            password: Secret[str] | None = None
-
         with pytest.raises(TypeError, match="password must be Secret"):
             Settings(password="s3cr3t")  # type: ignore[arg-type]
+
+
+class TestStructRepr:
+    @pytest.mark.parametrize(
+        ("model", "field"),
+        [
+            pytest.param(Envelope, "payload", id="payload"),
+            pytest.param(Envelope, "params", id="params"),
+            pytest.param(Envelope, "identity", id="identity"),
+            pytest.param(StrictEnvelope, "payload", id="strict_struct"),
+        ],
+    )
+    def test_a_secret_named_entry_of_a_mapping_field_is_masked(
+        self, model: type[LoomFrozenStruct], field: str
+    ) -> None:
+        struct = make(model, **{field: {"password": "hunter2"}})
+
+        assert f"{field}={{'password': '***'}}" in repr(struct)
+
+    def test_a_secret_named_entry_of_a_nested_mapping_is_masked(self) -> None:
+        struct = make(Envelope, payload={"auth": {"api_key": "hunter2"}})
+
+        assert "payload={'auth': {'api_key': '***'}}" in repr(struct)
+
+    def test_an_entry_with_an_ordinary_name_is_shown_as_is(self) -> None:
+        struct = make(Envelope, payload={"order_id": "A-1"})
+
+        assert "payload={'order_id': 'A-1'}" in repr(struct)
+
+    def test_typed_secret_fields_keep_their_own_display(self) -> None:
+        struct = make(
+            Settings,
+            password=Secret("hunter2"),
+            dsn=Dsn("postgresql://app:hunter2@db/app"),
+            options=RedactedMap({"token": "hunter2", "ssl": "require"}),
+        )
+
+        assert repr(struct) == (
+            "Settings(password=***, dsn=postgresql://app:***@db/app, "
+            "options={'token': '***', 'ssl': 'require'})"
+        )

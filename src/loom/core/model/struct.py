@@ -15,7 +15,7 @@ from typing import Any, dataclass_transform
 import msgspec
 
 from loom.core.errors import InvalidType, InvalidValue
-from loom.core.model.redaction import ensure_redacted
+from loom.core.model.redaction import Dsn, Secret, ensure_redacted, mask_structure
 from loom.core.symbols import qualified_name
 
 
@@ -113,6 +113,7 @@ class LoomFrozenStruct(msgspec.Struct, frozen=True, metaclass=_RedactingStructMe
     A secret, address or redacted-mapping field must already hold that type:
     a frozen struct cannot wrap a plain value after it is built. The check
     runs before the struct's own ``__post_init__``.
+    The ``repr`` shows secret-named entries of mapping fields as ``***``.
     """
 
     @classmethod
@@ -122,6 +123,17 @@ class LoomFrozenStruct(msgspec.Struct, frozen=True, metaclass=_RedactingStructMe
         if override is not None:
             return str(override)
         return qualified_name(cls)
+
+    def __repr__(self) -> str:
+        """Show every field as msgspec does, with secret-named entries masked as ``***``.
+
+        A :class:`Secret` or :class:`Dsn` field keeps its own display.
+        """
+        shown = (
+            (name, value if isinstance(value, (Secret, Dsn)) else mask_structure(value))
+            for name, value in msgspec.structs.asdict(self).items()
+        )
+        return f"{type(self).__name__}({', '.join(f'{name}={value!r}' for name, value in shown)})"
 
 
 class _StrictStructMeta(_RedactingStructMeta):
