@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from typing import Any, ClassVar
 
@@ -21,13 +21,9 @@ from loom.core.errors import (
     RuleViolationsError,
 )
 from loom.core.errors.codes import ErrorCode
+from loom.rest import constants
 from loom.rest._asgi import HttpErrorResponse
-from loom.rest.constants import (
-    BEARER_CHALLENGE,
-    RETRY_AFTER_HEADER,
-    WWW_AUTHENTICATE_HEADER,
-    ErrorField,
-)
+from loom.rest.constants import BEARER_CHALLENGE, RETRY_AFTER_HEADER, WWW_AUTHENTICATE_HEADER
 from loom.rest.event import RestEvent, RestKey
 
 _DESCRIPTION_MAX_LENGTH = 256
@@ -35,6 +31,7 @@ INTERNAL_ERROR_MESSAGE = "An unexpected error occurred"
 """The fixed text of a ``5xx`` that does not opt into showing its own."""
 _UNAVAILABLE_MESSAGE = "The service is temporarily unavailable"
 _logger = logging.getLogger(__name__)
+_FieldProjection = Callable[[Any], dict[str, Any]]
 
 
 class HttpErrorMapper:
@@ -123,6 +120,46 @@ class HttpErrorMapper:
         ErrorCode.BOUNDARY_TYPE_UNSUPPORTED: HTTPStatus.INTERNAL_SERVER_ERROR,
     }
 
+    _TYPED_FIELDS: ClassVar[tuple[tuple[type[CodedError], _FieldProjection], ...]] = (
+        (
+            NotFound,
+            lambda error: {
+                constants.ErrorField.ENTITY: error.entity,
+                constants.ErrorField.ID: error.id,
+            },
+        ),
+        (
+            Forbidden,
+            lambda error: {
+                **({constants.ErrorField.REASON: error.reason} if error.reason is not None else {}),
+                **({constants.ErrorField.MISSING: list(error.missing)} if error.missing else {}),
+            },
+        ),
+        (RuleViolationError, lambda error: {constants.ErrorField.FIELD: error.field}),
+        (
+            RuleViolationsError,
+            lambda error: {
+                constants.ErrorField.VIOLATIONS: [
+                    {
+                        constants.ErrorField.FIELD: violation.field,
+                        constants.ErrorField.MESSAGE: violation.message,
+                    }
+                    for violation in error.violations
+                ]
+            },
+        ),
+        (
+            BoundaryValidationError,
+            lambda error: {
+                constants.ErrorField.VIOLATIONS: [
+                    {constants.ErrorField.FIELD: field, constants.ErrorField.MESSAGE: message}
+                    for field, message in error.violations
+                ]
+            },
+        ),
+        (PostCommitError, lambda error: {constants.ErrorField.COMMITTED: error.committed}),
+    )
+
     def to_http(self, error: CodedError) -> HTTPException:
         """Convert a ``CodedError`` to an ``HTTPException``.
 
@@ -131,7 +168,8 @@ class HttpErrorMapper:
 
         Returns:
             ``HTTPException`` with the appropriate status code and a
-            structured detail body keyed by :class:`ErrorField`.  A ``401``
+            structured detail body keyed by
+            :class:`~loom.rest.constants.ErrorField`.  A ``401``
             also carries the ``WWW-Authenticate`` challenge required by
             RFC 9110 §11.6.1, and a :class:`~loom.core.errors.RateLimited`
             the ``Retry-After`` delay of RFC 9110 §10.2.3. A misdeclared
@@ -208,36 +246,17 @@ class HttpErrorMapper:
                 pass
         raise _Misdeclared("http_status is not a registered 4xx or 5xx status")
 
-    @staticmethod
-    def _typed_fields(error: CodedError) -> dict[str, Any]:
-        """Return the detail fields of every typed error *error* is, in a fixed order.
+    @classmethod
+    def _typed_fields(cls, error: CodedError) -> dict[str, Any]:
+        """Return the detail fields of every typed error *error* is, in table order.
 
         An error class may combine several of these types, and then carries
-        the fields of each.
+        the fields of each; a later type's field replaces an earlier one's.
         """
         fields: dict[str, Any] = {}
-        if isinstance(error, NotFound):
-            fields[ErrorField.ENTITY] = error.entity
-            fields[ErrorField.ID] = error.id
-        if isinstance(error, Forbidden):
-            if error.reason is not None:
-                fields[ErrorField.REASON] = error.reason
-            if error.missing:
-                fields[ErrorField.MISSING] = list(error.missing)
-        if isinstance(error, RuleViolationError):
-            fields[ErrorField.FIELD] = error.field
-        if isinstance(error, RuleViolationsError):
-            fields[ErrorField.VIOLATIONS] = [
-                {ErrorField.FIELD: violation.field, ErrorField.MESSAGE: violation.message}
-                for violation in error.violations
-            ]
-        if isinstance(error, BoundaryValidationError):
-            fields[ErrorField.VIOLATIONS] = [
-                {ErrorField.FIELD: field, ErrorField.MESSAGE: message}
-                for field, message in error.violations
-            ]
-        if isinstance(error, PostCommitError):
-            fields[ErrorField.COMMITTED] = error.committed
+        for error_type, project in cls._TYPED_FIELDS:
+            if isinstance(error, error_type):
+                fields.update(project(error))
         return fields
 
     @staticmethod

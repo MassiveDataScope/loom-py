@@ -17,10 +17,13 @@ from __future__ import annotations
 from http import HTTPStatus
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from loom.core.errors import Conflict, Forbidden, NotFound
+from loom.rest.constants import ErrorField
 from loom.testing import HttpTestHarness
+from tests.helpers.asgi import HttpExceptionRecorder
 from tests.helpers.deep_json import assert_too_deep_for_msgspec, fixed_thread_stack, nested_array
 from tests.integration.fake_repo.product.fake import InMemoryProductRepository
 from tests.integration.fake_repo.product.interface import ProductRestInterface
@@ -116,6 +119,16 @@ class TestMalformedBody:
 
         assert resp.status_code == HTTPStatus.BAD_REQUEST
         assert "echo-marker" not in resp.text
+
+    def test_the_400_reaches_a_custom_handler_keyed_by_error_field(
+        self, client_with_empty_repo: TestClient
+    ) -> None:
+        """The router's own refusal keys its detail like a mapped error."""
+        recorder = HttpExceptionRecorder()
+        client_with_empty_repo.app.add_exception_handler(HTTPException, recorder)  # type: ignore[attr-defined]
+        client_with_empty_repo.post("/products/", content=b"{not json")
+        [refusal] = recorder.seen
+        assert [type(key) for key in refusal.detail] == [ErrorField] * 3
 
     def test_too_deeply_nested_body_returns_400(self, client_with_empty_repo: TestClient) -> None:
         body = nested_array()

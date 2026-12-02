@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from loom.core.errors import SystemError as LoomSystemError
@@ -18,7 +18,10 @@ from loom.core.stores.sql.abc import SqlExecutionError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.rest._asgi import BodySizeLimitMiddleware, BodyTooLarge
+from loom.rest.constants import ErrorField
+from loom.rest.event import RestEvent
 from loom.rest.fastapi.sql import mount_sql_endpoints
+from tests.helpers.asgi import HttpExceptionRecorder, RaisingReceive
 from tests.helpers.deep_json import assert_too_deep_for_msgspec, fixed_thread_stack, nested_array
 from tests.unit.core.sql._fakes import (
     FakeSqlExecutor,
@@ -265,6 +268,28 @@ class TestSqlEndpointBodyCap:
         errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
         assert (response.status_code, errors) == (413, [])
 
+    async def test_a_refusal_no_limit_made_is_an_unhandled_failure(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A ``BodyTooLarge`` the transport raised, not a limit, is the logged generic 500."""
+        app = _make_app(make_sql_config(analytics=_endpoint_connection()), {})
+        app.add_middleware(RaisingReceive, error=BodyTooLarge(7))
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/sql/analytics", content=b"{}")
+
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert (response.status_code, errors) == (500, [RestEvent.SQL_ENDPOINT_UNHANDLED])
+
+    def test_the_413_reaches_a_custom_handler_with_no_cause(self) -> None:
+        """The endpoint's own 413 is raised on its own, as no other error's consequence."""
+        recorder = HttpExceptionRecorder()
+        app = _make_app(make_sql_config(analytics=_endpoint_connection(max_sql_bytes=64)), {})
+        app.add_exception_handler(HTTPException, recorder)
+        TestClient(app).post("/sql/analytics", content=b"x" * (128 * 1024))
+        [refusal] = recorder.seen
+        assert (refusal.__cause__, refusal.__context__) == (None, None)
+
 
 class TestSqlEndpointRequestBody:
     @pytest.mark.parametrize(
@@ -274,11 +299,12 @@ class TestSqlEndpointRequestBody:
             b"{not json",
             b"",
             b'{"sql": "SELECT \xff"}',
+            b'{"sql": "echo-marker',
         ],
-        ids=["gzip_like", "syntax", "empty", "not_utf8_in_string"],
+        ids=["gzip_like", "syntax", "empty", "not_utf8_in_string", "unterminated-marker"],
     )
     def test_malformed_body_returns_the_standard_400(self, body: bytes) -> None:
-        """A body that is not well-formed JSON → 400 ``bad_request``, never executed."""
+        """A body that is not well-formed JSON → 400 ``bad_request``, never executed nor echoed."""
         executor = FakeSqlExecutor()
         client = _client(executor)
         response = client.post(
@@ -288,19 +314,19 @@ class TestSqlEndpointRequestBody:
         assert (response.status_code, executor.calls) == (HTTPStatus.BAD_REQUEST, [])
         assert detail.keys() == {"code", "message", "trace_id"}
         assert (detail["code"], detail["message"]) == ("bad_request", _MALFORMED_BODY_MESSAGE)
-
-    def test_malformed_body_is_not_echoed(
-        self,
-    ) -> None:
-        """The 400 carries a fixed message, not the decoder's view of the input."""
-        client = _client(FakeSqlExecutor())
-        response = client.post(
-            "/sql/analytics",
-            content=b'{"sql": "echo-marker',
-            headers={"content-type": "application/json"},
-        )
-        assert response.status_code == HTTPStatus.BAD_REQUEST
         assert "echo-marker" not in response.text
+
+    @pytest.mark.parametrize(
+        "body", [b"{not json", b"x" * (128 * 1024)], ids=["malformed", "too-large"]
+    )
+    def test_a_refusal_reaches_a_custom_handler_keyed_by_error_field(self, body: bytes) -> None:
+        """The endpoint's own refusals key their detail like a mapped error."""
+        recorder = HttpExceptionRecorder()
+        app = _make_app(make_sql_config(analytics=_endpoint_connection(max_sql_bytes=64)), {})
+        app.add_exception_handler(HTTPException, recorder)
+        TestClient(app).post("/sql/analytics", content=body)
+        [refusal] = recorder.seen
+        assert [type(key) for key in refusal.detail] == [ErrorField] * 3
 
     def test_too_deeply_nested_body_returns_the_standard_400(
         self,

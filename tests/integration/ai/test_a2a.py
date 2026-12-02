@@ -60,9 +60,10 @@ from loom.core.model import loom_type
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
-from loom.rest._asgi import BodySizeLimitMiddleware
+from loom.rest._asgi import BodySizeLimitMiddleware, BodyTooLarge
 from loom.rest.auth.abc import RequestCredentials
 from loom.rest.auth.middleware import AuthenticationMiddleware
+from tests.helpers.asgi import RaisingReceive
 from tests.helpers.loggers import CapturedLog
 from tests.integration.ai.conftest import (
     DEFAULT_OUTPUT,
@@ -535,52 +536,6 @@ class TestMethods:
         assert body["error"]["code"] == -32004
         assert body["error"]["data"]["method"] == method
         assert body["id"] == 7
-
-    async def test_responds_method_not_found_when_the_method_is_unknown(
-        self, deps: StubDepsFactory, container: LoomContainer
-    ) -> None:
-        """An unknown method is ``-32601``, echoing the request id."""
-        async with _serving(deps=deps, container=container) as (_app, client):
-            response = await client.post(
-                f"{_PREFIX}/{_AGENT}", json=_rpc("agent/teleport"), headers=_auth()
-            )
-
-        assert response.json()["error"]["code"] == -32601
-
-    async def test_responds_parse_error_when_the_body_is_not_json(
-        self, deps: StubDepsFactory, container: LoomContainer
-    ) -> None:
-        """An unreadable body is ``-32700``."""
-        async with _serving(deps=deps, container=container) as (_app, client):
-            response = await client.post(
-                f"{_PREFIX}/{_AGENT}", content=b"{not json", headers=_auth()
-            )
-
-        assert response.json()["error"]["code"] == -32700
-
-    async def test_responds_invalid_request_when_the_method_is_missing(
-        self, deps: StubDepsFactory, container: LoomContainer
-    ) -> None:
-        """A JSON body that is not a JSON-RPC request is ``-32600``."""
-        async with _serving(deps=deps, container=container) as (_app, client):
-            response = await client.post(
-                f"{_PREFIX}/{_AGENT}", json={"jsonrpc": "2.0", "id": 3}, headers=_auth()
-            )
-
-        body = response.json()
-        assert body["error"]["code"] == -32600
-        assert body["id"] == 3
-
-    async def test_responds_invalid_params_when_there_is_no_text_part(
-        self, deps: StubDepsFactory, container: LoomContainer
-    ) -> None:
-        """A message with no text part is ``-32602``."""
-        request = _rpc("message/send")
-        request["params"]["message"]["parts"] = [{"kind": "data", "data": {"a": 1}}]
-        async with _serving(deps=deps, container=container) as (_app, client):
-            response = await client.post(f"{_PREFIX}/{_AGENT}", json=request, headers=_auth())
-
-        assert response.json()["error"]["code"] == -32602
 
 
 def _output_artifact_data(results: list[dict[str, Any]]) -> object:
@@ -1234,21 +1189,23 @@ class TestBodyLimit:
         self, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         """A ``TransportError`` raised by the body read is the caller's ``-32602``."""
-
-        def refusing_receive(app: Any) -> Any:
-            async def serve(scope: Any, receive: Any, send: Any) -> None:
-                async def refuse() -> dict[str, Any]:
-                    raise TransportError(400, "REFUSED", "refused by the transport")
-
-                await app(scope, refuse, send)
-
-            return serve
-
+        refusal = TransportError(400, "REFUSED", "refused by the transport")
         async with _serving(deps=deps, container=container) as (app, client):
-            app.add_middleware(refusing_receive)
+            app.add_middleware(RaisingReceive, error=refusal)
             response = await client.post(f"{_PREFIX}/{_AGENT}", content=b"{}", headers=_auth())
 
         assert response.json()["error"]["code"] == -32602
+
+    async def test_a_body_refusal_no_limit_made_is_an_endpoint_failure(
+        self, deps: StubDepsFactory, container: LoomContainer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A ``BodyTooLarge`` the transport raised, not a limit, is the logged ``-32603``."""
+        async with _serving(deps=deps, container=container) as (app, client):
+            app.add_middleware(RaisingReceive, error=BodyTooLarge(7))
+            response = await client.post(f"{_PREFIX}/{_AGENT}", content=b"{}", headers=_auth())
+
+        failures = CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED)
+        assert (response.json()["error"]["code"], len(failures)) == (-32603, 1)
 
 
 class TestResponseProtocol:
@@ -1277,23 +1234,34 @@ class TestResponseProtocol:
         assert "jsonrpc" not in response.text
 
     @pytest.mark.parametrize(
-        ("body", "expected_code"),
+        ("body", "expected_code", "expected_id"),
         [
-            pytest.param(b"not json at all", -32700, id="non-json-body"),
-            pytest.param(b'{"jsonrpc":"2.0","id":7}', -32600, id="no-method"),
+            pytest.param(b"not json at all", -32700, None, id="non-json-body"),
+            pytest.param(b'{"jsonrpc":"2.0","id":3}', -32600, 3, id="no-method"),
             pytest.param(
                 b'{"jsonrpc":"2.0","id":7,"method":"message/unknown","params":{}}',
                 -32601,
+                7,
                 id="unknown-method",
             ),
             pytest.param(
                 b'{"jsonrpc":"2.0","id":7,"method":"message/send","params":{}}',
                 -32602,
-                id="no-text-part",
+                7,
+                id="no-params-message",
+            ),
+            pytest.param(
+                b'{"jsonrpc":"2.0","id":7,"method":"message/send","params":{"message":'
+                b'{"role":"user","kind":"message","messageId":"m-1",'
+                b'"parts":[{"kind":"data","data":{"a":1}}]}}}',
+                -32602,
+                7,
+                id="data-part-only",
             ),
             pytest.param(
                 b'{"jsonrpc":"2.0","id":7,"method":"message/send","padding":"' + b"x" * 200_000,
                 -32602,
+                None,
                 id="oversized-body",
             ),
         ],
@@ -1304,6 +1272,7 @@ class TestResponseProtocol:
         container: LoomContainer,
         body: bytes,
         expected_code: int,
+        expected_id: int | None,
     ) -> None:
         async with _serving(deps=deps, container=container, max_prompt_bytes=1024) as (
             _app,
@@ -1312,9 +1281,10 @@ class TestResponseProtocol:
             response = await client.post(f"{_PREFIX}/{_AGENT}", content=body, headers=_auth())
 
         payload = response.json()
-        assert (response.status_code, payload["jsonrpc"], payload["error"]["code"]) == (
-            200,
-            "2.0",
-            expected_code,
-        )
+        assert (
+            response.status_code,
+            payload["jsonrpc"],
+            payload["error"]["code"],
+            payload["id"],
+        ) == (200, "2.0", expected_code, expected_id)
         assert "code" not in payload

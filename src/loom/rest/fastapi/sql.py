@@ -43,7 +43,6 @@ from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
 from loom.rest._asgi import (
     MALFORMED_BODY_ERRORS,
-    BodyTooLarge,
     HttpErrorResponse,
     RequestBodyLimit,
 )
@@ -139,11 +138,10 @@ def _make_sql_handler(
 
     async def _handler(request: Request) -> Response:
         try:
-            try:
-                body = await body_limit.read(request)
-            except BodyTooLarge as exc:
-                too_large = HttpErrorResponse.payload_too_large(exc.max_bytes)
-                raise _error_mapper.http_exception_of(too_large) from exc
+            body = await body_limit.read(request)
+            if body is None:
+                too_large = HttpErrorResponse.payload_too_large(body_limit.max_bytes)
+                raise _error_mapper.http_exception_of(too_large)
             query = _decode_request(body, connection)
             identity = current_identity()
             requested = (

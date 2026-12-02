@@ -59,8 +59,9 @@ from loom.core.model import loom_type, msgspec_type
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
-from loom.rest._asgi import BodySizeLimitMiddleware
+from loom.rest._asgi import BodySizeLimitMiddleware, BodyTooLarge
 from loom.rest.auth.middleware import AuthenticationMiddleware
+from tests.helpers.asgi import RaisingReceive
 from tests.helpers.loggers import CapturedLog
 from tests.integration.ai.conftest import (
     DEFAULT_OUTPUT,
@@ -438,22 +439,14 @@ class TestAuthenticationBeforeExistence:
 class TestRun:
     """``POST /run`` returns the decoded output and its usage (T087)."""
 
-    async def test_responds_200_when_the_identity_is_valid(
+    async def test_returns_output_and_usage_when_the_identity_is_valid(
         self, deps: StubDepsFactory, container: LoomContainer, identity: Identity
     ) -> None:
-        """A verified caller drives the agent to completion."""
+        """A verified caller gets a 200 carrying the decoded output and usage, encoded once."""
         async with _serving(deps=deps, container=container, identity=identity) as (_app, client):
             response = await client.post(f"{_PREFIX}/{_AGENT}/run", json={"prompt": "p"})
 
             assert response.status_code == 200
-
-    async def test_returns_output_and_usage_when_the_identity_is_valid(
-        self, deps: StubDepsFactory, container: LoomContainer, identity: Identity
-    ) -> None:
-        """The body carries the decoded output plus the run's usage, encoded once."""
-        async with _serving(deps=deps, container=container, identity=identity) as (_app, client):
-            response = await client.post(f"{_PREFIX}/{_AGENT}/run", json={"prompt": "p"})
-
             body = response.json()
             assert len(body.pop("interaction_id")) == _INTERACTION_ID_LENGTH
             assert body == {
@@ -904,6 +897,28 @@ class TestBodyCap:
 
         assert (status, CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED)) == (413, [])
 
+    @pytest.mark.parametrize(
+        ("route", "expected"), [("run", (500, 1)), ("stream", (500, 0))], ids=["run", "stream"]
+    )
+    async def test_a_body_refusal_no_limit_made_is_an_unexpected_failure(
+        self,
+        deps: StubDepsFactory,
+        container: LoomContainer,
+        identity: Identity,
+        caplog: pytest.LogCaptureFixture,
+        route: str,
+        expected: tuple[int, int],
+    ) -> None:
+        """A ``BodyTooLarge`` the transport raised, not a limit, is no ``413``."""
+        async with _serving(deps=deps, container=container, identity=identity) as (app, _client):
+            app.add_middleware(RaisingReceive, error=BodyTooLarge(7))
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=transport, base_url="http://agents.test") as raw:
+                response = await raw.post(f"{_PREFIX}/{_AGENT}/{route}", content=b"{}")
+
+        failures = CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED)
+        assert (response.status_code, len(failures)) == expected
+
 
 class _StateWithDefault(msgspec.Struct, forbid_unknown_fields=True):
     """A state shape with one required field and one declared default."""
@@ -1119,29 +1134,20 @@ class TestStream:
             FinalEvent(output={"answer": "42"}, usage=DEFAULT_USAGE),
         )
 
-    async def test_responds_text_event_stream_when_the_identity_is_valid(
-        self, deps: StubDepsFactory, container: LoomContainer, identity: Identity
-    ) -> None:
-        """The streaming endpoint advertises the SSE media type."""
-        engine = ScriptedEngine(script=self._script())
-        async with _serving(
-            deps=deps, container=container, identity=identity, engines={_AGENT: engine}
-        ) as (_app, client):
-            response = await client.post(f"{_PREFIX}/{_AGENT}/stream", json={"prompt": "p"})
-
-            assert response.headers["content-type"].startswith("text/event-stream")
-
     async def test_emits_the_frames_in_order_when_the_identity_is_valid(
         self, deps: StubDepsFactory, container: LoomContainer, identity: Identity
     ) -> None:
-        """Frames arrive in script order and end in the single terminal event."""
+        """An SSE response whose frames arrive in script order, ending in the terminal event."""
         engine = ScriptedEngine(script=self._script())
         async with _serving(
             deps=deps, container=container, identity=identity, engines={_AGENT: engine}
         ) as (_app, client):
             response = await client.post(f"{_PREFIX}/{_AGENT}/stream", json={"prompt": "p"})
 
-            assert _sse_names(response.text) == ["text_delta", "final"]
+            assert (
+                response.headers["content-type"].split(";")[0],
+                _sse_names(response.text),
+            ) == ("text/event-stream", ["text_delta", "final"])
 
     async def test_responds_401_when_it_fails_before_the_first_byte(
         self, deps: StubDepsFactory, container: LoomContainer

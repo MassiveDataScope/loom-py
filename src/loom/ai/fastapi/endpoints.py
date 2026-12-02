@@ -65,7 +65,7 @@ from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.observability.span import LoomSpan
 from loom.core.tracing import get_trace_id
-from loom.rest._asgi import BodyTooLarge, RequestBodyLimit
+from loom.rest._asgi import RequestBodyLimit
 from loom.rest.auth.abc import Authenticator
 from loom.rest.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 
@@ -214,10 +214,9 @@ async def _read_request(
             its own cap; 422 when the body is not the documented shape, or
             ``state`` does not fit the artefact's declared shape.
     """
-    try:
-        body = await body_limit.read(request)
-    except BodyTooLarge as exc:
-        raise TransportError.prompt_too_large(exc.max_bytes) from exc
+    body = await body_limit.read(request)
+    if body is None:
+        raise TransportError.prompt_too_large(body_limit.max_bytes)
     try:
         parsed = _REQUEST_DECODER.decode(body)
     except msgspec.DecodeError as exc:

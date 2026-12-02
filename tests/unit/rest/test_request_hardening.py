@@ -33,7 +33,6 @@ from loom.core.use_case.use_case import UseCase
 from loom.rest._asgi import (
     DEFAULT_MAX_BODY_BYTES,
     BodySizeLimitMiddleware,
-    BodyTooLarge,
     HttpErrorResponse,
     RequestBodyLimit,
 )
@@ -318,19 +317,17 @@ class TestRequestBodyLimit:
         """The declared size alone is enough to refuse, before any byte is read."""
         request, unread = _streamed([b"x"], "9")
 
-        with pytest.raises(BodyTooLarge, match=r"\(8 bytes\)"):
-            await make(RequestBodyLimit, max_bytes=8).read(request)
+        body = await make(RequestBodyLimit, max_bytes=8).read(request)
 
-        assert len(unread) == 2
+        assert (body, len(unread)) == (None, 2)
 
     async def test_a_lying_header_buys_no_more_than_the_chunk_that_crosses(self) -> None:
         """The counted read refuses at the crossing chunk and buffers nothing past it."""
         request, unread = _streamed([b"xxxx"] * 5, "1")
 
-        with pytest.raises(BodyTooLarge):
-            await make(RequestBodyLimit, max_bytes=8).read(request)
+        body = await make(RequestBodyLimit, max_bytes=8).read(request)
 
-        assert len(unread) == 3
+        assert (body, len(unread)) == (None, 3)
 
     async def test_a_body_at_the_limit_is_returned_whole_despite_an_unusable_header(
         self,

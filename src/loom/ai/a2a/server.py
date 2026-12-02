@@ -65,7 +65,7 @@ from loom.ai.execution import AgentHost
 from loom.ai.fastapi.response import error_response as flat_error_response
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
-from loom.rest._asgi import BodyTooLarge, RequestBodyLimit
+from loom.rest._asgi import RequestBodyLimit
 from loom.rest.auth.abc import Authenticator
 
 _logger = logging.getLogger(__name__)
@@ -90,10 +90,9 @@ def _make_rpc_handler(
     async def dispatch(request: Request, identity: Identity) -> Response:
         request_id: int | str | None = None
         try:
-            try:
-                body = await body_limit.read(request)
-            except BodyTooLarge as exc:
-                raise TransportError.prompt_too_large(exc.max_bytes) from exc
+            body = await body_limit.read(request)
+            if body is None:
+                raise TransportError.prompt_too_large(body_limit.max_bytes)
             envelope = decode_envelope(body)
             request_id = envelope.id
             method = require_method(envelope)
