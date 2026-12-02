@@ -13,7 +13,7 @@ NAMES = SchemaNames.derived(SCHEMA)
 
 @pytest.fixture
 def line(build_store: StoreBuilder) -> RevisionLine:
-    return RevisionLine.from_store(build_store(), RevisionKind.STRUCTURE)
+    return RevisionLine.from_store(build_store(), RevisionKind.STRUCTURE, read_only=False)
 
 
 class TestVersionTable:
@@ -28,7 +28,7 @@ class TestVersionTable:
     def test_each_kind_records_in_its_configured_table(
         self, build_store: StoreBuilder, kind: RevisionKind, table: str
     ) -> None:
-        assert RevisionLine.from_store(build_store(), kind).version_table == table
+        assert RevisionLine.from_store(build_store(), kind, read_only=False).version_table == table
 
 
 class TestIncludeObject:

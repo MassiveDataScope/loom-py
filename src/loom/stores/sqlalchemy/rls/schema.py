@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from loom.core.config import ConfigError
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
 from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, check_dialect, validate_timeout
 
 if TYPE_CHECKING:
@@ -46,5 +46,5 @@ async def create_schema(
         if schema.bootstrap is None:
             await connection.run_sync(schema.metadata.create_all)
         else:
-            guard = SchemaGuard.from_store(schema, purpose="create_schema")
+            guard = SchemaGuard.from_store(schema, purpose=GuardPurpose.CREATE_SCHEMA)
             await connection.run_sync(guard.create_tables, lock_timeout)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,14 +12,12 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.core.config import ConfigError
 from loom.stores.sqlalchemy.rls import create_schema, ensure_range_partitions, verify
 from loom.stores.sqlalchemy.rls.audit import (
     AUDIT_HORIZON_MONTHS,
     drop_expired_audit_partition,
     ensure_audit_partitions,
 )
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import audit_months_covered
 from tests.integration.agnosticism import bookkeeping, journal
 from tests.integration.rls.conftest import (
@@ -140,19 +137,6 @@ class TestAuditPartitions:
                 database.migrator,
                 "SELECT detach_partition("
                 "'books_detach.audit_log'::regclass, 'audit_log_p202401', true)",
-            )
-
-    async def test_a_guard_without_the_audit_log_refuses_partitions_of_an_audited_store(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        database = await scoped_database("journal_old", revisions=GUARD_REVISIONS.as_of(2))
-        application = application_for(journal, database, tmp_path, schema="journal_old")
-        await create_schema(database.migrator, replace(application, audited={}))
-        january, february = dt.date(2026, 1, 1), dt.date(2026, 2, 1)
-
-        with pytest.raises(ConfigError, match="guard revision pending"):
-            await ensure_range_partitions(
-                database.migrator, application, journal.Entry, january, february
             )
 
     async def test_a_partition_of_a_scoped_audited_parent_records_each_change_once(

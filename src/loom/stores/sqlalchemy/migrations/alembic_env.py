@@ -25,7 +25,7 @@ from loom.stores.sqlalchemy.alembic import SQLALCHEMY_URL, AlembicAttribute, Sto
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.integrity import sqlstate_of
 from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine
-from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE, SchemaGuard
+from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE, GuardPurpose, SchemaGuard
 
 if TYPE_CHECKING:
     from loom.core.stores.database import DatabaseConfig
@@ -61,7 +61,8 @@ def run_alembic_env(*, kind: RevisionKind) -> None:
     schema = StoreSchema.from_alembic_config(config)
     database = schema.migration_database(config)
     read_only = bool(config.attributes.get(AlembicAttribute.READ_ONLY))
-    asyncio.run(RevisionLine.from_store(schema, kind).run_online(database, read_only=read_only))
+    line = RevisionLine.from_store(schema, kind, read_only=read_only)
+    asyncio.run(line.run_online(database))
 
 
 def check(config: Config, schema: StoreSchema) -> None:
@@ -78,7 +79,7 @@ def check(config: Config, schema: StoreSchema) -> None:
     Raises:
         ConfigError: Naming the first drift found.
     """
-    guard = SchemaGuard.from_store(schema, read_only=True)
+    guard = SchemaGuard.from_store(schema, purpose=GuardPurpose.MIGRATIONS)
     config.attributes[AlembicAttribute.STORE_SCHEMA] = schema
     config.attributes[AlembicAttribute.READ_ONLY] = True
     try:

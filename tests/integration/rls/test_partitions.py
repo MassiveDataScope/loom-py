@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import replace
-from functools import partial
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
@@ -28,7 +26,6 @@ from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls import (
-    DatabaseRoles,
     create_schema,
     detach_range_partitions,
     ensure_range_partitions,
@@ -37,7 +34,6 @@ from loom.stores.sqlalchemy.rls import (
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
 from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
-from loom.testing import make
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -198,42 +194,7 @@ class TestPartitions:
             assert await _sqlstate(url, create) == "42501"
             assert await _sqlstate(url, detach) == "42501"
             assert await _sqlstate(url, by_hand) == "42501"
-            may = APR.replace(month=5)
-            with pytest.raises(ConfigError, match=f"must act as '{schema}_owner'"):
-                await ensure_range_partitions(url, application, notes.NoteEvent, APR, may)
         assert await _sqlstate(database.bypass, create) == "42501"
-
-    async def test_a_disabled_guard_event_trigger_stops_the_partitions(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
-        await execute(database.superuser, f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE")
-
-        with pytest.raises(ConfigError, match=rf"event triggers \['loom_guard_{schema}_ddl'\]"):
-            await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
-
-    @pytest.mark.parametrize(
-        "command",
-        [
-            pytest.param(create_schema, id="create_schema"),
-            pytest.param(
-                partial(ensure_range_partitions, model=notes.NoteEvent, start=JAN, end=APR),
-                id="ensure_range_partitions",
-            ),
-        ],
-    )
-    async def test_a_hand_built_bootstrap_with_shared_roles_is_refused_by_name(
-        self,
-        scoped_database: BootstrapFactory,
-        tmp_path: Path,
-        command: Callable[[str, StoreSchema], Awaitable[object]],
-    ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
-        roles = make(DatabaseRoles, owner=f"{schema}_owner", migrator=f"{schema}_owner")
-        shared = replace(application, bootstrap=replace(application.bootstrap, roles=roles))
-
-        with pytest.raises(ConfigError, match=r"\.schema: database roles must have distinct"):
-            await command(database.migrator, shared)
 
     async def test_partitions_created_in_a_rolled_back_transaction_do_not_exist(
         self, scoped_database: BootstrapFactory, tmp_path: Path

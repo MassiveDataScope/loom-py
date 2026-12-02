@@ -23,7 +23,7 @@ from loom.core.config import ConfigError
 from loom.core.model.partition import Interval, range_partitions
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
 from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, GuardTable, validate_timeout
 
 if TYPE_CHECKING:
@@ -120,7 +120,7 @@ class _PartitionRun:
             ConfigError: When the store has no bootstrap, a name it declares is
                 invalid, or ``lock_timeout`` is not a Postgres duration.
         """
-        guard = SchemaGuard.from_store(store, purpose="partitions")
+        guard = SchemaGuard.from_store(store, purpose=GuardPurpose.PARTITIONS)
         try:
             validate_timeout(lock_timeout)
         except ValueError as exc:
@@ -148,7 +148,7 @@ class _PartitionRun:
     def _in_callers_transaction(
         self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
     ) -> tuple[str, ...]:
-        self._lock_as_owner(connection)
+        self.guard.admit(connection, self.lock_timeout, minimum=GUARD_REVISIONS.partition_revision)
         path = self.guard.path
         with path.guard_first(connection):
             return call(connection, path.table(self.table))
@@ -156,14 +156,9 @@ class _PartitionRun:
     def _in_own_transaction(
         self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
     ) -> tuple[str, ...]:
-        self._lock_as_owner(connection)
+        self.guard.admit(connection, self.lock_timeout, minimum=GUARD_REVISIONS.partition_revision)
         path = self.guard.path
         path.put_guard_first(connection)
         changed = call(connection, path.table(self.table))
         path.assert_schema(connection)
         return changed
-
-    def _lock_as_owner(self, connection: Connection) -> None:
-        """Take the schema lock, then refuse anyone but the migrator on a guard with partitions."""
-        self.guard.lock_schema(connection, self.lock_timeout)
-        self.guard.require_migrator(connection, minimum=GUARD_REVISIONS.partition_revision)

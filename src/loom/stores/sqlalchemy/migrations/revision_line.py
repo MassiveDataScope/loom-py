@@ -8,14 +8,15 @@ differently, and :meth:`RevisionLine.from_store` picks one once.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 
 from alembic import context
-from alembic.runtime.migration import MigrationContext
+from alembic.runtime.migration import MigrationContext, MigrationInfo
 from alembic.script import Script, ScriptDirectory
 from sqlalchemy import Connection
 
@@ -23,8 +24,9 @@ from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
+from loom.stores.sqlalchemy.migrations.operations import GUARD_OPTION
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
-from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
 from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, DEFAULT_STATEMENT_TIMEOUT
 
 if TYPE_CHECKING:
@@ -58,20 +60,22 @@ class RevisionLine(ABC):
     """The revisions of one kind that ``store``'s default owner keeps, run through its guard.
 
     Both kinds check the login before the schema's lock, hold the lock for the
-    run unless it is read-only, and run one transaction per revision.
+    run unless it is ``read_only`` (``check``), and run one transaction per
+    revision. A read-only run changes nothing.
     """
 
     store: StoreSchema
+    read_only: bool
     revision_marking: ClassVar[_RevisionMarking]
 
     @classmethod
-    def from_store(cls, store: StoreSchema, kind: RevisionKind) -> RevisionLine:
-        """The line of *kind* of ``store``'s default owner."""
+    def from_store(cls, store: StoreSchema, kind: RevisionKind, *, read_only: bool) -> RevisionLine:
+        """The line of *kind* of ``store``'s default owner, read-only for ``check``."""
         match kind:
             case RevisionKind.STRUCTURE:
-                return StructureLine(store)
+                return StructureLine(store, read_only)
             case RevisionKind.DATA:
-                return DataLine(store)
+                return DataLine(store, read_only)
             case _:
                 assert_never(kind)
 
@@ -97,17 +101,16 @@ class RevisionLine(ABC):
             return False
         return not (reflected and compare_to is None)
 
-    async def run_online(self, database: DatabaseConfig, *, read_only: bool = False) -> None:
+    async def run_online(self, database: DatabaseConfig) -> None:
         """Run the Alembic command of this ``env.py`` on one connection to *database*.
 
-        Call it from the environment Alembic is running, which it configures. A
-        ``read_only`` run (``check``) takes no lock and changes nothing.
+        Call it from the environment Alembic is running, which it configures.
 
         Raises:
             ConfigError: Before connecting, when the store declares no scoped or
                 audited table or a declared name is invalid.
         """
-        guard = SchemaGuard.from_store(self.store, read_only=read_only)
+        guard = SchemaGuard.from_store(self.store, purpose=GuardPurpose.MIGRATIONS)
         async with connect_store(database) as connection:
             await connection.run_sync(self._run, guard)
 
@@ -132,7 +135,7 @@ class RevisionLine(ABC):
         session = MigrationSession(
             connection, guard.schema, DEFAULT_LOCK_TIMEOUT, DEFAULT_STATEMENT_TIMEOUT
         )
-        lock = nullcontext() if guard.read_only else session.schema_lock()
+        lock = nullcontext() if self.read_only else session.schema_lock()
         with session.timeouts(), lock, self._configure_options(guard, session) as options:
             session.commit()
             context.configure(
@@ -172,7 +175,9 @@ class StructureLine(RevisionLine):
     """Schema changes, run as the owner through the migrator.
 
     The guard prepares the version tables, closes every revision with its
-    assertion and, after the last one, reconciles the audited tables.
+    assertion and, after the last one, reconciles the audited tables. A
+    read-only run prepares nothing, reconciles nothing and still asserts every
+    revision.
     """
 
     revision_marking: ClassVar[_RevisionMarking] = _RevisionMarking(
@@ -195,14 +200,60 @@ class StructureLine(RevisionLine):
     def _configure_options(
         self, guard: SchemaGuard, session: MigrationSession
     ) -> Iterator[Mapping[str, Any]]:
-        with guard.guarded_run(session):
+        with self.guarded_run(guard, session):
             yield {
                 "target_metadata": self.store.metadata,
                 "compare_type": True,
                 "include_object": self.include_object,
                 "process_revision_directives": scope_protection_hook(self.store),
-                **guard.alembic_options,
+                "on_version_apply": partial(self.close_revision, guard),
+                GUARD_OPTION: guard.name,
             }
+
+    @contextmanager
+    def guarded_run(self, guard: SchemaGuard, session: MigrationSession) -> Iterator[None]:
+        """Prepare the version tables, run the block, then reconcile the audited tables.
+
+        The closing reconciliation, closed by the guard's assertion, runs in a
+        transaction of its own, and only when the block raised nothing. A
+        read-only run does neither.
+        """
+        if self.read_only:
+            yield
+            return
+        connection = session.connection
+        guard.path.put_guard_first(connection)
+        guard.path.prepare_version_tables(connection)
+        yield
+        with session.own_transaction():
+            guard.reconcile_present(connection)
+            guard.path.assert_schema(connection)
+
+    def close_revision(
+        self,
+        guard: SchemaGuard,
+        ctx: MigrationContext,
+        step: MigrationInfo,
+        heads: Collection[Any],
+        run_args: Mapping[str, Any],
+    ) -> None:
+        """Audit the tables a revision created, then assert, before the revision commits.
+
+        Alembic calls it as ``on_version_apply``, with ``guard`` bound. Each
+        structural revision commits on its own: a table it creates gets its
+        audit trigger in the same transaction, so no committed state has an
+        audited table without one. The run's closing reconciliation still
+        handles markers added or removed with no revision.
+        """
+        del step, heads, run_args
+        connection = ctx.connection
+        if connection is None:
+            return
+        if self.store.recording_audit_tables and not self.read_only:
+            guard.reconcile_present(connection)
+        else:
+            guard.path.put_guard_first(connection)
+        guard.path.assert_schema(connection)
 
 
 @dataclass(frozen=True, slots=True)

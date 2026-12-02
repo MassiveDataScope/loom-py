@@ -38,7 +38,11 @@ from loom.stores.sqlalchemy.rls.guard_manifest import (
     GuardRevisions,
     catalog_digest,
 )
-from loom.stores.sqlalchemy.scoped_ddl import MISSING_EVENT_TRIGGERS, SyncExecutor
+from loom.stores.sqlalchemy.scoped_ddl import (
+    MISSING_EVENT_TRIGGERS,
+    MISSING_EVENT_TRIGGERS_STATE,
+    SyncExecutor,
+)
 
 AUDIT_SHAPE: Final = (
     "WITH log AS (SELECT to_regclass(quote_ident(:schema) || '.audit_log') AS rel) "
@@ -174,7 +178,7 @@ async def guard_problems(
     problems += access_problems(access, guard, owner)
     triggers = await connection.execute(_MISSING_EVENT_TRIGGERS, guard_parameters(guard))
     problems += [
-        Problem("guard.event_triggers", str(row[0]), "enabled always", "missing or changed")
+        Problem("guard.event_triggers", str(row[0]), "enabled always", MISSING_EVENT_TRIGGERS_STATE)
         for row in triggers
     ]
     return problems

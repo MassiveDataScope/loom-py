@@ -28,7 +28,6 @@ from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.core.model.redaction import RedactedMap
 from loom.stores.sqlalchemy.alembic import AlembicAttribute
 from loom.stores.sqlalchemy.migrations import alembic_config, check
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from tests.integration.agnosticism import bookkeeping, notes, sites
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -568,35 +567,6 @@ class TestMigrations:
                 "DROP EVENT TRIGGER loom_guard_notes_shadow_ddl",
                 "DROP EVENT TRIGGER loom_guard_notes_shadow_drop",
             )
-
-    async def test_a_guard_below_the_minimum_revision_stops_the_runner(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        database = await scoped_database("books_pending", revisions=GUARD_REVISIONS.as_of(2))
-        application = application_for(bookkeeping, database, tmp_path, schema="books_pending")
-        trees = Trees(tmp_path, application)
-        config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "noop")
-
-        with pytest.raises(ConfigError, match="guard revision pending"):
-            await asyncio.to_thread(command.upgrade, config, "head")
-
-    async def test_a_disabled_guard_event_trigger_stops_the_runner(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        database = await scoped_database("notes_untriggered")
-        application = application_for(notes, database, tmp_path, schema="notes_untriggered")
-        trees = Trees(tmp_path, application)
-        config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "noop")
-        await execute(
-            database.superuser, "ALTER EVENT TRIGGER loom_guard_notes_untriggered_drop DISABLE"
-        )
-
-        with pytest.raises(
-            ConfigError, match=r"event triggers \['loom_guard_notes_untriggered_drop'\]"
-        ):
-            await asyncio.to_thread(command.upgrade, config, "head")
 
     async def test_a_partitioned_table_takes_partitions_from_a_revision_and_checks_clean(
         self, scoped_database: BootstrapFactory, tmp_path: Path

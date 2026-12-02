@@ -98,12 +98,12 @@ class TestRequiredFor:
     def test_only_an_auditing_store_raises_the_call_minimum_to_the_audit_revision(
         self, revisions: GuardRevisions, audited: bool, minimum: int | None, expected: int | None
     ) -> None:
-        assert revisions.required_for(audited, minimum=minimum) == expected
+        assert revisions.required_for(audited=audited, minimum=minimum) == expected
 
     def test_a_set_that_stops_before_the_audit_revision_still_asks_for_it(
         self, revisions: GuardRevisions
     ) -> None:
-        assert revisions.as_of(2).required_for(True) == 3
+        assert revisions.as_of(2).required_for(audited=True) == 3
 
 
 class TestRequireFunctions:

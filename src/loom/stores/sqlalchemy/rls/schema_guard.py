@@ -3,16 +3,14 @@
 Every guard call resolves the guard first. The migrator acts as the owner
 inside the schema on a guard at a compatible revision whose event triggers are
 in place: migrations, partitions and ``create_schema`` all refuse anything
-else with the same rule. Migrations close every revision with the guard's
-assertion; the data tree runs as a declared bypass user.
+else with the same rule. The data tree runs as a declared bypass user.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from enum import StrEnum
+from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import Connection, text
 
@@ -28,15 +26,13 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     LANDING,
     LOCK_TIMEOUT,
     MISSING_EVENT_TRIGGERS,
+    MISSING_EVENT_TRIGGERS_STATE,
     SCHEMA_LOCK,
     GuardSearchPath,
 )
 
 if TYPE_CHECKING:
-    from alembic.runtime.migration import MigrationContext, MigrationInfo
-
     from loom.stores.sqlalchemy.alembic import StoreSchema
-    from loom.stores.sqlalchemy.migrations.session import MigrationSession
     from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 
 GUARD_SQLSTATE: Final = "LG002"
@@ -72,22 +68,23 @@ _AUDIT_LOG_EXISTS: Final = text(AUDIT_LOG_EXISTS)
 _ENSURE_AUDIT_PARTITIONS: Final = text(ENSURE_AUDIT_PARTITIONS)
 
 
+class GuardPurpose(StrEnum):
+    """The command the migrator runs through the guard, as its refusals name it."""
+
+    MIGRATIONS = "migrations"
+    PARTITIONS = "partitions"
+    CREATE_SCHEMA = "create_schema"
+
+
 @dataclass(frozen=True, slots=True)
 class SchemaGuard:
-    """The guard serving ``store``'s schema for one run of the migrator.
-
-    A ``read_only`` run (``check``) prepares nothing, reconciles nothing and
-    still asserts every revision.
-    """
+    """The guard serving ``store``'s schema for one run of the migrator."""
 
     store: StoreSchema
     bootstrap: BootstrapConfig
-    read_only: bool = False
 
     @classmethod
-    def from_store(
-        cls, store: StoreSchema, *, purpose: str = "migrations", read_only: bool = False
-    ) -> SchemaGuard:
+    def from_store(cls, store: StoreSchema, *, purpose: GuardPurpose) -> SchemaGuard:
         """The guard of ``store``, after validating every name its bootstrap declares.
 
         ``purpose`` names the command in the refusal of a store with no guard.
@@ -98,7 +95,7 @@ class SchemaGuard:
         """
         bootstrap = store.require_bootstrap(purpose)
         try:
-            return cls(store, bootstrap.validated(), read_only)
+            return cls(store, bootstrap.validated())
         except ValueError as exc:
             raise ConfigError(f"{store.path}.schema: {exc}") from exc
 
@@ -117,10 +114,20 @@ class SchemaGuard:
         """The search path the guard's calls run under."""
         return GuardSearchPath.from_bootstrap(self.bootstrap)
 
-    def lock_schema(self, connection: Connection, lock_timeout: str) -> None:
-        """Take the schema's transaction lock, waiting at most ``lock_timeout`` for it."""
+    def admit(
+        self, connection: Connection, lock_timeout: str, *, minimum: int | None = None
+    ) -> None:
+        """Take the schema's transaction lock, then refuse anyone but the migrator.
+
+        The lock waits at most ``lock_timeout``; ``minimum`` is the guard
+        revision the command needs, as :meth:`require_migrator` takes it.
+
+        Raises:
+            ConfigError: As :meth:`require_migrator`.
+        """
         connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
         connection.execute(_SCHEMA_LOCK, {"schema": self.schema})
+        self.require_migrator(connection, minimum=minimum)
 
     def require_migrator(self, connection: Connection, *, minimum: int | None = None) -> None:
         """Refuse a connection that does not act as the owner inside the schema on a usable guard.
@@ -139,14 +146,14 @@ class SchemaGuard:
                 f"the migrator must act as {owner!r} inside schema {self.schema!r}, "
                 f"found {user!r} in {landed!r}: run apply_bootstrap"
             )
-        needed = GUARD_REVISIONS.required_for(bool(self.store.audited), minimum=minimum)
+        needed = GUARD_REVISIONS.required_for(audited=bool(self.store.audited), minimum=minimum)
         require_installed_revision(connection, self.name, minimum=needed)
         rows = connection.execute(_MISSING_EVENT_TRIGGERS, {"guard": self.name})
         missing = sorted(str(row[0]) for row in rows)
         if missing:
             raise ConfigError(
-                f"the guard of schema {self.schema!r} has missing or disabled event triggers "
-                f"{missing}: run apply_bootstrap again"
+                f"the guard of schema {self.schema!r} has {MISSING_EVENT_TRIGGERS_STATE} "
+                f"event triggers {missing}: run apply_bootstrap again"
             )
 
     def create_tables(self, connection: Connection, lock_timeout: str) -> None:
@@ -160,8 +167,7 @@ class SchemaGuard:
         Raises:
             ConfigError: As :meth:`require_migrator`.
         """
-        self.lock_schema(connection, lock_timeout)
-        self.require_migrator(connection)
+        self.admit(connection, lock_timeout)
         path = self.path
         connection.info[GUARD_PATH] = path
         try:
@@ -185,54 +191,6 @@ class SchemaGuard:
                 f"data migrations run as a declared bypass user; {user!r} is not one: "
                 'connect with the URL of a database user declared with access="bypass"'
             )
-
-    @property
-    def alembic_options(self) -> Mapping[str, Any]:
-        """The options the guard adds to ``context.configure``."""
-        return {"on_version_apply": self.close_revision, "loom_guard": self.name}
-
-    @contextmanager
-    def guarded_run(self, session: MigrationSession) -> Iterator[None]:
-        """Prepare the version tables, run the block, then reconcile the audited tables.
-
-        The closing reconciliation, closed by the guard's assertion, runs in a
-        transaction of its own, and only when the block raised nothing. A
-        read-only run does neither.
-        """
-        if self.read_only:
-            yield
-            return
-        connection = session.connection
-        self.path.put_guard_first(connection)
-        self.path.prepare_version_tables(connection)
-        yield
-        with session.own_transaction():
-            self._reconcile_present(connection)
-            self.path.assert_schema(connection)
-
-    def close_revision(
-        self,
-        ctx: MigrationContext,
-        step: MigrationInfo,
-        heads: Collection[Any],
-        run_args: Mapping[str, Any],
-    ) -> None:
-        """Audit the tables a revision created, then assert, before the revision commits.
-
-        Alembic calls it as ``on_version_apply``. Each structural revision
-        commits on its own: a table it creates gets its audit trigger in the
-        same transaction, so no committed state has an audited table without
-        one. The run's closing reconciliation still handles markers added or
-        removed with no revision.
-        """
-        del step, heads, run_args
-        connection = ctx.connection
-        if connection is None:
-            return
-        if self.store.recording_audit_tables and not self.read_only:
-            self._reconcile_present(connection)
-        self.path.put_guard_first(connection)
-        self.path.assert_schema(connection)
 
     def require_matching_registry(self, connection: Connection) -> None:
         """Refuse a guard registry that differs from the application's scoped tables.
@@ -285,11 +243,12 @@ class SchemaGuard:
         if connection.execute(_AUDIT_LOG_EXISTS, {"schema": schema}).scalar():
             connection.execute(_ENSURE_AUDIT_PARTITIONS, {"months": AUDIT_HORIZON_MONTHS})
 
-    def _reconcile_present(self, connection: Connection) -> None:
-        """Reconcile the declared audited tables that exist now, in the caller's transaction.
+    def reconcile_present(self, connection: Connection) -> None:
+        """Put the guard first, then reconcile the declared audited tables that exist now.
 
-        A declared table no revision has created yet (an autogenerate run on an
-        empty schema, or an earlier revision) waits for the revision that does.
+        It runs in the caller's transaction. A declared table no revision has
+        created yet (an autogenerate run on an empty schema, or an earlier
+        revision) waits for the revision that does.
         """
         declared = self.store.recording_audit_tables
         self.path.put_guard_first(connection)

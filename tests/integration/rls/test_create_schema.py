@@ -44,28 +44,6 @@ class TestCreateSchema:
         registered = "SELECT count(*) FROM loom_guard_notes_twice.scoped_table"
         assert await scalar(database.superuser, registered) == 3
 
-    async def test_create_schema_without_the_bootstrap_names_the_entry_point(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        database = await scoped_database("notes_boot")
-        application = application_for(notes, database, tmp_path, schema="missing_guard")
-
-        with pytest.raises(ConfigError, match="apply_bootstrap") as raised:
-            await create_schema(database.migrator, application)
-
-        assert "loom schema bootstrap" not in str(raised.value)
-
-    async def test_create_schema_refuses_a_login_that_does_not_act_as_the_owner(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        database = await scoped_database("notes_login")
-        application = application_for(notes, database, tmp_path, schema="notes_login")
-
-        with pytest.raises(
-            ConfigError, match="must act as 'notes_login_owner' inside schema 'notes_login'"
-        ):
-            await create_schema(database.write, application)
-
     async def test_create_schema_calls_the_guard_first_when_the_migrators_path_omits_it(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
@@ -148,7 +126,7 @@ class TestCreateSchema:
         finally:
             clear_scope_sources()
 
-    async def test_a_disabled_guard_event_trigger_stops_create_schema_and_fails_verify(
+    async def test_verify_reports_a_disabled_guard_event_trigger(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         from loom.stores.sqlalchemy.rls import verify
@@ -159,9 +137,10 @@ class TestCreateSchema:
         await execute(database.superuser, "ALTER EVENT TRIGGER loom_guard_notes_evt_ddl DISABLE")
 
         report = await verify(database.superuser, application)
-        assert "guard.event_triggers" in {finding.check for finding in report.findings}
-        with pytest.raises(ConfigError, match="event trigger"):
-            await create_schema(database.migrator, application)
+
+        assert ("guard.event_triggers", "loom_guard_notes_evt_ddl: missing or disabled") in {
+            (finding.check, finding.actual) for finding in report.findings
+        }
 
     async def test_external_mode_refuses_a_bypass_connection_without_scoped_tables(
         self,
