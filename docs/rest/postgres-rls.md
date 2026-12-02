@@ -1228,9 +1228,9 @@ From Python, for instance a scheduled job that keeps the next months ready, with
 migrator's URL or an open connection of the migrator:
 
 ```python
-from loom.stores.sqlalchemy.rls import ensure_range_partitions
+from loom.stores.sqlalchemy.rls import PartitionRun
 
-created = await ensure_range_partitions(
+created = await PartitionRun.ensure_range_partitions(
     MIGRATOR_URL, schema, NoteEvent, date(2026, 1, 1), date(2026, 7, 1), interval="month"
 )
 # ("note_events_p202601", ..., "note_events_p202606"); () when they all exist
@@ -1249,9 +1249,9 @@ a read straight from a partition by the partition's own.
 Retention detaches, and with `drop=True` drops, the partitions covering a period:
 
 ```python
-from loom.stores.sqlalchemy.rls import detach_range_partitions
+from loom.stores.sqlalchemy.rls import PartitionRun
 
-await detach_range_partitions(
+await PartitionRun.detach_range_partitions(
     MIGRATOR_URL, schema, NoteEvent, date(2025, 1, 1), date(2025, 2, 1), drop=True
 )
 ```

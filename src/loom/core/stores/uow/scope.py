@@ -44,6 +44,7 @@ from loom.core.errors import (
     UndeclaredStoreWrite,
     UnitOfWorkInsideScope,
 )
+from loom.core.execution import execution_ended
 from loom.core.identity import ANONYMOUS, Identity, current_identity
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.coordinator import (
@@ -317,6 +318,43 @@ class InvocationScope:
             return frozenset((store,)) if holds else None
         owners = frozenset(next((f.stores for f in reversed(self.frames) if f.primary), ()))
         return owners if owners and owners <= self.participants.keys() else None
+
+    @staticmethod
+    def store_channel(store: StoreKey | None = None) -> PostCommitChannel | None:
+        """Return the channel an action that depends on ``store`` is queued on.
+
+        In an invocation scope that settles its actions by store, owned by this
+        task, that is the channel of the stores
+        :meth:`~loom.core.stores.uow.scope.InvocationScope.owners_of` names. Anywhere
+        else a job dispatch (``store`` omitted) is queued on
+        :meth:`~loom.core.engine.post_commit.PostCommitChannel.active_channel`. A cache
+        invalidation gets ``None``: its write
+        is already durable, so it runs now. A job dispatch from a task whose
+        execution ended gets ``None`` too: that execution's channel is drained,
+        so the dispatch goes out detached, as at top level, acting as the same
+        caller.
+
+        Args:
+            store: Store the action depends on; ``None`` for a job dispatch of
+                the running execution.
+
+        Raises:
+            UndeclaredStoreWrite: For a job dispatch while a read-only execution runs.
+        """
+        from loom.core.engine.post_commit import PostCommitChannel
+
+        if store is None:
+            if execution_ended():
+                return None
+            refuse_write_under_read_only("a job dispatch")
+        scope = current_scope()
+        owners = None if scope is None else scope.owners_of(store)
+        if scope is None or owners is None:
+            return PostCommitChannel.active_channel() if store is None else None
+        channel = scope.store_channels.get(owners)
+        if channel is None:
+            channel = scope.store_channels[owners] = PostCommitChannel()
+        return channel
 
     def channels(self) -> list[PostCommitChannel]:
         """Return the channels of :attr:`store_channels`, while this task settles."""

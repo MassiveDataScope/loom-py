@@ -13,7 +13,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope as DiScope
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.engine.post_commit import active_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.execution import (
     ExecutionContext,
     current_execution,
@@ -259,7 +259,7 @@ async def ambient_now() -> Any:
 
 
 async def channel_now() -> Any:
-    return active_channel()
+    return PostCommitChannel.active_channel()
 
 
 def done(value: Any = "ok") -> Body:

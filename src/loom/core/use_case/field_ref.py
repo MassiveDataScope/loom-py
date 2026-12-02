@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Any, assert_never
 
 from loom.core.command.base import Command
-from loom.core.command.introspection import get_patch_fields
+from loom.core.command.introspection import CommandFields
 from loom.core.errors import InvalidValue
 from loom.core.expr.eval import resolve_path
 from loom.core.model.base import BaseModel
@@ -67,7 +67,7 @@ class FieldRef:
         if (
             isinstance(self.root, type)
             and issubclass(self.root, Command)
-            and self.leaf in get_patch_fields(self.root)
+            and self.leaf in CommandFields.of(self.root).patch
         ):
             return self.leaf in fields_set
         return self.resolve(command) is not None

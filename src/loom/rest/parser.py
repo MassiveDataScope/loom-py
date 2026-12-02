@@ -8,11 +8,7 @@ import msgspec
 import pydantic
 
 from loom.core.command.base import Command
-from loom.core.command.introspection import (
-    get_calculated_fields,
-    get_internal_fields,
-    get_patch_fields,
-)
+from loom.core.command.introspection import CommandFields
 from loom.core.model.inference import Annotation
 
 CommandT = TypeVar("CommandT", bound=Command)
@@ -60,8 +56,9 @@ class PydanticCommandParser:
             return cached
 
         struct_fields = {f.name: f for f in msgspec.structs.fields(command_cls)}
-        excluded = set(get_calculated_fields(command_cls)) | set(get_internal_fields(command_cls))
-        patch_fields = set(get_patch_fields(command_cls))
+        fields = CommandFields.of(command_cls)
+        excluded = fields.calculated.keys() | fields.internal.keys()
+        patch_fields = fields.patch
 
         field_definitions: dict[str, Any] = {}
         for name, sf in struct_fields.items():

@@ -12,7 +12,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.stores.sqlalchemy.rls import create_schema, ensure_range_partitions, verify
+from loom.stores.sqlalchemy.rls import PartitionRun, create_schema, verify
 from loom.stores.sqlalchemy.rls.audit import (
     AUDIT_HORIZON_MONTHS,
     drop_expired_audit_partition,
@@ -147,7 +147,7 @@ class TestAuditPartitions:
         await create_schema(database.migrator, application)
         today = dt.date.today().replace(day=1)
         following = (today + dt.timedelta(days=32)).replace(day=1)
-        await ensure_range_partitions(
+        await PartitionRun.ensure_range_partitions(
             database.migrator, application, journal.Entry, today, following
         )
         partition = f"entries_p{today:%Y%m}"

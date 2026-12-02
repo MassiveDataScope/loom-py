@@ -24,7 +24,7 @@ import msgspec
 
 from loom.core.config import ConfigContext, ConfigError, reject_retired_keys
 from loom.core.config.loader import convert_section
-from loom.core.connections import ConnectionPool, ConnectionSettings, require_text
+from loom.core.connections import ConnectionPool, ConnectionSettings
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.model.types import NonNegativeInt, PositiveInt
@@ -215,7 +215,7 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
     isolation_level: IsolationLevel | None = None
 
     def __post_init__(self) -> None:
-        require_text(self.url, "url")
+        self.require_text("url")
         decided = sorted(_SECTION_ARGUMENTS.keys() & set(self.connect_args))
         if decided:
             raise InvalidValue(

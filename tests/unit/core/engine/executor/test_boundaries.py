@@ -22,7 +22,7 @@ from loom.core.authz.elevation import elevated_scopes
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.events import EventKind
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.engine.post_commit import active_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import (
     PostCommitError,
     ScopeOwnershipError,
@@ -482,7 +482,7 @@ class TestStoresNotCommittedError:
 
         async def body() -> None:
             await second_store(audit)
-            channel = active_channel()
+            channel = PostCommitChannel.active_channel()
             assert channel is not None
             channel.enqueue(lambda: ran.append("action"))
 
@@ -503,7 +503,7 @@ class TestChannel:
         ran: list[str] = []
 
         async def body() -> None:
-            channel = active_channel()
+            channel = PostCommitChannel.active_channel()
             assert channel is not None
             channel.enqueue(lambda: ran.append("action"))
             raise BusinessError
@@ -524,7 +524,7 @@ class TestChannel:
         seen: list[InvocationScope | None] = []
 
         async def body() -> None:
-            channel = active_channel()
+            channel = PostCommitChannel.active_channel()
             assert channel is not None
             channel.enqueue(lambda: seen.append(current_scope()))
 
@@ -618,7 +618,7 @@ class TestCancellation:
         ran: list[str] = []
 
         def enqueue() -> None:
-            channel = active_channel()
+            channel = PostCommitChannel.active_channel()
             assert channel is not None
             channel.enqueue_priority(lambda: ran.append("bump"))
 

@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any
 import clickhouse_connect  # type: ignore[import-untyped]
 from clickhouse_connect.driver import httputil  # type: ignore[import-untyped]
 
-from loom.core.connections import merge_extra
 from loom.core.connections.clickhouse.config import ClickHouseConnection
 from loom.core.model.redaction import reveal_for_driver
 
@@ -44,7 +43,7 @@ def build_clickhouse_client(connection: ClickHouseConnection, **extra: Any) -> A
         ValueError: When *extra* names an option *connection* decides.
     """
     return clickhouse_connect.get_client(
-        **merge_extra(_connection_options(connection), extra, connection)
+        **connection.merge_extra(_connection_options(connection), extra)
     )
 
 
@@ -57,7 +56,7 @@ def async_client_options(connection: ClickHouseConnection, **extra: Any) -> dict
     built = _connection_options(connection)
     if connection.executor_threads is not None:
         built["executor_threads"] = connection.executor_threads
-    return merge_extra(built, extra, connection)
+    return connection.merge_extra(built, extra)
 
 
 async def open_async_client(options: dict[str, Any]) -> Any:

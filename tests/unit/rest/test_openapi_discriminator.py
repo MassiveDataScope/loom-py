@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from loom.core.command import Command
+from loom.core.command import Command, CommandField
 from loom.core.di.container import LoomContainer
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
@@ -26,12 +26,57 @@ from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi.app import _register_openapi_components
+from loom.rest.fastapi.openapi import _command_request_schema
 from loom.rest.fastapi.router import mount_interfaces
 from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
 
 _COMPONENT_PREFIX = "#/components/schemas/"
 _DISCRIMINATOR = "discriminator"
 _MAPPING = "mapping"
+
+
+class _OwnMarkers(msgspec.Struct):
+    __command_fields__ = {"token": make(CommandField, internal=True)}
+    token: str
+
+
+class _InheritedMarkers(_OwnMarkers):
+    pass
+
+
+class FooRequest(msgspec.Struct):
+    value: str
+
+
+class Foo(msgspec.Struct):
+    nested: FooRequest
+
+
+class _LateMarkers(Command):
+    token: str
+    order_id: int
+
+
+class TestRequestSchema:
+    @pytest.mark.parametrize(
+        ("command", "properties"),
+        [(_OwnMarkers, set()), (_InheritedMarkers, set()), (_LateMarkers, {"orderId"})],
+        ids=["own", "inherited", "late"],
+    )
+    def test_omits_internal_fields(self, command: type, properties: set[str]) -> None:
+        if command is _LateMarkers:
+            command.__command_fields__ = _OwnMarkers.__command_fields__
+        components: dict[str, Any] = {}
+        _command_request_schema(command, components)
+        assert set(components[f"{command.__name__}Request"]["properties"]) == properties
+
+    def test_keeps_the_rest_component_reference_without_mutating_the_input(self) -> None:
+        original_attributes = dict(vars(Foo))
+        assert _command_request_schema(Foo, {}) == {
+            "$ref": "#/components/schemas/loom.rest.fastapi.openapi.FooRequest"
+        }
+        assert dict(vars(Foo)) == original_attributes
 
 
 class Card(msgspec.Struct, frozen=True, tag="card"):

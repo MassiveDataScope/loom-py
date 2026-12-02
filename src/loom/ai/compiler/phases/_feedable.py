@@ -19,7 +19,7 @@ from collections.abc import Sequence
 import msgspec
 
 from loom.ai.declarative import UsecaseCapability
-from loom.core.command.introspection import get_command_fields, get_input_fields
+from loom.core.command.introspection import CommandFields
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.plan import ExecutionPlan
 
@@ -57,7 +57,8 @@ def feedable_input(
         return frozenset(), reason
     command_type = execution.input_binding.command_type
     declared = {info.name: info for info in msgspec.structs.fields(command_type)}
-    excluded = get_command_fields(command_type).keys() - get_input_fields(command_type).keys()
+    fields = CommandFields.of(command_type)
+    excluded = fields.by_name.keys() - fields.input.keys()
     extra = [
         name
         for name, info in declared.items()

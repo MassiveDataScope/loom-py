@@ -11,11 +11,7 @@ from typing import Any, get_type_hints
 
 import msgspec
 
-from loom.core.command.introspection import (
-    get_calculated_fields,
-    get_internal_fields,
-    get_patch_fields,
-)
+from loom.core.command.introspection import CommandFields
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.model import pydantic_type
 from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF
@@ -304,8 +300,9 @@ def _command_request_schema(
 
 def _build_public_command_struct(command_type: type[Any]) -> type[Any]:
     struct_fields = {field.name: field for field in msgspec.structs.fields(command_type)}
-    excluded = set(get_internal_fields(command_type)) | set(get_calculated_fields(command_type))
-    patch_fields = set(get_patch_fields(command_type))
+    fields = CommandFields.of(command_type)
+    excluded = fields.internal.keys() | fields.calculated.keys()
+    patch_fields = fields.patch
 
     definitions: list[tuple[Any, ...]] = []
     for name, sf in struct_fields.items():

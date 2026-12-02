@@ -3,12 +3,12 @@
 ``loom.core`` knows how to assemble one document out of an application
 identity plus a set of *references* to pillar contributors; it never knows
 which pillars exist.  References resolve by ``importlib`` inside
-:func:`describe_app`, so importing this package pulls in nothing but the
+:meth:`AppIntrospection.describe`, so importing this package pulls in nothing but the
 standard library.
 
 Example::
 
-    from loom.core.introspection import AppIntrospection, ContributorRef, describe_app
+    from loom.core.introspection import AppIntrospection, ContributorRef
 
     introspection = AppIntrospection(
         name="billing",
@@ -21,7 +21,7 @@ Example::
             ),
         ),
     )
-    document = describe_app(introspection)
+    document = introspection.describe()
 """
 
 from loom.core.introspection.base import (
@@ -31,7 +31,6 @@ from loom.core.introspection.base import (
     DescribeContributor,
     IntrospectionError,
 )
-from loom.core.introspection.describe import describe_app
 
 __all__ = [
     "INTROSPECTION_STATE_ATTR",
@@ -39,5 +38,4 @@ __all__ = [
     "ContributorRef",
     "DescribeContributor",
     "IntrospectionError",
-    "describe_app",
 ]

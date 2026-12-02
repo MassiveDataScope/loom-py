@@ -5,9 +5,9 @@ unit of work (or when no channel is bound) and drains it after the commit.
 Actions enqueued while a channel is bound belong to that channel; a
 failed transaction discards them.  The owner unbinds the channel before
 draining, so an execution started from an action opens its own lifecycle.
-Inside an invocation scope the executor owns, :func:`store_channel` holds
-each action on the channel of the store that owns it until that store has
-ended.
+Inside an invocation scope the executor owns,
+:meth:`~loom.core.stores.uow.scope.InvocationScope.store_channel`
+holds each action on the channel of the store that owns it until that store has ended.
 """
 
 from __future__ import annotations
@@ -23,10 +23,7 @@ from typing import Protocol, TypeVar, cast, runtime_checkable
 
 from loom.core.concurrency import held_task
 from loom.core.errors import PostCommitError
-from loom.core.execution import execution_ended
 from loom.core.log_names import LogEvent, LogKey, ValueKind
-from loom.core.stores.catalog import StoreKey
-from loom.core.stores.uow.scope import current_scope, refuse_write_under_read_only
 
 PostCommitAction = Callable[[], Awaitable[None] | None]
 """Zero-argument callable: sync (returning ``None`` or an awaitable) or async."""
@@ -44,6 +41,13 @@ class ActionSubject:
         """The subject as log fields; what the action does not name is left out."""
         named = {PostCommitKey.SENT_JOB: self.job, PostCommitKey.SENT_TASK_ID: self.task_id}
         return {key: value for key, value in named.items() if value is not None}
+
+    @classmethod
+    def subjects_of(cls, action: PostCommitAction) -> Iterable[ActionSubject]:
+        """What a log may name of ``action``, never its repr: that would log the payload."""
+        if isinstance(action, LoggedAction):
+            return action.subjects()
+        return (cls(),)
 
 
 @runtime_checkable
@@ -154,7 +158,7 @@ class PostCommitChannel:
         Args:
             other: Channel whose actions move here.
             priority_only: Move only its priority actions; the others are
-                logged as never ran (:func:`log_never_ran`) and dropped.
+                logged as never ran (:meth:`log_never_ran`) and dropped.
         """
         self._priority_actions += other._priority_actions
         if priority_only:
@@ -168,11 +172,11 @@ class PostCommitChannel:
         """Drop the publish and plain actions, keeping the priority ones (cache invalidations).
 
         Args:
-            log: Log each dropped action as never ran (:func:`log_never_ran`).
+            log: Log each dropped action as never ran (:meth:`log_never_ran`).
         """
         if log:
             for action in (*self._publish_actions, *self._actions):
-                log_never_ran(action)
+                self.log_never_ran(action)
         self._publish_groups.clear()
         self._publish_actions.clear()
         self._actions.clear()
@@ -204,29 +208,38 @@ class PostCommitChannel:
         """
         if not (self._priority_actions or self._publish_actions or self._actions):
             return
-        shielded_failures: list[_Failure] = []
-        plain_failures: list[_Failure] = []
-        shielded_pending = collections.deque([*self._priority_actions, *self._publish_actions])
+        shielded = PostCommitDrain((*self._priority_actions, *self._publish_actions))
+        plain = PostCommitDrain(())
         self._priority_actions, self._publish_actions = [], []
         self._publish_groups.clear()
-        shielded = held_task(_run_all(shielded_pending, shielded_failures))
-        pending: collections.deque[PostCommitAction] = collections.deque()
+        shielded_task = held_task(shielded._run_all())
         try:
-            await asyncio.shield(shielded)
-            pending.extend(self._actions)
+            await asyncio.shield(shielded_task)
+            plain.pending.extend(self._actions)
             self._actions = []
-            await _run_all(pending, plain_failures)
+            await plain._run_all()
         except BaseException:
-            shielded.add_done_callback(
-                lambda done: _log_unreported(done, shielded_pending, shielded_failures)
-            )
-            _log_failures(plain_failures, interrupted=True)
-            self._settle_interrupted(pending)
+            shielded_task.add_done_callback(shielded._log_unreported)
+            plain._log_failures(interrupted=True)
+            self._settle_interrupted(plain.pending)
             raise
-        failed = [*shielded_failures, *plain_failures]
+        failed = [*shielded.failures, *plain.failures]
         if failed:
-            _log_failures(failed, interrupted=False)
+            shielded._log_failures(interrupted=False)
+            plain._log_failures(interrupted=False)
             raise PostCommitError(committed=committed, failures=tuple(e for _, e in failed))
+
+    async def drain_after_failure(self) -> None:
+        """Drain the actions of the stores that may have written, in a failed invocation.
+
+        The caller re-raises the failure that brought it here, so a drain
+        failure is logged rather than raised: it would hide that failure. A
+        cancellation is not caught: it is a terminal outcome of its own.
+        """
+        try:
+            await self.drain(committed=True)
+        except Exception:
+            _logger.exception(PostCommitEvent.DRAIN_FAILED_DURING_TEARDOWN)
 
     def _settle_interrupted(self, pending: collections.deque[PostCommitAction]) -> None:
         remaining = [*pending, *self._actions]
@@ -240,133 +253,78 @@ class PostCommitChannel:
                 extra={PostCommitKey.DROPPED_ACTIONS: len(remaining)},
             )
 
+    @staticmethod
+    def log_never_ran(action: PostCommitAction) -> None:
+        """Log a skipped action by job name and task ID when available."""
+        for subject in ActionSubject.subjects_of(action):
+            _logger.error(PostCommitEvent.SHIELDED_ACTION_NEVER_RAN, extra=subject.fields())
+
+    @staticmethod
+    def bind_channel(channel: PostCommitChannel | None) -> Token[PostCommitChannel | None]:
+        """Make ``channel`` the active channel for the current context.
+
+        Args:
+            channel: Channel that receives subsequent enqueues; ``None`` binds none.
+
+        Returns:
+            Token to pass to :meth:`reset_channel`.
+        """
+        return _channel.set(channel)
+
+    @staticmethod
+    def reset_channel(token: Token[PostCommitChannel | None]) -> None:
+        """Restore the channel that was active before :meth:`bind_channel`.
+
+        Args:
+            token: Token returned by :meth:`bind_channel`.
+        """
+        _channel.reset(token)
+
+    @staticmethod
+    def active_channel() -> PostCommitChannel | None:
+        """Return the channel bound to the current context, if any."""
+        return _channel.get()
+
 
 _Failure = tuple[PostCommitAction, Exception]
 
 
-def _log_unreported(
-    shielded: asyncio.Task[None],
-    unsent: collections.deque[PostCommitAction],
-    failures: list[_Failure],
-) -> None:
-    """Log what the shielded lanes could no longer report to a caller.
+class PostCommitDrain:
+    """One lane of a drain, including failures reported after its caller is interrupted."""
 
-    The failures it collected, and, when the task itself died (the loop closing
-    cancels it), every action it never ran.
-    """
-    _log_failures(failures, interrupted=True)
-    if shielded.cancelled() or shielded.exception() is not None:
-        for action in unsent:
-            log_never_ran(action)
+    __slots__ = ("pending", "failures")
 
+    def __init__(self, actions: Iterable[PostCommitAction]) -> None:
+        self.pending = collections.deque(actions)
+        self.failures: list[_Failure] = []
 
-async def drain_after_failure(channel: PostCommitChannel) -> None:
-    """Drain the actions of the stores that may have written, in a failed invocation.
+    async def _run_all(self) -> None:
+        """Pop and run pending actions in order; an interrupted action is not retried."""
+        while self.pending:
+            action = self.pending.popleft()
+            try:
+                await self._run_one(action)
+            except Exception as exc:
+                self.failures.append((action, exc))
 
-    The caller re-raises the failure that brought it here, so a drain
-    failure is logged rather than raised: it would hide that failure. A
-    cancellation is not caught: it is a terminal outcome of its own.
-    """
-    try:
-        await channel.drain(committed=True)
-    except Exception:
-        _logger.exception(PostCommitEvent.DRAIN_FAILED_DURING_TEARDOWN)
+    @staticmethod
+    async def _run_one(action: PostCommitAction) -> None:
+        result = action()
+        if inspect.isawaitable(result):
+            await result
 
+    def _log_failures(self, *, interrupted: bool) -> None:
+        for action, error in self.failures:
+            for subject in ActionSubject.subjects_of(action):
+                _logger.error(
+                    PostCommitEvent.ACTION_FAILED,
+                    extra={**subject.fields(), PostCommitKey.INTERRUPTED: interrupted},
+                    exc_info=error,
+                )
 
-def log_never_ran(action: PostCommitAction) -> None:
-    """Log a shielded action the interruption stopped, by job name and task id only."""
-    for subject in _describe(action):
-        _logger.error(PostCommitEvent.SHIELDED_ACTION_NEVER_RAN, extra=subject.fields())
-
-
-def _log_failures(failures: list[_Failure], *, interrupted: bool) -> None:
-    for action, error in failures:
-        for subject in _describe(action):
-            _logger.error(
-                PostCommitEvent.ACTION_FAILED,
-                extra={**subject.fields(), PostCommitKey.INTERRUPTED: interrupted},
-                exc_info=error,
-            )
-
-
-def _describe(action: PostCommitAction) -> Iterable[ActionSubject]:
-    """What a log may name of ``action``, never its repr: that would log the payload."""
-    if isinstance(action, LoggedAction):
-        return action.subjects()
-    return (ActionSubject(),)
-
-
-async def _run_all(pending: collections.deque[PostCommitAction], failures: list[_Failure]) -> None:
-    """Pop and run ``pending`` in order; an interrupted action is not retried."""
-    while pending:
-        action = pending.popleft()
-        try:
-            await _run_one(action)
-        except Exception as exc:
-            failures.append((action, exc))
-
-
-async def _run_one(action: PostCommitAction) -> None:
-    result = action()
-    if inspect.isawaitable(result):
-        await result
-
-
-def bind_channel(channel: PostCommitChannel | None) -> Token[PostCommitChannel | None]:
-    """Make ``channel`` the active channel for the current context.
-
-    Args:
-        channel: Channel that receives subsequent enqueues; ``None`` binds none.
-
-    Returns:
-        Token to pass to :func:`reset_channel`.
-    """
-    return _channel.set(channel)
-
-
-def reset_channel(token: Token[PostCommitChannel | None]) -> None:
-    """Restore the channel that was active before :func:`bind_channel`.
-
-    Args:
-        token: Token returned by :func:`bind_channel`.
-    """
-    _channel.reset(token)
-
-
-def active_channel() -> PostCommitChannel | None:
-    """Return the channel bound to the current context, if any."""
-    return _channel.get()
-
-
-def store_channel(store: StoreKey | None = None) -> PostCommitChannel | None:
-    """Return the channel an action that depends on ``store`` is queued on.
-
-    In an invocation scope that settles its actions by store, owned by this
-    task, that is the channel of the stores
-    :meth:`~loom.core.stores.uow.scope.InvocationScope.owners_of` names. Anywhere
-    else a job dispatch (``store`` omitted) is queued on
-    :func:`active_channel`, and a cache invalidation gets ``None``: its write
-    is already durable, so it runs now. A job dispatch from a task whose
-    execution ended gets ``None`` too: that execution's channel is drained,
-    so the dispatch goes out detached, as at top level, acting as the same
-    caller.
-
-    Args:
-        store: Store the action depends on; ``None`` for a job dispatch of
-            the running execution.
-
-    Raises:
-        UndeclaredStoreWrite: For a job dispatch while a read-only execution runs.
-    """
-    if store is None:
-        if execution_ended():
-            return None
-        refuse_write_under_read_only("a job dispatch")
-    scope = current_scope()
-    owners = None if scope is None else scope.owners_of(store)
-    if scope is None or owners is None:
-        return active_channel() if store is None else None
-    channel = scope.store_channels.get(owners)
-    if channel is None:
-        channel = scope.store_channels[owners] = PostCommitChannel()
-    return channel
+    def _log_unreported(self, shielded: asyncio.Task[None]) -> None:
+        """Log failures and skipped actions that the shielded task could not report."""
+        self._log_failures(interrupted=True)
+        if shielded.cancelled() or shielded.exception() is not None:
+            for action in self.pending:
+                PostCommitChannel.log_never_ran(action)

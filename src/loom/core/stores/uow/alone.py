@@ -10,9 +10,6 @@ from typing import Self, cast
 
 from loom.core.engine.post_commit import (
     PostCommitChannel,
-    bind_channel,
-    drain_after_failure,
-    reset_channel,
 )
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.abc import UnitOfWork
@@ -56,7 +53,7 @@ async def single_store(
     coordinator = OrderedCommits({key: _Given(unit_of_work)})
     unowned, settled = post_commit or PostCommitChannel(), PostCommitChannel()
     error: BaseException | None = None
-    token = bind_channel(unowned)
+    token = PostCommitChannel.bind_channel(unowned)
     try:
         async with invocation(coordinator) as scope:
             scope.post_commit = unowned
@@ -73,11 +70,11 @@ async def single_store(
     except BaseException as exc:  # NOSONAR S5754
         failure = exc
     finally:
-        reset_channel(token)
+        PostCommitChannel.reset_channel(token)
     if failure is None:
         await settled.drain(committed=True)
         return
-    await drain_after_failure(settled)
+    await settled.drain_after_failure()
     raise failure
 
 

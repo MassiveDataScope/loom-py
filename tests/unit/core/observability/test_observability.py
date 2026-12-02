@@ -235,88 +235,50 @@ class TestFromConfig:
 
 
 class TestStartScrapeServer:
-    def test_noop_when_port_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        runtime = Observability([], _scrape_port=None)
-        called: list[int] = []
-        monkeypatch.setattr(
-            "loom.core.observability.observability.start_http_server",
-            lambda p, addr=None: called.append(p),
-        )
-
-        runtime.start_scrape_server()
-
-        assert called == []
-
-    def test_calls_start_http_server_with_port_and_addr(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("port", "calls"),
+        [(None, []), (9090, [(9090, "127.0.0.1")])],
+        ids=["no-port", "one-listener"],
+    )
+    def test_start_uses_the_configured_listener_at_most_once(
+        self, monkeypatch: pytest.MonkeyPatch, port: int | None, calls: list[tuple[int, str]]
     ) -> None:
-        runtime = Observability([], _scrape_port=9090, _scrape_addr="127.0.0.1")
-        calls: list[tuple[int, str]] = []
+        runtime = Observability([], _scrape_port=port)
+        actual: list[tuple[int, str]] = []
         monkeypatch.setattr(
             "loom.core.observability.observability.start_http_server",
-            lambda p, addr=None: calls.append((p, addr)),
+            lambda p, addr=None: actual.append((p, addr)),
         )
-
-        runtime.start_scrape_server()
-
-        assert calls == [(9090, "127.0.0.1")]
-
-    def test_is_idempotent(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        runtime = Observability([], _scrape_port=9090)
-        called: list[int] = []
-        monkeypatch.setattr(
-            "loom.core.observability.observability.start_http_server",
-            lambda p, addr=None: called.append(p),
-        )
-
         runtime.start_scrape_server()
         runtime.start_scrape_server()
-
-        assert len(called) == 1
+        assert actual == calls
 
     def test_noop_runtime_start_scrape_server_is_safe(self) -> None:
         runtime = Observability.noop()
         runtime.start_scrape_server()  # must not raise
 
-    def test_from_config_resolves_scrape_port_and_addr(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("enabled", "gateway", "address", "port"),
+        [
+            (True, None, "0.0.0.0", 8080),
+            (True, Dsn("https://pushgateway:9091"), "127.0.0.1", None),
+            (False, None, "127.0.0.1", None),
+        ],
+        ids=["scrape", "pushgateway", "disabled"],
+    )
+    def test_from_config_resolves_scrape_listener(
+        self, enabled: bool, gateway: Dsn | None, address: str, port: int | None
     ) -> None:
-        config = ObservabilityConfig(
-            prometheus=PrometheusObservabilityConfig(
-                enabled=True,
-                config=PrometheusConfig(port=8080, bind_address="0.0.0.0"),
-            )
+        config = make(
+            ObservabilityConfig,
+            prometheus=make(
+                PrometheusObservabilityConfig,
+                enabled=enabled,
+                pushgateway_url=gateway,
+                config=make(PrometheusConfig, port=8080, bind_address=address),
+            ),
+            log=make(LogObservabilityConfig, enabled=False),
+            otel=make(OtelObservabilityConfig, enabled=False, export_logs=False, config=None),
         )
-        monkeypatch.setattr(
-            "loom.core.observability.observability.start_http_server", lambda p, addr=None: None
-        )
-
         runtime = Observability.from_config(config)
-
-        assert runtime._scrape_port == 8080
-        assert runtime._scrape_addr == "0.0.0.0"
-
-    def test_from_config_no_port_when_pushgateway_configured(self) -> None:
-        config = ObservabilityConfig(
-            prometheus=PrometheusObservabilityConfig(
-                enabled=True,
-                pushgateway_url=Dsn("https://pushgateway:9091"),
-                config=PrometheusConfig(port=8080),
-            )
-        )
-
-        runtime = Observability.from_config(config)
-
-        assert runtime._scrape_port is None
-
-    def test_from_config_no_port_when_prometheus_disabled(self) -> None:
-        config = ObservabilityConfig(
-            prometheus=PrometheusObservabilityConfig(
-                enabled=False,
-                config=PrometheusConfig(port=8080),
-            )
-        )
-
-        runtime = Observability.from_config(config)
-
-        assert runtime._scrape_port is None
+        assert (runtime._scrape_port, runtime._scrape_addr) == (port, address)

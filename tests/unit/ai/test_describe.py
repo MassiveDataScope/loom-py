@@ -1,6 +1,6 @@
 """Projection of one compiled plan into its public description (US7).
 
-``loom.ai.describe`` is the AI pillar's contribution to ``describe_app``: it
+``loom.ai.describe`` is the AI pillar's contribution to ``AppIntrospection.describe``: it
 turns an :class:`~loom.ai.compiler._plan.AgentPlan` into the subset of itself
 that is safe to publish.  The projection is an explicit allow-list per
 capability kind — that is what makes the exclusions demonstrable rather than
@@ -365,7 +365,7 @@ class TestUnknownKind:
 
 
 class TestAgentsContributor:
-    """``describe_agents`` is the callable ``describe_app`` resolves by reference."""
+    """``describe_agents`` is the callable ``AppIntrospection.describe`` resolves by reference."""
 
     def test_preserves_the_order_of_the_plans(self) -> None:
         """The contribution lists agents in the order the plans were compiled."""

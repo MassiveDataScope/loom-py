@@ -26,7 +26,7 @@ from loom.core.model.introspection import (
     RowScope,
 )
 from loom.core.model.keys import BusinessKey, DerivedField, DerivedKey, KeyHash, KeyMismatch
-from loom.core.model.partition import PartitionRange, RangePartition, range_partitions
+from loom.core.model.partition import PartitionInterval, PartitionRange, RangePartition
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.projection import (
     Projection,
@@ -82,7 +82,7 @@ __all__ = [
     "PartialKind",
     "PartitionRange",
     "RangePartition",
-    "range_partitions",
+    "PartitionInterval",
     "LoomFrozenStruct",
     "LoomStruct",
     "StrictStruct",
