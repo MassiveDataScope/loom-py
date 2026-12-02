@@ -274,6 +274,21 @@ class TestSqlEndpointAuthStartupFailures:
         with pytest.raises(ConfigError, match="roles_claim"):
             create_app(config_path)
 
+    def test_multi_role_endpoint_without_any_mechanism_fails_on_the_missing_authentication(
+        self, tmp_path: Path
+    ) -> None:
+        """With no mechanism at all, startup refuses the missing authentication first."""
+        config_path = _write_project(
+            tmp_path,
+            sql_section=_sql_section(
+                {"enabled": True, "auth": "identity"},
+                allowed_roles=["role_viz_reader", "role_viz_sales"],
+            ),
+        )
+
+        with pytest.raises(ConfigError, match="the application configures no authentication"):
+            create_app(config_path)
+
     def test_auth_jwt_without_audience_fails_at_startup(self, tmp_path: Path) -> None:
         """Binding roles to a claim is void if tokens minted for other services pass."""
         config_path = _write_project(
