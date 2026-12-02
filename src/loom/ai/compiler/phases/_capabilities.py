@@ -50,7 +50,7 @@ from loom.ai.errors import AgentCompilationError, AgentCompilationIssue, AgentEr
 from loom.ai.inference import InferenceTarget
 from loom.core.engine.compilable import Compilable
 from loom.core.model.redaction import Secret
-from loom.core.stores.sql.config import SqlConfig, roles_need_identity_binding
+from loom.core.stores.sql.config import SqlConfig
 from loom.core.symbols import import_symbol
 from loom.core.use_case.registry import UseCaseRegistry
 
@@ -250,7 +250,7 @@ def _compile_sql(capability: SqlCapability, context: _Context) -> _HandlerResult
             )
         )
     binds_roles = not context.anonymous
-    if roles_need_identity_binding(connection.allowed_roles, mechanism_binds_roles=binds_roles):
+    if connection.needs_identity_binding(mechanism_binds_roles=binds_roles):
         issues.append(
             AgentErrorCode.SQL_CONNECTION_ROLES_UNBOUND.issue(
                 component=context.component, connection=capability.connection

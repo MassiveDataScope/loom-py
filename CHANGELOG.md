@@ -2,6 +2,16 @@
 
 ## 💥 Breaking
 
+- **sql:** the SQL connection rules have one owner, `SqlConnectionConfig`, and the role resolution one, `ConnectionRoles` (`loom.core.stores.sql`). Removed with no alias:
+  - `resolve_query_roles(identity, *, connection, roles_bound, allowed_roles, requested_roles)` is `ConnectionRoles.from_config(connection, config).roles_for_identity(identity, requested, roles_bound=...)`; the path with no caller is `roles_for_system(requested)`.
+  - `roles_need_identity_binding(allowed_roles, *, mechanism_binds_roles)` (`loom.core.stores.sql.config`) is `SqlConnectionConfig.needs_identity_binding(*, mechanism_binds_roles=...)`; `require_identity_binding(connection, *, mechanism_binds_roles=...)` raises the refusal.
+
+  New on the config: `SqlConnectionConfig.bound_mechanism`, `.effective_roles_label`, `.effective_limit`, `.admits_statement`, `SqlEndpointConfig.is_mounted` and `SqlConfig.mounted_endpoints()`.
+
+  What changes:
+  - A role requested twice runs once on every path: `SqlQueryService.execute(..., roles=["a", "a"])` reaches the executor as `("a",)`; it reached it as `("a", "a")`. The identity-bound path already removed repeats.
+  - A multi-role connection that no authentication mechanism binds to the caller identity is refused with one `ConfigError` text, by `create_app` and by `mount_sql_endpoints`: `SQL connection '<name>': 'allowed_roles' is not empty but no authentication mechanism binds a role to the caller identity. ...`. `create_app` named the mechanism and `mount_sql_endpoints` had its own text (`allows <n> roles but no authentication mechanism binds them to the caller identity`). Both refusals stay where they were.
+
 - **stores (sqlalchemy):** a URL that does not fit the store section is a `ConfigError` naming its source in every place loom takes one: `ensure_range_partitions` and `detach_range_partitions` (`target`), `verify` (`url`) and `create_schema` (`migrator_url`) raised the `InvalidValue` of `DatabaseConfig.with_url`. `create_schema` reads the dialect from `DatabaseConfig.backend_name` before connecting, so a URL that is not one (`garbage`) on a store with scoped tables is the dialect `ConfigError` where SQLAlchemy's URL parse error came first. The section at another login's URL is built by one constructor, `StoreSchema.database_at(url, source=...)`, which `StoreSchema.migration_database` and the `loom schema` commands use; `apply_bootstrap`, the partition operations, `verify`, `create_schema` and `loom schema` connect through `connect_store`, as the shipped `env.py` does.
 
 - **stores (sqlalchemy):** the released guard revisions are one object, `GuardRevisions` (`loom.stores.sqlalchemy.rls.guard_manifest`), and `GUARD_REVISIONS` is one of them, not a tuple: iterate `GUARD_REVISIONS.released`, take `GUARD_REVISIONS.latest` instead of `GUARD_REVISIONS[-1]`. The revision check has one synchronous owner, `loom.stores.sqlalchemy.rls.integrity.require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)`; async callers enter through `AsyncConnection.run_sync`. The catalogue's read side is a new module, `loom.stores.sqlalchemy.rls.catalog`, so the manifest holds data only. Same statements, messages and error types. Removed or moved, with no alias:

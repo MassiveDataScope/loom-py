@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
 from loom.core.config import ConfigContext, ConfigSection
 from loom.core.config.errors import ConfigError
 from loom.core.stores.sql.config import SqlConfig, SqlEndpointConfig
+from tests.unit.core.sql._fakes import make_connection_config, make_sql_config
 
 
 def _minimal(**overrides: Any) -> dict[str, Any]:
@@ -215,3 +216,77 @@ class TestSqlConfig:
     def test_endpoint_config_does_not_expose_a_roles_claim_field(self) -> None:
         """The claim name belongs to the auth mechanism, not to the ``sql:`` section."""
         assert "roles_claim" not in SqlEndpointConfig.__struct_fields__
+
+
+class TestSqlConnectionRules:
+    @pytest.mark.parametrize(
+        ("allowed_roles", "expected"),
+        [(("role_a", "role_b"), "jwt"), ((), None)],
+        ids=["multi_role_keeps_the_mechanism", "single_role_binds_nothing"],
+    )
+    def test_bound_mechanism_narrows_to_the_connection(
+        self, allowed_roles: tuple[str, ...], expected: str | None
+    ) -> None:
+        """Only a connection with an allowlist binds roles to the identity."""
+        connection = make_connection_config(allowed_roles=allowed_roles)
+
+        assert connection.bound_mechanism("jwt") == expected
+
+    @pytest.mark.parametrize(
+        ("roles", "default_role", "expected"),
+        [
+            (("role_a", "role_b"), "role_viz_reader", "role_a,role_b"),
+            ((), "role_viz_reader", "role_viz_reader"),
+            ((), None, ""),
+        ],
+        ids=["resolved_roles", "default_role", "no_role_at_all"],
+    )
+    def test_effective_roles_label_names_the_roles_that_run(
+        self, roles: tuple[str, ...], default_role: str | None, expected: str
+    ) -> None:
+        """An empty resolution runs as ``default_role``, so the label says so."""
+        connection = make_connection_config(default_role=default_role)
+
+        assert connection.effective_roles_label(roles) == expected
+
+    @pytest.mark.parametrize(
+        ("sql", "expected"),
+        [("abcd", True), ("abcde", False), ("ñññ", False)],
+        ids=["at_the_bound", "one_byte_over", "multibyte_counts_bytes"],
+    )
+    def test_admits_statement_measures_utf8_bytes(self, sql: str, expected: bool) -> None:
+        """``max_sql_bytes`` bounds the encoded statement, not its characters."""
+        connection = make_connection_config(max_sql_bytes=4)
+
+        assert connection.admits_statement(sql) is expected
+
+
+class TestMountedEndpoints:
+    @pytest.mark.parametrize(
+        ("enabled", "auth", "expected"),
+        [
+            (True, "identity", True),
+            (True, "external", True),
+            (True, None, False),
+            (False, "identity", False),
+        ],
+        ids=["identity", "external", "enabled_without_auth", "auth_without_enabled"],
+    )
+    def test_is_mounted_needs_both_opt_ins(
+        self, enabled: bool, auth: Literal["identity", "external"] | None, expected: bool
+    ) -> None:
+        """An endpoint is served only when enabled and with an explicit ``auth``."""
+        endpoint = SqlEndpointConfig(enabled=enabled, auth=auth)
+
+        assert endpoint.is_mounted is expected
+
+    def test_mounted_endpoints_names_only_the_mounted_connections(self) -> None:
+        """Connections without a mounted endpoint are left out."""
+        config = make_sql_config(
+            served=make_connection_config(
+                allowed_roles=(), sql_endpoint=SqlEndpointConfig(enabled=True, auth="external")
+            ),
+            hidden=make_connection_config(),
+        )
+
+        assert config.mounted_endpoints() == ("served",)

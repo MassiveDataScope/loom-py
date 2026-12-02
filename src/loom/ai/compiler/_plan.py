@@ -36,7 +36,7 @@ from loom.core.model import LoomFrozenStruct, LoomType
 from loom.core.model.redaction import Secret
 from loom.core.stores.sql.abc import RoleNotAllowedError, RolesNotBoundError
 from loom.core.stores.sql.config import SqlConnectionConfig
-from loom.core.stores.sql.roles import resolve_query_roles
+from loom.core.stores.sql.roles import ConnectionRoles
 
 
 class CompiledOutput(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -119,12 +119,8 @@ class CompiledSqlCapability(LoomFrozenStruct, frozen=True, kw_only=True):
                 bound to this connection, or none of its roles is allowlisted.
         """
         try:
-            roles = resolve_query_roles(
-                identity,
-                connection=self.connection,
-                roles_bound=True,
-                allowed_roles=frozenset(self.config.allowed_roles),
-                requested_roles=None,
+            roles = ConnectionRoles.from_config(self.connection, self.config).roles_for_identity(
+                identity, None, roles_bound=True
             )
         except (RolesNotBoundError, RoleNotAllowedError) as exc:
             raise AgentRunError(

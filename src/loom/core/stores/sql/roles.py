@@ -1,32 +1,37 @@
-"""Identity-bound role resolution of the SQL pillar.
+"""Role resolution of the SQL pillar: which roles one query on a connection runs as.
 
-The effective roles of a query are derived from the VERIFIED identity the
-authentication middleware published, never from the request body.  The body may
-only narrow the resulting set.  Resolution is fail-closed: an anonymous caller
-or one holding no allowlisted role is denied, and ``default_role`` is never a
-fallback once a connection binds roles to identity.
+Two paths share one allowlist. Work with no caller takes the roles it is
+given, each checked against the connection allowlist, or the connection's
+``default_role``. Work on behalf of a caller derives the roles from the
+VERIFIED identity the authentication middleware published, never from the
+request body, which may only narrow them. That path is fail-closed: an
+anonymous caller or one holding no allowlisted role is denied, and
+``default_role`` is never a fallback once a connection binds roles to
+identity. On both paths a role asked for twice runs once.
 
 This module knows nothing about tokens or claims: whichever mechanism
 authenticated the caller, it sees the same
 :class:`~loom.core.identity.identity.Identity`.
-
-Public API of the SQL pillar: any layer that executes caller-scoped queries
-(the REST endpoint, the agent compiler's SQL capability at run time) resolves
-the effective roles through this single function.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import NoReturn
+from typing import NoReturn, Self
 
 from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from loom.core.logger.subject import SubjectHasher
 from loom.core.stores.event import StoresEvent, StoresKey
-from loom.core.stores.sql.abc.errors import RoleNotAllowedError, RolesNotBoundError
+from loom.core.stores.sql.abc.errors import (
+    RoleNotAllowedError,
+    RoleRequiredError,
+    RolesNotBoundError,
+)
+from loom.core.stores.sql.config import SqlConnectionConfig
 
 _logger = logging.getLogger(__name__)
 
@@ -39,85 +44,97 @@ class _Denial(StrEnum):
     NO_ALLOWLISTED_ROLE = "no_allowlisted_role"
 
 
-def resolve_query_roles(
-    identity: Identity,
-    *,
-    connection: str,
-    roles_bound: bool,
-    allowed_roles: frozenset[str],
-    requested_roles: Sequence[str] | None,
-) -> tuple[str, ...]:
-    """Resolve the roles one query may use.
+@dataclass(frozen=True, slots=True)
+class ConnectionRoles:
+    """The database roles one SQL connection may run a query as.
 
-    Args:
-        identity: Verified caller published by the authentication middleware.
-        connection: Name of the SQL connection being queried.
-        roles_bound: Whether the configured authentication mechanism binds
-            roles to the identity.  ``False`` means the connection declares no
-            binding and is single-role by config.
-        allowed_roles: Connection allowlist, the ceiling of the intersection.
-        requested_roles: Roles asked for in the body; they may only narrow.
-
-    Returns:
-        The effective roles for this single request.
-
-    Raises:
-        RolesNotBoundError: When no allowed role can be derived from the
-            verified identity.
-        RoleNotAllowedError: When the body asks for a role the identity does
-            not hold.
+    Attributes:
+        connection: Name of the connection, for errors and the audit log.
+        allowed: The connection allowlist, the ceiling of every resolution.
+        default: The role of a query that asks for none on the path with no
+            caller; ``None`` refuses such a query.
     """
-    if not roles_bound:
-        return tuple(requested_roles or ())
 
-    authorized = _authorized_roles(identity, connection=connection, allowed_roles=allowed_roles)
-    return _narrow(authorized, requested_roles, connection)
+    connection: str
+    allowed: frozenset[str]
+    default: str | None
 
+    @classmethod
+    def from_config(cls, connection: str, config: SqlConnectionConfig) -> Self:
+        """The roles of the connection named *connection*, configured by *config*."""
+        return cls(connection, frozenset(config.allowed_roles), config.default_role)
 
-def _authorized_roles(
-    identity: Identity,
-    *,
-    connection: str,
-    allowed_roles: frozenset[str],
-) -> tuple[str, ...]:
-    """Intersect the roles the identity holds with the allowlist, fail-closed."""
-    if not identity.is_authenticated:
-        _deny(connection, identity, _Denial.NO_IDENTITY)
-    if not identity.roles:
-        _deny(connection, identity, _Denial.NO_ROLE)
-    authorized = tuple(role for role in identity.roles if role in allowed_roles)
-    if not authorized:
-        _deny(connection, identity, _Denial.NO_ALLOWLISTED_ROLE)
-    return authorized
+    def roles_for_system(self, requested: Sequence[str] | None) -> tuple[str, ...]:
+        """Roles for work with no caller: the requested ones if allowed, else the default.
 
+        A requested sequence is checked per role and never silently filtered.
 
-def _narrow(
-    authorized: tuple[str, ...],
-    requested: Sequence[str] | None,
-    connection: str,
-) -> tuple[str, ...]:
-    """Apply the body narrowing: a subset of *authorized*, never a widening."""
-    if not requested:
-        return authorized
-    for role in requested:
-        if role not in authorized:
-            raise RoleNotAllowedError(role, connection=connection)
-    return tuple(dict.fromkeys(requested))
+        Returns:
+            The requested roles without repeats, or ``(default,)`` when none
+            is requested.
 
+        Raises:
+            RoleNotAllowedError: A requested role is outside the allowlist.
+            RoleRequiredError: Nothing was requested and there is no default role.
+        """
+        if requested:
+            return self._narrowed(requested, self.allowed)
+        if self.default is not None:
+            return (self.default,)
+        raise RoleRequiredError(self.connection)
 
-def _deny(connection: str, identity: Identity, reason: _Denial) -> NoReturn:
-    """Log the audit trail of a denial and refuse the request.
+    def roles_for_identity(
+        self, identity: Identity, requested: Sequence[str] | None, *, roles_bound: bool
+    ) -> tuple[str, ...]:
+        """Roles for a caller: its own allowlisted roles, narrowed to ``requested``.
 
-    The response message stays generic on purpose (no oracle about which part
-    of the credentials failed); the precise reason is only recorded server-side.
-    """
-    _logger.warning(
-        StoresEvent.ROLE_AUTHORIZATION_DENIED,
-        extra={
-            StoresKey.CONNECTION: connection,
-            **SubjectHasher.installed().fields(identity.subject),
-            StoresKey.MECHANISM: identity.mechanism,
-            LogField.REASON: reason,
-        },
-    )
-    raise RolesNotBoundError(connection)
+        Args:
+            identity: Verified caller published by the authentication middleware.
+            requested: Roles asked for in the body; they may only narrow.
+            roles_bound: Whether the authentication mechanism binds roles to
+                the identity. ``False`` means the connection declares no
+                binding and is single-role by config: *requested* is returned
+                as given, for :meth:`roles_for_system` to judge.
+
+        Returns:
+            The effective roles for this single request.
+
+        Raises:
+            RolesNotBoundError: The identity is anonymous or holds no allowlisted role.
+            RoleNotAllowedError: A requested role is not one the caller holds.
+        """
+        if not roles_bound:
+            return tuple(requested or ())
+        held = self._held_by(identity)
+        if not requested:
+            return held
+        return self._narrowed(requested, held)
+
+    def _held_by(self, identity: Identity) -> tuple[str, ...]:
+        if not identity.is_authenticated:
+            self._deny(identity, _Denial.NO_IDENTITY)
+        if not identity.roles:
+            self._deny(identity, _Denial.NO_ROLE)
+        held = tuple(role for role in identity.roles if role in self.allowed)
+        if not held:
+            self._deny(identity, _Denial.NO_ALLOWLISTED_ROLE)
+        return held
+
+    def _narrowed(self, requested: Sequence[str], permitted: Collection[str]) -> tuple[str, ...]:
+        for role in requested:
+            if role not in permitted:
+                raise RoleNotAllowedError(role, connection=self.connection)
+        return tuple(dict.fromkeys(requested))
+
+    def _deny(self, identity: Identity, reason: _Denial) -> NoReturn:
+        """Log the precise reason of a denial server-side, then refuse with a generic error."""
+        _logger.warning(
+            StoresEvent.ROLE_AUTHORIZATION_DENIED,
+            extra={
+                StoresKey.CONNECTION: self.connection,
+                **SubjectHasher.installed().fields(identity.subject),
+                StoresKey.MECHANISM: identity.mechanism,
+                LogField.REASON: reason,
+            },
+        )
+        raise RolesNotBoundError(self.connection)

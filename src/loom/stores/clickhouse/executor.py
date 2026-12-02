@@ -67,7 +67,7 @@ class ClickHouseSqlExecutor:
             SystemError: When the backend is unreachable; the message never
                 carries the URL.
         """
-        limit = self._effective_limit(options.limit)
+        limit = self._config.effective_limit(options.limit)
         settings = self._query_settings(options, limit)
         started = time.perf_counter()
         try:
@@ -80,10 +80,6 @@ class ClickHouseSqlExecutor:
         return _build_result(
             driver_result, limit=limit, offset=options.offset, elapsed_ms=elapsed_ms
         )
-
-    def _effective_limit(self, requested: int | None) -> int:
-        limit = requested if requested is not None else self._config.default_limit
-        return min(limit, self._config.max_limit)
 
     def _query_settings(self, options: SqlExecutionOptions, limit: int) -> dict[str, Any]:
         """Merge the policy settings last so connection settings never win."""

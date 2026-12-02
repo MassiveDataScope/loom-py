@@ -31,7 +31,6 @@ from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
-from loom.core.config.errors import ConfigError
 from loom.core.errors import BODY_FIELD, CodedError, RuleViolationError
 from loom.core.identity import current_identity
 from loom.core.log_names import LogField
@@ -39,8 +38,8 @@ from loom.core.model import LoomFrozenStruct
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.stores.event import StoresKey
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, roles_need_identity_binding
-from loom.core.stores.sql.roles import resolve_query_roles
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.core.stores.sql.roles import ConnectionRoles
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
 from loom.rest._body import MALFORMED_BODY_ERRORS, payload_too_large_detail
@@ -221,19 +220,15 @@ def _make_sql_handler(
     """Build the async handler serving SQL queries for one connection."""
     handler_name = f"execute_sql_{name}"
     max_body_bytes = connection.max_sql_bytes + _BODY_OVERHEAD_BYTES
-    allowed_roles = frozenset(connection.allowed_roles)
+    connection_roles = ConnectionRoles.from_config(name, connection)
 
     async def _handler(request: Request) -> Response:
         try:
             body = await _read_body_capped(request, max_bytes=max_body_bytes)
             query = _decode_request(body, max_sql_bytes=connection.max_sql_bytes)
             identity = current_identity()
-            roles = resolve_query_roles(
-                identity,
-                connection=name,
-                roles_bound=roles_bound,
-                allowed_roles=allowed_roles,
-                requested_roles=query.roles,
+            roles = connection_roles.roles_for_identity(
+                identity, query.roles, roles_bound=roles_bound
             )
             with observability.span(
                 Scope.USE_CASE,
@@ -274,30 +269,6 @@ def _make_sql_handler(
     return _handler
 
 
-def _require_identity_binding(
-    name: str,
-    connection: SqlConnectionConfig,
-    mechanism: str | None,
-) -> None:
-    """Refuse to mount a multi-role endpoint whose roles are not bound to an identity.
-
-    ``create_app`` reports this earlier and with more context, but the rule is
-    enforced here too: this is the point where the route becomes reachable, so
-    any composition root — including a manual one — must obey it. Without the
-    binding the caller would pick their own privilege out of the allowlist.
-    """
-    if not roles_need_identity_binding(
-        connection.allowed_roles, mechanism_binds_roles=mechanism is not None
-    ):
-        return
-    raise ConfigError(
-        f"SQL connection {name!r} allows {len(connection.allowed_roles)} roles but no "
-        "authentication mechanism binds them to the caller identity: pass an "
-        "authenticator that provides roles, or leave 'allowed_roles' empty and use "
-        "'default_role'."
-    )
-
-
 def _mount_endpoint(
     app: FastAPI,
     *,
@@ -309,13 +280,17 @@ def _mount_endpoint(
 ) -> None:
     """Register the POST route for *name* and emit the startup WARNING.
 
+    ``create_app`` refuses an unbound multi-role connection earlier, but the
+    route becomes reachable here, so every composition root, including a
+    manual one, meets the same refusal.
+
     Raises:
         ConfigError: When the connection allows several roles but no mechanism
             binds them to the caller identity.
     """
     endpoint = connection.sql_endpoint
     bound_mechanism = _connection_mechanism(connection, mechanism)
-    _require_identity_binding(name, connection, bound_mechanism)
+    connection.require_identity_binding(name, mechanism_binds_roles=bound_mechanism is not None)
     path = endpoint.mount_path(name)
     app.add_api_route(
         path,

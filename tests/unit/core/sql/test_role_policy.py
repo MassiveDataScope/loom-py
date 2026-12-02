@@ -95,6 +95,18 @@ class TestSqlRolePolicy:
         )
         assert fake_executor.calls[0].options.roles == ("role_viz_reader", "role_viz_sales")
 
+    async def test_a_role_requested_twice_reaches_the_executor_once(
+        self, fake_executor: FakeSqlExecutor, make_service: ServiceFactory
+    ) -> None:
+        """Repeated roles are removed, as on the identity-bound path."""
+        service = make_service(fake_executor, make_connection_config())
+
+        await service.execute(
+            "SELECT 1", connection="analytics", roles=["role_viz_sales", "role_viz_sales"]
+        )
+
+        assert fake_executor.calls[0].options.roles == ("role_viz_sales",)
+
     async def test_rejects_the_whole_request_when_one_role_is_outside_the_allowlist(
         self, fake_executor: FakeSqlExecutor, make_service: ServiceFactory
     ) -> None:

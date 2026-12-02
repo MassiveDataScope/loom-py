@@ -349,7 +349,7 @@ class TestCustomAuthenticatorSatisfiesTheGate:
             custom_auth=True,
         )
         authenticator = _StubAuthenticator(provides_roles=False)
-        with pytest.raises(ConfigError, match="binds no role"):
+        with pytest.raises(ConfigError, match="no authentication mechanism binds a role"):
             create_app(config_path, authenticator=authenticator)
 
 
@@ -376,5 +376,5 @@ class TestBinderRefusesAMultiRoleEndpointWithoutIdentity:
         app = FastAPI()
         service = NullSqlQueryService()
 
-        with pytest.raises(ConfigError, match="binds them to the caller identity"):
+        with pytest.raises(ConfigError, match="no authentication mechanism binds a role"):
             mount_sql_endpoints(app, service=service, config=config)

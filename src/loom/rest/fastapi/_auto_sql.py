@@ -5,10 +5,8 @@ from __future__ import annotations
 import warnings
 
 from loom.core.config import ConfigContext, ConfigSection
-from loom.core.config.errors import ConfigError
 from loom.core.stores.sql import SqlConfig
-from loom.core.stores.sql.config import reject_retired_sql_keys, roles_need_identity_binding
-from loom.rest.auth import Authenticator
+from loom.core.stores.sql.config import reject_retired_sql_keys
 from loom.rest.fastapi._auto_auth import _AuthWiring
 from loom.rest.fastapi.sql import _connection_mechanism, _role_exposure_notice, _roles_mechanism
 
@@ -30,28 +28,10 @@ def _validate_sql_endpoint_auth(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:
         subject = f"SQL connection {name!r}"
         authenticator = auth.require_authenticator(subject)
         auth.require_jwt_audience(subject)
-        _require_role_binding(name, connection.allowed_roles, authenticator)
+        connection.require_identity_binding(
+            name, mechanism_binds_roles=authenticator.provides_roles
+        )
         auth.refuse_excluded(subject, endpoint.mount_path(name))
-
-
-def _require_role_binding(
-    name: str,
-    allowed_roles: tuple[str, ...],
-    authenticator: Authenticator,
-) -> None:
-    """Refuse a mounted multi-role endpoint whose mechanism binds no role to the caller."""
-    if not roles_need_identity_binding(
-        allowed_roles, mechanism_binds_roles=authenticator.provides_roles
-    ):
-        return
-    raise ConfigError(
-        f"SQL connection {name!r}: 'allowed_roles' is not empty but the "
-        f"{authenticator.name!r} authentication mechanism binds no role to the caller "
-        "identity. Without that binding the endpoint would let any authenticated caller "
-        "pick any allowlisted role. Either configure the mechanism to provide roles "
-        "(for JWT: 'app.rest.auth.jwt.roles_claim'), or leave 'allowed_roles' empty and "
-        "pin a single 'default_role'."
-    )
 
 
 def _warn_sql_endpoints(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:

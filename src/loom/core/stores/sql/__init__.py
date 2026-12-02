@@ -25,11 +25,12 @@ from loom.core.stores.sql.abc.errors import (
 )
 from loom.core.stores.sql.caller_bound import CallerBoundSql
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
-from loom.core.stores.sql.roles import resolve_query_roles
+from loom.core.stores.sql.roles import ConnectionRoles
 from loom.core.stores.sql.service import NullSqlQueryService, SqlQueryService
 
 __all__ = [
     "CallerBoundSql",
+    "ConnectionRoles",
     "NullSqlQueryService",
     "RoleNotAllowedError",
     "RoleRequiredError",
@@ -44,5 +45,4 @@ __all__ = [
     "SqlQueryResult",
     "SqlQueryService",
     "UnknownConnectionError",
-    "resolve_query_roles",
 ]
