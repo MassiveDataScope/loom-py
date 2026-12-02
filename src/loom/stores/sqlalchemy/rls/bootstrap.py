@@ -30,7 +30,7 @@ from loom.core.stores.catalog import DEFAULT_STORE_PATH
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls.config import POSTGRES_SCRAM_ITERATIONS, BootstrapConfig
-from loom.stores.sqlalchemy.rls.guard_manifest import pending_revisions, preflight_sql
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions, preflight_sql
 from loom.stores.sqlalchemy.rls.integrity import guard_problems
 from loom.stores.sqlalchemy.scoped_ddl import (
     DEFAULT_LOCK_TIMEOUT,
@@ -85,6 +85,7 @@ async def apply_bootstrap(
     salt_factory: Callable[[], bytes] = lambda: os.urandom(16),
     lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
     path: str = DEFAULT_STORE_PATH,
+    revisions: GuardRevisions = GUARD_REVISIONS,
 ) -> None:
     """Install or upgrade the guard of ``config.schema`` and configure it, in one transaction.
 
@@ -92,7 +93,8 @@ async def apply_bootstrap(
     (:meth:`~loom.core.stores.database.DatabaseConfig.with_url`), so the
     bootstrap connects with the store's driver arguments. *path* is the
     dotted path of the store section *config* was read from
-    (``StoreSchema.path``), which a refused name or timeout names.
+    (``StoreSchema.path``), which a refused name or timeout names. *revisions*
+    are the guard revisions to install, all the released ones by default.
 
     Raises:
         ConfigError: When a name or the lock timeout is invalid, the server
@@ -117,8 +119,8 @@ async def apply_bootstrap(
         await connection.execute(_SCHEMA_LOCK, {"schema": config.schema})
         driver = await _driver(connection)
         await _create_guard(driver, config)
-        await _install(driver, config, verifiers)
-        await _reverify(connection, config)
+        await _install(driver, config, verifiers, revisions)
+        await _reverify(connection, config, revisions)
 
 
 async def _create_guard(driver: Any, config: BootstrapConfig) -> None:
@@ -133,10 +135,12 @@ async def _create_guard(driver: Any, config: BootstrapConfig) -> None:
         raise
 
 
-async def _install(driver: Any, config: BootstrapConfig, verifiers: Mapping[str, str]) -> None:
+async def _install(
+    driver: Any, config: BootstrapConfig, verifiers: Mapping[str, str], revisions: GuardRevisions
+) -> None:
     await driver.execute(INSTALL_PATH, config.names.guard)
     applied = {row["n"]: row["sha256"] for row in await driver.fetch(APPLIED_REVISIONS)}
-    for revision in pending_revisions(applied):
+    for revision in revisions.pending(applied):
         await driver.execute(revision.sql())
         await driver.execute(RECORD_REVISION, revision.number, revision.sha256)
     await driver.execute(CONFIGURE, json.dumps(config.document()))
@@ -144,10 +148,12 @@ async def _install(driver: Any, config: BootstrapConfig, verifiers: Mapping[str,
         await driver.execute(SET_PASSWORD, user, verifier)
 
 
-async def _reverify(connection: AsyncConnection, config: BootstrapConfig) -> None:
+async def _reverify(
+    connection: AsyncConnection, config: BootstrapConfig, revisions: GuardRevisions
+) -> None:
     guard = config.names.guard
     installer = str((await connection.execute(_INSTALLER)).scalar())
-    problems = await guard_problems(connection, guard, config.roles.owner, installer)
+    problems = await guard_problems(connection, guard, config.roles.owner, installer, revisions)
     if problems:
         details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
         raise ConfigError(f"the guard {guard} differs from the released one: {details}")

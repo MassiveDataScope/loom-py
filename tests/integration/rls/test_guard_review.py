@@ -6,6 +6,7 @@ import asyncio
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -31,9 +32,9 @@ from loom.stores.sqlalchemy.rls import (
     verify,
 )
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.scoped_ddl import SESSION_LOCK, SESSION_UNLOCK
-from tests.integration.agnosticism import notes
+from tests.integration.agnosticism import bookkeeping, notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
     ScopedDatabase,
@@ -43,8 +44,6 @@ from tests.integration.rls.conftest import (
 )
 
 pytestmark = pytest.mark.integration
-
-_UNRELEASED = GUARD_REVISIONS[-1].number + 1
 
 SCOPES = '[{"col":"org","scope":"org","on":"both"}]'
 PRIVILEGES = "ARRAY['SELECT','INSERT','UPDATE','DELETE']"
@@ -135,14 +134,16 @@ async def _installed(
     return database, application
 
 
-async def _startup_checks(url: str, schema: StoreSchema) -> set[str]:
+async def _startup_checks(
+    url: str, schema: StoreSchema, revisions: GuardRevisions = GUARD_REVISIONS
+) -> set[str]:
     bootstrap = schema.bootstrap
     assert bootstrap is not None
     engine = create_async_engine(url, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             problems = await integrity.startup_problems(
-                connection, bootstrap.names.guard, schema.scoped
+                connection, bootstrap.names.guard, schema.scoped, revisions=revisions
             )
     finally:
         await engine.dispose()
@@ -378,24 +379,43 @@ class TestGuardReview:
 
         assert "table.owner_trigger" in started
 
-    async def test_arch1_a_guard_below_the_minimum_revision_stops_create_schema(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    async def test_arch1_a_guard_below_the_audit_revision_stops_create_schema(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         schema = _name()
-        database = await scoped_database(schema)
-        application = application_for(notes, database, tmp_path, schema=schema)
-        monkeypatch.setattr(integrity, "MIN_COMPATIBLE_GUARD_REVISION", _UNRELEASED)
+        database = await scoped_database(schema, revisions=GUARD_REVISIONS.as_of(2))
+        application = application_for(bookkeeping, database, tmp_path, schema=schema)
 
         with pytest.raises(ConfigError, match="guard revision pending"):
             await create_schema(database.migrator, application)
 
     async def test_arch1_startup_reports_a_guard_below_the_minimum_revision(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
-        monkeypatch.setattr(integrity, "MIN_COMPATIBLE_GUARD_REVISION", _UNRELEASED)
+        newer_release = replace(
+            GUARD_REVISIONS, minimum_compatible=GUARD_REVISIONS.latest.number + 1
+        )
 
-        assert "guard.revision" in await _startup_checks(database.write, application)
+        started = await _startup_checks(database.write, application, newer_release)
+
+        assert "guard.revision" in started
+
+    async def test_bootstrap_verifies_the_guard_against_the_revisions_it_was_given(
+        self, module_database_uri: str, created_roles: set[str]
+    ) -> None:
+        schema = _name()
+        created_roles.update({f"{schema}_{s}" for s in ("owner", "migrator", "readers", "writers")})
+        created_roles.update({f"{schema}_{s}" for s in ("ro", "rw", "ops")})
+        needs_a_newer_guard = replace(GUARD_REVISIONS.as_of(2), minimum_compatible=3)
+
+        with pytest.raises(ConfigError, match="guard.revision"):
+            await apply_bootstrap(
+                DatabaseConfig(url=Dsn(module_database_uri)),
+                _config(schema),
+                {f"{schema}_ro": secrets.token_urlsafe(12)},
+                revisions=needs_a_newer_guard,
+            )
 
     async def test_n7_scram_iterations_reach_the_stored_verifier(
         self, module_database_uri: str, created_roles: set[str]

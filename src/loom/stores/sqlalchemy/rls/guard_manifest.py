@@ -4,7 +4,7 @@ A released revision is never edited; a change is a new revision. The file
 digest is checked before a revision runs and against what the database
 recorded; the catalogue digests identify which revision a database holds from
 what any role can read, so startup accepts every revision at or above
-:data:`MIN_COMPATIBLE_GUARD_REVISION`. Upgrade the application first, then
+:attr:`GuardRevisions.minimum_compatible`. Upgrade the application first, then
 bootstrap.
 """
 
@@ -12,15 +12,28 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib.resources import files
 from typing import Final
 
 from loom.core.config import ConfigError
+from loom.core.errors import InvalidValue
 
 _GUARD: Final = files("loom.stores.sqlalchemy.rls") / "guard"
 PREFLIGHT_FILE: Final = "preflight.sql"
 PREFLIGHT_SHA256: Final = "46b1fd415bdc8d9c359d9dc73962eef0f5bbe8bc3f6f1fe77669d101aeb875ba"
+FUNCTIONS: Final = "functions"
+CATALOG_CHECKS: Final = (FUNCTIONS, "relations", "columns", "constraints", "triggers", "objects")
+
+
+def digest(text: str) -> str:
+    """Return the hexadecimal SHA-256 of ``text`` encoded as UTF-8."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def catalog_digest(lines: Iterable[str]) -> str:
+    """Digest catalogue lines independently of their order."""
+    return digest("\x1e".join(sorted(lines)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,14 +54,105 @@ class GuardRevision:
         return _verified(self.filename, self.sha256)
 
 
-def digest(text: str) -> str:
-    """Return the hexadecimal SHA-256 of ``text`` encoded as UTF-8."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+@dataclass(frozen=True, slots=True)
+class GuardRevisions:
+    """The guard revisions a release ships and the revision each of its rules asks of a guard.
 
+    ``minimum_compatible`` is the lowest revision startup accepts; ``partition_revision`` and
+    ``audit_revision`` are the ones that add partition management and the audit log.
+    """
 
-def catalog_digest(lines: Iterable[str]) -> str:
-    """Digest catalogue lines independently of their order."""
-    return digest("\x1e".join(sorted(lines)))
+    released: tuple[GuardRevision, ...]
+    minimum_compatible: int = 1
+    partition_revision: int = 2
+    audit_revision: int = 3
+
+    @property
+    def latest(self) -> GuardRevision:
+        """The newest released revision."""
+        return self.released[-1]
+
+    def identify(self, functions_digest: str) -> int | None:
+        """The number of the released revision with this functions digest; ``None`` when unknown."""
+        return next(
+            (
+                revision.number
+                for revision in self.released
+                if revision.catalog[FUNCTIONS] == functions_digest
+            ),
+            None,
+        )
+
+    def revision(self, number: int | None) -> GuardRevision:
+        """The released revision ``number``; the latest when the number is unknown."""
+        return next(
+            (revision for revision in self.released if revision.number == number), self.latest
+        )
+
+    def required_for(self, audited: bool) -> int | None:
+        """The lowest guard revision a store needs: the audit log's when it audits, else any."""
+        return self.audit_revision if audited else None
+
+    def require_functions(
+        self, functions_lines: Iterable[str], guard: str, *, minimum: int | None = None
+    ) -> None:
+        """Refuse a guard whose functions are no released revision, or one below ``minimum``.
+
+        ``functions_lines`` are the catalogue lines of the guard's functions;
+        ``minimum`` is raised to the minimum compatible revision, which is also its default.
+
+        Raises:
+            ConfigError: Naming the guard and what to run.
+        """
+        number = self.identify(catalog_digest(functions_lines))
+        needed = (
+            self.minimum_compatible if minimum is None else max(minimum, self.minimum_compatible)
+        )
+        if number is None:
+            raise ConfigError(
+                f"the guard {guard} is not one this release of loom ships: run apply_bootstrap"
+            )
+        if number < needed:
+            raise ConfigError(
+                f"guard revision pending: {guard} is at revision {number} and this release of "
+                f"loom needs {needed}; upgrade the application, then run apply_bootstrap"
+            )
+
+    def pending(self, applied: Mapping[int, str]) -> tuple[GuardRevision, ...]:
+        """The revisions still to apply after checking the ones already applied.
+
+        Raises:
+            ConfigError: When the database holds a revision this release does not
+                know, or one whose recorded digest differs from the released one.
+        """
+        known = {revision.number: revision for revision in self.released}
+        unknown = sorted(set(applied) - set(known))
+        if unknown:
+            raise ConfigError(
+                f"the guard holds revisions {unknown} this release of loom does not know; "
+                "upgrade loom before bootstrapping this schema"
+            )
+        for number, recorded in applied.items():
+            if recorded != known[number].sha256:
+                raise ConfigError(f"guard revision {number} was recorded with a different digest")
+        return tuple(revision for revision in self.released if revision.number not in applied)
+
+    def as_of(self, number: int) -> GuardRevisions:
+        """These revisions as they were when ``number`` was the latest.
+
+        It is what installs an older guard. ``minimum_compatible`` is lowered to ``number``
+        when it was above it.
+
+        Raises:
+            InvalidValue: When ``number`` is below 1, which would leave no revision.
+        """
+        if number < 1:
+            raise InvalidValue(f"as_of({number}) would leave no guard revision")
+        return replace(
+            self,
+            released=tuple(r for r in self.released if r.number <= number),
+            minimum_compatible=min(self.minimum_compatible, number),
+        )
 
 
 def preflight_sql() -> str:
@@ -85,50 +189,43 @@ def _catalog(*, functions: str, relations: str, columns: str, constraints: str) 
     }
 
 
-GUARD_REVISIONS: Final[tuple[GuardRevision, ...]] = (
-    GuardRevision(
-        1,
-        "0001.sql",
-        "1c411a519c0d9a5bd5ec2b04d83cc822673eadf28ec2d5f6b44255b228f1583a",
-        _catalog(
-            functions="207b276a1fb5cb6881da6e30a542c8e1f176228787e18dcdec8d74c353f2d711",
-            relations="13ac502176825abf96ee3cef7fe718e50adbb1dedb80ad86790b554c572273fb",
-            columns="17e334109a9b8d44e4dd02b96ecbb888bcb456da2f91e97c3d855f8ce1c642b1",
-            constraints="dd6f74082263bed44a74c4afc2697726ed1336a61e020b05711033202dc7fe2d",
+GUARD_REVISIONS: Final = GuardRevisions(
+    released=(
+        GuardRevision(
+            1,
+            "0001.sql",
+            "1c411a519c0d9a5bd5ec2b04d83cc822673eadf28ec2d5f6b44255b228f1583a",
+            _catalog(
+                functions="207b276a1fb5cb6881da6e30a542c8e1f176228787e18dcdec8d74c353f2d711",
+                relations="13ac502176825abf96ee3cef7fe718e50adbb1dedb80ad86790b554c572273fb",
+                columns="17e334109a9b8d44e4dd02b96ecbb888bcb456da2f91e97c3d855f8ce1c642b1",
+                constraints="dd6f74082263bed44a74c4afc2697726ed1336a61e020b05711033202dc7fe2d",
+            ),
         ),
-    ),
-    GuardRevision(
-        2,
-        "0002.sql",
-        "a1bc218a4b30bfec7119b1b9560afe04f53e132d303709de68384b710d7196a9",
-        _catalog(
-            functions="137f1619c20a465add893360e2102e2b7012bcadd5e4eb1e53343b7081f2dbb2",
-            relations="13ac502176825abf96ee3cef7fe718e50adbb1dedb80ad86790b554c572273fb",
-            columns="17e334109a9b8d44e4dd02b96ecbb888bcb456da2f91e97c3d855f8ce1c642b1",
-            constraints="dd6f74082263bed44a74c4afc2697726ed1336a61e020b05711033202dc7fe2d",
+        GuardRevision(
+            2,
+            "0002.sql",
+            "a1bc218a4b30bfec7119b1b9560afe04f53e132d303709de68384b710d7196a9",
+            _catalog(
+                functions="137f1619c20a465add893360e2102e2b7012bcadd5e4eb1e53343b7081f2dbb2",
+                relations="13ac502176825abf96ee3cef7fe718e50adbb1dedb80ad86790b554c572273fb",
+                columns="17e334109a9b8d44e4dd02b96ecbb888bcb456da2f91e97c3d855f8ce1c642b1",
+                constraints="dd6f74082263bed44a74c4afc2697726ed1336a61e020b05711033202dc7fe2d",
+            ),
         ),
-    ),
-    GuardRevision(
-        3,
-        "0003.sql",
-        "1dfbf550952405b2c224dcc7a78d8d9ec81c545c9d1335ecbadf87fc8182b9ed",
-        _catalog(
-            functions="1065dd8a793faa698d42f38a81e6d90c248e86cd7698d9ff433c693e30072118",
-            relations="d89b2c29543840c6d4c8383026b6d2e7000dff1535cdf0ce83db0d5943658dce",
-            columns="7244d4f6ba3cd372296a3d963125966f5bb7ce3880aacd3a3419f3d398b138ab",
-            constraints="7aac8c7b89099f3b5e15d23acfb33f1b2cedf4312a1c2fc919acc130b9ce29d7",
+        GuardRevision(
+            3,
+            "0003.sql",
+            "1dfbf550952405b2c224dcc7a78d8d9ec81c545c9d1335ecbadf87fc8182b9ed",
+            _catalog(
+                functions="1065dd8a793faa698d42f38a81e6d90c248e86cd7698d9ff433c693e30072118",
+                relations="d89b2c29543840c6d4c8383026b6d2e7000dff1535cdf0ce83db0d5943658dce",
+                columns="7244d4f6ba3cd372296a3d963125966f5bb7ce3880aacd3a3419f3d398b138ab",
+                constraints="7aac8c7b89099f3b5e15d23acfb33f1b2cedf4312a1c2fc919acc130b9ce29d7",
+            ),
         ),
     ),
 )
-MIN_COMPATIBLE_GUARD_REVISION: Final = 1
-PARTITION_GUARD_REVISION: Final = 2
-AUDIT_GUARD_REVISION: Final = 3
-
-
-def required_guard_revision(audited: bool) -> int | None:
-    """The lowest guard revision a store needs: the audit log's when it audits, else any."""
-    return AUDIT_GUARD_REVISION if audited else None
-
 
 AUDIT_LOG_COLUMNS: Final = (
     "id bigint not null",
@@ -211,23 +308,3 @@ OWNER_TABLES: Final = frozenset(
 PINNED_SETTINGS: Final[Mapping[str, tuple[str, ...]]] = {
     "set_password_verifier": ("log_statement=none",)
 }
-
-
-def pending_revisions(applied: Mapping[int, str]) -> tuple[GuardRevision, ...]:
-    """Return the revisions still to apply after checking the ones already applied.
-
-    Raises:
-        ConfigError: When the database holds a revision this release does not
-            know, or one whose recorded digest differs from the released one.
-    """
-    known = {revision.number: revision for revision in GUARD_REVISIONS}
-    unknown = sorted(set(applied) - set(known))
-    if unknown:
-        raise ConfigError(
-            f"the guard holds revisions {unknown} this release of loom does not know; "
-            "upgrade loom before bootstrapping this schema"
-        )
-    for number, recorded in applied.items():
-        if recorded != known[number].sha256:
-            raise ConfigError(f"guard revision {number} was recorded with a different digest")
-    return tuple(revision for revision in GUARD_REVISIONS if revision.number not in applied)

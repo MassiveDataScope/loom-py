@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.stores.sqlalchemy.rls.audit import EXPIRED_AUDIT_PARTITIONS
 from loom.stores.sqlalchemy.rls.findings import Acl, Finding, diff
-from loom.stores.sqlalchemy.rls.guard_manifest import AUDIT_GUARD_REVISION
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import (
     AUDIT_HORIZON_WARNING_MONTHS,
     AUDIT_SHAPE,
@@ -98,7 +98,12 @@ def _older_guard(declared: Mapping[str, frozenset[str]]) -> list[Finding]:
     if not declared:
         return []
     return [
-        Finding(None, "audit.guard_revision", f"revision {AUDIT_GUARD_REVISION} or later", "older")
+        Finding(
+            None,
+            "audit.guard_revision",
+            f"revision {GUARD_REVISIONS.audit_revision} or later",
+            "older",
+        )
     ]
 
 

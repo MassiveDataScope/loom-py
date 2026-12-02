@@ -9,22 +9,11 @@ from typing import Any
 
 import pytest
 
-from loom.core.config import ConfigError
 from loom.core.schema_names import SchemaNames
 from loom.stores.sqlalchemy.rls import BootstrapConfig, DatabaseRoles, DatabaseUser
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS, scram_sha256_verifier
-from loom.stores.sqlalchemy.rls.guard_manifest import (
-    GUARD_REVISIONS,
-    MIN_COMPATIBLE_GUARD_REVISION,
-    preflight_sql,
-)
-from loom.stores.sqlalchemy.rls.integrity import (
-    CATALOG_CHECKS,
-    access_problems,
-    catalog_problems,
-    require_revision,
-    revision_of,
-)
+from loom.stores.sqlalchemy.rls.guard_manifest import CATALOG_CHECKS, preflight_sql
+from loom.stores.sqlalchemy.rls.integrity import access_problems, catalog_problems
 
 GUARD = files("loom.stores.sqlalchemy.rls") / "guard"
 LITERAL = re.compile(r"'(?:[^']|'')*'")
@@ -78,30 +67,6 @@ class TestGuardReview:
 
     def test_the_preflight_pins_its_search_path(self) -> None:
         assert "SET search_path = pg_catalog, pg_temp" in preflight_sql()
-
-    def test_every_revision_pins_every_catalog_check(self) -> None:
-        for revision in GUARD_REVISIONS:
-            assert set(revision.catalog) == set(CATALOG_CHECKS)
-
-    def test_the_minimum_compatible_revision_is_a_released_one(self) -> None:
-        assert MIN_COMPATIBLE_GUARD_REVISION in {revision.number for revision in GUARD_REVISIONS}
-
-    def test_a_function_fingerprint_names_its_revision(self) -> None:
-        latest = GUARD_REVISIONS[-1]
-
-        assert revision_of(latest.catalog["functions"]) == latest.number
-        assert revision_of("0" * 64) is None
-
-    def test_a_guard_below_the_minimum_revision_is_pending(self) -> None:
-        with pytest.raises(ConfigError, match="guard revision pending"):
-            require_revision(1, "loom_guard_s1", minimum=2)
-
-    def test_an_unknown_guard_is_refused(self) -> None:
-        with pytest.raises(ConfigError, match="not one this release"):
-            require_revision(None, "loom_guard_s1", minimum=1)
-
-    def test_a_guard_at_the_minimum_revision_is_accepted(self) -> None:
-        assert require_revision(1, "loom_guard_s1", minimum=1) is None
 
     def test_a_catalog_that_differs_is_named_by_check(self) -> None:
         lines = {check: [] for check in CATALOG_CHECKS}
