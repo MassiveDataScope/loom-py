@@ -24,6 +24,7 @@ from loom.core.introspection import (
     IntrospectionError,
     describe_app,
 )
+from loom.testing import make
 from tests.helpers.imports import import_delta
 
 _MODULE_NAME = "tests.unit.core.introspection._describe_contributors"
@@ -71,6 +72,13 @@ class TestDescriptionWithoutContributors:
 
 class TestContributorResolution:
     """A contributor is a string until ``describe_app`` is actually called."""
+
+    def test_resolved_contributor_can_describe_the_subject(self, contributor_module: str) -> None:
+        ref = make(ContributorRef, contributor=f"{contributor_module}:echo", subject="alpha")
+
+        contributor = ref.resolve()
+
+        assert contributor(ref.subject) == {"seen": "alpha"}
 
     def test_places_the_contribution_under_its_section_when_the_ref_resolves(
         self, contributor_module: str
