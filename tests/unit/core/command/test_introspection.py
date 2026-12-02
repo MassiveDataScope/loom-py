@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from loom.core.command import Command, Computed, Internal, Patch
 from loom.core.command.introspection import CommandFields
 
@@ -22,6 +24,11 @@ class PlainCommand(Command, frozen=True):
 class TestCommandFields:
     def test_returns_only_command_fields(self) -> None:
         assert set(CommandFields.of(MixedCommand).by_name) == {"tenant_id", "is_adult"}
+
+    def test_by_name_refuses_assignment(self) -> None:
+        markers = CommandFields.of(MixedCommand).by_name
+        with pytest.raises(TypeError):
+            markers["copy"] = markers["tenant_id"]  # type: ignore[index]
 
     def test_empty_for_no_command_fields(self) -> None:
         assert CommandFields.of(PlainCommand).by_name == {}

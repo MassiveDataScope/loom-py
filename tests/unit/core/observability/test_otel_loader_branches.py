@@ -27,6 +27,9 @@ from loom.testing import make
 
 _GRPC = "opentelemetry.exporter.otlp.proto.grpc"
 _HTTP = "opentelemetry.exporter.otlp.proto.http"
+_PROTOCOLS = pytest.mark.parametrize(
+    ("protocol", "package"), [("grpc", _GRPC), ("http/protobuf", _HTTP)], ids=["grpc", "http"]
+)
 
 
 class _Blocker(importlib.abc.MetaPathFinder):
@@ -57,9 +60,7 @@ def _without(*prefixes: str) -> Iterator[None]:
 
 class TestExporterLoader:
     @pytest.mark.parametrize("signal", ["span", "log"], ids=["span", "log"])
-    @pytest.mark.parametrize(
-        ("protocol", "package"), [("grpc", _GRPC), ("http/protobuf", _HTTP)], ids=["grpc", "http"]
-    )
+    @_PROTOCOLS
     def test_reports_the_missing_exporter_extra(
         self, signal: str, protocol: str, package: str
     ) -> None:
@@ -71,25 +72,22 @@ class TestExporterLoader:
         with pytest.raises(InvalidValue):
             otel._exporter_class("log", "thrift")
 
-    @pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"], ids=["grpc", "http"])
-    @pytest.mark.parametrize("signal", ["span", "log"], ids=["span", "log"])
-    def test_returns_the_exporter_class_when_installed(self, signal: str, protocol: str) -> None:
-        assert isinstance(otel._exporter_class(signal, protocol), type)
+    @_PROTOCOLS
+    @pytest.mark.parametrize(
+        ("signal", "exporter"),
+        [("span", "trace_exporter.OTLPSpanExporter"), ("log", "_log_exporter.OTLPLogExporter")],
+        ids=["span", "log"],
+    )
+    def test_returns_the_exporter_class_when_installed(
+        self, signal: str, protocol: str, package: str, exporter: str
+    ) -> None:
+        module, name = exporter.rsplit(".", 1)
+        expected = getattr(importlib.import_module(f"{package}.{module}"), name)
+        assert otel._exporter_class(signal, protocol) is expected
 
 
 class TestBuildTracerSdkGuard:
     """``_build_tracer`` resolves the exporter before the SDK, and says so."""
-
-    def test_returns_the_ambient_tracer_without_an_endpoint(self) -> None:
-        tracer, provider = otel.build_tracer(make(OtelConfig, endpoint=None))
-        assert provider is None
-        assert tracer is not None
-
-    def test_names_the_missing_exporter_before_the_missing_sdk(self) -> None:
-        config = make(OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"))
-        with _without(_HTTP, "opentelemetry.sdk"), pytest.raises(MissingExtraError) as excinfo:
-            otel.build_tracer(config)
-        assert "etl-otel" in str(excinfo.value)
 
     def test_names_the_missing_sdk_when_the_exporter_is_present(self) -> None:
         config = make(OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"))

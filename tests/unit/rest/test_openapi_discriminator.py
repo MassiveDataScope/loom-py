@@ -72,6 +72,17 @@ class TestRequestSchema:
         _command_request_schema(Plain)
         assert dict(vars(Plain)) == original_attributes
 
+    def test_uses_command_markers_assigned_after_class_creation(self) -> None:
+        class SubmitOrder(Command):
+            token: str
+            order_id: int
+
+        SubmitOrder.__command_fields__ = _TokenMarkers.__command_fields__
+        components: dict[str, Any] = {}
+        _command_request_schema(SubmitOrder, components)
+
+        assert set(components["SubmitOrderRequest"]["properties"]) == {"orderId"}
+
     def test_keeps_the_rest_component_reference_on_a_name_collision(self) -> None:
         assert _command_request_schema(Foo, {}) == {
             "$ref": "#/components/schemas/loom.rest.fastapi.openapi.FooRequest"

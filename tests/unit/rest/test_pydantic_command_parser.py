@@ -5,6 +5,7 @@ import pytest
 
 from loom.core.command import Command, Computed, Internal, Patch
 from loom.rest.parser import PydanticCommandParser
+from loom.testing import make
 
 
 class CreateUser(Command, frozen=True):
@@ -73,6 +74,20 @@ class TestRegister:
 
 
 class TestParse:
+    def test_keeps_inherited_internal_fields_hidden_when_parent_skips_super(self) -> None:
+        class Parent(Command):
+            token: Internal[str]
+
+            def __init_subclass__(cls) -> None:
+                pass
+
+        class Child(Parent):
+            order_id: int
+
+        parsed = PydanticCommandParser().parse(Child, {"order_id": 7, "token": "client"})
+
+        assert parsed == (make(Child, order_id=7, token=None), frozenset({"order_id"}))
+
     def test_returns_correct_command_and_fields_set(self) -> None:
         adapter = PydanticCommandParser()
         cmd, fields_set = adapter.parse(CreateUser, {"email": "a@b.com", "name": "Alice"})

@@ -15,13 +15,13 @@ from loom.core.model.inference import Annotation
 
 @dataclass(frozen=True, slots=True)
 class CommandFields:
-    """The command's field markers and the type that declares them."""
+    """A struct type and a read-only snapshot of its effective field markers."""
 
     command_type: type
     by_name: Mapping[str, CommandField]
 
-    @classmethod
-    def from_command_type(cls, command_type: type) -> CommandFields:
+    @staticmethod
+    def markers_from_annotations(command_type: type) -> dict[str, CommandField]:
         """Read the first command field marker on each annotated field."""
         result: dict[str, CommandField] = {}
         type_hints = get_type_hints(command_type, include_extras=True)
@@ -33,14 +33,11 @@ class CommandFields:
                 if isinstance(metadata, CommandField):
                     result[name] = metadata
                     break
-        return cls(command_type, MappingProxyType(result))
+        return result
 
     @staticmethod
     def of(command_type: type) -> CommandFields:
-        """Read cached command metadata or snapshot a struct's declared markers."""
-        cached = command_type.__dict__.get("__loom_command_fields__")
-        if isinstance(cached, CommandFields):
-            return cached
+        """Snapshot the field markers resolved on the struct's class hierarchy."""
         markers = getattr(command_type, "__command_fields__", {})
         return CommandFields(command_type, MappingProxyType(dict(markers)))
 

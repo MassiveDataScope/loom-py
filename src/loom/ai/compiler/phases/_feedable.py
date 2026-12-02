@@ -15,13 +15,13 @@ itself — an uncompiled use case is a refusal, not a job.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import msgspec
 
 from loom.ai.declarative import UsecaseCapability
 from loom.core.command.introspection import CommandFields
 from loom.core.engine.compilable import Compilable
-from loom.core.engine.plan import ExecutionPlan
 
 
 def is_granted(capabilities: Sequence[object], key: str) -> bool:
@@ -37,48 +37,40 @@ def is_granted(capabilities: Sequence[object], key: str) -> bool:
     )
 
 
-def feedable_input(
-    use_case: type[Compilable], offered: frozenset[str]
-) -> tuple[frozenset[str], str | None]:
-    """Return the Input's declared names, or the reason the Input is unfeedable.
+@dataclass(frozen=True, slots=True)
+class InputFeedability:
+    """Check whether the names offered by a run satisfy a use case's Input."""
 
-    Args:
-        use_case: Compiled use case whose Input the run must feed.
-        offered: Names the host offers to that Input.
+    offered: frozenset[str]
 
-    Returns:
-        The declared names and ``None``; an empty set and the reason otherwise.
-    """
-    execution = use_case.__execution_plan__
-    if execution is None:
-        return frozenset(), "the use case is not compiled (no __execution_plan__)"
-    reason = _binding_reason(execution)
-    if reason is not None or execution.input_binding is None:
-        return frozenset(), reason
-    command_type = execution.input_binding.command_type
-    declared = {info.name: info for info in msgspec.structs.fields(command_type)}
-    fields = CommandFields.of(command_type)
-    excluded = fields.by_name.keys() - fields.input.keys()
-    extra = [
-        name
-        for name, info in declared.items()
-        if info.required and name not in excluded and name not in offered
-    ]
-    if extra:
-        return frozenset(), (
-            f"Input requires {', '.join(sorted(extra))} but the run offers only "
-            f"{', '.join(sorted(offered))}"
-        )
-    return frozenset(declared), None
+    def check(self, use_case: type[Compilable]) -> tuple[frozenset[str], str | None]:
+        """Return the Input's declared names, or an empty set and the refusal reason."""
+        execution = use_case.__execution_plan__
+        if execution is None:
+            return frozenset(), "the use case is not compiled (no __execution_plan__)"
+        if execution.param_bindings:
+            names = ", ".join(binding.name for binding in execution.param_bindings)
+            return (
+                frozenset(),
+                f"execute declares primitive parameters the run cannot bind: {names}",
+            )
+        if execution.input_binding is None:
+            return frozenset(), "execute declares no Input()"
+        command_type = execution.input_binding.command_type
+        if not callable(getattr(command_type, "from_payload", None)):
+            return frozenset(), "the Input type does not implement from_payload(payload)"
 
-
-def _binding_reason(execution: ExecutionPlan) -> str | None:
-    """Reason the execution plan's bindings cannot be fed from a run, if any."""
-    if execution.param_bindings:
-        names = ", ".join(binding.name for binding in execution.param_bindings)
-        return f"execute declares primitive parameters the run cannot bind: {names}"
-    if execution.input_binding is None:
-        return "execute declares no Input()"
-    if not callable(getattr(execution.input_binding.command_type, "from_payload", None)):
-        return "the Input type does not implement from_payload(payload)"
-    return None
+        declared = msgspec.structs.fields(command_type)
+        fields = CommandFields.of(command_type)
+        excluded = fields.by_name.keys() - fields.input.keys()
+        extra = [
+            field.name
+            for field in declared
+            if field.required and field.name not in excluded and field.name not in self.offered
+        ]
+        if extra:
+            return frozenset(), (
+                f"Input requires {', '.join(sorted(extra))} but the run offers only "
+                f"{', '.join(sorted(self.offered))}"
+            )
+        return frozenset(field.name for field in declared), None

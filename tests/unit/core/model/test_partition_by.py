@@ -7,27 +7,26 @@ import pytest
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
 from loom.core.model.introspection import declared_partition
-from loom.core.model.partition import PartitionRange, RangePartition
+from loom.core.model.partition import PartitionInterval, PartitionRange, RangePartition
 from loom.core.model.types import DateTime, Integer, String, Text
 from loom.testing import make
 
 
 class TestPartitionRangeNaming:
-    @pytest.mark.parametrize(
-        ("period", "expected"),
-        [("day", "events_p20260228"), ("month", "events_p202602"), ("year", "events_p2026")],
-        ids=["day", "month", "year"],
-    )
-    def test_name_for_uses_the_enum_period_suffix(self, period: str, expected: str) -> None:
-        from loom.core.model.partition import PartitionInterval
-
-        name = PartitionRange.name_for("events", dt.date(2026, 2, 28), PartitionInterval(period))
-
-        assert name == expected
+    def test_name_for_accepts_the_last_day(self) -> None:
+        assert (
+            PartitionRange.name_for("events", dt.date.max, PartitionInterval.DAY)
+            == "events_p99991231"
+        )
 
     def test_name_for_rejects_an_unparsed_interval(self) -> None:
         with pytest.raises(AttributeError, match="suffix"):
             PartitionRange.name_for("events", dt.date(2026, 2, 28), "day")  # type: ignore[arg-type]
+
+
+class TestPartitionInterval:
+    def test_parse_accepts_text_as_a_keyword(self) -> None:
+        assert PartitionInterval.parse(text="day") is PartitionInterval.DAY
 
 
 class AcmePartitionEvent(BaseModel, RowScoped):

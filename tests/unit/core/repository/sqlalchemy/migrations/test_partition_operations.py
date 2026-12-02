@@ -7,6 +7,7 @@ from alembic.autogenerate import render_python_code
 from alembic.operations import ops
 
 from loom.core.config import ConfigError
+from loom.core.errors import InvalidValue
 from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
 from loom.core.model.types import DateTime, String, Text
 from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -115,6 +116,11 @@ class TestPartitionOperations:
         with pytest.raises(ConfigError, match=r"op\.detach_range_partitions\('events'"):
             ensure.reverse()
 
-    def test_an_unknown_interval_is_refused_when_the_operation_is_built(self) -> None:
-        with pytest.raises(ValueError, match="interval is not one of"):
-            EnsureRangePartitionsOp("events", "2026-01-01", "2026-03-01", "week")  # type: ignore[arg-type]
+    @pytest.mark.parametrize("interval", ["week", []], ids=["unknown", "unhashable"])
+    def test_an_invalid_interval_is_refused_when_the_operation_is_built(
+        self, interval: object
+    ) -> None:
+        message = r"^interval is not one of \('day', 'month', 'year'\)$"
+        with pytest.raises(InvalidValue, match=message) as refused:
+            EnsureRangePartitionsOp("events", "2026-01-01", "2026-03-01", interval)  # type: ignore[arg-type]
+        assert type(refused.value) is InvalidValue

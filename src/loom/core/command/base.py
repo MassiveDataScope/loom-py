@@ -6,6 +6,7 @@ from typing import Any, ClassVar, Self
 
 import msgspec
 
+from loom.core.command.field import CommandField
 from loom.core.command.introspection import CommandFields
 from loom.core.model import loom_type_of
 from loom.core.model.class_store import stored_on_class
@@ -14,12 +15,12 @@ from loom.core.model.class_store import stored_on_class
 class Command(msgspec.Struct, frozen=True, kw_only=True, omit_defaults=True, rename="camel"):
     """Base for all command structs."""
 
-    __loom_command_fields__: ClassVar[CommandFields]
+    __command_fields__: ClassVar[Mapping[str, CommandField]] = {}
     __patch__: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        cls.__loom_command_fields__ = CommandFields.from_command_type(cls)
+        cls.__command_fields__ = CommandFields.markers_from_annotations(cls)
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> tuple[Self, frozenset[str]]:

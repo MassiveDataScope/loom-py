@@ -18,14 +18,16 @@ from loom.ai.compiler._plan import (
     HOOK_OUTPUT_FIELD,
     CompiledOutputHook,
 )
-from loom.ai.compiler.phases._feedable import feedable_input, is_granted
+from loom.ai.compiler.phases._feedable import InputFeedability, is_granted
 from loom.ai.declarative import AgentSpecV1
 from loom.ai.errors import AgentCompilationIssue, AgentErrorCode
 from loom.core.use_case.registry import UseCaseRegistry
 
 _HookResult = tuple[CompiledOutputHook | None, list[AgentCompilationIssue]]
 
-_OFFERED: frozenset[str] = frozenset({HOOK_OUTPUT_FIELD, HOOK_MESSAGES_FIELD, *HOOK_CONTEXT_FIELDS})
+_FEEDABILITY = InputFeedability(
+    frozenset({HOOK_OUTPUT_FIELD, HOOK_MESSAGES_FIELD, *HOOK_CONTEXT_FIELDS})
+)
 
 
 def compile_output_hook(
@@ -58,7 +60,7 @@ def compile_output_hook(
     except KeyError:
         issues.append(AgentErrorCode.ON_OUTPUT_USECASE_UNKNOWN.issue(component=component, key=key))
         return None, issues
-    accepted, reason = feedable_input(use_case, _OFFERED)
+    accepted, reason = _FEEDABILITY.check(use_case)
     if reason is not None:
         issues.append(
             AgentErrorCode.ON_OUTPUT_INPUT_UNSATISFIED.issue(

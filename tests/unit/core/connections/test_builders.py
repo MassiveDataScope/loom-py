@@ -111,20 +111,19 @@ class TestMongoClientBuilder:
 
         assert client.kwargs == {"host": "mongodb://h"}
 
-    def test_mongo_builder_refuses_an_extra_the_connection_decides(self) -> None:
+    @pytest.mark.parametrize(
+        "option",
+        ["maxPoolSize", "maxpoolsize", "MAXPOOLSIZE", "SocketTimeoutMS", "host", "Host"],
+        ids=["pool-exact", "pool-lower", "pool-upper", "socket-mixed", "host-exact", "host-title"],
+    )
+    def test_mongo_builder_refuses_reserved_option_names(self, option: str) -> None:
         island = import_optional("loom.connections.mongo.client", extra="mongo")
-        connection = MongoConnection(url=Dsn("mongodb://h"), database="app", pool=MongoPool(size=4))
-
-        with pytest.raises(ValueError, match="maxPoolSize"):
-            island.build_mongo_client(connection, maxPoolSize=1)
-        with pytest.raises(ValueError, match="host"):
-            island.build_mongo_client(connection, host="mongodb://other")
-
-    @pytest.mark.parametrize("option", ["maxpoolsize", "MAXPOOLSIZE", "SocketTimeoutMS", "Host"])
-    def test_mongo_builder_compares_option_names_ignoring_case(self, option: str) -> None:
-        island = import_optional("loom.connections.mongo.client", extra="mongo")
-        connection = MongoConnection(
-            url=Dsn("mongodb://h"), database="app", read_timeout=5, pool=MongoPool(size=4)
+        connection = make(
+            MongoConnection,
+            url=Dsn("mongodb://h"),
+            read_timeout=5,
+            pool=make(MongoPool, size=4),
+            server_api_version=None,
         )
 
         with pytest.raises(ValueError, match=option):
