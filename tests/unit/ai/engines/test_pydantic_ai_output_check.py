@@ -40,7 +40,7 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.toolsets import FunctionToolset
 
 from loom.ai.abc import TextDeltaEvent
-from loom.ai.compiler._plan import CompiledPythonCapability
+from loom.ai.compiler import CompiledPythonCapability
 from loom.ai.engines.pydantic_ai._engine import PydanticAIEngine
 from loom.ai.engines.pydantic_ai._output import decode_output
 from loom.ai.errors import AgentRunError, AgentRunErrorCode

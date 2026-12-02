@@ -11,13 +11,12 @@ import msgspec
 import pytest
 
 from loom.ai.abc import FinalEvent
+from loom.ai.compiler import CompiledConversation, CompiledOutput
 from loom.ai.compiler._plan import (
     CONVERSATION_CONTEXT_FIELDS,
     HOOK_CONTEXT_FIELDS,
     HOOK_MESSAGES_FIELD,
     HOOK_OUTPUT_FIELD,
-    CompiledConversation,
-    CompiledOutput,
 )
 from loom.ai.declarative import PolicySpec
 from loom.ai.errors import DENIED_MESSAGE, AgentRunError, AgentRunErrorCode

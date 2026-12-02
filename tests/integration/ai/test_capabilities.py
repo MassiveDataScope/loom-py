@@ -43,7 +43,7 @@ from pydantic_ai.tools import Tool
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from loom.ai.abc import AgentEngine, ToolResultEvent, ToolsetContext
-from loom.ai.compiler._plan import (
+from loom.ai.compiler import (
     CompiledMcpCapability,
     CompiledNativeCapability,
     CompiledPythonCapability,

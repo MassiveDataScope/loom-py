@@ -22,7 +22,7 @@ import msgspec
 import pytest
 
 from loom.ai.abc import AgentHandle
-from loom.ai.compiler._plan import CompiledCapability
+from loom.ai.compiler import CompiledCapability
 from loom.ai.config import AiConfig, McpServerConfig
 from loom.ai.declarative import PolicySpec
 from loom.ai.errors import AgentRunError, AgentRunErrorCode

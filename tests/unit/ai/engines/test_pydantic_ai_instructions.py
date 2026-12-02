@@ -21,7 +21,7 @@ from pydantic_ai._instructions import sourced_instruction
 from pydantic_ai.messages import InstructionPart
 
 from loom.ai.abc import StateShape
-from loom.ai.compiler._plan import AgentPlan, CompiledInstruction
+from loom.ai.compiler import AgentPlan, CompiledInstruction
 from loom.ai.engines.pydantic_ai._instructions import (
     TEMPLATING_EXTRA,
     build_instructions,

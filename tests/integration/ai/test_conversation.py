@@ -17,7 +17,7 @@ import msgspec
 import pytest
 
 from loom.ai.abc import AgentEvent, Conversation, FinalEvent, TextDeltaEvent
-from loom.ai.compiler._plan import AgentPlan, CompiledConversation, CompiledOutputHook
+from loom.ai.compiler import AgentPlan, CompiledConversation, CompiledOutputHook
 from loom.ai.errors import (
     CONVERSATION_LOAD_FAILED_MESSAGE,
     CONVERSATION_LOAD_TIMEOUT_MESSAGE,
