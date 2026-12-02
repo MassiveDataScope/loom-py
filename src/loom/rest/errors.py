@@ -169,7 +169,7 @@ class HttpErrorMapper:
         Returns:
             ``HTTPException`` with the appropriate status code and a
             structured detail body keyed by
-            :class:`~loom.rest.asgi.ErrorField`.  A ``401``
+            :class:`~loom.http.asgi.ErrorField`.  A ``401``
             also carries the ``WWW-Authenticate`` challenge required by
             RFC 9110 §11.6.1, and a :class:`~loom.core.errors.RateLimited`
             the ``Retry-After`` delay of RFC 9110 §10.2.3. A misdeclared
