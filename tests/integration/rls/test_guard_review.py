@@ -14,8 +14,6 @@ import asyncpg
 import pytest
 from sqlalchemy import Engine, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.core.model.redaction import Dsn
@@ -136,14 +134,12 @@ async def _installed(
 async def _startup_checks(
     url: str, schema: StoreSchema, revisions: GuardRevisions = GUARD_REVISIONS
 ) -> set[str]:
-    engine = create_async_engine(url, poolclass=NullPool)
+    store = open_check_store(schema=schema.database.schema, url=url)
     try:
-        async with engine.connect() as connection:
-            problems = await open_check_store(schema=schema.database.schema).startup_problems(
-                connection, schema.scoped, revisions=revisions
-            )
+        async with store.session_manager.engine.connect() as connection:
+            problems = await store.startup_problems(connection, schema.scoped, revisions=revisions)
     finally:
-        await engine.dispose()
+        await store.session_manager.close()
     return {problem.check for problem in problems}
 
 

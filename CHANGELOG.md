@@ -14,6 +14,8 @@
   - `AuditLog.on` takes the connection and an optional schema. `startup_problems(*, audited, guard)` requires the guard schema the revision check reads.
   - `build_session_manager(...)` is `SessionManager.build(...)`.
   - `register_listeners(...)` is `GuardTable.listen(...)`.
+  - `canonical_policies(privileges)` (`loom.stores.sqlalchemy.rls.integrity`) is `expected_policies(GuardProtection.privilege_names(privileges))` (`loom.stores.sqlalchemy.scoped_ddl`). It returns a `frozenset`; the old function returned a `set`.
+  - `PartitionRun` holds the store's `SchemaGuard`: it is `PartitionRun(guard, table, lock_timeout)`, built by `PartitionRun.from_store(store, table, lock_timeout)`. Its `store`, `bootstrap` and `path` are `run.guard.store`, `run.guard.bootstrap` and `run.guard.path`. The migrator is admitted by `SchemaGuard.admit`.
   - `startup_checks(...)` in `loom.stores.sqlalchemy.plugin` is a method of the store that plugin builds; the store's startup check reads the guard name from its own `schema.guard`. `check_time_zone_columns(dialect, metadata)` stays a function.
 
   What changes:
@@ -26,7 +28,7 @@
   - `create_schema(migrator_url, schema, *, lock_timeout=...)` (`loom.stores.sqlalchemy.rls`) is `schema.create_tables(migrator_url, *, lock_timeout=...)`. `rls/schema.py` is gone. The refusal prefix stays `create_schema:`, and startup still names `create_schema(migrator_url, schema)`.
   - `ensure_audit_partitions(connection)` and `drop_expired_audit_partition(connection)` are `AuditLog.on(connection).ensure_partitions()` and `AuditLog.on(connection).drop_expired_partition()`. `rls/audit.py` is gone. The SQL routines keep those names.
   - `audit_problems(...)` is `AuditLog.on(connection, schema=schema).startup_problems(audited=..., guard=guard)`. `audit_months_covered(connection, schema)` is `AuditLog.on(connection, schema=schema).months_covered()`.
-  - `guard_problems`, `catalog_problems`, `owner_problems` and `access_problems` are `GuardCatalog.read` and `GuardCatalog.problems`. Startup reads the landing schema, the catalogue, the scoped tables and the audit log, and reads recording triggers only when the rest is clean; that order lives in the SQLAlchemy plugin's startup check, not on `GuardCatalog`.
+  - `guard_problems`, `catalog_problems`, `owner_problems` and `access_problems` are `GuardCatalog.read` and `GuardCatalog.problems`. Startup reads the landing schema, the catalogue, the scoped tables and the audit log, and reads recording triggers only when the rest is clean; that order lives in the SQLAlchemy plugin's startup check, not on `GuardCatalog`. `startup_problems(...)` (`loom.stores.sqlalchemy.rls.integrity`) is that check, a method of the store the plugin builds, with no public replacement; it reads the guard name from the store's `schema.guard` before any statement.
   - `table_problems(...)` is `catalog.table_problems(connection, schema=schema, scoped=scoped)` on the `GuardCatalog` that was read. The expected policy names (`loom_select`, `loom_<write>`) are `expected_policies(privilege_names)` (`loom.stores.sqlalchemy.scoped_ddl`), a function of the privilege names alone.
   - `require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)` is `revisions.require_functions(function_lines(connection, guard), guard, minimum=minimum)`: `function_lines` (`loom.stores.sqlalchemy.rls.catalog`) reads the guard's function catalogue once.
 

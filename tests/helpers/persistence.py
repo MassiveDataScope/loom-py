@@ -96,20 +96,22 @@ def open_check_store(
     path: str = "stores.default",
     key: StoreKey = DEFAULT_STORE,
     session_settings: Any = None,
+    url: str | None = None,
 ) -> _Store:
-    """A SQLAlchemy store for a startup decision that does not connect.
+    """A SQLAlchemy store at ``url``; without one, a store for a decision that does not connect.
 
-    ``session_settings`` makes ``has_session_settings`` true, and the URL Postgres,
-    which is what the session manager accepts. The caller closes ``session_manager``
-    when the test keeps the engine.
+    ``session_settings`` makes ``has_session_settings`` true, and the default URL
+    Postgres, which is what the session manager accepts. The caller closes
+    ``session_manager`` when the test keeps the engine.
     """
     from loom.stores.sqlalchemy.plugin import _Store
 
-    url = (
-        "postgresql+asyncpg://u:p@localhost/db"
-        if session_settings is not None
-        else "sqlite+aiosqlite://"
-    )
+    if url is None:
+        url = (
+            "postgresql+asyncpg://u:p@localhost/db"
+            if session_settings is not None
+            else "sqlite+aiosqlite://"
+        )
     return make(
         _Store,
         key=key,

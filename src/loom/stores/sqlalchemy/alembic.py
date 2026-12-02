@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
@@ -35,14 +35,13 @@ from loom.core.locator import add_code_path
 from loom.core.model.audited import AuditedTables
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.scoped import ScopedTable, ScopedTables
-from loom.core.schema_names import schema_identifier
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     SQLALCHEMY_BACKEND,
     StoreKey,
     load_catalog,
 )
-from loom.core.stores.database import DatabaseConfig, SchemaConfig
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
@@ -138,7 +137,12 @@ class StoreSchema:
                 extra={StoresKey.STORE: store, SqlalchemyKey.SKIPPED_STORES: skipped},
             )
         schema = database.schema
-        metadata = cls._compiled_metadata(models, schema, spec.path)
+        metadata = MetaData(
+            naming_convention=configured_naming_convention(schema.naming_convention, path=spec.path)
+        )
+        if (name := schema.validated_name(spec.path)) is not None:
+            metadata.info[SCHEMA_KEY] = name
+        compile_all(*models, metadata=metadata)
         scoped = scoped_tables(metadata)
         audited = audited_tables(metadata)
         return cls(
@@ -312,28 +316,3 @@ class StoreSchema:
             else:
                 guard = SchemaGuard.from_store(self, purpose=GuardPurpose.CREATE_SCHEMA)
                 await connection.run_sync(guard.create_tables, lock_timeout)
-
-    @classmethod
-    def _compiled_metadata(
-        cls, models: Sequence[type], schema: SchemaConfig, path: str
-    ) -> MetaData:
-        """A metadata holding *models* compiled under the store's naming convention and schema."""
-        metadata = MetaData(
-            naming_convention=configured_naming_convention(schema.naming_convention, path=path)
-        )
-        if schema.name is not None:
-            metadata.info[SCHEMA_KEY] = cls._schema_name(schema.name, path)
-        compile_all(*models, metadata=metadata)
-        return metadata
-
-    @classmethod
-    def _schema_name(cls, name: str, path: str) -> str:
-        """The schema name Postgres accepts.
-
-        Raises:
-            ConfigError: When *name* is not a schema identifier, naming *path*.
-        """
-        try:
-            return schema_identifier(name)
-        except ValueError as exc:
-            raise ConfigError(f"{path}.schema.name: {exc}") from exc

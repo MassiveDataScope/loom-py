@@ -15,8 +15,6 @@ from pathlib import Path
 import asyncpg
 import pytest
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.database import SchemaConfig
@@ -92,13 +90,13 @@ async def _checks(product: Installed) -> set[str]:
 
 
 async def _startup_checks(product: Installed) -> set[str]:
-    engine = create_async_engine(product.database.write, poolclass=NullPool)
+    schema = make(SchemaConfig, guard=product.guard)
+    store = open_check_store(schema=schema, url=product.database.write)
     try:
-        async with engine.connect() as connection:
-            store = open_check_store(schema=make(SchemaConfig, guard=product.guard))
+        async with store.session_manager.engine.connect() as connection:
             problems = await store.startup_problems(connection, product.application.scoped)
     finally:
-        await engine.dispose()
+        await store.session_manager.close()
     return {problem.check for problem in problems}
 
 

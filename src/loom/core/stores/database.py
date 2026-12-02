@@ -28,6 +28,7 @@ from loom.core.connections import ConnectionPool, ConnectionSettings
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.model.types import NonNegativeInt, PositiveInt
+from loom.core.schema_names import schema_identifier
 from loom.core.stores.catalog import SQLALCHEMY_BACKEND, load_catalog
 from loom.core.stores.profile import PoolDefaults, RuntimeProfile
 
@@ -122,6 +123,19 @@ class SchemaConfig(msgspec.Struct, kw_only=True, frozen=True, forbid_unknown_fie
     version_tables: SchemaVersionTables | None = None
     naming_convention: dict[str, str] | None = None
     audit: AuditSchemaConfig = msgspec.field(default_factory=AuditSchemaConfig)
+
+    def validated_name(self, path: str) -> str | None:
+        """The declared schema name, once Postgres would accept it; ``None`` when absent.
+
+        Raises:
+            ConfigError: When ``name`` is not a schema identifier, naming ``path``.
+        """
+        if self.name is None:
+            return None
+        try:
+            return schema_identifier(self.name)
+        except ValueError as exc:
+            raise ConfigError(f"{path}.schema.name: {exc}") from exc
 
 
 class PoolConfig(ConnectionPool, frozen=True, kw_only=True, forbid_unknown_fields=True):

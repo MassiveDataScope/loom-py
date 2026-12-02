@@ -5,8 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 from loom.core.model.scoped import ScopedTables
 from loom.core.stores.database import SchemaConfig
@@ -23,17 +21,15 @@ pytestmark = pytest.mark.integration
 async def _problems(
     database: ScopedDatabase, *, audited: bool, recording: tuple[str, ...] = ()
 ) -> set[str]:
-    engine = create_async_engine(database.write, poolclass=NullPool)
+    schema = make(SchemaConfig, guard=f"loom_guard_{database.schema}")
+    store = open_check_store(schema=schema, url=database.write)
     try:
-        async with engine.connect() as connection:
-            store = open_check_store(
-                schema=make(SchemaConfig, guard=f"loom_guard_{database.schema}")
-            )
+        async with store.session_manager.engine.connect() as connection:
             problems = await store.startup_problems(
                 connection, ScopedTables(), audited=audited, recording=recording
             )
     finally:
-        await engine.dispose()
+        await store.session_manager.close()
     return {problem.check for problem in problems}
 
 

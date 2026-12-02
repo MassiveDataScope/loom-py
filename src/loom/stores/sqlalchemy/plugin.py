@@ -293,15 +293,16 @@ class _Store:
         Raises:
             ConfigError: When the store's section declares no ``schema.guard``.
         """
+        guard = self._guard
         landing = (await connection.execute(_LANDING)).one_or_none()
         if landing is None:
             return [Problem("schema.landing", "current_schema()", "an existing schema", "none")]
         schema = str(landing.schema)
-        catalog = await GuardCatalog.read(connection, self._guard)
+        catalog = await GuardCatalog.read(connection, guard)
         problems = catalog.problems(owner=str(landing.owner), revisions=revisions)
         problems += await catalog.table_problems(connection, schema=schema, scoped=scoped)
         log = AuditLog.on(connection, schema=schema)
-        problems += await log.startup_problems(audited=audited, guard=self._guard)
+        problems += await log.startup_problems(audited=audited, guard=guard)
         if not problems:
             problems += await log.trigger_problems(recording)
         return problems
@@ -321,13 +322,14 @@ class _Store:
         permissive policies and owner trigger bound to this guard. The guard's
         configuration row is not readable here; ``verify`` checks it.
         """
+        guard = self._guard
         problems = await self.startup_problems(
             connection, scoped, audited=audited, recording=recording
         )
         if problems:
             details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
             raise ConfigError(
-                f"the guard {self._guard} or the scoped tables differ from what this release "
+                f"the guard {guard} or the scoped tables differ from what this release "
                 f"of loom ships: {details}"
             )
         self.warn_audit_horizon(await AuditLog.on(connection).months_covered())

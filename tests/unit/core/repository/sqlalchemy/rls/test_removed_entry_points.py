@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 
 import pytest
+
+from loom.stores.sqlalchemy.rls import PartitionRun
 
 _REMOVED_NAMES = [
     ("loom.stores.sqlalchemy", "build_session_manager"),
@@ -53,3 +56,8 @@ class TestRemovedEntryPoints:
     )
     def test_the_removed_name_is_gone(self, module: str, name: str) -> None:
         assert not hasattr(importlib.import_module(module), name)
+
+    def test_a_partition_run_reaches_its_store_through_its_guard(self) -> None:
+        fields = [field.name for field in dataclasses.fields(PartitionRun)]
+
+        assert fields == ["guard", "table", "lock_timeout"]

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import logging
 from datetime import time
+from typing import cast
 
 import msgspec
 import pytest
 from sqlalchemy import MetaData
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap.kernel import create_kernel
@@ -103,6 +105,14 @@ class TestSchemaMode:
 
         assert plain.has_session_settings is False
         assert scoped.has_session_settings is True
+
+    async def test_a_missing_guard_is_refused_before_any_statement(self) -> None:
+        no_statement = cast(AsyncConnection, object())
+
+        with pytest.raises(ConfigError) as caught:
+            await open_check_store().startup_problems(no_statement, ScopedTables())
+
+        assert str(caught.value).startswith("stores.default.schema.guard is required")
 
     def test_startup_without_scoped_models_changes_nothing(self) -> None:
         assert open_check_store().startup_checks("sqlite", ScopedTables()) == ()
