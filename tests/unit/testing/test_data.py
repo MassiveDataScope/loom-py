@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, ClassVar
 from urllib.parse import urlparse
+from uuid import UUID, uuid4
 
 import msgspec
 import pytest
@@ -292,6 +293,33 @@ class _Ledger(BaseModel):
     __tablename__ = "make_defaults_ledgers"
     id: int = ColumnField(primary_key=True, autoincrement=True)
     size: int = ColumnField(default=3)
+    region: str = ColumnField()
+
+
+class _Unledgered(BaseModel):
+    __tablename__ = "make_defaults_unledgered"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    region: str = ColumnField()
+
+
+@dataclass(frozen=True)
+class _Item:
+    size: int = 1
+
+
+@dataclass(frozen=True)
+class _Cart:
+    rows: list[_Item] = field(default_factory=list)
+
+
+class _CartFactory(SampleFactory[_Cart]):
+    __set_as_default_factory_for_type__ = True
+    __use_defaults__ = True
+
+
+@dataclass(frozen=True)
+class _Tagged:
+    id: UUID = field(default_factory=uuid4)
 
 
 class _Summary(_Ledger):
@@ -331,10 +359,33 @@ class TestDeclaredDefaults:
     ) -> None:
         assert getattr(built(), attribute) == default
 
-    def test_a_mapping_for_a_defaulted_field_builds_it(self) -> None:
-        connection = make(SqlConnectionConfig, sql_endpoint={"path": "/reports"})
+    @pytest.mark.parametrize(
+        ("built", "expected"),
+        [
+            pytest.param(
+                lambda: (
+                    make(SqlConnectionConfig, sql_endpoint={"path": "/reports"}).sql_endpoint.path
+                ),
+                "/reports",
+                id="mapping",
+            ),
+            pytest.param(
+                lambda: make(_Cart, rows=[{"size": 3}]).rows, [_Item(size=3)], id="list-of-mappings"
+            ),
+        ],
+    )
+    def test_a_mapping_for_a_defaulted_field_builds_it(
+        self, built: Callable[[], Any], expected: object
+    ) -> None:
+        assert built() == expected
 
-        assert connection.sql_endpoint.path == "/reports"
+    def test_a_default_factory_value_is_new_on_every_call(self) -> None:
+        assert make(_Tagged).id != make(_Tagged).id
+
+    def test_a_kept_default_draws_nothing_from_the_seed(self) -> None:
+        regions = (make(_Ledger).region, make(_Unledgered).region)
+
+        assert regions == ("xAplhfXgglySiIppgrVu", "xAplhfXgglySiIppgrVu")
 
     def test_a_post_generated_field_does_not_see_a_kept_default(self) -> None:
         assert make(_Budget).seen == 0
@@ -363,6 +414,11 @@ class TestBaseModelColumns:
         self, attribute: str, left: object
     ) -> None:
         assert getattr(make(_Order), attribute) == left
+
+    def test_a_relation_stays_unloaded_on_any_seed(self) -> None:
+        built = SampleFactory.create_factory(_Order, __random_seed__=2).build()
+
+        assert built.lines is msgspec.UNSET
 
     def test_a_derived_key_is_derived_from_the_business_key(self) -> None:
         assert make(_Keyed, region="eu", number="7").id == EU_7_SHA256

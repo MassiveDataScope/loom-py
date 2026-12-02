@@ -320,6 +320,10 @@ class ModelDeclaration:
         """Extract column fields from a model class, minus relations and projections."""
         return dict(self._column_fields(self.model))
 
+    def column_field(self, name: str) -> ColumnFieldInfo | None:
+        """The column *name*, read from the stored fields; ``None`` when it is not a column."""
+        return self._column_fields(self.model).get(name)
+
     @staticmethod
     @stored_on_class("__loom_column_fields__")
     def _column_fields(model: type) -> Mapping[str, ColumnFieldInfo]:

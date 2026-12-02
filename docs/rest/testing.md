@@ -95,7 +95,8 @@ Every other field
 is generated from a fixed seed, so the same call builds the same values, except
 those whose generator reads the clock: a generated `datetime` or `date` is drawn
 up to the current time, so it can change as the clock advances (a `date` across
-days, a `datetime` across seconds).
+days, a `datetime` across seconds). A value the model's own `default_factory`
+produces (`uuid4`, say) is new on each call.
 
 ```python
 from loom.testing import make

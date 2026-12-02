@@ -119,7 +119,7 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         """
         if field_meta.default is not msgspec.UNSET or not issubclass(cls.__model__, BaseModel):
             return False
-        column = ModelDeclaration(cls.__model__).column_fields().get(field_meta.name)
+        column = ModelDeclaration(cls.__model__).column_field(field_meta.name)
         return column is not None and not column.field.is_filled_by_store
 
     @classmethod
@@ -155,7 +155,9 @@ def make(model: type[T], /, **fields: Any) -> T:
     from it. Every other field is generated from a fixed seed, honouring the
     ``Annotated`` constraints of the type, so the same call builds the same
     values except those drawn up to the current time, which can change as the
-    clock advances (a ``date`` across days, a ``datetime`` across seconds). A
+    clock advances (a ``date`` across days, a ``datetime`` across seconds),
+    and those the model's own ``default_factory`` produces (``uuid4``, say),
+    which the constructor calls anew for each instance. A
     test must pass explicitly every value it asserts on, because generated
     values may change.
 
