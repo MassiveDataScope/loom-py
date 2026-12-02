@@ -547,13 +547,19 @@ async def damaged_guard(
     return database, application
 
 
+SHARED_ROLES = make(DatabaseRoles, owner="notes_shared_owner", migrator="notes_shared_owner")
+HandBuilt = Callable[..., tuple[ScopedDatabase, StoreSchema]]
+
+
 @pytest.fixture
-async def shared_roles(
-    scoped_database: BootstrapFactory, tmp_path: Path
-) -> tuple[ScopedDatabase, StoreSchema]:
-    """A bootstrapped ``notes`` database and a hand-built store whose owner is also its migrator."""
+async def hand_built(scoped_database: BootstrapFactory, tmp_path: Path) -> HandBuilt:
+    """A bootstrapped ``notes`` database and a hand-built store over it with bootstrap *changes*."""
     database = await scoped_database("notes_shared")
     application = application_for(notes, database, tmp_path, schema="notes_shared")
-    assert application.bootstrap is not None
-    roles = make(DatabaseRoles, owner="notes_shared_owner", migrator="notes_shared_owner")
-    return database, replace(application, bootstrap=replace(application.bootstrap, roles=roles))
+    bootstrap = application.bootstrap
+    assert bootstrap is not None
+
+    def built(**changes: Any) -> tuple[ScopedDatabase, StoreSchema]:
+        return database, replace(application, bootstrap=replace(bootstrap, **changes))
+
+    return built

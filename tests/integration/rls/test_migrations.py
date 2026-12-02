@@ -19,7 +19,7 @@ import pytest
 import yaml
 from alembic import command
 from alembic.config import CommandLine
-from sqlalchemy import text
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
@@ -361,8 +361,19 @@ class TestMigrations:
         registry = "loom_guard_notes_check.scoped_table"
         extra = "'notes_check.alembic_version'::regclass"
         await execute(database.superuser, f"INSERT INTO {registry} VALUES ({extra}, '[]', '{{}}')")
-        with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['alembic_version'\]"):
+        extra_only = r"missing \[\], unexpected \['alembic_version'\]"
+        with pytest.raises(ConfigError, match=extra_only):
             await asyncio.to_thread(check, config, trees.application)
+
+        def streamed(connection: Connection) -> None:
+            connection.execution_options(stream_results=True)
+
+        event.listen(Engine, "engine_connect", streamed)
+        try:
+            with pytest.raises(ConfigError, match=extra_only):
+                await asyncio.to_thread(check, config, trees.application)
+        finally:
+            event.remove(Engine, "engine_connect", streamed)
 
         await execute(
             database.superuser,

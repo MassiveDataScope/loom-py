@@ -31,7 +31,9 @@ from loom.stores.sqlalchemy.rls import (
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
+    SHARED_ROLES,
     BootstrapFactory,
+    HandBuilt,
     ScopedDatabase,
     application_for,
     execute,
@@ -212,17 +214,26 @@ class TestPartitions:
             f"triggers ['{guard}_ddl', '{guard}_drop']: run apply_bootstrap again"
         )
 
+    @pytest.mark.parametrize(
+        ("changes", "refusal"),
+        [
+            ({"roles": SHARED_ROLES}, "database roles must have distinct names"),
+            ({"audit_retention_months": 0}, "audit retention_months must be at least 1"),
+            ({"scram_iterations": 1}, "scram_iterations must be at least 4096"),
+        ],
+        ids=["shared-roles", "retention-months", "scram-iterations"],
+    )
     async def test_a_hand_built_bootstrap_is_refused_before_the_lock_timeout_is_read(
-        self, shared_roles: tuple[ScopedDatabase, StoreSchema]
+        self, hand_built: HandBuilt, changes: dict[str, object], refusal: str
     ) -> None:
-        database, shared = shared_roles
+        database, store = hand_built(**changes)
 
         with pytest.raises(ConfigError) as refused:
             await ensure_range_partitions(
-                database.migrator, shared, notes.NoteEvent, JAN, APR, lock_timeout="soon"
+                database.migrator, store, notes.NoteEvent, JAN, APR, lock_timeout="soon"
             )
 
-        assert str(refused.value).startswith(f"{shared.path}.schema: database roles must")
+        assert str(refused.value).startswith(f"{store.path}.schema: {refusal}")
 
     async def test_partitions_created_in_a_rolled_back_transaction_do_not_exist(
         self, scoped_database: BootstrapFactory, tmp_path: Path

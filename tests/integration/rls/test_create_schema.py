@@ -15,7 +15,9 @@ from loom.stores.sqlalchemy.rls import create_schema, verify
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
+    SHARED_ROLES,
     BootstrapFactory,
+    HandBuilt,
     ScopedDatabase,
     application_for,
     execute,
@@ -95,9 +97,9 @@ class TestCreateSchema:
         )
 
     async def test_create_schema_refuses_a_hand_built_bootstrap_with_shared_roles(
-        self, shared_roles: tuple[ScopedDatabase, StoreSchema]
+        self, hand_built: HandBuilt
     ) -> None:
-        database, shared = shared_roles
+        database, shared = hand_built(roles=SHARED_ROLES)
 
         with pytest.raises(ConfigError) as refused:
             await create_schema(database.migrator, shared)
