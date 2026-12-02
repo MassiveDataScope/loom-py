@@ -161,24 +161,23 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
 def make(model: type[T], /, **fields: Any) -> T:
     """Build a valid instance of *model*.
 
-    A value in *fields* is used as given, except a non-empty mapping for a
-    field typed as a dataclass or Struct (or an ``Optional`` of one), or a
-    non-empty list of mappings for a list of them, which builds that field from
-    those values; for an ``Optional`` of more than one type, polyfactory
-    chooses which member the mapping builds. A field the caller leaves out
-    keeps the model's declared default (``default`` or ``default_factory``). On a ``BaseModel``, a column
-    left ``UNSET`` is generated unless loom or the store fills it
+    A value in *fields* is used as given, except a non-empty mapping for a field
+    typed as a dataclass or Struct (or an ``Optional`` of one), or a non-empty
+    list of mappings for a list of them, which builds that field from those
+    values; for an ``Optional`` of more than one type, polyfactory chooses which
+    member the mapping builds. A field the caller leaves out keeps the model's
+    declared default (``default`` or ``default_factory``). On a ``BaseModel``, a
+    column left ``UNSET`` is generated unless loom or the store fills it
     (autoincrement, derived key, server default, on-update value); polyfactory
     generates it from its type, so a column typed ``X | UnsetType`` may come out
     ``UNSET``. A field declared by a registered ``SampleFactory`` subclass comes
     from it. Every other field is generated from a fixed seed, honouring the
     ``Annotated`` constraints of the type, so the same call builds the same
     values except those drawn up to the current time, which can change as the
-    clock advances (a ``date`` across days, a ``datetime`` across seconds),
-    and those the model's own ``default_factory`` produces (``uuid4``, say),
-    which the constructor calls anew for each instance. A
-    test must pass explicitly every value it asserts on, because generated
-    values may change.
+    clock advances (a ``date`` across days, a ``datetime`` across seconds), and
+    those the model's own ``default_factory`` produces (``uuid4``, say), which
+    the constructor calls anew for each instance. A test must pass explicitly
+    every value it asserts on, because generated values may change.
 
     Args:
         model: A dataclass or msgspec Struct.
