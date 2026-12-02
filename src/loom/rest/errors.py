@@ -265,15 +265,39 @@ class HttpErrorMapper:
             raise _Misdeclared(f"public_detail overrides a field the mapper owns: {names}")
         return extra
 
-    @staticmethod
-    def _headers(error: CodedError, status: HTTPStatus) -> tuple[tuple[str, str], ...]:
+    def _headers(self, error: CodedError, status: HTTPStatus) -> tuple[tuple[str, str], ...]:
         if isinstance(error, InsufficientAuthentication):
-            return ((WWW_AUTHENTICATE_HEADER, _step_up_challenge(error)),)
+            return ((WWW_AUTHENTICATE_HEADER, self._step_up_challenge(error)),)
         if status is HTTPStatus.UNAUTHORIZED:
             return tuple(BEARER_CHALLENGE.items())
         if isinstance(error, RateLimited):
             return ((RETRY_AFTER_HEADER, str(error.retry_after)),)
         return ()
+
+    @staticmethod
+    def _step_up_challenge(error: InsufficientAuthentication) -> str:
+        """Build the RFC 9470 §3 challenge.
+
+        The description replaces each character RFC 6750 §3 does not allow in it
+        with a space and collapses runs of spaces; an empty result falls back to
+        the default message. It is cut at ``_DESCRIPTION_MAX_LENGTH`` characters.
+        """
+        allowed = "".join(
+            char if " " <= char <= "~" and char not in '"\\' else " " for char in error.message
+        )
+        description = (
+            " ".join(allowed.split())[:_DESCRIPTION_MAX_LENGTH].rstrip()
+            or InsufficientAuthentication.default_message
+        )
+        params = [
+            'error="insufficient_user_authentication"',
+            f'error_description="{description}"',
+        ]
+        if error.max_age is not None:
+            params.append(f'max_age="{error.max_age}"')
+        if error.acr_values:
+            params.append(f'acr_values="{" ".join(error.acr_values)}"')
+        return f"{BEARER_CHALLENGE[WWW_AUTHENTICATE_HEADER]} {', '.join(params)}"
 
 
 class _Misdeclared(Exception):
@@ -282,28 +306,3 @@ class _Misdeclared(Exception):
     def __init__(self, problem: str) -> None:
         self.problem = problem
         super().__init__(problem)
-
-
-def _step_up_challenge(error: InsufficientAuthentication) -> str:
-    """Build the RFC 9470 §3 challenge.
-
-    The description replaces each character RFC 6750 §3 does not allow in it
-    with a space and collapses runs of spaces; an empty result falls back to
-    the default message. It is cut at ``_DESCRIPTION_MAX_LENGTH`` characters.
-    """
-    allowed = "".join(
-        char if " " <= char <= "~" and char not in '"\\' else " " for char in error.message
-    )
-    description = (
-        " ".join(allowed.split())[:_DESCRIPTION_MAX_LENGTH].rstrip()
-        or InsufficientAuthentication.default_message
-    )
-    params = [
-        'error="insufficient_user_authentication"',
-        f'error_description="{description}"',
-    ]
-    if error.max_age is not None:
-        params.append(f'max_age="{error.max_age}"')
-    if error.acr_values:
-        params.append(f'acr_values="{" ".join(error.acr_values)}"')
-    return f"{BEARER_CHALLENGE[WWW_AUTHENTICATE_HEADER]} {', '.join(params)}"

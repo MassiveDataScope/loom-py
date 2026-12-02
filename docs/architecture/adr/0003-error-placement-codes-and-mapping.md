@@ -219,7 +219,7 @@ REST:
 
 - `HttpErrorMapper` gets one method, `response_for`, returning a
   framework-neutral `HttpErrorResponse` (status, headers, detail fields); the
-  FastAPI adapter turns it into an `HTTPException` with `http_exception_of`.
+  FastAPI adapter constructs the concrete exception with `response.to_exception(HTTPException)`.
 - The ASGI middlewares send what that method returns, so they stay pure ASGI.
 - The router and the SQL endpoint raise `CodedError`s:
   - `UnsupportedQuery` for an unknown or forbidden parameter;

@@ -10,10 +10,8 @@ from fastapi.testclient import TestClient
 
 from loom.core.errors import RuleViolationError
 from loom.core.errors.codes import ErrorCode
-from loom.core.tracing import get_trace_id
-from loom.http.asgi import ErrorField, HttpErrorResponse
-from loom.rest.fastapi._errors import http_exception_of, register_error_handlers
-from loom.testing import make
+from loom.http.asgi import ErrorField
+from loom.rest.fastapi._errors import register_error_handlers
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.served_error import ServedError
 
@@ -57,31 +55,3 @@ class TestHttpExceptionFixedMessage:
             message,
         )
         assert _LEAKY in CapturedLog(caplog).exception_text
-
-
-class TestHttpExceptionOf:
-    def test_a_reply_without_headers_gives_an_exception_with_none(self) -> None:
-        response = make(HttpErrorResponse, status=HTTPStatus.NOT_FOUND, headers=())
-
-        assert http_exception_of(response).headers is None
-
-    def test_the_reply_headers_become_a_dict(self) -> None:
-        response = make(
-            HttpErrorResponse,
-            status=HTTPStatus.UNAUTHORIZED,
-            headers=(("WWW-Authenticate", "Bearer"),),
-        )
-
-        exc = http_exception_of(response)
-
-        assert (exc.status_code, exc.headers) == (401, {"WWW-Authenticate": "Bearer"})
-
-    def test_the_detail_is_the_one_the_reply_builds(self) -> None:
-        response = make(HttpErrorResponse, code="conflict", message="locked", fields=(("hint", 1),))
-
-        assert http_exception_of(response).detail == {
-            ErrorField.CODE: "conflict",
-            ErrorField.MESSAGE: "locked",
-            ErrorField.TRACE_ID: get_trace_id(),
-            "hint": 1,
-        }

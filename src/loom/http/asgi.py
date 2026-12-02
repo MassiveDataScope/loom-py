@@ -27,7 +27,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from http import HTTPStatus
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar, Protocol, TypeVar
 
 import msgspec
 
@@ -37,6 +37,7 @@ _Scope = dict[str, Any]
 _Receive = Callable[[], Awaitable[dict[str, Any]]]
 _Send = Callable[[dict[str, Any]], Awaitable[None]]
 _ASGIApp = Callable[[_Scope, _Receive, _Send], Awaitable[None]]
+_Exception = TypeVar("_Exception", bound=Exception)
 
 DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 """Body budget applied to every route unless the application raises it."""
@@ -151,6 +152,14 @@ class HttpErrorResponse:
             trace_key: get_trace_id(),
             **dict(self.fields),
         }
+
+    def to_exception(self, factory: Callable[..., _Exception]) -> _Exception:
+        """Build an exception using the factory's status_code, detail and headers keywords."""
+        return factory(
+            status_code=self.status,
+            detail=self.detail(),
+            headers=dict(self.headers) or None,
+        )
 
     async def send(self, send: _Send) -> None:
         """Write this reply as the two ASGI messages of a response.
