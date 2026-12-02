@@ -17,6 +17,7 @@ from sqlalchemy import Connection, text
 from loom.core.config import ConfigError
 from loom.core.model.audited import AuditedTables
 from loom.core.schema_names import schema_identifier, sql_identifier
+from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls.audit import AUDIT_HORIZON_MONTHS, ENSURE_AUDIT_PARTITIONS
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import AUDIT_SUPPORTED, require_installed_revision
@@ -32,6 +33,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
 )
 
 if TYPE_CHECKING:
+    from loom.core.stores.database import DatabaseConfig
     from loom.stores.sqlalchemy.alembic import StoreSchema
     from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 
@@ -191,6 +193,15 @@ class SchemaGuard:
                 f"data migrations run as a declared bypass user; {user!r} is not one: "
                 'connect with the URL of a database user declared with access="bypass"'
             )
+
+    async def require_matching_registry_at(self, database: DatabaseConfig) -> None:
+        """Run :meth:`require_matching_registry` on a connection of its own to ``database``.
+
+        Raises:
+            ConfigError: As :meth:`require_matching_registry`.
+        """
+        async with connect_store(database) as connection:
+            await connection.run_sync(self.require_matching_registry)
 
     def require_matching_registry(self, connection: Connection) -> None:
         """Refuse a guard registry that differs from the application's scoped tables.

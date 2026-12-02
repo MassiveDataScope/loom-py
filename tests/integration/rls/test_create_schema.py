@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy import event, text
 
-from loom.core.config import ConfigError
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.rls import create_schema, verify
-from loom.stores.sqlalchemy.rls.integrity import startup_problems
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -23,38 +20,10 @@ from tests.integration.rls.conftest import (
     application_for,
     execute,
     scalar,
+    store_section,
 )
 
 pytestmark = pytest.mark.integration
-
-_TRIGGERS = "guard.event_triggers"
-_TRIGGER_DETAILS = (
-    "loom_guard_{schema}_ddl: missing or misconfigured; "
-    "loom_guard_{schema}_drop: missing or misconfigured"
-)
-Surface = Callable[[ScopedDatabase, StoreSchema], Awaitable[str]]
-
-
-async def _create_schema_refusal(database: ScopedDatabase, application: StoreSchema) -> str:
-    with pytest.raises(ConfigError) as refused:
-        await create_schema(database.migrator, application)
-    return str(refused.value)
-
-
-async def _verify_findings(database: ScopedDatabase, application: StoreSchema) -> str:
-    report = await verify(database.superuser, application)
-    return "; ".join(f.actual for f in report.findings if f.check == _TRIGGERS)
-
-
-async def _startup_problems(database: ScopedDatabase, application: StoreSchema) -> str:
-    engine = create_async_engine(database.write, poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            guard = f"loom_guard_{database.schema}"
-            problems = await startup_problems(connection, guard, application.scoped)
-    finally:
-        await engine.dispose()
-    return "; ".join(f"{p.subject}: {p.actual}" for p in problems if p.check == _TRIGGERS)
 
 
 class TestCreateSchema:
@@ -65,15 +34,17 @@ class TestCreateSchema:
         application = application_for(notes, database, tmp_path)
         await execute(database.superuser, "ALTER ROLE notes_migrator SET search_path = notes")
         loom_statements.clear()
+        event.listen(
+            application.metadata,
+            "before_create",
+            lambda *_, **__: loom_statements.append("create_all"),
+        )
 
         await create_schema(database.migrator, application)
 
-        assert loom_statements[:5] == [
-            "lock_timeout",
-            "other",
-            "landing",
-            "revision",
-            "event_triggers",
+        table_check = "other"
+        assert loom_statements[: loom_statements.index("create_all")] == [
+            *("lock_timeout", "other", "landing", "revision", "event_triggers", table_check)
         ]
 
         registered = "SELECT count(*) FROM loom_guard_notes.scoped_table"
@@ -204,31 +175,52 @@ class TestCreateSchema:
         finally:
             clear_scope_sources()
 
-    @pytest.mark.parametrize(
-        ("surface", "expected"),
-        [
-            (
-                _create_schema_refusal,
-                "the guard of schema '{schema}' has missing or misconfigured event triggers "
-                "['loom_guard_{schema}_ddl', 'loom_guard_{schema}_drop']: "
-                "run apply_bootstrap again",
-            ),
-            (_verify_findings, _TRIGGER_DETAILS),
-            (_startup_problems, _TRIGGER_DETAILS),
-        ],
-        ids=["create", "verify", "startup"],
-    )
-    async def test_misconfigured_event_triggers_read_alike_everywhere(
-        self,
-        damaged_guard: tuple[ScopedDatabase, StoreSchema],
-        surface: Surface,
-        expected: str,
+    async def test_create_schema_names_misconfigured_event_triggers_in_full(
+        self, damaged_guard: tuple[ScopedDatabase, StoreSchema]
     ) -> None:
         database, application = damaged_guard
+        guard = f"loom_guard_{database.schema}"
 
-        text_read = await surface(database, application)
+        with pytest.raises(ConfigError) as refused:
+            await create_schema(database.migrator, application)
 
-        assert text_read == expected.format(schema=database.schema)
+        assert str(refused.value) == (
+            f"the guard of schema '{database.schema}' has missing or misconfigured event "
+            f"triggers ['{guard}_ddl', '{guard}_drop']: run apply_bootstrap again"
+        )
+
+    async def test_verify_names_misconfigured_event_triggers_in_full(
+        self, damaged_guard: tuple[ScopedDatabase, StoreSchema]
+    ) -> None:
+        database, application = damaged_guard
+        guard = f"loom_guard_{database.schema}"
+
+        report = await verify(database.superuser, application)
+
+        assert [f.actual for f in report.findings if f.check == "guard.event_triggers"] == [
+            f"{guard}_ddl: missing or misconfigured",
+            f"{guard}_drop: missing or misconfigured",
+        ]
+
+    async def test_startup_names_misconfigured_event_triggers_in_full(
+        self, damaged_guard: tuple[ScopedDatabase, StoreSchema], notes_wiring: None
+    ) -> None:
+        database, _ = damaged_guard
+        guard = f"loom_guard_{database.schema}"
+        stores = {"default": store_section(database, notes.SCOPE_BINDINGS)}
+        settings = {"settings": {"cursors": {"signing": "ephemeral"}}}
+        config = ConfigContext.from_dict({"app": {"name": "damaged"}, "stores": stores | settings})
+        wiring = build_backend(SQLAlchemyStorePlugin(), config, notes.MODELS, SERVER_PROFILE)
+        wiring.prepare_models(notes.MODELS)
+
+        with pytest.raises(ConfigError) as refused:
+            await wiring.startup_checks()
+
+        assert str(refused.value) == (
+            f"the guard {guard} or the scoped tables differ from what this release of loom "
+            f"ships: guard.event_triggers {guard}_ddl: missing or misconfigured; "
+            f"guard.event_triggers {guard}_drop: missing or misconfigured"
+        )
 
     async def test_create_schema_reports_an_unknown_guard_before_its_event_triggers(
         self, damaged_guard: tuple[ScopedDatabase, StoreSchema]

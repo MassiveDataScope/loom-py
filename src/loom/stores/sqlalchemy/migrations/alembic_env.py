@@ -23,8 +23,8 @@ from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.alembic import SQLALCHEMY_URL, AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.integrity import sqlstate_of
-from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine, StructureLine
-from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE
+from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine
+from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE, GuardPurpose, SchemaGuard
 
 _SCRIPT_LOCATION: Final = "script_location"
 
@@ -75,7 +75,7 @@ def check(config: Config, schema: StoreSchema) -> None:
     Raises:
         ConfigError: Naming the first drift found.
     """
-    line = StructureLine(schema, read_only=True)
+    guard = SchemaGuard.from_store(schema, purpose=GuardPurpose.MIGRATIONS)
     config.attributes[AlembicAttribute.STORE_SCHEMA] = schema
     config.attributes[AlembicAttribute.READ_ONLY] = True
     try:
@@ -86,4 +86,4 @@ def check(config: Config, schema: StoreSchema) -> None:
         if sqlstate_of(exc) != GUARD_SQLSTATE:
             raise
         raise ConfigError(f"guard assertion failed: {exc.orig}") from exc
-    asyncio.run(line.require_matching_registry(schema.migration_database(config)))
+    asyncio.run(guard.require_matching_registry_at(schema.migration_database(config)))

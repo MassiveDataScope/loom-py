@@ -12,7 +12,7 @@ from alembic.config import CommandLine, Config
 
 from loom.core.config import ConfigError
 from loom.stores.sqlalchemy.alembic import AlembicAttribute
-from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
+from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config, check
 from tests.unit.core.repository.sqlalchemy.migrations.conftest import StoreBuilder
 
 UNREACHABLE_URL = "postgresql+asyncpg://migrator:pw@127.0.0.1:9/app"
@@ -50,3 +50,18 @@ class TestRunAlembicEnv:
 
         with pytest.raises(ConfigError, match=refusal):
             command.upgrade(config, "head")
+
+
+class TestCheck:
+    def test_an_unguarded_store_is_refused_before_the_config_is_touched(
+        self, tmp_path: Path, build_store: StoreBuilder
+    ) -> None:
+        config = alembic_config(str(tmp_path / "missing"), UNREACHABLE_URL)
+
+        with pytest.raises(ConfigError) as refused:
+            check(config, replace(build_store(), bootstrap=None))
+
+        assert (str(refused.value), dict(config.attributes)) == (
+            "migrations need scoped or audited tables; stores.default declares none",
+            {},
+        )

@@ -193,16 +193,6 @@ class StructureLine(RevisionLine):
         """The configured structure version table."""
         return self._names.version_table
 
-    async def require_matching_registry(self, database: DatabaseConfig) -> None:
-        """Refuse when the guard registry of *database* differs from the store's scoped tables.
-
-        Raises:
-            ConfigError: Naming the tables missing from the registry and those it has extra.
-        """
-        guard = SchemaGuard.from_store(self.store, purpose=GuardPurpose.MIGRATIONS)
-        async with connect_store(database) as connection:
-            await connection.run_sync(guard.require_matching_registry)
-
     def _require_login(self, guard: SchemaGuard, connection: Connection) -> None:
         guard.require_migrator(connection)
 
