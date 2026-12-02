@@ -7,6 +7,7 @@
   - `drain_after_failure(channel)` → `channel.drain_after_failure()`.
   - `bind_channel`, `reset_channel` and `active_channel` are methods on `PostCommitChannel`. `store_channel` moved to `InvocationScope.store_channel`.
   - `require_text(value, field)` → `connection.require_text(field)`.
+  - A connection config subclass can no longer declare a field named `merge_extra`, `require_text`, `reserved_option_names` or `reserved_context_names`: such a field now hides the config method that builds or checks the connection. Rename the field.
   - `build_tracer(config, service_name=...)` and `build_log_export(config, identity, service_name=..., exporter=...)` moved to `OtelExport(config, service_name=...)`. Pass `identity` and the optional `exporter` to `build_log_export`.
   - The RLS partition entry points moved to `PartitionRun.ensure_range_partitions` and `PartitionRun.detach_range_partitions`. Alembic revision calls keep their existing names.
   - `loom.core.engine.post_commit.log_never_ran` → `PostCommitChannel.log_never_ran(action)`.
