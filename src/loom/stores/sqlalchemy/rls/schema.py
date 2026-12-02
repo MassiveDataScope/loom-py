@@ -14,13 +14,12 @@ from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import require_installed_revision
 from loom.stores.sqlalchemy.scoped_ddl import (
-    ASSERT_SCHEMA,
     DEFAULT_LOCK_TIMEOUT,
-    GUARD_FIRST,
     GUARD_PATH,
     LOCK_TIMEOUT,
     MISSING_EVENT_TRIGGERS,
     SCHEMA_LOCK,
+    GuardSearchPath,
     check_dialect,
     validate_timeout,
 )
@@ -36,8 +35,6 @@ GUARD_FUNCTION: Final = (
 )
 _CURRENT_SCHEMA: Final = text(CURRENT_SCHEMA)
 _GUARD_FUNCTION: Final = text(GUARD_FUNCTION)
-_ASSERT_SCHEMA: Final = text(ASSERT_SCHEMA)
-_GUARD_FIRST: Final = text(GUARD_FIRST)
 _LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
 _SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
 _MISSING_EVENT_TRIGGERS: Final = text(MISSING_EVENT_TRIGGERS)
@@ -96,20 +93,20 @@ async def _create_protected(
         guard,
         minimum=GUARD_REVISIONS.required_for(bool(schema.audited)),
     )
-    path = {"schema": schema_name, "guard": guard}
+    path = GuardSearchPath.from_bootstrap(bootstrap)
     info = (await connection.get_raw_connection()).info
     info[GUARD_PATH] = path
     try:
         await connection.run_sync(schema.metadata.create_all)
     finally:
         info.pop(GUARD_PATH, None)
-    await connection.execute(_GUARD_FIRST, path)
+    await connection.run_sync(path.put_guard_first)
     await connection.run_sync(
         lambda sync: reconcile_audited(
             sync, schema=schema_name, guard=guard, declared=schema.recording_audit_tables
         )
     )
-    await connection.execute(_ASSERT_SCHEMA)
+    await connection.run_sync(path.assert_schema)
 
 
 async def _require_guard(connection: AsyncConnection, schema: str, guard: str) -> None:

@@ -3,11 +3,11 @@ from __future__ import annotations
 import pytest
 
 from loom.core.errors import InvalidValue
-from loom.core.model.privilege import READ_WRITE
 from loom.core.model.scoped import ScopedTable, ScopedTables
+from loom.testing import make
 
-NOTES = ScopedTable(None, "notes", (), READ_WRITE)
-EVENTS = ScopedTable(None, "events", (), READ_WRITE, partition_by="at")
+NOTES = make(ScopedTable, name="notes", partition_by=None)
+EVENTS = make(ScopedTable, name="events", partition_by="at")
 
 
 class TestScopedTables:
@@ -27,7 +27,7 @@ class TestScopedTables:
 
     @pytest.mark.parametrize(
         "repeated",
-        [ScopedTable("other", "notes", (), READ_WRITE), NOTES],
+        [make(ScopedTable, schema="other", name="notes"), NOTES],
         ids=["another-schema", "the-same-table"],
     )
     def test_two_tables_may_not_share_a_name(self, repeated: ScopedTable) -> None:
