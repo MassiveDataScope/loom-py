@@ -164,6 +164,27 @@ class _ShiftingDetail(CodedError):
         return _ShiftingKeys()
 
 
+class _RaisingReservedValue(Mapping[str, Any]):
+    """A mapping whose reserved ``message`` value raises when read."""
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(["message"])
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, key: str) -> str:
+        raise RuntimeError("secret-value-read")
+
+
+class _ReservedRaisingDetail(CodedError):
+    def __init__(self) -> None:
+        super().__init__("reserved-raising", code=ErrorCode.CONFLICT)
+
+    def public_detail(self) -> Mapping[str, Any]:
+        return _RaisingReservedValue()
+
+
 _APP_SOURCE = '''\
 """Application that answers a failed pricing query with its own HTTP declaration."""
 
@@ -426,6 +447,11 @@ class TestMisdeclaredHttpStatus:
             "leaked-field-value",
             "leaked-message-host",
         )
+
+    def test_a_reserved_key_is_refused_before_its_value_is_read(self) -> None:
+        response = HttpErrorMapper().response_for(_ReservedRaisingDetail())
+
+        self._assert_internal_fallback(response, "conflict")
 
     def test_a_public_detail_is_read_once(self) -> None:
         """The checked keys are the sent keys, even if the mapping changes between reads."""
