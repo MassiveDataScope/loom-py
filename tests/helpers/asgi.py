@@ -1,4 +1,4 @@
-"""ASGI seams for tests: a transport failing mid-read and exception handlers that observe."""
+"""ASGI seams for tests: a failing transport, observing handlers and a mapped error."""
 
 from __future__ import annotations
 
@@ -9,7 +9,10 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
+from loom.core.errors import CodedError
 from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge
+from loom.rest.errors import HttpErrorMapper
+from loom.rest.fastapi._errors import http_exception_of
 
 _ASGIApp = Callable[[Any, Any, Any], Awaitable[None]]
 
@@ -86,3 +89,8 @@ class HttpExceptionRecorder:
 async def failing_http_exception_handler(request: Request, exc: Exception) -> Response:
     """Custom ``HTTPException`` handler that fails on every call."""
     raise RuntimeError("the custom handler failed")
+
+
+def exception_for(error: CodedError) -> HTTPException:
+    """Return the ``HTTPException`` the mapper and the FastAPI converter make of *error*."""
+    return http_exception_of(HttpErrorMapper().response_for(error))

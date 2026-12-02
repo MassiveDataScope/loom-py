@@ -30,12 +30,12 @@ from loom.core.errors import (
 from loom.core.errors.codes import ErrorCode
 from loom.core.tracing import get_trace_id
 from loom.http.asgi import ErrorField
-from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent, RestKey
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient
+from tests.helpers.asgi import exception_for
 
 _LEAKY = "postgresql://db.internal:5432/orders"
 _QUERY_MESSAGE = "upstream refused the sale quote"
@@ -317,7 +317,7 @@ _MISDECLARED = (
 class TestDeclaredPublicErrorBody:
     def test_the_detail_is_keyed_by_error_field(self) -> None:
         """Every key of a mapped detail is an ``ErrorField`` member."""
-        detail = _detail(HttpErrorMapper().to_http(NotFound("User", id=1)))
+        detail = _detail(exception_for(NotFound("User", id=1)))
 
         assert {type(key) for key in detail} == {ErrorField}
 
@@ -330,7 +330,7 @@ class TestDeclaredPublicErrorBody:
         self,
     ) -> None:
         """The real case: 502, the error's own text, and the failed query name."""
-        exc = HttpErrorMapper().to_http(QueryFailed())
+        exc = exception_for(QueryFailed())
 
         assert exc.status_code == HTTPStatus.BAD_GATEWAY
         assert _detail(exc) == {
@@ -344,7 +344,7 @@ class TestDeclaredPublicErrorBody:
         self,
     ) -> None:
         """Extra fields are public; the message is not, unless the error opts in."""
-        exc = HttpErrorMapper().to_http(_HiddenUpstream())
+        exc = exception_for(_HiddenUpstream())
 
         assert exc.status_code == HTTPStatus.BAD_GATEWAY
         assert _detail(exc) == {
@@ -360,7 +360,7 @@ class TestDeclaredPublicErrorBody:
         error = _HiddenUpstream()
         error.public_message = True
 
-        detail = _detail(HttpErrorMapper().to_http(error))
+        detail = _detail(exception_for(error))
 
         assert detail["message"] == _LEAKY
 
@@ -376,7 +376,7 @@ class TestDeclaredPublicErrorBody:
             def public_detail(self) -> Mapping[str, Any]:
                 return {"entity": "Query"}
 
-        detail = _detail(HttpErrorMapper().to_http(_NamesTheQuery()))
+        detail = _detail(exception_for(_NamesTheQuery()))
 
         assert detail == {
             "code": "system_error",
@@ -398,7 +398,7 @@ class TestDeclaredPublicErrorBody:
         flag: Any = "no"
         error.public_message = flag
 
-        assert _detail(HttpErrorMapper().to_http(error))["message"] == _FIXED_500
+        assert _detail(exception_for(error))["message"] == _FIXED_500
 
 
 class TestMisdeclaredHttpStatus:
@@ -412,7 +412,7 @@ class TestMisdeclaredHttpStatus:
     ) -> None:
         """A colliding key is logged and dropped; the client gets the fixed 500."""
         with caplog.at_level(logging.ERROR, logger="loom.rest.errors"):
-            exc = HttpErrorMapper().to_http(error)
+            exc = exception_for(error)
 
         _assert_internal_fallback(exc, error)
         _assert_misdeclaration_logged(
@@ -430,7 +430,7 @@ class TestMisdeclaredHttpStatus:
         self, error: CodedError, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.ERROR, logger="loom.rest.errors"):
-            exc = HttpErrorMapper().to_http(error)
+            exc = exception_for(error)
 
         _assert_internal_fallback(exc, error)
         _assert_misdeclaration_logged(
@@ -458,7 +458,7 @@ class TestMisdeclaredHttpStatus:
         declared: Any = status
         error.http_status = declared
         with caplog.at_level(logging.ERROR, logger="loom.rest.errors"):
-            exc = HttpErrorMapper().to_http(error)
+            exc = exception_for(error)
 
         _assert_internal_fallback(exc, error)
         _assert_misdeclaration_logged(
@@ -482,7 +482,7 @@ class TestDeclaredStatusAcceptance:
             def __init__(self) -> None:
                 super().__init__("no", code=ErrorCode.SYSTEM_ERROR)
 
-        exc = HttpErrorMapper().to_http(_Declared())
+        exc = exception_for(_Declared())
 
         assert exc.status_code is HTTPStatus.BAD_GATEWAY
         assert _detail(exc) == {
@@ -502,7 +502,7 @@ class TestDeclaredStatusAcceptance:
             def __init__(self) -> None:
                 super().__init__("sign in", code=ErrorCode.SYSTEM_ERROR)
 
-        exc = HttpErrorMapper().to_http(_Declared())
+        exc = exception_for(_Declared())
 
         assert exc.status_code is HTTPStatus.UNAUTHORIZED
         assert exc.headers == {"WWW-Authenticate": "Bearer"}
@@ -517,7 +517,7 @@ class TestDeclaredStatusAcceptance:
         error = _Declared()
         error.http_status = status
 
-        assert HttpErrorMapper().to_http(error).status_code is HTTPStatus(status)
+        assert exception_for(error).status_code is HTTPStatus(status)
 
     @pytest.mark.parametrize(
         ("error", "status", "message", "extra", "headers"),
@@ -563,7 +563,7 @@ class TestDeclaredStatusAcceptance:
         extra: dict[str, Any],
         headers: dict[str, str] | None,
     ) -> None:
-        exc = HttpErrorMapper().to_http(error)
+        exc = exception_for(error)
 
         assert (exc.status_code, exc.headers) == (status, headers)
         assert _detail(exc) == {
@@ -580,7 +580,7 @@ class TestDeclaredStatusAcceptance:
         error.http_status = HTTPStatus.BAD_GATEWAY
         error.public_message = True
 
-        exc = HttpErrorMapper().to_http(error)
+        exc = exception_for(error)
 
         assert exc.status_code == HTTPStatus.BAD_GATEWAY
         assert _detail(exc)["message"] == _QUERY_MESSAGE

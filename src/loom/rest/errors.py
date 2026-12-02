@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from http import HTTPStatus
+from types import MappingProxyType
 from typing import Any, ClassVar
-
-from fastapi import HTTPException
 
 from loom.core.errors import (
     BoundaryValidationError,
@@ -32,10 +31,11 @@ INTERNAL_ERROR_MESSAGE = "An unexpected error occurred"
 _UNAVAILABLE_MESSAGE = "The service is temporarily unavailable"
 _logger = logging.getLogger(__name__)
 _FieldProjection = Callable[[Any], dict[str, Any]]
+_OWNED_FIELDS = (asgi.ErrorField.CODE, asgi.ErrorField.MESSAGE, asgi.ErrorField.TRACE_ID)
 
 
 class HttpErrorMapper:
-    """Maps ``CodedError`` subclasses to FastAPI ``HTTPException`` instances.
+    """Maps ``CodedError`` subclasses to framework-neutral :class:`HttpErrorResponse` values.
 
     Uses the ``code`` discriminator on each ``CodedError`` to select the
     appropriate HTTP status code.  The response body always includes
@@ -78,7 +78,7 @@ class HttpErrorMapper:
 
     A misdeclaration is logged and answered as ``500`` with the error's
     code, the fixed message and the trace id, and no extra fields.
-    :meth:`to_http` does not raise for one.
+    :meth:`response_for` does not raise for one.
 
     Example::
 
@@ -86,7 +86,7 @@ class HttpErrorMapper:
         try:
             ...
         except CodedError as exc:
-            raise mapper.to_http(exc) from exc
+            response = mapper.response_for(exc)
     """
 
     _STATUS: ClassVar[dict[str, HTTPStatus]] = {
@@ -160,17 +160,16 @@ class HttpErrorMapper:
         (PostCommitError, lambda error: {asgi.ErrorField.COMMITTED: error.committed}),
     )
 
-    def to_http(self, error: CodedError) -> HTTPException:
-        """Convert a ``CodedError`` to an ``HTTPException``.
+    def response_for(self, error: CodedError) -> HttpErrorResponse:
+        """Map a ``CodedError`` to the reply a client receives.
 
         Args:
             error: Domain or system error raised by the UseCase pipeline.
 
         Returns:
-            ``HTTPException`` with the appropriate status code and a
-            structured detail body keyed by
-            :class:`~loom.http.asgi.ErrorField`.  A ``401``
-            also carries the ``WWW-Authenticate`` challenge required by
+            :class:`~loom.http.asgi.HttpErrorResponse` with the appropriate
+            status and a detail keyed by :class:`~loom.http.asgi.ErrorField`.
+            A ``401`` also carries the ``WWW-Authenticate`` challenge required by
             RFC 9110 §11.6.1, and a :class:`~loom.core.errors.RateLimited`
             the ``Retry-After`` delay of RFC 9110 §10.2.3. A misdeclared
             status or public detail is the fixed internal error instead,
@@ -184,24 +183,9 @@ class HttpErrorMapper:
                 extra={RestKey.ERROR_CLASS: type(error).__qualname__},
                 exc_info=True,
             )
-            return self.http_exception_of(
-                HttpErrorResponse(
-                    HTTPStatus.INTERNAL_SERVER_ERROR, error.code, INTERNAL_ERROR_MESSAGE
-                )
+            return HttpErrorResponse(
+                HTTPStatus.INTERNAL_SERVER_ERROR, error.code, INTERNAL_ERROR_MESSAGE
             )
-
-    @staticmethod
-    def http_exception_of(response: HttpErrorResponse) -> HTTPException:
-        """Return *response* as the ``HTTPException`` a FastAPI handler raises.
-
-        Args:
-            response: Standard error response to answer with.
-        """
-        return HTTPException(
-            status_code=response.status,
-            detail=response.detail(),
-            headers=dict(response.headers) or None,
-        )
 
     @staticmethod
     def public_message(status: int, message: str, *, reveal: bool = False) -> str:
@@ -219,14 +203,17 @@ class HttpErrorMapper:
             return _UNAVAILABLE_MESSAGE
         return INTERNAL_ERROR_MESSAGE
 
-    def _convert(self, error: CodedError) -> HTTPException:
+    def _convert(self, error: CodedError) -> HttpErrorResponse:
         status = self._status_for(error)
         message = self.public_message(status, error.message, reveal=error.public_message is True)
-        detail = HttpErrorResponse(status, error.code, message).detail()
-        detail.update(self._typed_fields(error))
-        detail.update(self._public_detail(error, owned=detail))
-        return HTTPException(
-            status_code=status, detail=detail, headers=self._headers(error, status)
+        typed = self._typed_fields(error)
+        public = self._public_detail(error, owned=(*_OWNED_FIELDS, *typed))
+        return HttpErrorResponse(
+            status,
+            error.code,
+            message,
+            self._headers(error, status),
+            MappingProxyType({**typed, **public}),
         )
 
     def _status_for(self, error: CodedError) -> HTTPStatus:
@@ -260,10 +247,10 @@ class HttpErrorMapper:
         return fields
 
     @staticmethod
-    def _public_detail(error: CodedError, *, owned: Mapping[str, Any]) -> Mapping[str, Any]:
+    def _public_detail(error: CodedError, *, owned: Collection[str]) -> Mapping[str, Any]:
         """Return the error's ``public_detail``.
 
-        *owned* is what the response already carries, including a
+        *owned* is the keys the response already carries, including a
         type-specific field such as ``entity``. A public field must not
         replace one of them; keys are compared as text, so enum keys match.
         """
@@ -280,14 +267,14 @@ class HttpErrorMapper:
         return extra
 
     @staticmethod
-    def _headers(error: CodedError, status: HTTPStatus) -> dict[str, str] | None:
+    def _headers(error: CodedError, status: HTTPStatus) -> tuple[tuple[str, str], ...]:
         if isinstance(error, InsufficientAuthentication):
-            return {WWW_AUTHENTICATE_HEADER: _step_up_challenge(error)}
+            return ((WWW_AUTHENTICATE_HEADER, _step_up_challenge(error)),)
         if status is HTTPStatus.UNAUTHORIZED:
-            return dict(BEARER_CHALLENGE)
+            return tuple(BEARER_CHALLENGE.items())
         if isinstance(error, RateLimited):
-            return {RETRY_AFTER_HEADER: str(error.retry_after)}
-        return None
+            return ((RETRY_AFTER_HEADER, str(error.retry_after)),)
+        return ()
 
 
 class _Misdeclared(Exception):

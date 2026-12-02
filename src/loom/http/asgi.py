@@ -12,7 +12,8 @@ agent endpoints for instance, read their body through their own limit on top.
 :class:`HttpErrorResponse` is the standard error reply: a status, its headers
 and the ``code``/``message``/``trace_id`` detail. The body cap and the
 authentication middleware send it as raw ASGI messages; the FastAPI layer turns
-it into an ``HTTPException`` through :class:`~loom.rest.errors.HttpErrorMapper`.
+it into an ``HTTPException``. :class:`~loom.rest.errors.HttpErrorMapper` makes
+one from a ``CodedError``.
 :class:`ErrorField` names the keys of every error detail of the framework.
 
 The REST and agent surfaces both read through these, so this module imports
@@ -26,6 +27,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from http import HTTPStatus
+from types import MappingProxyType
 from typing import Any, Protocol
 
 import msgspec
@@ -95,21 +97,24 @@ class _StreamedRequest(Protocol):
 class HttpErrorResponse:
     """The standard error reply: a status, its headers and the error detail.
 
-    Its body is ``{"detail": {"code", "message", "trace_id"}}``, the shape
-    every error of the framework has, and its ``trace_id`` is the active one,
-    or ``null`` when there is none.
+    Its body is ``{"detail": {"code", "message", "trace_id", *fields}}``, the
+    shape every error of the framework has, and its ``trace_id`` is the active
+    one, or ``null`` when there is none.
 
     Args:
         status: HTTP status of the reply.
         code: Stable machine-readable code.
         message: Text safe to show the caller.
         headers: Headers sent after ``content-type`` and ``content-length``.
+        fields: Extra detail fields, in order, after ``trace_id``. The caller
+            hands over a snapshot it no longer changes.
     """
 
     status: HTTPStatus
     code: str
     message: str
     headers: tuple[tuple[str, str], ...] = ()
+    fields: Mapping[str, Any] = MappingProxyType({})
 
     @classmethod
     def payload_too_large(cls, max_bytes: int) -> HttpErrorResponse:
@@ -129,11 +134,16 @@ class HttpErrorResponse:
         return cls(HTTPStatus.BAD_REQUEST, "bad_request", "Request body is not valid JSON")
 
     def detail(self) -> dict[str, Any]:
-        """Return ``code``, ``message`` and the active trace id, keyed by :class:`ErrorField`."""
+        """Return ``code``, ``message``, the active trace id and the fields.
+
+        The first three are keyed by :class:`ErrorField`; each field keeps the
+        key object it was given.
+        """
         return {
             ErrorField.CODE: self.code,
             ErrorField.MESSAGE: self.message,
             ErrorField.TRACE_ID: get_trace_id(),
+            **self.fields,
         }
 
     async def send(self, send: _Send) -> None:

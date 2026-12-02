@@ -53,7 +53,6 @@ _ALLOWED: dict[tuple[str, str], int] = {
     ("rest/fastapi/router.py", "msgspec.json.decode"): 1,
     ("rest/fastapi/sql.py", "msgspec.json.Decoder"): 1,
     ("rest/fastapi/sql.py", "msgspec.json.Encoder"): 1,
-    ("rest/dispatcher.py", "msgspec.to_builtins"): 1,
     ("serverless/aws/lambda_/manifest.py", "msgspec.to_builtins"): 2,
 }
 

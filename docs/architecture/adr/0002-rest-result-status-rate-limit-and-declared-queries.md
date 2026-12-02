@@ -457,8 +457,8 @@ Unit:
   `BoundaryValidationError` with the field path.
 - `tests/unit/core/errors/test_errors.py`: `RateLimited` rounds 0.2 s up to 1
   and 1.5 s to 2; code `rate_limited`.
-- `tests/unit/rest/test_rest_adapter.py` (`TestHttpErrorMapper`, where the
-  mapper tests already live): `rate_limited` → 429 with `Retry-After`; 401
+- `tests/unit/rest/test_http_error_mapper.py` (`TestHttpErrorMapper`, where the
+  mapper tests live): `rate_limited` → 429 with `Retry-After`; 401
   still carries only the challenge; an unknown code is still 500.
 - `tests/unit/rest/test_rest_compiler.py`: `Query()` with `QuerySpec`, a field
   named like a path parameter or `profile`, a list or object field: each is an
@@ -646,3 +646,4 @@ Estimated effort: `Created` 0.5 day; `RateLimited` 0.5 day; `Query()` with
 `from_query`, compiler checks and OpenAPI 2 days; tests included.
 
 > Renamed in 12.0.0: LoomRestAdapter → RestUseCaseDispatcher, _RouteRuntime → _ResolvedRoute, module rest/fastapi/router_runtime.py → rest/fastapi/router.py.
+> Removed later: `RestUseCaseDispatcher` and its `error_mapper=` hook, with `loom.core.transport`; the generated routes are the REST entry point. `HttpErrorMapper.to_http` is `response_for`, which returns a framework-neutral `HttpErrorResponse`.

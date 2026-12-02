@@ -34,7 +34,7 @@ from loom.core.errors import BODY_FIELD
 from loom.core.errors.codes import ErrorCode
 from loom.core.log_names import LogField
 from loom.core.tracing import get_trace_id
-from loom.http.asgi import ErrorField
+from loom.http.asgi import ErrorField, HttpErrorResponse
 from loom.rest.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 from loom.rest.event import RestEvent
 from loom.rest.fastapi.response import MsgspecJSONResponse
@@ -59,6 +59,22 @@ def internal_error_response() -> MsgspecJSONResponse:
             ErrorField.MESSAGE: INTERNAL_ERROR_MESSAGE,
             ErrorField.TRACE_ID: get_trace_id() or "",
         },
+    )
+
+
+def http_exception_of(response: HttpErrorResponse) -> HTTPException:
+    """Return *response* as the ``HTTPException`` a FastAPI handler raises.
+
+    A module function because it is the adapter that turns a neutral value
+    into a framework type, and ``HttpErrorResponse`` may not import FastAPI.
+
+    Args:
+        response: Standard error response to answer with.
+    """
+    return HTTPException(
+        status_code=response.status,
+        detail=response.detail(),
+        headers=dict(response.headers) or None,
     )
 
 

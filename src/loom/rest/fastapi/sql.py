@@ -49,7 +49,7 @@ from loom.http.asgi import (
 from loom.rest.auth.abc import Authenticator
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent, RestKey
-from loom.rest.fastapi._errors import internal_error_response
+from loom.rest.fastapi._errors import http_exception_of, internal_error_response
 from loom.rest.fastapi.response import MsgspecJSONResponse
 
 _logger = logging.getLogger(__name__)
@@ -100,7 +100,7 @@ class _SqlJSONResponse(MsgspecJSONResponse):
 
 def _invalid_request(field: str, message: str) -> HTTPException:
     """Build a 422 with the framework standard error body."""
-    return _error_mapper.to_http(RuleViolationError(field, message))
+    return http_exception_of(_error_mapper.response_for(RuleViolationError(field, message)))
 
 
 def _decode_request(body: bytes, connection: SqlConnectionConfig) -> _SqlQueryRequest:
@@ -110,7 +110,7 @@ def _decode_request(body: bytes, connection: SqlConnectionConfig) -> _SqlQueryRe
     except msgspec.ValidationError as exc:
         raise _invalid_request(BODY_FIELD, str(exc)) from exc
     except MALFORMED_BODY_ERRORS as exc:
-        raise _error_mapper.http_exception_of(HttpErrorResponse.malformed_body()) from exc
+        raise http_exception_of(HttpErrorResponse.malformed_body()) from exc
     if not connection.admits_statement(query.sql):
         raise _invalid_request(
             "sql", f"SQL statement exceeds max_sql_bytes ({connection.max_sql_bytes})"
@@ -141,7 +141,7 @@ def _make_sql_handler(
             body = await body_limit.read(request)
             if body is None:
                 too_large = HttpErrorResponse.payload_too_large(body_limit.max_bytes)
-                raise _error_mapper.http_exception_of(too_large)
+                raise http_exception_of(too_large)
             query = _decode_request(body, connection)
             identity = current_identity()
             requested = (
@@ -173,14 +173,14 @@ def _make_sql_handler(
         except HTTPException:
             raise
         except CodedError as exc:
-            http_error = _error_mapper.to_http(exc)
-            if http_error.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
+            response = _error_mapper.response_for(exc)
+            if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 _logger.error(
                     RestEvent.SQL_ENDPOINT_FAILED,
                     extra={StoresKey.CONNECTION: name},
                     exc_info=exc,
                 )
-            raise http_error from exc
+            raise http_exception_of(response) from exc
         except Exception:
             _logger.exception(RestEvent.SQL_ENDPOINT_UNHANDLED, extra={StoresKey.CONNECTION: name})
             return internal_error_response()
