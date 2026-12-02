@@ -12,7 +12,7 @@ from typing import Any
 from polyfactory.fields import Use
 
 from loom.core.job.delivery import JobDelivery
-from loom.core.job.envelope import JobEnvelope, wire_job_name
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.outcome import Abandoned, Failed, Succeeded
 from loom.testing.data import SampleFactory
 from loom.testing.jobs import NoopJob
@@ -23,7 +23,7 @@ class JobEnvelopeFactory(SampleFactory[JobEnvelope]):
 
     __set_as_default_factory_for_type__ = True
 
-    job = Use(lambda: wire_job_name(NoopJob.__qualname__))
+    job = Use(lambda: JobEnvelope.wire_name_for(NoopJob))
     payload = Use(dict[str, Any])
     params = Use(lambda: None)
     trace_id = Use(lambda: None)

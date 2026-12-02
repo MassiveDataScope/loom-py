@@ -12,11 +12,11 @@ from typing import Any
 import pytest
 from celery import Celery
 
-from loom.celery.constants import TASK_JOB_PREFIX
 from loom.celery.service import CallbackLink, CeleryJobTransport
 from loom.core.engine.events import EventKind
 from loom.core.job.callback import DispatchableCallbacks, JobCallback
 from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
 from loom.core.tracing import reset_trace_id, set_trace_id
@@ -103,9 +103,7 @@ class TestBrokerOptions:
         service.dispatch_after_commit(EmailJob)
         await flush_pending_dispatches()
 
-        assert [message.task for message in broker.sent()] == [
-            f"{TASK_JOB_PREFIX}.{EmailJob.__qualname__}"
-        ]
+        assert [message.task for message in broker.sent()] == [JobEnvelope.wire_name_for(EmailJob)]
 
 
 class _ThreadRecordingCelery(Celery):  # type: ignore[misc]
@@ -223,4 +221,4 @@ class TestEvents:
         service.dispatch_after_commit(EmailJob)
         await flush_pending_dispatches()
 
-        assert recorder.names() == [f"transport:{TASK_JOB_PREFIX}.{EmailJob.__qualname__}"]
+        assert recorder.names() == [f"transport:{JobEnvelope.wire_name_for(EmailJob)}"]

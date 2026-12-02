@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from loom.core.job.envelope import job_context
 from loom.core.observability.event import Scope
 
 if TYPE_CHECKING:
@@ -41,7 +40,7 @@ class EnvelopeInvocation:
         """
         envelope = delivery.envelope
         with (
-            job_context(envelope.trace_id, envelope.identity) as caller,
+            envelope.act_as_caller() as caller,
             self._observability.span(
                 Scope.JOB,
                 envelope.job_name,

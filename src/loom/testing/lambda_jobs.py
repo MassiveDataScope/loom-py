@@ -20,8 +20,8 @@ from typing import Any
 from loom.composition import Application, Project
 from loom.connections.aws import AwsClients
 from loom.core.config import ConfigError, ConfigSection
-from loom.core.identity import Identity
-from loom.core.job.envelope import encode_job_message
+from loom.core.identity import Delegation, Identity
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.policy import Countdown
 from loom.core.plugins.optional import import_optional
@@ -164,9 +164,17 @@ class LambdaWorker:
             SQSDispatchError: As the queue's placement refuses a FIFO message.
         """
         task_id = str(uuid.uuid4())
-        body = encode_job_message(
-            job_type, payload=payload, params=params, identity=identity, task_id=task_id
-        ).decode()
+        body = (
+            JobEnvelope.for_job(
+                job_type,
+                delegation=Delegation(identity, None),
+                payload=payload,
+                params=params,
+                task_id=task_id,
+            )
+            .encode()
+            .decode()
+        )
         message = self._queue.build_message(job_type, payload or {}, task_id, Countdown(0), body)
         self.sqs.send_message(QueueUrl=self.queue_url, **message.request())
         return self.redeliver()

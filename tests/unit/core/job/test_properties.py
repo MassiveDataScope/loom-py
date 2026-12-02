@@ -8,7 +8,8 @@ import msgspec
 from hypothesis import given
 from hypothesis import strategies as st
 
-from loom.core.job.envelope import decode_job_envelope, encode_job_message
+from loom.core.identity import Delegation
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.policy import Backoff, Countdown, Seconds
 
@@ -61,10 +62,14 @@ class TestEnvelopeProperties:
     def test_wire_fields_survive_encoding(
         self, payload: dict[str, object], params: dict[str, object], trace_id: str
     ) -> None:
-        body = encode_job_message(
-            _AnyJob, payload=payload, params=params, identity=None, trace_id=trace_id
-        )
+        body = JobEnvelope.for_job(
+            _AnyJob,
+            delegation=Delegation(None, None),
+            payload=payload,
+            params=params,
+            trace_id=trace_id,
+        ).encode()
 
-        envelope = decode_job_envelope(body.decode())
+        envelope = JobEnvelope.from_json(body)
 
         assert (envelope.payload, envelope.params, envelope.trace_id) == (payload, params, trace_id)

@@ -6,12 +6,8 @@ import msgspec
 import pytest
 
 from loom.core.errors import MalformedJobMessage, PostCommitError, UnknownJob
-from loom.core.job.envelope import (
-    JobEnvelope,
-    decode_job_envelope,
-    encode_job_message,
-    wire_job_name,
-)
+from loom.core.identity import Delegation
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobKey
 from loom.core.job.job import Job
 from loom.core.job.outcome import failure_log_fields
@@ -28,13 +24,13 @@ class TestJobEnvelope:
     def test_job_name_strips_only_wire_prefix(self, job: str) -> None:
         assert make(JobEnvelope, job=job).job_name == "Task"
 
-    def test_wire_job_name(self) -> None:
-        assert wire_job_name("Task") == "loom.job.Task"
+    def test_wire_name_for(self) -> None:
+        assert JobEnvelope.wire_name_for(_AnyJob) == f"loom.job.{_AnyJob.__qualname__}"
 
     @pytest.mark.parametrize("body", ["{", "null", "[]", '{"job": 3}'])
     def test_decoder_raises_typed_error(self, body: str) -> None:
         with pytest.raises(MalformedJobMessage):
-            decode_job_envelope(body)
+            JobEnvelope.from_json(body)
 
     @pytest.mark.parametrize(
         ("error", "is_retryable"),
@@ -52,16 +48,26 @@ class TestJobEnvelope:
     def test_ordinary_failure_log_fields(self) -> None:
         assert failure_log_fields(ValueError("failed")) == {}
 
+    @pytest.mark.parametrize(
+        "field",
+        ["payload", "params", "identity"],
+        ids=["payload", "params", "identity"],
+    )
+    def test_repr_masks_a_secret_named_entry(self, field: str) -> None:
+        envelope = make(JobEnvelope, **{field: {"password": "hunter2"}})
+
+        assert "hunter2" not in repr(envelope)
+
 
 class TestJobEnvelopeTaskId:
     def test_a_message_without_a_task_id_decodes_to_none(self) -> None:
         wire = msgspec.to_builtins(make(JobEnvelope, job="Task"))
         del wire["task_id"]
 
-        assert decode_job_envelope(msgspec.json.encode(wire).decode()).task_id is None
+        assert JobEnvelope.from_json(msgspec.json.encode(wire)).task_id is None
 
     def test_a_task_id_survives_the_wire(self) -> None:
-        body = encode_job_message(
-            _AnyJob, payload=None, params=None, identity=None, task_id="task-7"
-        )
-        assert decode_job_envelope(body.decode()).task_id == "task-7"
+        body = JobEnvelope.for_job(
+            _AnyJob, delegation=Delegation(None, None), task_id="task-7"
+        ).encode()
+        assert JobEnvelope.from_json(body).task_id == "task-7"

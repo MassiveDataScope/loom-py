@@ -15,9 +15,9 @@ from celery import Celery  # type: ignore[import-untyped]
 from loom.ai.abc import AgentHandle, McpHandle
 from loom.ai.errors import AgentCompilationError
 from loom.celery.bootstrap import WorkerBootstrapResult, bootstrap_worker
-from loom.celery.constants import TASK_JOB_PREFIX
 from loom.core.checks import DeployCheckError
 from loom.core.environment import Environment
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
@@ -123,13 +123,13 @@ class TestBootstrapWorkerResult:
 
     def test_job_task_registered(self, worker_config: str) -> None:
         result = bootstrap_worker(worker_config, jobs=[_DoubleSyncJob])
-        task_name = f"{TASK_JOB_PREFIX}.{_DoubleSyncJob.__qualname__}"
+        task_name = JobEnvelope.wire_name_for(_DoubleSyncJob)
         assert task_name in result.celery_app.tasks
 
     def test_multiple_jobs_all_registered(self, worker_config: str) -> None:
         result = bootstrap_worker(worker_config, jobs=[_DoubleSyncJob, _UpperJob])
-        assert f"{TASK_JOB_PREFIX}.{_DoubleSyncJob.__qualname__}" in result.celery_app.tasks
-        assert f"{TASK_JOB_PREFIX}.{_UpperJob.__qualname__}" in result.celery_app.tasks
+        assert JobEnvelope.wire_name_for(_DoubleSyncJob) in result.celery_app.tasks
+        assert JobEnvelope.wire_name_for(_UpperJob) in result.celery_app.tasks
 
     def test_celery_conf_has_json_serializer(self, worker_config: str) -> None:
         result = bootstrap_worker(worker_config, jobs=[_DoubleSyncJob])
@@ -223,7 +223,7 @@ class TestBootstrapWorkerTaskExecution:
         ``Input()`` command construction by the executor.
         """
         result = bootstrap_worker(worker_config, jobs=[_DoubleSyncJob])
-        task_name = f"{TASK_JOB_PREFIX}.{_DoubleSyncJob.__qualname__}"
+        task_name = JobEnvelope.wire_name_for(_DoubleSyncJob)
         task = result.celery_app.tasks[task_name]
 
         eager_result = task.apply(kwargs={"params": {"value": 5}})
@@ -231,7 +231,7 @@ class TestBootstrapWorkerTaskExecution:
 
     def test_second_sync_task_executes_correctly(self, worker_config: str) -> None:
         result = bootstrap_worker(worker_config, jobs=[_UpperJob])
-        task_name = f"{TASK_JOB_PREFIX}.{_UpperJob.__qualname__}"
+        task_name = JobEnvelope.wire_name_for(_UpperJob)
         task = result.celery_app.tasks[task_name]
 
         eager_result = task.apply(kwargs={"params": {"text": "hello"}})

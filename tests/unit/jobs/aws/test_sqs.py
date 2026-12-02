@@ -26,7 +26,7 @@ from loom.core.engine.post_commit import (
 )
 from loom.core.errors import PostCommitError
 from loom.core.job.context import clear_pending_dispatches, flush_pending_dispatches
-from loom.core.job.envelope import decode_job_envelope
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobKey
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
@@ -235,7 +235,7 @@ class TestSQSDispatch:
         note = "\x00\x1f\t \U0001f600"
         _, request = await _sent(service, client, EmailJob, payload={"note": note})
 
-        assert decode_job_envelope(request["MessageBody"]).payload == {"note": note}
+        assert JobEnvelope.from_json(request["MessageBody"]).payload == {"note": note}
 
     @pytest.mark.parametrize("customer", [7, "a b \U0001f600", "x" * 500])
     async def test_a_fifo_queue_gets_a_hashed_group_and_the_task_as_deduplication_id(
