@@ -30,8 +30,9 @@ class PartitionInterval(StrEnum):
     def parse(cls, text: str) -> Self:
         """Read a supported interval or raise InvalidValue listing the valid names."""
         try:
+            hash(text)
             return cls(text)
-        except ValueError:
+        except (TypeError, ValueError):
             raise InvalidValue(f"interval is not one of {tuple(map(str, cls))}") from None
 
     def floor(self, day: dt.date) -> dt.date:
