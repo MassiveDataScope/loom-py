@@ -169,27 +169,31 @@ class TestIdCoerce:
         assert result == expected
 
 
-class TestWriteInputs:
-    @pytest.mark.parametrize(
-        ("derive", "name"),
-        [
-            (GeneratedCrud(_RichModel).create_input, "_RichModelCreateInput"),
-            (GeneratedCrud(_RichModel).update_input, "_RichModelUpdateInput"),
-        ],
-        ids=["create", "update"],
-    )
+@pytest.mark.parametrize(
+    ("derive", "name"),
+    [
+        (GeneratedCrud(_RichModel).create_input, "_RichModelCreateInput"),
+        (GeneratedCrud(_RichModel).update_input, "_RichModelUpdateInput"),
+    ],
+    ids=["create", "update"],
+)
+class TestGeneratedWriteCommands:
     def test_only_writable_columns_appear(
         self, derive: Callable[[], type[Command]], name: str
     ) -> None:
-        command = derive()
-
-        assert tuple(field.name for field in msgspec.structs.fields(command)) == (
+        assert tuple(field.name for field in msgspec.structs.fields(derive())) == (
             "name",
             "customer_id",
         )
-        assert command.__name__ == name
-        assert issubclass(command, Command)
 
+    def test_name(self, derive: Callable[[], type[Command]], name: str) -> None:
+        assert derive().__name__ == name
+
+    def test_is_a_command(self, derive: Callable[[], type[Command]], name: str) -> None:
+        assert issubclass(derive(), Command)
+
+
+class TestWriteInputs:
     def test_plain_struct_fields_are_all_writable(self) -> None:
         command = GeneratedCrud(_IntItem).create_input()
 

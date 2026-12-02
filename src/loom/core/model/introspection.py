@@ -205,7 +205,8 @@ class ModelKeys:
             InvalidType: If ``derived=`` is not on a ``str`` field.
             InvalidValue: If ``derived=`` is declared in ``Annotated``,
                 is not on the single primary-key field, the model declares no
-                ``__business_key__``, or the key contains a derived field.
+                ``__business_key__``, the key contains a derived field, or a
+                companion declares an automatic update.
             ConfigError: If a key field is set by the store after the insert.
         """
         columns = ModelDeclaration(model).column_fields()
@@ -245,6 +246,11 @@ class ModelKeys:
         in_key = next((field for field in ordered if field in key.fields), None)
         if in_key is not None:
             raise InvalidValue(f"{prefix} {in_key!r} cannot be part of its own business key")
+        for field in ordered[1:]:
+            if derived[field].field.server_onupdate is not None:
+                raise InvalidValue(
+                    f"{model.__name__}.{field}: a derived field cannot declare server_onupdate"
+                )
         return DerivedKey(
             model.__name__,
             name,

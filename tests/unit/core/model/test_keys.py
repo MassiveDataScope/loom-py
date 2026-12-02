@@ -31,7 +31,7 @@ from loom.core.model import (
     ModelKeys,
     UpdatedAtField,
 )
-from loom.core.model.enums import ServerDefault
+from loom.core.model.enums import ServerDefault, ServerOnUpdate
 from loom.core.model.keys import canonical_form, is_canonical_type
 from loom.testing import make
 from tests.helpers.keys import derived_id
@@ -442,6 +442,22 @@ class TestDerivedDeclaration:
         with pytest.raises(error, match=message):
             ModelKeys.derived_key(model)
 
+    @pytest.mark.parametrize("on_update", [ServerOnUpdate.NOW, " NOW "], ids=["enum", "string"])
+    def test_a_derived_companion_cannot_declare_an_automatic_update(
+        self, on_update: ServerOnUpdate | str
+    ) -> None:
+        model = _model(
+            __annotations__={"id": str, "code": str, "portal": str},
+            id=ColumnField(primary_key=True, derived=UUID5),
+            code=ColumnField(derived=SHA256, server_onupdate=on_update),
+            __business_key__=BusinessKey("portal"),
+        )
+
+        with pytest.raises(
+            InvalidValue, match=r"AcmeDraft\.code: a derived field cannot declare server_onupdate"
+        ):
+            ModelKeys.derived_key(model)
+
     @pytest.mark.parametrize(
         ("annotations", "columns", "field"),
         [
@@ -512,7 +528,14 @@ class _FixedIdKey(DerivedKey):
         return "fixed"
 
 
-_FIXED_ID_KEY = _FixedIdKey("AcmeListing", "id", BusinessKey("portal", "external_id"), UUID5)
+_FIXED_ID_KEY = make(
+    _FixedIdKey,
+    model="AcmeListing",
+    field="id",
+    business_key=AcmeListing.__business_key__,
+    key_hash=UUID5,
+    companions=(),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,12 +604,14 @@ class TestDerivedKey:
     def test_filling_a_derived_field_beside_a_supplied_id_does_not_recompute_the_id(
         self,
     ) -> None:
-        key = _CountedIdKey(
-            "AcmeCoded",
-            "id",
-            BusinessKey("portal", "external_id"),
-            UUID5,
-            companions=(DerivedField("code", SHA256),),
+        key = make(
+            _CountedIdKey,
+            model="AcmeCoded",
+            field="id",
+            business_key=AcmeCoded.__business_key__,
+            key_hash=UUID5,
+            companions=(make(DerivedField, name="code", key_hash=SHA256),),
+            calls=[],
         )
         row = make(_CodedRow, portal="north", external_id="7", id="supplied", code=msgspec.UNSET)
 

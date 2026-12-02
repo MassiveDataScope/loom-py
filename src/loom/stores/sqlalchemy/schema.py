@@ -746,7 +746,7 @@ def _collect_direct_deps(struct_cls: type) -> frozenset[type]:
 
     * **Relation annotations** — ``reviews: list[ProductReview]`` yields
       ``ProductReview``.  The annotation is unwrapped through
-      :func:`~loom.core.model.introspection.extract_model_from_hint` so
+      :meth:`~loom.core.model.inference.Annotation.model_type` so
       ``list[X]``, ``X | UnsetType``, etc. all resolve to ``X``.
 
     * **Projection loaders** — ``CountLoader(model=ProductReview)`` yields
