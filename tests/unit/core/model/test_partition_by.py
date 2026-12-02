@@ -140,18 +140,15 @@ class TestPartitionDeclaration:
             ("events_p202701", "2027-01-01 00:00:00+00", "2027-02-01 00:00:00+00"),
         ]
 
-    def test_daily_partitions_cross_the_month_boundary(self) -> None:
+    def test_daily_and_yearly_partitions_are_named_by_their_period(self) -> None:
         daily = PartitionRange.from_date_range(
             "events", dt.date(2026, 2, 28), dt.date(2026, 3, 2), PartitionInterval.parse(text="day")
         )
-
-        assert [p.name for p in daily] == ["events_p20260228", "events_p20260301"]
-
-    def test_yearly_partitions_cover_whole_calendar_years(self) -> None:
         yearly = PartitionRange.from_date_range(
             "events", dt.date(2026, 6, 1), dt.date(2027, 6, 1), "year"
         )
 
+        assert [p.name for p in daily] == ["events_p20260228", "events_p20260301"]
         assert [(p.name, p.lower, p.upper) for p in yearly] == [
             ("events_p2026", "2026-01-01 00:00:00+00", "2027-01-01 00:00:00+00"),
             ("events_p2027", "2027-01-01 00:00:00+00", "2028-01-01 00:00:00+00"),
@@ -164,10 +161,10 @@ class TestPartitionDeclaration:
 
         assert partition.name == "events_p202601"
 
-    @pytest.mark.parametrize("end_month", [3, 1], ids=["empty", "reversed"])
-    def test_an_empty_or_reversed_range_yields_nothing(self, end_month: int) -> None:
-        start, end = dt.date(2026, 3, 1), dt.date(2026, end_month, 1)
-        assert PartitionRange.from_date_range("events", start, end) == ()
+    def test_an_empty_or_reversed_range_yields_nothing(self) -> None:
+        march = dt.date(2026, 3, 1)
+        assert PartitionRange.from_date_range("events", march, march) == ()
+        assert PartitionRange.from_date_range("events", march, dt.date(2026, 1, 1)) == ()
 
     def test_an_unknown_interval_is_refused(self) -> None:
         start, end = dt.date(2026, 1, 1), dt.date(2026, 2, 1)
