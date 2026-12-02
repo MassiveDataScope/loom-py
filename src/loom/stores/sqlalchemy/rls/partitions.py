@@ -14,33 +14,20 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.config import ConfigError
 from loom.core.model.partition import Interval, range_partitions
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from loom.stores.sqlalchemy.rls.integrity import require_installed_revision
-from loom.stores.sqlalchemy.scoped_ddl import (
-    DEFAULT_LOCK_TIMEOUT,
-    LANDING,
-    LOCK_TIMEOUT,
-    SCHEMA_LOCK,
-    GuardSearchPath,
-    GuardTable,
-    validate_timeout,
-)
+from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
+from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, GuardTable, validate_timeout
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
-
-_LANDING: Final = text(LANDING)
-_LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
-_SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
 
 
 async def ensure_range_partitions(
@@ -65,9 +52,11 @@ async def ensure_range_partitions(
 
     Raises:
         ConfigError: When ``model`` is not a range-partitioned scoped table of
-            the application, ``target`` is a URL the store section does not fit, the
-            connection does not act as the schema's owner inside it, or the guard
-            predates partition support.
+            the application, a name the store declares is invalid, ``target`` is
+            a URL the store section does not fit, the connection does not act as
+            the schema's owner inside it, the guard predates partition support
+            (or the audit log, when the store audits), or one of its event
+            triggers is missing or disabled.
         ValueError: When ``interval`` is unknown or a partition name is too long.
     """
     scoped = schema.require_partitioned(model)
@@ -119,9 +108,7 @@ class _PartitionRun:
     through ``AsyncConnection.run_sync``.
     """
 
-    store: StoreSchema
-    bootstrap: BootstrapConfig
-    path: GuardSearchPath
+    guard: SchemaGuard
     table: str
     lock_timeout: str
 
@@ -130,15 +117,15 @@ class _PartitionRun:
         """The command on ``table`` of ``store``, after checking the bootstrap and the timeout.
 
         Raises:
-            ConfigError: When the store has no bootstrap or ``lock_timeout`` is
-                not a Postgres duration.
+            ConfigError: When the store has no bootstrap, a name it declares is
+                invalid, or ``lock_timeout`` is not a Postgres duration.
         """
-        bootstrap = store.require_bootstrap("partitions")
+        guard = SchemaGuard.from_store(store, purpose="partitions")
         try:
             validate_timeout(lock_timeout)
         except ValueError as exc:
             raise ConfigError(f"partitions: {exc}") from exc
-        return cls(store, bootstrap, GuardSearchPath.from_bootstrap(bootstrap), table, lock_timeout)
+        return cls(guard, table, lock_timeout)
 
     async def on(
         self,
@@ -154,7 +141,7 @@ class _PartitionRun:
         """
         if isinstance(target, AsyncConnection):
             return await target.run_sync(self._in_callers_transaction, call)
-        database = self.store.database_at(target, source="target")
+        database = self.guard.store.database_at(target, source="target")
         async with connect_store(database) as connection, connection.begin():
             return await connection.run_sync(self._in_own_transaction, call)
 
@@ -162,29 +149,21 @@ class _PartitionRun:
         self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
     ) -> tuple[str, ...]:
         self._lock_as_owner(connection)
-        with self.path.guard_first(connection):
-            return call(connection, self.path.table(self.table))
+        path = self.guard.path
+        with path.guard_first(connection):
+            return call(connection, path.table(self.table))
 
     def _in_own_transaction(
         self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
     ) -> tuple[str, ...]:
         self._lock_as_owner(connection)
-        self.path.put_guard_first(connection)
-        changed = call(connection, self.path.table(self.table))
-        self.path.assert_schema(connection)
+        path = self.guard.path
+        path.put_guard_first(connection)
+        changed = call(connection, path.table(self.table))
+        path.assert_schema(connection)
         return changed
 
     def _lock_as_owner(self, connection: Connection) -> None:
-        """Take the schema lock, then refuse anyone but the owner on a guard with partitions."""
-        schema, owner = self.bootstrap.schema, self.bootstrap.roles.owner
-        connection.execute(_LOCK_TIMEOUT, {"lock": self.lock_timeout})
-        connection.execute(_SCHEMA_LOCK, {"schema": schema})
-        user, landed = connection.execute(_LANDING).one()
-        if user != owner or landed != schema:
-            raise ConfigError(
-                f"partitions are managed by the migrator acting as {owner!r} inside schema "
-                f"{schema!r}, found {user!r} in {landed!r}"
-            )
-        require_installed_revision(
-            connection, self.path.guard, minimum=GUARD_REVISIONS.partition_revision
-        )
+        """Take the schema lock, then refuse anyone but the migrator on a guard with partitions."""
+        self.guard.lock_schema(connection, self.lock_timeout)
+        self.guard.require_migrator(connection, minimum=GUARD_REVISIONS.partition_revision)

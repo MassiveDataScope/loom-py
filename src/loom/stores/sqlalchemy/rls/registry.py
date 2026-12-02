@@ -1,7 +1,7 @@
 """The tables a guard registered, and how they differ from a store's scoped tables.
 
 ``verify`` reports the drift and
-:class:`~loom.stores.sqlalchemy.migrations.guard.SchemaGuard` refuses it;
+:class:`~loom.stores.sqlalchemy.rls.schema_guard.SchemaGuard` refuses it;
 both read the registry here, in one statement.
 """
 
@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from typing import Final
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.model.scoped import ScopedTables
+from loom.stores.sqlalchemy.scoped_ddl import SyncExecutor
 
 REGISTERED: Final = (
     "SELECT c.relname, p.relname AS parent, "
@@ -72,12 +72,13 @@ class GuardRegistry:
     tables: tuple[RegisteredTable, ...]
 
     @classmethod
-    async def read(cls, connection: AsyncConnection, *, schema: str) -> GuardRegistry:
+    def read(cls, connection: SyncExecutor, *, schema: str) -> GuardRegistry:
         """Read the registry of the guard that protects ``schema``.
 
-        The caller has put the guard's schema first on the search path.
+        The caller has put the guard's schema first on the search path; async
+        callers enter through ``AsyncConnection.run_sync``.
         """
-        rows = await connection.execute(_REGISTERED, {"schema": schema})
+        rows = connection.execute(_REGISTERED, {"schema": schema})
         return cls(
             tuple(
                 RegisteredTable(

@@ -814,11 +814,12 @@ asyncio.run(create_schema(os.environ["MIGRATOR_URL"], StoreSchema.from_config())
 {func}`~loom.stores.sqlalchemy.rls.create_schema` always takes the migrator
 URL and uses a session manager without session settings. It checks the dialect, sets
 `lock_timeout` (`create_schema(..., lock_timeout="5s")`, the default) and takes the
-schema's advisory lock, the one the bootstrap and the revision lines take. It then checks that
-the migrator lands in the application schema, that `protect_scoped_table` resolves to
-the declared guard, that the guard's two event triggers, `ddl_command_end` and
-`sql_drop`, are present, enabled `ALWAYS` and owned by the guard schema's owner, and
-that the guard is at or above the minimum compatible revision. It runs `create_all` on
+schema's advisory lock, the one the bootstrap and the revision lines take. It then applies
+the migrator rule that migrations and the partition commands apply too: the connection
+acts as the owner inside the application schema, the guard is at or above the minimum
+compatible revision (the audit log's revision when the store audits), and the guard's two
+event triggers, `ddl_command_end` and `sql_drop`, are present, enabled `ALWAYS` and owned
+by the guard schema's owner. It runs `create_all` on
 the application's metadata and closes with the guard's assertion. Each scoped table is
 protected in the transaction that creates it, and each guard call resolves the guard
 first, as described in [What the guard enforces](#what-the-guard-enforces). Then start
@@ -1268,8 +1269,10 @@ Only the owner, so the migrator, may create or detach partitions. Both functions
 any session that is not a member of the owner, the application users hold no `EXECUTE`
 on them and no `CREATE` on the schema, and `ensure_range_partitions` and
 `detach_range_partitions` refuse a connection that does not act as the owner inside the
-application schema. Both functions need guard revision 2: on an older guard they raise
-`ConfigError` (`guard revision pending`) until the bootstrap has run with this release.
+application schema on a guard whose event triggers are in place. Both functions need
+guard revision 2, and the audit log's revision 3 on a store that audits: on an older guard
+they raise `ConfigError` (`guard revision pending`) until the bootstrap has run with this
+release.
 
 Partitions are not in the model. Alembic's autogenerate never proposes to drop them,
 because loom's `include_object` skips a table the database has and the models do not;

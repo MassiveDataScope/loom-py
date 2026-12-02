@@ -55,6 +55,31 @@ class TestCreateSchema:
 
         assert "loom schema bootstrap" not in str(raised.value)
 
+    async def test_create_schema_refuses_a_login_that_does_not_act_as_the_owner(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        database = await scoped_database("notes_login")
+        application = application_for(notes, database, tmp_path, schema="notes_login")
+
+        with pytest.raises(
+            ConfigError, match="must act as 'notes_login_owner' inside schema 'notes_login'"
+        ):
+            await create_schema(database.write, application)
+
+    async def test_create_schema_calls_the_guard_first_when_the_migrators_path_omits_it(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        database = await scoped_database("notes_path")
+        application = application_for(notes, database, tmp_path, schema="notes_path")
+        await execute(
+            database.superuser, "ALTER ROLE notes_path_migrator SET search_path = notes_path"
+        )
+
+        await create_schema(database.migrator, application)
+
+        registered = "SELECT count(*) FROM loom_guard_notes_path.scoped_table"
+        assert await scalar(database.superuser, registered) == 3
+
     async def test_the_standard_backend_wires_scopes_and_refuses_bypass_connections(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:

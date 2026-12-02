@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.migrations.guard import SchemaGuard
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
+from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
 from loom.stores.sqlalchemy.scoped_ddl import ASSERT_SCHEMA, GUARD_FIRST
 from tests.unit.core.repository.sqlalchemy.migrations.conftest import (
     StatementRecorder,

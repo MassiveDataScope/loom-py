@@ -207,7 +207,7 @@ async def _registry(
     partitioned scoped table of the model, and must carry its parent's scopes
     and privileges.
     """
-    registry = await GuardRegistry.read(connection, schema=bootstrap.schema)
+    registry = await connection.run_sync(GuardRegistry.read, schema=bootstrap.schema)
     drift = registry.drift(scoped)
     findings = [
         Finding(table.name, "partition.registration", f"scopes of {table.parent}", "different")

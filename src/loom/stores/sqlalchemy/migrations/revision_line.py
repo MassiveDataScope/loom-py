@@ -22,8 +22,9 @@ from sqlalchemy import Connection
 from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.migrations.guard import SchemaGuard
+from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
+from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
 from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, DEFAULT_STATEMENT_TIMEOUT
 
 if TYPE_CHECKING:
@@ -199,6 +200,7 @@ class StructureLine(RevisionLine):
                 "target_metadata": self.store.metadata,
                 "compare_type": True,
                 "include_object": self.include_object,
+                "process_revision_directives": scope_protection_hook(self.store),
                 **guard.alembic_options,
             }
 

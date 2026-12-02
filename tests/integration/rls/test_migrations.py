@@ -580,6 +580,23 @@ class TestMigrations:
         with pytest.raises(ConfigError, match="guard revision pending"):
             await asyncio.to_thread(command.upgrade, config, "head")
 
+    async def test_a_disabled_guard_event_trigger_stops_the_runner(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        database = await scoped_database("notes_untriggered")
+        application = application_for(notes, database, tmp_path, schema="notes_untriggered")
+        trees = Trees(tmp_path, application)
+        config = trees.config(trees.structural, database.migrator)
+        await asyncio.to_thread(command.revision, config, "noop")
+        await execute(
+            database.superuser, "ALTER EVENT TRIGGER loom_guard_notes_untriggered_drop DISABLE"
+        )
+
+        with pytest.raises(
+            ConfigError, match=r"event triggers \['loom_guard_notes_untriggered_drop'\]"
+        ):
+            await asyncio.to_thread(command.upgrade, config, "head")
+
     async def test_a_partitioned_table_takes_partitions_from_a_revision_and_checks_clean(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:

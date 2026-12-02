@@ -24,8 +24,8 @@ from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.alembic import SQLALCHEMY_URL, AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.integrity import sqlstate_of
-from loom.stores.sqlalchemy.migrations.guard import GUARD_SQLSTATE, SchemaGuard
 from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine
+from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE, SchemaGuard
 
 if TYPE_CHECKING:
     from loom.core.stores.database import DatabaseConfig
@@ -94,4 +94,4 @@ def check(config: Config, schema: StoreSchema) -> None:
 
 async def _require_matching_registry(guard: SchemaGuard, database: DatabaseConfig) -> None:
     async with connect_store(database) as connection:
-        await guard.require_matching_registry(connection)
+        await connection.run_sync(guard.require_matching_registry)

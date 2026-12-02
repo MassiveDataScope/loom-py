@@ -2,42 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
-
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from typing import TYPE_CHECKING
 
 from loom.core.config import ConfigError
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls.audit import reconcile_audited
-from loom.stores.sqlalchemy.rls.config import BootstrapConfig
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from loom.stores.sqlalchemy.rls.integrity import require_installed_revision
-from loom.stores.sqlalchemy.scoped_ddl import (
-    DEFAULT_LOCK_TIMEOUT,
-    GUARD_PATH,
-    LOCK_TIMEOUT,
-    MISSING_EVENT_TRIGGERS,
-    SCHEMA_LOCK,
-    GuardSearchPath,
-    check_dialect,
-    validate_timeout,
-)
+from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
+from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, check_dialect, validate_timeout
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
-
-PROTECT_SIGNATURE: Final = "protect_scoped_table(regclass,jsonb,text[])"
-CURRENT_SCHEMA: Final = "SELECT current_schema()"
-GUARD_FUNCTION: Final = (
-    "SELECT n.nspname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
-    "WHERE p.oid = to_regprocedure(:signature)"
-)
-_CURRENT_SCHEMA: Final = text(CURRENT_SCHEMA)
-_GUARD_FUNCTION: Final = text(GUARD_FUNCTION)
-_LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
-_SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
-_MISSING_EVENT_TRIGGERS: Final = text(MISSING_EVENT_TRIGGERS)
 
 
 async def create_schema(
@@ -47,18 +20,16 @@ async def create_schema(
 
     *migrator_url* is connected with the store's driver arguments.
 
-    The schema's advisory lock is taken first, the guard's revision is checked
-    before any guard call, and the listeners registered at compile time open
-    the hatch and call the guard, guard first, for every scoped table, so each
-    table is protected in the transaction that creates it. Audited tables are
-    then reconciled with the guard (``reconcile_audited``); the guard's
-    assertion closes the transaction.
+    On a store with a guard, :meth:`SchemaGuard.create_tables
+    <loom.stores.sqlalchemy.rls.schema_guard.SchemaGuard.create_tables>` takes
+    the schema's lock, checks the migrator, creates and protects every table
+    and reconciles the audited ones, in one transaction.
 
     Raises:
         ConfigError: When *migrator_url* does not fit the store section, scoped tables
-            exist on a non-Postgres dialect without the opt-out, when the guard of the
-            application schema is missing, unknown or below the minimum compatible revision, or
-            when the migrator does not land in the application schema.
+            exist on a non-Postgres dialect without the opt-out, a name the store declares
+            is invalid, or the migrator does not act as the owner inside the application
+            schema on a guard at a compatible revision with both its event triggers.
     """
     try:
         validate_timeout(lock_timeout)
@@ -75,59 +46,5 @@ async def create_schema(
         if schema.bootstrap is None:
             await connection.run_sync(schema.metadata.create_all)
         else:
-            await _create_protected(connection, schema, schema.bootstrap, lock_timeout)
-
-
-async def _create_protected(
-    connection: AsyncConnection,
-    schema: StoreSchema,
-    bootstrap: BootstrapConfig,
-    lock_timeout: str,
-) -> None:
-    schema_name, guard = bootstrap.schema, bootstrap.names.guard
-    await connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
-    await connection.execute(_SCHEMA_LOCK, {"schema": schema_name})
-    await _require_guard(connection, schema_name, guard)
-    await connection.run_sync(
-        require_installed_revision,
-        guard,
-        minimum=GUARD_REVISIONS.required_for(bool(schema.audited)),
-    )
-    path = GuardSearchPath.from_bootstrap(bootstrap)
-    info = (await connection.get_raw_connection()).info
-    info[GUARD_PATH] = path
-    try:
-        await connection.run_sync(schema.metadata.create_all)
-    finally:
-        info.pop(GUARD_PATH, None)
-    await connection.run_sync(path.put_guard_first)
-    await connection.run_sync(
-        lambda sync: reconcile_audited(
-            sync, schema=schema_name, guard=guard, declared=schema.recording_audit_tables
-        )
-    )
-    await connection.run_sync(path.assert_schema)
-
-
-async def _require_guard(connection: AsyncConnection, schema: str, guard: str) -> None:
-    current = (await connection.execute(_CURRENT_SCHEMA)).scalar()
-    if current != schema:
-        raise ConfigError(
-            f"the migrator lands in schema {current!r}, not {schema!r}: run apply_bootstrap "
-            "so its search_path points at the application schema"
-        )
-    resolved = (
-        await connection.execute(_GUARD_FUNCTION, {"signature": PROTECT_SIGNATURE})
-    ).scalar()
-    if resolved != guard:
-        raise ConfigError(
-            f"protect_scoped_table resolves to schema {resolved!r}, not to the guard {guard!r}: "
-            "run apply_bootstrap first"
-        )
-    result = await connection.execute(_MISSING_EVENT_TRIGGERS, {"guard": guard})
-    names = sorted(str(row[0]) for row in result)
-    if names:
-        raise ConfigError(
-            f"the guard of schema {schema!r} has missing or disabled event triggers {names}: "
-            "run apply_bootstrap again"
-        )
+            guard = SchemaGuard.from_store(schema, purpose="create_schema")
+            await connection.run_sync(guard.create_tables, lock_timeout)

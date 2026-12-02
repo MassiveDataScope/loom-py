@@ -89,9 +89,14 @@ class GuardRevisions:
             (revision for revision in self.released if revision.number == number), self.latest
         )
 
-    def required_for(self, audited: bool) -> int | None:
-        """The lowest guard revision a store needs: the audit log's when it audits, else any."""
-        return self.audit_revision if audited else None
+    def required_for(self, audited: bool, *, minimum: int | None = None) -> int | None:
+        """The lowest guard revision a call that needs ``minimum`` asks of a store's guard.
+
+        A store that audits raises it to the audit log's revision; ``None`` accepts any.
+        """
+        if not audited:
+            return minimum
+        return self.audit_revision if minimum is None else max(minimum, self.audit_revision)
 
     def require_functions(
         self, functions_lines: Iterable[str], guard: str, *, minimum: int | None = None
