@@ -125,15 +125,20 @@ class LoomFrozenStruct(msgspec.Struct, frozen=True, metaclass=_RedactingStructMe
         return qualified_name(cls)
 
     def __repr__(self) -> str:
-        """Show every field as msgspec does, with secret-named entries masked as ``***``.
+        """Show every field as msgspec does, with secret-named entries masked as ``***``."""
+        shown = ", ".join(f"{name}={value!r}" for name, value in self.__rich_repr__())
+        return f"{type(self).__name__}({shown})"
 
-        A :class:`Secret` or :class:`Dsn` field keeps its own display.
+    def __rich_repr__(self) -> list[tuple[str, Any]]:
+        """Each field's name and displayed value; ``repr`` and rich show the same.
+
+        Secret-named entries of mappings, lists and tuples are ``***``. A
+        :class:`Secret` or :class:`Dsn` field keeps its own display.
         """
-        shown = (
+        return [
             (name, value if isinstance(value, (Secret, Dsn)) else mask_structure(value))
             for name, value in msgspec.structs.asdict(self).items()
-        )
-        return f"{type(self).__name__}({', '.join(f'{name}={value!r}' for name, value in shown)})"
+        ]
 
 
 class _StrictStructMeta(_RedactingStructMeta):

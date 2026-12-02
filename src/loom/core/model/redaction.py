@@ -279,12 +279,21 @@ def _split_address(value: str) -> tuple[str, str, str]:
 
 
 def mask_structure(value: Any) -> Any:
-    """Return *value* with secret-named entries replaced by ``***``, at every level."""
+    """Return *value* with secret-named entries replaced by ``***``, at every level.
+
+    A mapping, list or tuple with nothing to mask is returned as it is. One with
+    something masked is a new ``dict``, ``list`` or ``tuple`` whose keys and
+    other entries are the ones written.
+    """
     if isinstance(value, Mapping):
-        return {str(key): _mask_entry(str(key), item) for key, item in value.items()}
+        masked = {key: _mask_entry(str(key), item) for key, item in value.items()}
+        unchanged = all(masked[key] is item for key, item in value.items())
+        return value if unchanged else masked
     if isinstance(value, (list, tuple)):
-        masked = [mask_structure(item) for item in value]
-        return tuple(masked) if isinstance(value, tuple) else masked
+        items = [mask_structure(item) for item in value]
+        if all(new is old for new, old in zip(items, value, strict=True)):
+            return value
+        return tuple(items) if isinstance(value, tuple) else items
     if isinstance(value, Secret):
         return MASK
     if isinstance(value, Dsn):

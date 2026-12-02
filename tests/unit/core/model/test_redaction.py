@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
+import msgspec
 import pytest
 
 from loom.core.model import LoomFrozenStruct, StrictStruct
@@ -25,6 +26,23 @@ class Envelope(LoomFrozenStruct, frozen=True, kw_only=True):
 
 class StrictEnvelope(StrictStruct):
     payload: dict[str, Any]
+
+
+class Holder(LoomFrozenStruct, frozen=True, kw_only=True):
+    rows: list[dict[str, Any]]
+    pair: tuple[dict[str, Any], ...]
+    inner: StrictEnvelope
+
+
+class Point(NamedTuple):
+    x: int
+    y: int
+
+
+class Plain(LoomFrozenStruct, frozen=True, kw_only=True):
+    counts: dict[int, str]
+    point: Point
+    names: list[str]
 
 
 class Settings(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -198,6 +216,38 @@ class TestStructRepr:
         struct = make(Envelope, payload={"order_id": "A-1"})
 
         assert "payload={'order_id': 'A-1'}" in repr(struct)
+
+    @pytest.mark.parametrize(
+        ("field", "value", "shown"),
+        [
+            pytest.param(
+                "rows", [{"password": "hunter2"}], "rows=[{'password': '***'}]", id="list_of_dicts"
+            ),
+            pytest.param("pair", ({"token": "hunter2"},), "pair=({'token': '***'},)", id="tuple"),
+            pytest.param(
+                "inner",
+                StrictEnvelope(payload={"api_key": "hunter2"}),
+                "inner=StrictEnvelope(payload={'api_key': '***'})",
+                id="nested_struct",
+            ),
+        ],
+    )
+    def test_a_secret_named_entry_inside_a_container_field_is_masked(
+        self, field: str, value: object, shown: str
+    ) -> None:
+        struct = make(Holder, **{field: value})
+
+        assert shown in repr(struct)
+
+    def test_a_struct_without_secrets_shows_as_msgspec_shows_it(self) -> None:
+        struct = make(Plain, counts={1: "one"}, point=Point(1, 2), names=["a"])
+
+        assert repr(struct) == msgspec.Struct.__repr__(struct)
+
+    def test_rich_shows_the_masked_value(self) -> None:
+        struct = make(StrictEnvelope, payload={"password": "hunter2"})
+
+        assert dict(struct.__rich_repr__()) == {"payload": {"password": "***"}}
 
     def test_typed_secret_fields_keep_their_own_display(self) -> None:
         struct = make(
