@@ -83,8 +83,9 @@ msgspec Struct, with no declaration. It needs the `testing` extra
 (polyfactory). Values you pass are used as given, with one exception: a
 non-empty mapping passed for a field typed as a dataclass or Struct (or an
 `Optional` of one), or a non-empty list of mappings for a list of them, builds
-that field from its values. Any other mapping, such as `{}` or one for a type
-wrapped in `Annotated`, reaches the constructor as given; that is not
+that field from its values. For an `Optional` of more than one type
+(`Node | Leaf | None`), Polyfactory chooses which member the mapping builds.
+Other mappings, such as `{}` or one for a type wrapped in `Annotated`, are not
 supported. A field you leave out keeps the model's declared default (`default`
 or `default_factory`). On a `BaseModel`, a column left `UNSET` is generated
 unless loom or the store fills it (autoincrement, derived key, server default,

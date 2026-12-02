@@ -390,7 +390,9 @@ class TestDeclaredDefaults:
                 id="recursive-optional",
             ),
             pytest.param(
-                lambda: make(_Node, branch={"size": 3}).branch, _Leaf(size=3), id="optional-union"
+                lambda: (type(branch := make(_Node, branch={"size": 3}).branch), branch.size),
+                (_Leaf, 3),
+                id="optional-union",
             ),
         ],
     )
