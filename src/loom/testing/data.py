@@ -83,9 +83,9 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         type already being built (``child: Node | None`` on ``Node``). An
         optional of several types keeps polyfactory's choice of member.
         """
-        if field_build_parameters is not None and cls._is_optional_of_one(field_meta):
-            (inner,) = field_meta.children or ()
-            return super().get_field_value(inner, field_build_parameters, build_context)
+        member = cls._sole_optional_member(field_meta)
+        if field_build_parameters is not None and member is not None:
+            return super().get_field_value(member, field_build_parameters, build_context)
         if get_origin(field_meta.annotation) is not Secret:
             return super().get_field_value(field_meta, field_build_parameters, build_context)
         (revealed,) = get_args(field_meta.annotation)
@@ -93,9 +93,12 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         return Secret(super().get_field_value(inner, field_build_parameters, build_context))
 
     @staticmethod
-    def _is_optional_of_one(field_meta: FieldMeta) -> bool:
-        """Report whether *field_meta* is ``T | None`` for a single ``T``."""
-        return is_optional(field_meta.annotation) and len(field_meta.children or ()) == 1
+    def _sole_optional_member(field_meta: FieldMeta) -> FieldMeta | None:
+        """The ``T`` of a ``T | None`` field; ``None`` for any other field."""
+        members = field_meta.children or []
+        if not is_optional(field_meta.annotation) or len(members) != 1:
+            return None
+        return members[0]
 
     @classmethod
     def extract_field_build_parameters(
