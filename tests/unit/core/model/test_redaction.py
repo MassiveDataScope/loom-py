@@ -243,19 +243,32 @@ class TestStructRepr:
         assert repr(struct) == msgspec.Struct.__repr__(struct)
 
     @pytest.mark.parametrize(
-        ("closing", "shown"),
+        ("fill", "shown"),
         [
-            pytest.param(lambda struct: struct.payload, "{...}", id="cyclic_mapping"),
-            pytest.param(lambda struct: struct, "...", id="struct_holding_itself"),
+            pytest.param(
+                lambda struct: struct.payload.update(password="x", self=struct.payload),
+                "MutableEnvelope(payload={'password': '***', 'self': {...}})",
+                id="cyclic_mapping",
+            ),
+            pytest.param(
+                lambda struct: struct.payload.update(password="x", self=struct),
+                "MutableEnvelope(payload={'password': '***', 'self': ...})",
+                id="struct_holding_itself",
+            ),
+            pytest.param(
+                lambda struct: struct.payload.update(self=struct, password="x"),
+                "MutableEnvelope(payload={'self': ..., 'password': '***'})",
+                id="struct_in_mapping_points_back",
+            ),
         ],
     )
     def test_a_cycle_shows_as_msgspec_shows_it(
-        self, closing: Callable[[MutableEnvelope], object], shown: str
+        self, fill: Callable[[MutableEnvelope], None], shown: str
     ) -> None:
-        struct = make(MutableEnvelope, payload={"password": "x"})
-        struct.payload["self"] = closing(struct)
+        struct = make(MutableEnvelope, payload={})
+        fill(struct)
 
-        assert repr(struct) == f"MutableEnvelope(payload={{'password': '***', 'self': {shown}}})"
+        assert repr(struct) == shown
 
     def test_rich_shows_the_masked_value(self) -> None:
         struct = make(StrictEnvelope, payload={"password": "hunter2"})
@@ -304,4 +317,6 @@ class TestMaskStructure:
     def test_a_non_string_key_is_kept_as_written(
         self, render: Callable[[RedactedMap], str]
     ) -> None:
-        assert render(RedactedMap({"ports": {1: "http"}})) == "{'ports': {1: 'http'}}"
+        mapping = RedactedMap({"ports": {1: "http"}, "conn": {"password": "x", 1: "one"}})
+
+        assert render(mapping) == "{'ports': {1: 'http'}, 'conn': {'password': '***', 1: 'one'}}"
