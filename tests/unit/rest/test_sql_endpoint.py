@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from http import HTTPStatus
 from typing import Any
 
+import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from loom.core.errors import SystemError as LoomSystemError
@@ -15,7 +17,14 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.sql.abc import SqlExecutionError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.core.stores.sql.service import SqlQueryService
+from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge, ErrorField
 from loom.rest.fastapi.sql import mount_sql_endpoints
+from tests.helpers.asgi import (
+    AnotherRequestsRefusal,
+    HttpExceptionRecorder,
+    RaisingReceive,
+    failing_http_exception_handler,
+)
 from tests.helpers.deep_json import assert_too_deep_for_msgspec, fixed_thread_stack, nested_array
 from tests.unit.core.sql._fakes import (
     FakeSqlExecutor,
@@ -54,48 +63,6 @@ def _client(executor: FakeSqlExecutor, **conn_overrides: Any) -> TestClient:
     config = make_sql_config(analytics=_endpoint_connection(**conn_overrides))
     app = _make_app(config, {"analytics": executor})
     return TestClient(app, raise_server_exceptions=False)
-
-
-async def _asgi_post(
-    app: FastAPI,
-    path: str,
-    chunks: list[bytes],
-    headers: list[tuple[bytes, bytes]],
-) -> tuple[int, int]:
-    """POST raw body *chunks* to *app* over ASGI; return (status, chunks consumed)."""
-    messages: list[dict[str, Any]] = [
-        {"type": "http.request", "body": chunk, "more_body": True} for chunk in chunks
-    ]
-    messages.append({"type": "http.request", "body": b"", "more_body": False})
-    consumed = 0
-    sent: list[dict[str, Any]] = []
-
-    async def receive() -> dict[str, Any]:
-        nonlocal consumed
-        message = messages[consumed]
-        consumed += 1
-        return message
-
-    async def send(message: dict[str, Any]) -> None:
-        sent.append(message)
-
-    scope: dict[str, Any] = {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": "POST",
-        "scheme": "http",
-        "path": path,
-        "raw_path": path.encode(),
-        "query_string": b"",
-        "root_path": "",
-        "headers": headers,
-        "client": ("testclient", 50000),
-        "server": ("testserver", 80),
-    }
-    await app(scope, receive, send)
-    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
-    return status, consumed
 
 
 class TestSqlEndpointEnvelope:
@@ -245,11 +212,12 @@ class TestSqlEndpointErrorBodies:
         assert record.exc_info is not None
         assert str(record.exc_info[1]) == "clickhouse.internal:9000 refused"
 
-    def test_an_unexpected_error_answers_the_generic_500_body(
-        self,
-    ) -> None:
-        """An unhandled failure answers the router's generic 500, byte for byte."""
-        client = _client(FakeSqlExecutor(error=RuntimeError("boom")))
+    @pytest.mark.parametrize(
+        "error", [RuntimeError("boom"), BodyTooLarge(7)], ids=["runtime", "body-too-large"]
+    )
+    def test_an_unexpected_error_answers_the_generic_500_body(self, error: Exception) -> None:
+        """An unhandled failure after the body was read answers the generic 500, byte for byte."""
+        client = _client(FakeSqlExecutor(error=error))
         response = client.post("/sql/analytics", json={"sql": "SELECT 1"})
         assert (response.status_code, response.content) == (
             HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -270,22 +238,7 @@ class TestSqlEndpointBodyCap:
     def test_the_413_body_is_the_standard_payload_too_large_body(
         self,
     ) -> None:
-        """The 413 carries the same bytes as the application-wide body cap."""
-        client = _client(FakeSqlExecutor(), max_sql_bytes=64)
-        response = client.post(
-            "/sql/analytics",
-            content=b"x" * (128 * 1024),
-            headers={"content-type": "application/json"},
-        )
-        assert response.content == (
-            b'{"detail":{"code":"payload_too_large","message":"Request body exceeds the maximum'
-            b' accepted size (65600 bytes)","trace_id":null}}'
-        )
-
-    def test_rejects_a_giant_body_with_413_without_invoking_the_executor(
-        self,
-    ) -> None:
-        """A body over ``max_sql_bytes`` plus the fixed overhead is rejected 413 up front."""
+        """The 413 carries the same bytes as the application-wide body cap and runs nothing."""
         executor = FakeSqlExecutor()
         client = _client(executor, max_sql_bytes=64)
         response = client.post(
@@ -293,43 +246,57 @@ class TestSqlEndpointBodyCap:
             content=b"x" * (128 * 1024),
             headers={"content-type": "application/json"},
         )
-        detail = response.json()["detail"]
-        assert (response.status_code, detail["code"], "trace_id" in detail, executor.calls) == (
+        assert (response.status_code, response.content, executor.calls) == (
             413,
-            "payload_too_large",
-            True,
+            b'{"detail":{"code":"payload_too_large","message":"Request body exceeds the maximum'
+            b' accepted size (65600 bytes)","trace_id":null}}',
             [],
         )
 
-    async def test_lying_content_length_is_still_capped_by_the_stream_read(
+    @pytest.mark.parametrize(
+        ("wrapper", "options", "status"),
+        [
+            (BodySizeLimitMiddleware, {"max_bytes": 16}, 413),
+            (RaisingReceive, {"error": BodyTooLarge(7)}, 500),
+            (AnotherRequestsRefusal, {}, 500),
+        ],
+        ids=["application-cap", "raised-by-the-transport", "another-requests-refusal"],
+    )
+    async def test_a_refusal_its_own_limit_did_not_make_is_an_unhandled_failure(
         self,
+        caplog: pytest.LogCaptureFixture,
+        wrapper: type,
+        options: dict[str, Any],
+        status: int,
     ) -> None:
-        """A small Content-Length cannot bypass the cap: the capped stream read is authoritative."""
-        executor = FakeSqlExecutor()
-        config = make_sql_config(analytics=_endpoint_connection(max_sql_bytes=64))
-        app = _make_app(config, {"analytics": executor})
-        chunks = [b"x" * (16 * 1024) for _ in range(8)]  # 128 KiB stream vs a 10-byte header
-        status, _ = await _asgi_post(
-            app,
-            "/sql/analytics",
-            chunks,
-            headers=[(b"content-type", b"application/json"), (b"content-length", b"10")],
-        )
-        assert (status, executor.calls) == (413, [])
+        """Only the endpoint's limit makes its 413; the wrapper answers any other refusal."""
 
-    async def test_chunked_body_without_content_length_is_capped_cutting_the_read(
-        self,
-    ) -> None:
-        """Without Content-Length (chunked) the read stops as soon as the cap is crossed."""
-        executor = FakeSqlExecutor()
-        config = make_sql_config(analytics=_endpoint_connection(max_sql_bytes=64))
-        app = _make_app(config, {"analytics": executor})
-        chunks = [b"x" * (16 * 1024) for _ in range(32)]  # 512 KiB total; cap crossed early
-        status, consumed = await _asgi_post(
-            app, "/sql/analytics", chunks, headers=[(b"content-type", b"application/json")]
+        async def chunked() -> AsyncIterator[bytes]:
+            for _ in range(3):
+                yield b"x" * 10
+
+        app = _make_app(make_sql_config(analytics=_endpoint_connection()), {})
+        app.add_exception_handler(HTTPException, failing_http_exception_handler)
+        app.add_middleware(wrapper, **options)
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post("/sql/analytics", content=chunked())
+
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert (response.status_code, errors) == (status, ["loom.rest.sql_endpoint_unhandled"])
+
+    def test_the_413_reaches_a_custom_handler_uncaused_and_keyed_by_error_field(self) -> None:
+        """The endpoint's own 413 is raised on its own, its detail keyed like a mapped error."""
+        recorder = HttpExceptionRecorder()
+        app = _make_app(make_sql_config(analytics=_endpoint_connection(max_sql_bytes=64)), {})
+        app.add_exception_handler(HTTPException, recorder)
+        TestClient(app).post("/sql/analytics", content=b"x" * (128 * 1024))
+        [refusal] = recorder.seen
+        assert ([type(key) for key in refusal.detail], refusal.__cause__, refusal.__context__) == (
+            [ErrorField] * 3,
+            None,
+            None,
         )
-        assert (status, executor.calls) == (413, [])
-        assert consumed < len(chunks)  # the read was cut, never buffered to the end
 
 
 class TestSqlEndpointRequestBody:
@@ -340,11 +307,12 @@ class TestSqlEndpointRequestBody:
             b"{not json",
             b"",
             b'{"sql": "SELECT \xff"}',
+            b'{"sql": "echo-marker',
         ],
-        ids=["gzip_like", "syntax", "empty", "not_utf8_in_string"],
+        ids=["gzip_like", "syntax", "empty", "not_utf8_in_string", "unterminated-marker"],
     )
     def test_malformed_body_returns_the_standard_400(self, body: bytes) -> None:
-        """A body that is not well-formed JSON → 400 ``bad_request``, never executed."""
+        """A body that is not well-formed JSON → 400 ``bad_request``, never executed nor echoed."""
         executor = FakeSqlExecutor()
         client = _client(executor)
         response = client.post(
@@ -354,19 +322,16 @@ class TestSqlEndpointRequestBody:
         assert (response.status_code, executor.calls) == (HTTPStatus.BAD_REQUEST, [])
         assert detail.keys() == {"code", "message", "trace_id"}
         assert (detail["code"], detail["message"]) == ("bad_request", _MALFORMED_BODY_MESSAGE)
-
-    def test_malformed_body_is_not_echoed(
-        self,
-    ) -> None:
-        """The 400 carries a fixed message, not the decoder's view of the input."""
-        client = _client(FakeSqlExecutor())
-        response = client.post(
-            "/sql/analytics",
-            content=b'{"sql": "echo-marker',
-            headers={"content-type": "application/json"},
-        )
-        assert response.status_code == HTTPStatus.BAD_REQUEST
         assert "echo-marker" not in response.text
+
+    def test_the_400_reaches_a_custom_handler_keyed_by_error_field(self) -> None:
+        """The endpoint's malformed-body refusal keys its detail like a mapped error."""
+        recorder = HttpExceptionRecorder()
+        app = _make_app(make_sql_config(analytics=_endpoint_connection()), {})
+        app.add_exception_handler(HTTPException, recorder)
+        TestClient(app).post("/sql/analytics", content=b"{not json")
+        [refusal] = recorder.seen
+        assert [type(key) for key in refusal.detail] == [ErrorField] * 3
 
     def test_too_deeply_nested_body_returns_the_standard_400(
         self,

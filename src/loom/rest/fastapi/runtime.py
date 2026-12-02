@@ -50,10 +50,10 @@ from loom.core.stores import (
 )
 from loom.core.stores.catalog import SQLALCHEMY_BACKEND, StoreKey, store_of
 from loom.core.use_case.constants import CrudOp
+from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
 from loom.prometheus import PrometheusExecutionObserver
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.prometheus.middleware import PrometheusMiddleware
-from loom.rest._body import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
 from loom.rest.auth import (
     Authenticator,
     JwtAuthConfig,

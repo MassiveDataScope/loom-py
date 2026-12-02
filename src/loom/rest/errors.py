@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
-from enum import StrEnum
+from collections.abc import Callable, Mapping
 from http import HTTPStatus
 from typing import Any, ClassVar
 
@@ -22,43 +21,17 @@ from loom.core.errors import (
     RuleViolationsError,
 )
 from loom.core.errors.codes import ErrorCode
-from loom.core.tracing import get_trace_id
+from loom.http import asgi
+from loom.http.asgi import HttpErrorResponse
 from loom.rest.constants import BEARER_CHALLENGE, RETRY_AFTER_HEADER, WWW_AUTHENTICATE_HEADER
 from loom.rest.event import RestEvent, RestKey
 
 _DESCRIPTION_MAX_LENGTH = 256
-_INTERNAL_ERROR_MESSAGE = "An unexpected error occurred"
+INTERNAL_ERROR_MESSAGE = "An unexpected error occurred"
+"""The fixed text of a ``5xx`` that does not opt into showing its own."""
 _UNAVAILABLE_MESSAGE = "The service is temporarily unavailable"
 _logger = logging.getLogger(__name__)
-
-
-class ErrorField(StrEnum):
-    """Keys used in all HTTP error response bodies.
-
-    Using ``StrEnum`` guarantees JSON serialisation produces plain strings
-    while keeping references typo-proof and IDE-navigable.
-
-    Example response body::
-
-        {
-            "code": "not_found",
-            "message": "User with id=42 not found",
-            "entity": "User",
-            "id": 42,
-            "trace_id": "abc-123"
-        }
-    """
-
-    CODE = "code"
-    MESSAGE = "message"
-    TRACE_ID = "trace_id"
-    ENTITY = "entity"
-    ID = "id"
-    VIOLATIONS = "violations"
-    FIELD = "field"
-    COMMITTED = "committed"
-    REASON = "reason"
-    MISSING = "missing"
+_FieldProjection = Callable[[Any], dict[str, Any]]
 
 
 class HttpErrorMapper:
@@ -147,6 +120,46 @@ class HttpErrorMapper:
         ErrorCode.BOUNDARY_TYPE_UNSUPPORTED: HTTPStatus.INTERNAL_SERVER_ERROR,
     }
 
+    _TYPED_FIELDS: ClassVar[tuple[tuple[type[CodedError], _FieldProjection], ...]] = (
+        (
+            NotFound,
+            lambda error: {
+                asgi.ErrorField.ENTITY: error.entity,
+                asgi.ErrorField.ID: error.id,
+            },
+        ),
+        (
+            Forbidden,
+            lambda error: {
+                **({asgi.ErrorField.REASON: error.reason} if error.reason is not None else {}),
+                **({asgi.ErrorField.MISSING: list(error.missing)} if error.missing else {}),
+            },
+        ),
+        (RuleViolationError, lambda error: {asgi.ErrorField.FIELD: error.field}),
+        (
+            RuleViolationsError,
+            lambda error: {
+                asgi.ErrorField.VIOLATIONS: [
+                    {
+                        asgi.ErrorField.FIELD: violation.field,
+                        asgi.ErrorField.MESSAGE: violation.message,
+                    }
+                    for violation in error.violations
+                ]
+            },
+        ),
+        (
+            BoundaryValidationError,
+            lambda error: {
+                asgi.ErrorField.VIOLATIONS: [
+                    {asgi.ErrorField.FIELD: field, asgi.ErrorField.MESSAGE: message}
+                    for field, message in error.violations
+                ]
+            },
+        ),
+        (PostCommitError, lambda error: {asgi.ErrorField.COMMITTED: error.committed}),
+    )
+
     def to_http(self, error: CodedError) -> HTTPException:
         """Convert a ``CodedError`` to an ``HTTPException``.
 
@@ -155,7 +168,8 @@ class HttpErrorMapper:
 
         Returns:
             ``HTTPException`` with the appropriate status code and a
-            structured detail body keyed by :class:`ErrorField`.  A ``401``
+            structured detail body keyed by
+            :class:`~loom.http.asgi.ErrorField`.  A ``401``
             also carries the ``WWW-Authenticate`` challenge required by
             RFC 9110 §11.6.1, and a :class:`~loom.core.errors.RateLimited`
             the ``Retry-After`` delay of RFC 9110 §10.2.3. A misdeclared
@@ -163,21 +177,117 @@ class HttpErrorMapper:
             and this method does not raise for one.
         """
         try:
-            return _convert(self, error)
+            return self._convert(error)
         except _Misdeclared:
             _logger.error(
                 RestEvent.HTTP_ERROR_MISDECLARED,
                 extra={RestKey.ERROR_CLASS: type(error).__qualname__},
                 exc_info=True,
             )
-            return _internal_fallback(error)
+            return self.http_exception_of(
+                HttpErrorResponse(
+                    HTTPStatus.INTERNAL_SERVER_ERROR, error.code, INTERNAL_ERROR_MESSAGE
+                )
+            )
+
+    @staticmethod
+    def http_exception_of(response: HttpErrorResponse) -> HTTPException:
+        """Return *response* as the ``HTTPException`` a FastAPI handler raises.
+
+        Args:
+            response: Standard error response to answer with.
+        """
+        return HTTPException(
+            status_code=response.status,
+            detail=response.detail(),
+            headers=dict(response.headers) or None,
+        )
+
+    @staticmethod
+    def public_message(status: int, message: str, *, reveal: bool = False) -> str:
+        """Return *message*, or the fixed one a ``5xx`` answers with instead.
+
+        Args:
+            status: HTTP status of the answer.
+            message: The error's own message.
+            reveal: The error's ``public_message`` opt-in. A ``5xx`` shows
+                *message* only when it is true.
+        """
+        if reveal or status < HTTPStatus.INTERNAL_SERVER_ERROR:
+            return message
+        if status == HTTPStatus.SERVICE_UNAVAILABLE:
+            return _UNAVAILABLE_MESSAGE
+        return INTERNAL_ERROR_MESSAGE
+
+    def _convert(self, error: CodedError) -> HTTPException:
+        status = self._status_for(error)
+        message = self.public_message(status, error.message, reveal=error.public_message is True)
+        detail = HttpErrorResponse(status, error.code, message).detail()
+        detail.update(self._typed_fields(error))
+        detail.update(self._public_detail(error, owned=detail))
+        return HTTPException(
+            status_code=status, detail=detail, headers=self._headers(error, status)
+        )
 
     def _status_for(self, error: CodedError) -> HTTPStatus:
-        """Return the error's declared status, or the one its code maps to."""
+        """Return the error's declared status, or the one its code maps to.
+
+        A declared bare int is normalised with :class:`HTTPStatus`, so ``401``
+        is :attr:`HTTPStatus.UNAUTHORIZED`. ``bool`` is not a status, and
+        neither is an unassigned code nor one below ``400``.
+        """
         declared = error.http_status
         if declared is None:
             return self._STATUS.get(error.code, HTTPStatus.INTERNAL_SERVER_ERROR)
-        return _coerce_status(declared)
+        if isinstance(declared, int) and declared >= HTTPStatus.BAD_REQUEST:
+            try:
+                return HTTPStatus(declared)
+            except ValueError:
+                pass
+        raise _Misdeclared("http_status is not a registered 4xx or 5xx status")
+
+    @classmethod
+    def _typed_fields(cls, error: CodedError) -> dict[str, Any]:
+        """Return the detail fields of every typed error *error* is, in table order.
+
+        An error class may combine several of these types, and then carries
+        the fields of each; a later type's field replaces an earlier one's.
+        """
+        fields: dict[str, Any] = {}
+        for error_type, project in cls._TYPED_FIELDS:
+            if isinstance(error, error_type):
+                fields.update(project(error))
+        return fields
+
+    @staticmethod
+    def _public_detail(error: CodedError, *, owned: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Return the error's ``public_detail``.
+
+        *owned* is what the response already carries, including a
+        type-specific field such as ``entity``. A public field must not
+        replace one of them; keys are compared as text, so enum keys match.
+        """
+        try:
+            extra = error.public_detail()
+        except Exception as exc:
+            raise _Misdeclared(f"public_detail raised {type(exc).__name__}") from None
+        if not isinstance(extra, Mapping):
+            raise _Misdeclared("public_detail did not return a mapping")
+        overlap = set(owned) & set(extra)
+        if overlap:
+            names = ", ".join(sorted(overlap))
+            raise _Misdeclared(f"public_detail overrides a field the mapper owns: {names}")
+        return extra
+
+    @staticmethod
+    def _headers(error: CodedError, status: HTTPStatus) -> dict[str, str] | None:
+        if isinstance(error, InsufficientAuthentication):
+            return {WWW_AUTHENTICATE_HEADER: _step_up_challenge(error)}
+        if status is HTTPStatus.UNAUTHORIZED:
+            return dict(BEARER_CHALLENGE)
+        if isinstance(error, RateLimited):
+            return {RETRY_AFTER_HEADER: str(error.retry_after)}
+        return None
 
 
 class _Misdeclared(Exception):
@@ -186,128 +296,6 @@ class _Misdeclared(Exception):
     def __init__(self, problem: str) -> None:
         self.problem = problem
         super().__init__(problem)
-
-
-def _convert(mapper: HttpErrorMapper, error: CodedError) -> HTTPException:
-    status = mapper._status_for(error)
-    detail: dict[str, Any] = {
-        ErrorField.CODE: error.code,
-        ErrorField.MESSAGE: _public_message(
-            status, error.message, reveal=error.public_message is True
-        ),
-        ErrorField.TRACE_ID: get_trace_id(),
-    }
-
-    if isinstance(error, NotFound):
-        detail[ErrorField.ENTITY] = error.entity
-        detail[ErrorField.ID] = error.id
-
-    if isinstance(error, Forbidden):
-        if error.reason is not None:
-            detail[ErrorField.REASON] = error.reason
-        if error.missing:
-            detail[ErrorField.MISSING] = list(error.missing)
-
-    if isinstance(error, RuleViolationError):
-        detail[ErrorField.FIELD] = error.field
-
-    if isinstance(error, RuleViolationsError):
-        detail[ErrorField.VIOLATIONS] = _rule_violation_fields(error.violations)
-
-    if isinstance(error, BoundaryValidationError):
-        detail[ErrorField.VIOLATIONS] = _boundary_violation_fields(error.violations)
-
-    if isinstance(error, PostCommitError):
-        detail[ErrorField.COMMITTED] = error.committed
-
-    _add_public_detail(detail, error)
-    return HTTPException(status_code=status, detail=detail, headers=_headers(error, status))
-
-
-def _internal_fallback(error: CodedError) -> HTTPException:
-    """Answer a misdeclaration with the fixed internal body and nothing else."""
-    return HTTPException(
-        status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-        detail={
-            ErrorField.CODE: error.code,
-            ErrorField.MESSAGE: _INTERNAL_ERROR_MESSAGE,
-            ErrorField.TRACE_ID: get_trace_id(),
-        },
-    )
-
-
-def _coerce_status(declared: object) -> HTTPStatus:
-    """Return *declared* as a 4xx or 5xx status.
-
-    A bare int is accepted and normalised with :class:`HTTPStatus`, so
-    ``401`` is :attr:`HTTPStatus.UNAUTHORIZED`. ``bool`` is not a status,
-    and neither is an unassigned code.
-    """
-    if isinstance(declared, int) and declared >= HTTPStatus.BAD_REQUEST:
-        try:
-            return HTTPStatus(declared)
-        except ValueError:
-            pass
-    raise _Misdeclared("http_status is not a registered 4xx or 5xx status")
-
-
-def _rule_violation_fields(violations: tuple[RuleViolationError, ...]) -> list[dict[str, Any]]:
-    return [
-        {ErrorField.FIELD: violation.field, ErrorField.MESSAGE: violation.message}
-        for violation in violations
-    ]
-
-
-def _boundary_violation_fields(violations: tuple[tuple[str, str], ...]) -> list[dict[str, Any]]:
-    return [{ErrorField.FIELD: field, ErrorField.MESSAGE: message} for field, message in violations]
-
-
-def _add_public_detail(detail: dict[str, Any], error: CodedError) -> None:
-    """Merge ``public_detail`` into *detail*.
-
-    Owned keys are whatever this response already carries, including a
-    type-specific field such as ``entity``. A public field must not replace
-    one of them.
-    """
-    try:
-        extra = error.public_detail()
-    except Exception as exc:
-        raise _Misdeclared(f"public_detail raised {type(exc).__name__}") from None
-    if not isinstance(extra, Mapping):
-        raise _Misdeclared("public_detail did not return a mapping")
-    overlap = _owned_overlap(detail, extra)
-    if overlap:
-        names = ", ".join(sorted(overlap))
-        raise _Misdeclared(f"public_detail overrides a field the mapper owns: {names}")
-    detail.update(extra)
-
-
-def _owned_overlap(detail: Mapping[str, Any], extra: Mapping[str, Any]) -> set[str]:
-    """Keys *extra* would replace. Compared as text, so enum keys match."""
-    return set(detail) & set(extra)
-
-
-def _public_message(status: int, message: str, *, reveal: bool = False) -> str:
-    """Return *message*, or the fixed one a ``5xx`` answers with instead.
-
-    *reveal* is the error's ``public_message`` opt-in. A ``5xx`` shows
-    *message* only when it is true; the default keeps the fixed text.
-    """
-    if reveal or status < HTTPStatus.INTERNAL_SERVER_ERROR:
-        return message
-    if status == HTTPStatus.SERVICE_UNAVAILABLE:
-        return _UNAVAILABLE_MESSAGE
-    return _INTERNAL_ERROR_MESSAGE
-
-
-def _headers(error: CodedError, status: HTTPStatus) -> dict[str, str] | None:
-    if isinstance(error, InsufficientAuthentication):
-        return {WWW_AUTHENTICATE_HEADER: _step_up_challenge(error)}
-    if status is HTTPStatus.UNAUTHORIZED:
-        return dict(BEARER_CHALLENGE)
-    if isinstance(error, RateLimited):
-        return {RETRY_AFTER_HEADER: str(error.retry_after)}
-    return None
 
 
 def _step_up_challenge(error: InsufficientAuthentication) -> str:
