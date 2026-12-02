@@ -26,6 +26,10 @@ from loom.testing import make
 from tests.unit.core.repository.sqlalchemy.migrations.conftest import StoreBuilder
 
 
+class _UnhashableText(str):
+    __hash__ = None  # type: ignore[assignment]
+
+
 class Event(BaseModel, RowScoped):
     __tablename__ = "events"
     __scope_privileges__ = frozenset({Privilege.SELECT})
@@ -110,7 +114,11 @@ class TestPartitionOperations:
     @pytest.mark.parametrize(
         "operation", [EnsureRangePartitionsOp, DetachRangePartitionsOp], ids=["ensure", "detach"]
     )
-    @pytest.mark.parametrize("interval", ["week", []], ids=["unknown", "unhashable"])
+    @pytest.mark.parametrize(
+        "interval",
+        ["week", [], _UnhashableText("month")],
+        ids=["unknown", "unhashable", "unhashable-member-text"],
+    )
     def test_an_invalid_interval_is_refused_when_the_operation_is_built(
         self, operation: type[EnsureRangePartitionsOp | DetachRangePartitionsOp], interval: object
     ) -> None:
