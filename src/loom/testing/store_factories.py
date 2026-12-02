@@ -22,28 +22,24 @@ class PageParamsFactory(SampleFactory[PageParams]):
     """The first page of the default size."""
 
     __set_as_default_factory_for_type__ = True
-    __use_defaults__ = True
 
 
 class FilterParamsFactory(SampleFactory[FilterParams]):
     """No equality filter."""
 
     __set_as_default_factory_for_type__ = True
-    __use_defaults__ = True
 
 
 class QuerySpecFactory(SampleFactory[QuerySpec]):
     """An unfiltered, unsorted query for the first offset page."""
 
     __set_as_default_factory_for_type__ = True
-    __use_defaults__ = True
 
 
 class DatabaseConfigFactory(SampleFactory[DatabaseConfig]):
     """An in-memory SQLite section with every other key at its default."""
 
     __set_as_default_factory_for_type__ = True
-    __use_defaults__ = True
     url = Use(lambda: Dsn("sqlite+aiosqlite:///:memory:"))
 
 
@@ -51,14 +47,12 @@ class SqlEndpointConfigFactory(SampleFactory[SqlEndpointConfig]):
     """No REST endpoint: disabled, with no auth mode."""
 
     __set_as_default_factory_for_type__ = True
-    __use_defaults__ = True
 
 
 class SqlConnectionConfigFactory(SampleFactory[SqlConnectionConfig]):
     """A ClickHouse connection with no role, no endpoint and every limit at its default."""
 
     __set_as_default_factory_for_type__ = True
-    __use_defaults__ = True
     url = Use(lambda: Dsn("http://clickhouse.test:8123"))
 
 
@@ -66,5 +60,4 @@ class SqlExecutionOptionsFactory(SampleFactory[SqlExecutionOptions]):
     """A read-only first page of a thousand rows, with no role."""
 
     __set_as_default_factory_for_type__ = True
-    __use_defaults__ = True
     limit = Use(lambda: 1000)

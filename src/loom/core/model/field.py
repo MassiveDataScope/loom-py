@@ -49,6 +49,11 @@ class Field:
             return KeyFill.SERVER_DEFAULT
         return None
 
+    @property
+    def is_filled_by_store(self) -> bool:
+        """Whether the store fills this column, by a key fill or an on-update value."""
+        return self.key_fill is not None or self.server_onupdate is not None
+
 
 @dataclass(frozen=True, slots=True)
 class ColumnFieldSpec:

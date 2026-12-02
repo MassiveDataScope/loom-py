@@ -120,11 +120,7 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         if field_meta.default is not msgspec.UNSET or not issubclass(cls.__model__, BaseModel):
             return False
         column = get_column_fields(cls.__model__).get(field_meta.name)
-        return (
-            column is not None
-            and column.field.key_fill is None
-            and column.field.server_onupdate is None
-        )
+        return column is not None and not column.field.is_filled_by_store
 
     @classmethod
     def _declares(cls, name: str) -> bool:

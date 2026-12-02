@@ -251,6 +251,9 @@ class _Summary(_Ledger):
     size: ClassVar[int]
 
 
+EU_7_SHA256 = "ae2ba321021dd6733d674e59a82e2638dfc26dd4eee8c10eb5941ff2e35ae9a0"
+
+
 class _Keyed(BaseModel):
     __tablename__ = "make_defaults_keyed"
     __business_key__ = BusinessKey("region", "number")
@@ -308,7 +311,5 @@ class TestBaseModelColumns:
     ) -> None:
         assert getattr(make(_Order), attribute) == left
 
-    def test_a_derived_key_follows_the_business_key(self) -> None:
-        european, american = (make(_Keyed, region=region, number="7") for region in ("eu", "us"))
-
-        assert european.id != american.id
+    def test_a_derived_key_is_derived_from_the_business_key(self) -> None:
+        assert make(_Keyed, region="eu", number="7").id == EU_7_SHA256
