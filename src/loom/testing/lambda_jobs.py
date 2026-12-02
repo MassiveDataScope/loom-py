@@ -1,11 +1,12 @@
 """Run a Lambda ``jobs`` function in process, over the queue its configuration declares, in moto.
 
-Needs the ``testing-aws`` extra (moto). Usage::
+Needs the ``testing-aws`` extra (moto). In the usage below, ``redeliver`` finds
+nothing left to run once the delivery succeeded. Usage::
 
     with LambdaWorker("config.yaml", function="worker", environment="test") as worker:
         result = worker.deliver(SendEmailJob, {"to": "ada@example.com"})
         assert result == {"batchItemFailures": []}
-        assert worker.redeliver() == {"batchItemFailures": []}  # nothing is left to run
+        assert worker.redeliver() == {"batchItemFailures": []}
 """
 
 from __future__ import annotations

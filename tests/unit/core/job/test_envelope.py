@@ -6,7 +6,7 @@ import msgspec
 import pytest
 
 from loom.core.errors import MalformedJobMessage, PostCommitError, UnknownJob
-from loom.core.identity import NO_DELEGATION
+from loom.core.identity import NO_DELEGATION, Delegation, Identity
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobKey
 from loom.core.job.job import Job
@@ -19,27 +19,74 @@ class _AnyJob(Job[None]):
         return None
 
 
+_CALLER = make(
+    Identity,
+    subject="ada",
+    roles=("reader",),
+    attributes={"tenant": "acme"},
+    mechanism="jwt",
+)
+WIRE = (
+    b'{"job":"loom.job._AnyJob","payload":{"to":"ada"},"params":{"limit":3},'
+    b'"trace_id":"trace-1","identity":{"subject":"ada","roles":["reader"],'
+    b'"attributes":{"tenant":"acme"},"mechanism":"jwt","until":1700000000.0},'
+    b'"task_id":"task-1"}'
+)
+
+
+class TestJobEnvelopeWireForm:
+    def test_an_envelope_encodes_to_the_pinned_bytes(self) -> None:
+        body = JobEnvelope.for_job(
+            _AnyJob,
+            delegation=Delegation(_CALLER, 1700000000.0),
+            payload={"to": "ada"},
+            params={"limit": 3},
+            trace_id="trace-1",
+            task_id="task-1",
+        ).encode()
+
+        assert body == WIRE
+
+    def test_the_pinned_bytes_decode_to_the_envelope(self) -> None:
+        assert JobEnvelope.from_json(WIRE) == make(
+            JobEnvelope,
+            job="loom.job._AnyJob",
+            payload={"to": "ada"},
+            params={"limit": 3},
+            trace_id="trace-1",
+            identity={
+                "subject": "ada",
+                "roles": ["reader"],
+                "attributes": {"tenant": "acme"},
+                "mechanism": "jwt",
+                "until": 1700000000.0,
+            },
+            task_id="task-1",
+        )
+
+
 class TestJobEnvelope:
-    @pytest.mark.parametrize("job", ["Task", "loom.job.Task"])
+    @pytest.mark.parametrize("job", ["Task", "loom.job.Task"], ids=["bare", "prefixed"])
     def test_job_name_strips_only_wire_prefix(self, job: str) -> None:
         assert make(JobEnvelope, job=job).job_name == "Task"
 
     def test_wire_name_for(self) -> None:
         assert JobEnvelope.wire_name_for(_AnyJob) == f"loom.job.{_AnyJob.__qualname__}"
 
-    @pytest.mark.parametrize("body", ["{", "null", "[]", '{"job": 3}'])
+    @pytest.mark.parametrize(
+        "body",
+        ["{", "null", "[]", '{"job": 3}'],
+        ids=["truncated", "null", "array", "job-not-string"],
+    )
     def test_decoder_raises_typed_error(self, body: str) -> None:
         with pytest.raises(MalformedJobMessage):
             JobEnvelope.from_json(body)
 
-    @pytest.mark.parametrize(
-        ("error", "is_retryable"),
-        [(MalformedJobMessage("{"), False), (UnknownJob("missing"), True)],
-    )
-    def test_a_malformed_message_is_abandoned_and_an_unknown_job_retried(
-        self, error: Exception, is_retryable: bool
-    ) -> None:
-        assert error.is_retryable is is_retryable  # type: ignore[attr-defined]
+    def test_a_malformed_message_is_not_retried(self) -> None:
+        assert MalformedJobMessage("{").is_retryable is False
+
+    def test_an_unknown_job_is_retried(self) -> None:
+        assert UnknownJob("missing").is_retryable is True
 
     def test_post_commit_failure_log_fields(self) -> None:
         error = PostCommitError(committed=True, failures=(ValueError("failed"),))
