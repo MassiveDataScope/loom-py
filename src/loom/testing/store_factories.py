@@ -11,6 +11,7 @@ from __future__ import annotations
 from polyfactory import Use
 
 from loom.core.model.redaction import Dsn
+from loom.core.model.scoped import ScopeColumn
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.repository.query import FilterParams, PageParams, QuerySpec
 from loom.testing.data import SampleFactory
@@ -43,3 +44,11 @@ class DatabaseConfigFactory(SampleFactory[DatabaseConfig]):
     __set_as_default_factory_for_type__ = True
     __use_defaults__ = True
     url = Use(lambda: Dsn("sqlite+aiosqlite:///:memory:"))
+
+
+class ScopeColumnFactory(SampleFactory[ScopeColumn]):
+    """A column ``holder`` scoped on reads and writes; a generated name is no SQL identifier."""
+
+    __set_as_default_factory_for_type__ = True
+    column = Use(lambda: "holder")
+    on = Use(lambda: "both")

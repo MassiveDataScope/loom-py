@@ -6,13 +6,11 @@ from collections.abc import Iterator, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any
 
-Rows = Sequence[tuple[Any, ...]]
-
 
 class RecordedRows:
     """The rows one statement answered."""
 
-    def __init__(self, rows: Rows) -> None:
+    def __init__(self, rows: Sequence[tuple[Any, ...]]) -> None:
         self._rows = rows
 
     def __iter__(self) -> Iterator[tuple[Any, ...]]:
@@ -32,7 +30,7 @@ class RecordingExecutor:
 
     def __init__(
         self,
-        answers: Mapping[str, Sequence[Rows | Exception]] | None = None,
+        answers: Mapping[str, Sequence[Sequence[tuple[Any, ...]] | Exception]] | None = None,
         *,
         info: dict[str, Any] | None = None,
     ) -> None:

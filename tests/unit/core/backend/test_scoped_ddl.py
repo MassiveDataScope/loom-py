@@ -25,6 +25,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     PROTECT,
     SCHEMA_KEY,
     UNPROTECT,
+    GuardProtection,
     GuardSearchPath,
     GuardTable,
     check_dialect,
@@ -141,7 +142,7 @@ class TestGuardTable:
         scoped = scoped_tables(_metadata_of(AcmeScopedNote))[(None, "notes")]
 
         make(GuardTable, schema="s1", name="notes").protect(
-            executor, scoped.scope_documents(), privilege_names(scoped.privileges)
+            executor, GuardProtection.from_scoped(scoped)
         )
 
         [(statement, parameters)] = executor.calls
@@ -210,18 +211,22 @@ class TestGuardTable:
 
 
 class TestListenerRegistration:
-    def test_compile_registers_hatch_and_protect_listeners_on_a_scoped_table(self) -> None:
+    def test_compile_opens_the_hatch_before_a_scoped_table_is_created(self) -> None:
         metadata = _metadata()
 
         compile_all(AcmeScopedNote, metadata=metadata)
 
-        table, scoped = metadata.tables["notes"], scoped_tables(metadata)[(None, "notes")]
+        assert _ddl(metadata.tables["notes"], "before_create") == [(OPEN_HATCH, None)]
+
+    def test_compile_protects_a_scoped_table_after_it_is_created(self) -> None:
+        metadata = _metadata()
         expected = RecordingExecutor()
-        make(GuardTable, schema="s1", name="notes").protect(
-            expected, scoped.scope_documents(), privilege_names(scoped.privileges)
-        )
-        assert _ddl(table, "before_create") == [(OPEN_HATCH, None)]
-        assert _ddl(table, "after_create") == expected.calls
+
+        compile_all(AcmeScopedNote, metadata=metadata)
+
+        protection = GuardProtection.from_scoped(scoped_tables(metadata)[(None, "notes")])
+        make(GuardTable, schema="s1", name="notes").protect(expected, protection)
+        assert _ddl(metadata.tables["notes"], "after_create") == expected.calls
 
     def test_compile_registers_grant_listeners_on_a_global_table_with_privileges(self) -> None:
         metadata = _metadata()
@@ -238,13 +243,13 @@ class TestListenerRegistration:
 
         assert len(_ddl(metadata.tables["notes"], "after_create")) == 1
 
-    def test_without_a_schema_in_the_metadata_nothing_is_registered(self) -> None:
+    @pytest.mark.parametrize("table", ["notes", "kinds"], ids=["scoped", "granted"])
+    def test_without_a_schema_in_the_metadata_nothing_is_registered(self, table: str) -> None:
         metadata = MetaData()
 
         compile_all(AcmeScopedNote, Kind, metadata=metadata)
 
-        assert _ddl(metadata.tables["notes"], "after_create") == []
-        assert _ddl(metadata.tables["kinds"], "after_create") == []
+        assert _ddl(metadata.tables[table], "after_create") == []
 
 
 class AcmeDdlLedger(BaseModel, RowScoped):

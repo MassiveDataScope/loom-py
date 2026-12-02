@@ -131,7 +131,7 @@ async def verify(url: str, schema: StoreSchema) -> Report:
             findings += await audit_shape_findings(connection, bootstrap.schema)
         findings += await _registry(connection, schema.scoped, bootstrap)
         findings += await _protection(connection, schema.scoped, bootstrap)
-        findings += await _assertion(connection)
+        findings += await _assertion(connection, path)
         await connection.run_sync(path.put_guard_first)
         acl, sequences = await _acl(connection, bootstrap.schema)
         findings += _group_privileges(acl, schema.scoped, bootstrap)
@@ -230,9 +230,9 @@ async def _protection(
     return [_finding(problem, problem.subject) for problem in problems]
 
 
-async def _assertion(connection: AsyncConnection) -> list[Finding]:
+async def _assertion(connection: AsyncConnection, path: GuardSearchPath) -> list[Finding]:
     try:
-        await connection.run_sync(GuardSearchPath.assert_schema)
+        await connection.run_sync(path.assert_schema)
     except DBAPIError as exc:
         await connection.rollback()
         return [Finding(None, "assertion", "passes", str(exc.orig))]

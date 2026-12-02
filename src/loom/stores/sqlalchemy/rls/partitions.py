@@ -38,7 +38,6 @@ from loom.stores.sqlalchemy.scoped_ddl import (
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
 
-_PartitionCall = Callable[[Connection, GuardTable], tuple[str, ...]]
 _LANDING: Final = text(LANDING)
 _LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
 _SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
@@ -122,6 +121,7 @@ class _PartitionRun:
 
     store: StoreSchema
     bootstrap: BootstrapConfig
+    path: GuardSearchPath
     table: str
     lock_timeout: str
 
@@ -138,9 +138,13 @@ class _PartitionRun:
             validate_timeout(lock_timeout)
         except ValueError as exc:
             raise ConfigError(f"partitions: {exc}") from exc
-        return cls(store, bootstrap, table, lock_timeout)
+        return cls(store, bootstrap, GuardSearchPath.from_bootstrap(bootstrap), table, lock_timeout)
 
-    async def on(self, target: str | AsyncConnection, call: _PartitionCall) -> tuple[str, ...]:
+    async def on(
+        self,
+        target: str | AsyncConnection,
+        call: Callable[[Connection, GuardTable], tuple[str, ...]],
+    ) -> tuple[str, ...]:
         """Make ``call`` in the caller's transaction, or in one of its own at the URL ``target``.
 
         Raises:
@@ -155,20 +159,23 @@ class _PartitionRun:
             return await connection.run_sync(self._in_own_transaction, call)
 
     def _in_callers_transaction(
-        self, connection: Connection, call: _PartitionCall
+        self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
     ) -> tuple[str, ...]:
-        path = self._locked(connection)
-        with path.guard_first(connection):
-            return call(connection, path.table(self.table))
+        self._lock_as_owner(connection)
+        with self.path.guard_first(connection):
+            return call(connection, self.path.table(self.table))
 
-    def _in_own_transaction(self, connection: Connection, call: _PartitionCall) -> tuple[str, ...]:
-        path = self._locked(connection)
-        path.put_guard_first(connection)
-        changed = call(connection, path.table(self.table))
-        path.assert_schema(connection)
+    def _in_own_transaction(
+        self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
+    ) -> tuple[str, ...]:
+        self._lock_as_owner(connection)
+        self.path.put_guard_first(connection)
+        changed = call(connection, self.path.table(self.table))
+        self.path.assert_schema(connection)
         return changed
 
-    def _locked(self, connection: Connection) -> GuardSearchPath:
+    def _lock_as_owner(self, connection: Connection) -> None:
+        """Take the schema lock, then refuse anyone but the owner on a guard with partitions."""
         schema, owner = self.bootstrap.schema, self.bootstrap.roles.owner
         connection.execute(_LOCK_TIMEOUT, {"lock": self.lock_timeout})
         connection.execute(_SCHEMA_LOCK, {"schema": schema})
@@ -178,8 +185,6 @@ class _PartitionRun:
                 f"partitions are managed by the migrator acting as {owner!r} inside schema "
                 f"{schema!r}, found {user!r} in {landed!r}"
             )
-        path = GuardSearchPath.from_bootstrap(self.bootstrap)
         require_installed_revision(
-            connection, path.guard, minimum=GUARD_REVISIONS.partition_revision
+            connection, self.path.guard, minimum=GUARD_REVISIONS.partition_revision
         )
-        return path

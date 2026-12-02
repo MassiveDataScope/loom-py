@@ -151,19 +151,42 @@ class GuardSearchPath:
             if not aborted:
                 self.put_application_first(connection)
 
-    @staticmethod
-    def open_hatch(connection: SyncExecutor) -> None:
-        """Open the guard's hatch for the rest of the transaction; the guard is first."""
+    def open_hatch(self, connection: SyncExecutor) -> None:
+        """Open the hatch of the guard of ``schema`` for the rest of the transaction.
+
+        The caller has put the guard first.
+        """
         connection.execute(_OPEN_HATCH)
 
-    @staticmethod
-    def assert_schema(connection: SyncExecutor) -> None:
-        """Run the guard's assertion over the application schema; the guard is first."""
+    def assert_schema(self, connection: SyncExecutor) -> None:
+        """Run the guard's assertion over ``schema``; the caller has put the guard first."""
         connection.execute(_ASSERT_SCHEMA)
 
     def table(self, name: str) -> GuardTable:
         """The table ``name`` of the application schema, as the guard is called about it."""
         return GuardTable(self.schema, name)
+
+
+@dataclass(frozen=True, slots=True)
+class GuardProtection:
+    """The scope documents and privileges the guard protects a scoped table with.
+
+    Both are the guard's wire format, the one revision files store:
+    ``scopes`` holds one ``{"col", "scope", "on", "elevable"}`` document per
+    scoped column, ``privileges`` the privilege names in canonical order.
+    """
+
+    scopes: Sequence[Mapping[str, Any]]
+    privileges: Sequence[str]
+
+    @classmethod
+    def from_scoped(cls, scoped: ScopedTable) -> GuardProtection:
+        """The protection ``scoped`` declares."""
+        scopes = [
+            {"col": s.column, "scope": s.scope, "on": s.on, "elevable": s.elevable}
+            for s in scoped.scopes
+        ]
+        return cls(scopes, privilege_names(scoped.privileges))
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,15 +208,12 @@ class GuardTable:
         schema_identifier(self.schema)
         sql_identifier(self.name)
 
-    def protect(
-        self,
-        connection: SyncExecutor,
-        scopes: Sequence[Mapping[str, Any]],
-        privileges: Sequence[str],
-    ) -> None:
-        """Register and protect the table with these scope documents and privileges."""
-        parameters = {**self._parameters, "scopes": json.dumps(scopes), "privileges": privileges}
-        connection.execute(_PROTECT, parameters)
+    def protect(self, connection: SyncExecutor, protection: GuardProtection) -> None:
+        """Register and protect the table with ``protection``."""
+        scopes, privileges = json.dumps(protection.scopes), protection.privileges
+        connection.execute(
+            _PROTECT, {**self._parameters, "scopes": scopes, "privileges": privileges}
+        )
 
     def unprotect(self, connection: SyncExecutor) -> None:
         """Unregister the table and drop its protection; the hatch is open."""
@@ -299,25 +319,30 @@ def register_listeners(
 ) -> None:
     """Attach the Postgres-only listeners once per table.
 
-    The scope documents and the table's name are validated here, when the
-    model compiles.
+    The table's name is validated here, when the model compiles.
     """
     if table.info.get(_REGISTERED):
         return
     table.info[_REGISTERED] = True
     if scoped is not None:
-        protect = partial(
-            GuardTable(schema, table.name).protect,
-            scopes=scoped.scope_documents(),
-            privileges=privilege_names(scoped.privileges),
-        )
-        event.listen(table, "before_create", _postgres_only(GuardSearchPath.open_hatch))
+        protection = GuardProtection.from_scoped(scoped)
+        protect = partial(GuardTable(schema, table.name).protect, protection=protection)
+        event.listen(table, "before_create", _postgres_only(_open_hatch))
         event.listen(table, "after_create", _postgres_only(protect))
         return
     if any(privileges.values()):
         readers, writers = group_privilege_names(privileges)
         grant = partial(GuardTable(schema, table.name).grant, readers=readers, writers=writers)
         event.listen(table, "after_create", _postgres_only(grant))
+
+
+def _open_hatch(connection: Connection) -> None:
+    """Open the guard's hatch before a scoped table is created.
+
+    A DDL listener's call: outside ``create_schema`` no ``GuardSearchPath`` is
+    on the connection, so the hatch is opened without one.
+    """
+    connection.execute(_OPEN_HATCH)
 
 
 def _postgres_only(call: Callable[[Connection], None]) -> Callable[..., None]:

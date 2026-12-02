@@ -3,7 +3,10 @@ from __future__ import annotations
 import pytest
 
 from loom.core.errors import InvalidValue
+from loom.core.model import BaseModel, RowScoped, ScopedField
+from loom.core.model.introspection import scope_columns
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
+from loom.core.model.types import String
 from loom.testing import make
 
 NOTES = make(ScopedTable, name="notes", partition_by=None)
@@ -35,14 +38,23 @@ class TestScopedTables:
             ScopedTables((NOTES, repeated))
 
 
-class TestScopeDocuments:
+class AcmeOrderedNote(BaseModel, RowScoped):
+    __tablename__ = "ordered_notes"
+    order: str = ScopedField(String(36), primary_key=True, scope="holder")
+
+
+class TestScopeColumn:
     @pytest.mark.parametrize(
         ("column", "on", "match"),
         [("Bad-Col", "both", "identifier"), ("key", "never", "reach")],
         ids=["column-not-an-identifier", "unknown-reach"],
     )
-    def test_an_invalid_scope_is_rejected(self, column: str, on: str, match: str) -> None:
-        table = make(ScopedTable, scopes=(make(ScopeColumn, column=column, on=on),))
-
+    def test_an_invalid_scope_is_rejected_when_built(
+        self, column: str, on: str, match: str
+    ) -> None:
         with pytest.raises(InvalidValue, match=match):
-            table.scope_documents()
+            ScopeColumn("holder", column, on, elevable=False)  # type: ignore[arg-type]
+
+    def test_a_scoped_column_postgres_would_not_keep_is_refused_without_a_guard(self) -> None:
+        with pytest.raises(InvalidValue, match="identifier"):
+            scope_columns(AcmeOrderedNote)

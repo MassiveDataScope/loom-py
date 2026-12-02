@@ -28,12 +28,24 @@ class RowScoped:
 
 @dataclass(frozen=True, slots=True)
 class ScopeColumn:
-    """One scoped column: which scope, which column, and how far it reaches."""
+    """One scoped column: which scope, which column, and how far it reaches.
+
+    Raises:
+        InvalidValue: When the column is not a usable SQL identifier or the
+            reach is unknown.
+    """
 
     scope: str
     column: str
     on: Reach
     elevable: bool
+
+    def __post_init__(self) -> None:
+        sql_identifier(self.column)
+        if self.on not in get_args(Reach):
+            raise InvalidValue(
+                f"scope {self.scope!r} has reach {self.on!r}; expected one of {get_args(Reach)}"
+            )
 
     @property
     def is_boundary(self) -> bool:
@@ -57,25 +69,6 @@ class ScopedTable:
     @property
     def boundary(self) -> ScopeColumn:
         return next(scope for scope in self.scopes if scope.is_boundary)
-
-    def scope_documents(self) -> list[dict[str, str | bool]]:
-        """The scopes as the guard and the revision files store them, one document each.
-
-        Raises:
-            InvalidValue: When a scope column is not a usable SQL identifier or
-                a scope's reach is unknown.
-        """
-        for scope in self.scopes:
-            sql_identifier(scope.column)
-            if scope.on not in get_args(Reach):
-                raise InvalidValue(
-                    f"scope {scope.scope!r} has reach {scope.on!r}; "
-                    f"expected one of {get_args(Reach)}"
-                )
-        return [
-            {"col": s.column, "scope": s.scope, "on": s.on, "elevable": s.elevable}
-            for s in self.scopes
-        ]
 
 
 @dataclass(frozen=True, slots=True, eq=False)

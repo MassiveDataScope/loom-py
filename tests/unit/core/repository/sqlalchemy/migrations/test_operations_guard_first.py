@@ -15,7 +15,6 @@ from loom.stores.sqlalchemy.migrations.operations import (
     OpenHatchOp,
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
-    run_guard_operation,
 )
 from loom.stores.sqlalchemy.scoped_ddl import (
     APP_FIRST,
@@ -50,7 +49,7 @@ def bind() -> RecordingExecutor:
 def _run(
     operation: GuardOperation, bind: RecordingExecutor, opts: dict[str, Any] = GUARDED
 ) -> None:
-    run_guard_operation(_Operations(bind, opts), operation)
+    operation.run(_Operations(bind, opts))
 
 
 class TestGuardFirstOperations:
