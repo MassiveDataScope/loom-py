@@ -18,7 +18,6 @@ from alembic import context
 from alembic.runtime.migration import MigrationContext
 from alembic.script import Script, ScriptDirectory
 from sqlalchemy import Connection
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
@@ -108,7 +107,7 @@ class RevisionLine(ABC):
                 audited table or a declared name is invalid.
         """
         guard = SchemaGuard.from_store(self.store, read_only=read_only)
-        async with connect_store(database, poolclass=NullPool) as connection:
+        async with connect_store(database) as connection:
             await connection.run_sync(self._run, guard)
 
     @property

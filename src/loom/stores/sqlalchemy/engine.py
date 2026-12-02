@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from loom.core.model.redaction import reveal_for_driver
 from loom.core.stores.database import DatabaseConfig
@@ -36,7 +37,9 @@ def create_store_engine(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEn
 
     Example::
 
-        engine = create_store_engine(schema.database.with_url(url), poolclass=NullPool)
+        database = schema.database_at(url, source="url")
+        async with connect_store(database) as connection:
+            ...
     """
     options = engine_kwargs.get("execution_options")
     sets_isolation = "isolation_level" in engine_kwargs or (
@@ -63,14 +66,13 @@ def create_store_engine(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEn
 
 
 @asynccontextmanager
-async def connect_store(
-    config: DatabaseConfig, **engine_kwargs: Any
-) -> AsyncIterator[AsyncConnection]:
+async def connect_store(config: DatabaseConfig) -> AsyncIterator[AsyncConnection]:
     """Open one connection to a store section through an engine of its own, disposed on exit.
 
-    It takes the arguments of :func:`create_store_engine`.
+    The engine is :func:`create_store_engine` of *config* with a ``NullPool``: the
+    connection closes with the engine, as a one-off connection must.
     """
-    engine = create_store_engine(config, **engine_kwargs)
+    engine = create_store_engine(config, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
             yield connection

@@ -269,6 +269,11 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
         options.update(self._asyncpg_timeouts())
         return options
 
+    @property
+    def backend_name(self) -> str:
+        """The URL's database without its driver: ``postgresql`` for ``postgresql+asyncpg``."""
+        return self.url.scheme.partition("+")[0]
+
     def with_url(self, url: str) -> Self:
         """This section at *url*, as another database login of the store connects.
 

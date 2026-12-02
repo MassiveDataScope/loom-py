@@ -12,6 +12,7 @@ from sqlalchemy.pool import NullPool
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.database import DatabaseConfig, IsolationLevel
 from loom.stores.sqlalchemy import create_store_engine
+from loom.stores.sqlalchemy.engine import connect_store
 from loom.testing import make
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
@@ -121,3 +122,22 @@ class TestCreateStoreEngine:
 
         await engine.dispose()
         assert engine.sync_engine.get_execution_options() == {}
+
+
+class TestConnectStore:
+    async def test_it_connects_through_a_null_pool(self) -> None:
+        async with connect_store(DatabaseConfig(url=Dsn("sqlite+aiosqlite://"))) as connection:
+            assert isinstance(connection.engine.pool, NullPool)
+
+    async def test_it_disposes_its_engine_once_on_exit(self) -> None:
+        disposed: list[bool] = []
+
+        async with connect_store(DatabaseConfig(url=Dsn("sqlite+aiosqlite://"))) as connection:
+            event.listen(
+                connection.engine.sync_engine,
+                "engine_disposed",
+                lambda _engine: disposed.append(True),
+            )
+            assert not disposed
+
+        assert disposed == [True]

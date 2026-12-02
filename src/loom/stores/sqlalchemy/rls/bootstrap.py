@@ -24,12 +24,11 @@ from typing import Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE_PATH
 from loom.core.stores.database import DatabaseConfig
-from loom.stores.sqlalchemy.engine import create_store_engine
+from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls.config import POSTGRES_SCRAM_ITERATIONS, BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import pending_revisions, preflight_sql
 from loom.stores.sqlalchemy.rls.integrity import guard_problems
@@ -112,18 +111,14 @@ async def apply_bootstrap(
         )
         for user, password in passwords.items()
     }
-    engine = create_store_engine(superuser, poolclass=NullPool)
-    try:
-        async with engine.begin() as connection:
-            await connection.execute(_QUIET_LOGS)
-            await connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
-            await connection.execute(_SCHEMA_LOCK, {"schema": config.schema})
-            driver = await _driver(connection)
-            await _create_guard(driver, config)
-            await _install(driver, config, verifiers)
-            await _reverify(connection, config)
-    finally:
-        await engine.dispose()
+    async with connect_store(superuser) as connection, connection.begin():
+        await connection.execute(_QUIET_LOGS)
+        await connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
+        await connection.execute(_SCHEMA_LOCK, {"schema": config.schema})
+        driver = await _driver(connection)
+        await _create_guard(driver, config)
+        await _install(driver, config, verifiers)
+        await _reverify(connection, config)
 
 
 async def _create_guard(driver: Any, config: BootstrapConfig) -> None:

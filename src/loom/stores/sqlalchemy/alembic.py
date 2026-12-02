@@ -189,10 +189,23 @@ class StoreSchema:
         url = config.get_main_option(SQLALCHEMY_URL)
         if not url:
             raise ConfigError(f"set {SQLALCHEMY_URL} in the Alembic configuration")
+        return self.database_at(url, source=SQLALCHEMY_URL)
+
+    def database_at(self, url: str, *, source: str) -> DatabaseConfig:
+        """This store's section at another database login's *url*.
+
+        Args:
+            url: The login's URL.
+            source: The variable or argument *url* came from, which a refusal names.
+
+        Raises:
+            ConfigError: When the URL does not fit the section (a timeout on a URL
+                that is not asyncpg), naming *source*.
+        """
         try:
             return self.database.with_url(url)
         except InvalidValue as exc:
-            raise ConfigError(f"{SQLALCHEMY_URL}: {exc}") from exc
+            raise ConfigError(f"{source}: {exc}") from exc
 
     @property
     def recording_audit_tables(self) -> AuditedTables:
