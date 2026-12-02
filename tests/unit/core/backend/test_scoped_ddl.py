@@ -55,16 +55,6 @@ class Kind(BaseModel):
     name: str = ColumnField(Text)
 
 
-KIND_PRIVILEGES = {
-    "readers": frozenset({Privilege.SELECT}),
-    "writers": frozenset({Privilege.INSERT}),
-}
-KIND_GRANT = (
-    GRANT_TABLE,
-    {"schema": "s1", "table": "kinds", "readers": ["SELECT"], "writers": ["INSERT"]},
-)
-
-
 def _metadata(schema: str = "s1") -> MetaData:
     metadata = MetaData()
     metadata.info[SCHEMA_KEY] = schema
@@ -184,15 +174,6 @@ class TestGuardTable:
             )
         ]
 
-    def test_global_table_grants_go_to_the_groups_as_privilege_lists(
-        self, executor: RecordingExecutor
-    ) -> None:
-        make(GuardTable, schema="s1", name="kinds").grant(
-            executor, *group_privilege_names(KIND_PRIVILEGES)
-        )
-
-        assert executor.calls == [KIND_GRANT]
-
     @pytest.mark.parametrize(
         ("schema", "name", "match"),
         [
@@ -265,6 +246,18 @@ class TestListenerRegistration:
                     '"on": "write", "elevable": true}]',
                     "privileges": ["SELECT", "INSERT", "UPDATE", "DELETE"],
                 },
+            )
+        ]
+
+    def test_compile_grants_a_global_table_to_the_groups_after_it_is_created(self) -> None:
+        metadata = _metadata()
+
+        compile_all(Kind, metadata=metadata)
+
+        assert _ddl(metadata.tables["kinds"], "after_create") == [
+            (
+                GRANT_TABLE,
+                {"schema": "s1", "table": "kinds", "readers": ["SELECT"], "writers": ["INSERT"]},
             )
         ]
 
