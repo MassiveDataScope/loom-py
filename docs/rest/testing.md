@@ -80,8 +80,24 @@ Builder methods: `with_params`, `with_input`, `with_command`, `with_loaded`,
 
 `make(Model, **fields)` builds a valid, real instance of any dataclass or
 msgspec Struct, with no declaration. It needs the `testing` extra
-(polyfactory). Values you pass are used as given; the rest is generated
-deterministically, so the same call builds the same instance.
+(polyfactory). Values you pass are used as given, with one exception: a
+non-empty mapping passed for a field typed as a dataclass or Struct (or an
+`Optional` of one), or a non-empty list of mappings for a list of them, builds
+that field from its values. For an `Optional` of more than one type
+(`Node | Leaf | None`), Polyfactory chooses which member the mapping builds.
+Other mappings, such as `{}` or one for a type wrapped in `Annotated`, are not
+supported. A field you leave out keeps the model's declared default (`default`
+or `default_factory`). On a `BaseModel`, a column left `UNSET` is generated
+unless loom or the store fills it (autoincrement, derived key, server default,
+on-update value), so relations and projections stay `UNSET`. Such a column is
+generated as polyfactory generates its type, so one typed `X | UnsetType` may
+come out `UNSET`: pass the value, or type the column `X`, when a test needs one.
+Every other field
+is generated from a fixed seed, so the same call builds the same values, except
+those whose generator reads the clock: a generated `datetime` or `date` is drawn
+up to the current time, so it can change as the clock advances (a `date` across
+days, a `datetime` across seconds). A value the model's own `default_factory`
+produces (`uuid4`, say) is new on each call.
 
 ```python
 from loom.testing import make

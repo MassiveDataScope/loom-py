@@ -1,4 +1,4 @@
-"""REST-layer constants: query parameter names and profile defaults."""
+"""REST-layer constants: query parameter names, profile defaults and headers."""
 
 from __future__ import annotations
 

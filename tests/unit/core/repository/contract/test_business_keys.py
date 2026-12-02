@@ -18,6 +18,7 @@ from loom.core.stores.repository import (
     Readable,
     Updatable,
 )
+from loom.testing import make
 
 from .conftest import (
     AcmeContractListing,
@@ -47,7 +48,7 @@ class TestContractDerivedKey:
         self, case: BackendCase, open_repository: OpenRepository, many: bool
     ) -> None:
         require(case, Creatable, BulkCreatable)
-        empty = CreateListing(portal="north", external_id="")
+        empty = make(CreateListing, portal="north", external_id="", id=None)
 
         async with open_repository(AcmeContractListing) as listings:
             with pytest.raises(BoundaryValidationError, match="'external_id' has no value"):

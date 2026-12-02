@@ -18,6 +18,7 @@ import pydantic
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from loom.core.config.errors import ConfigError
 from loom.core.di.container import LoomContainer
@@ -29,13 +30,19 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
-from loom.rest._body import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, send_payload_too_large
+from loom.http.asgi import (
+    DEFAULT_MAX_BODY_BYTES,
+    BodySizeLimitMiddleware,
+    HttpErrorResponse,
+    RequestBodyLimit,
+)
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi._exclusions import verify_exclusion_paths
 from loom.rest.fastapi.router import mount_interfaces
 from loom.rest.middleware import TraceIdMiddleware, _accepted_trace_id
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.testing import make
 
 _METRICS = "/metrics"
 _TRACE_HEADER = "x-request-id"
@@ -75,6 +82,22 @@ def _echo_app(max_bytes: int) -> FastAPI:
 
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_bytes)
     return app
+
+
+def _streamed(
+    chunks: list[bytes], content_length: str | None = None
+) -> tuple[Request, list[dict[str, Any]]]:
+    """Return a request whose body arrives in *chunks*, and its messages not read yet."""
+    unread: list[dict[str, Any]] = [
+        {"type": "http.request", "body": chunk, "more_body": True} for chunk in chunks
+    ]
+    unread.append({"type": "http.request", "body": b"", "more_body": False})
+    headers = [] if content_length is None else [(b"content-length", content_length.encode())]
+
+    async def receive() -> dict[str, Any]:
+        return unread.pop(0)
+
+    return Request({"type": "http", "headers": headers}, receive), unread
 
 
 async def _unused_receive() -> dict[str, Any]:
@@ -197,21 +220,15 @@ class TestExclusionCapturedByATemplatedRoute:
 
 
 class TestRequestBodySize:
-    def test_a_declared_oversized_body_is_refused_before_the_route_runs(
+    def test_a_declared_oversized_body_is_refused_with_the_standard_413(
         self,
     ) -> None:
-        """The Content-Length fast path answers honest clients without buffering."""
+        """The Content-Length fast path answers with code, message and trace id."""
         client = TestClient(_echo_app(64), raise_server_exceptions=False)
         response = client.post("/echo", json={"blob": "x" * 4096})
-        assert response.status_code == 413
-
-    def test_the_413_uses_the_standard_error_body(
-        self,
-    ) -> None:
-        """Size refusals carry code, message and trace id like every other error."""
-        client = TestClient(_echo_app(64), raise_server_exceptions=False)
-        detail = client.post("/echo", json={"blob": "x" * 4096}).json()["detail"]
-        assert (detail["code"], set(detail)) == (
+        detail = response.json()["detail"]
+        assert (response.status_code, detail["code"], set(detail)) == (
+            413,
             "payload_too_large",
             {"code", "message", "trace_id"},
         )
@@ -225,7 +242,7 @@ class TestRequestBodySize:
         async def _send(message: dict[str, Any]) -> None:
             sent.append(message)
 
-        await send_payload_too_large(_send, 64)
+        await HttpErrorResponse.payload_too_large(64).send(_send)
 
         start, body = sent
         assert (type(start["status"]), start["status"]) == (int, 413)
@@ -267,6 +284,63 @@ class TestRequestBodySize:
         await middleware({"type": "lifespan"}, _unused_receive, _unused_send)
 
         assert seen == ["lifespan"]
+
+    @pytest.mark.parametrize(
+        ("max_bytes", "headers"),
+        [
+            (8, [(b"content-length", b"\x1c9")]),
+            (8, [(b"content-length", "\uff19".encode())]),
+            (-1, []),
+            (1 << 16000, []),
+        ],
+        ids=[
+            "control-char-before-digit",
+            "fullwidth-digit",
+            "negative-cap-without-a-read",
+            "cap-too-long-to-print",
+        ],
+    )
+    async def test_the_route_answers_when_no_read_crossed_the_limit(
+        self, max_bytes: int, headers: list[tuple[bytes, bytes]]
+    ) -> None:
+        """A header ``int`` cannot read, or a cap no received byte crossed, refuses nothing."""
+        sent: list[dict[str, Any]] = []
+
+        async def _no_content(scope: _Scope, receive: _Receive, send: _Send) -> None:
+            await send({"type": "http.response.start", "status": 204, "headers": []})
+
+        async def _record(message: dict[str, Any]) -> None:
+            sent.append(message)
+
+        middleware = BodySizeLimitMiddleware(_no_content, max_bytes=max_bytes)
+        await middleware({"type": "http", "headers": headers}, _unused_receive, _record)
+
+        assert sent[0]["status"] == 204
+
+
+class TestRequestBodyLimit:
+    @pytest.mark.parametrize(
+        ("chunks", "content_length", "expected"),
+        [
+            ([b"x"], "9", (None, 2)),
+            ([b"xxxx"] * 5, "1", (None, 3)),
+            ([b"xxxx", b"xxxx"], "abc", (b"x" * 8, 0)),
+        ],
+        ids=[
+            "declared-before-read",
+            "counted-at-the-crossing-chunk",
+            "at-the-limit-unusable-header",
+        ],
+    )
+    async def test_the_read_stops_where_the_limit_decides(
+        self, chunks: list[bytes], content_length: str, expected: tuple[bytes | None, int]
+    ) -> None:
+        """Refused unread when declared over, cut at the crossing chunk, whole at the limit."""
+        request, unread = _streamed(chunks, content_length)
+
+        body = await make(RequestBodyLimit, max_bytes=8).read(request)
+
+        assert (body, len(unread)) == expected
 
 
 class TestQueryBounds:

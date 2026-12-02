@@ -6,11 +6,15 @@ from collections.abc import Callable
 from dataclasses import is_dataclass
 from typing import Any, Generic, TypeGuard, TypeVar, get_args, get_origin
 
+import msgspec
 from polyfactory.factories.base import BaseFactory, BuildContext
 from polyfactory.factories.dataclass_factory import DataclassFactory
 from polyfactory.factories.msgspec_factory import MsgspecFactory
-from polyfactory.field_meta import FieldMeta
+from polyfactory.field_meta import FieldMeta, Null
+from polyfactory.utils.predicates import is_optional
 
+from loom.core.model.base import BaseModel
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 
 T = TypeVar("T")
@@ -40,6 +44,7 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
 
     __is_base_factory__ = True
     __random_seed__ = _SEED
+    __use_defaults__ = True
 
     @classmethod
     def is_supported_type(cls, value: Any) -> TypeGuard[type[T]]:
@@ -71,23 +76,69 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         field_build_parameters: Any | None = None,
         build_context: BuildContext | None = None,
     ) -> Any:
-        """Build a ``Secret[T]`` around a generated ``T``; any other field as polyfactory does."""
+        """Build a ``Secret[T]`` around a generated ``T``; any other field as polyfactory does.
+
+        An optional of one type the caller passed build parameters for is built
+        from them as that type, since polyfactory's union branch drops them for a
+        type already being built (``child: Node | None`` on ``Node``). An
+        optional of several types keeps polyfactory's choice of member.
+        """
+        member = cls._sole_optional_member(field_meta)
+        if field_build_parameters is not None and member is not None:
+            return super().get_field_value(member, field_build_parameters, build_context)
         if get_origin(field_meta.annotation) is not Secret:
             return super().get_field_value(field_meta, field_build_parameters, build_context)
         (revealed,) = get_args(field_meta.annotation)
         inner = FieldMeta.from_type(revealed, name=field_meta.name)
         return Secret(super().get_field_value(inner, field_build_parameters, build_context))
 
+    @staticmethod
+    def _sole_optional_member(field_meta: FieldMeta) -> FieldMeta | None:
+        """The ``T`` of a ``T | None`` field; ``None`` for any other field."""
+        members = field_meta.children or []
+        if not is_optional(field_meta.annotation) or len(members) != 1:
+            return None
+        return members[0]
+
+    @classmethod
+    def extract_field_build_parameters(
+        cls, field_meta: FieldMeta, build_args: dict[str, Any]
+    ) -> Any:
+        """Take the mapping the caller passed for a nested field, so the field is built from it.
+
+        A field given build parameters is generated from them even when it has a
+        default: its ``FieldMeta`` for this build loses the default. polyfactory
+        reads the fields afresh on every build, so the mark never outlives it.
+        """
+        parameters = super().extract_field_build_parameters(field_meta, build_args)
+        if parameters is not None:
+            field_meta.default = Null
+        return parameters
+
     @classmethod
     def should_use_default_value(cls, field_meta: FieldMeta) -> bool:
-        """Use the model's default only for a field no factory in the chain declares.
+        """Leave a field with a declared default to the model, unless it must be generated.
 
-        A registered factory declares a field to replace a default that is not
-        valid on its own, so ``__use_defaults__`` never overrides a declared field.
+        A field a factory in the chain declares is generated, since a registered
+        factory declares a field to replace a default that is not valid on its
+        own. So is a ``BaseModel`` column that awaits a value.
         """
-        if cls._declares(field_meta.name):
+        if cls._declares(field_meta.name) or cls._awaits_a_value(field_meta):
             return False
         return super().should_use_default_value(field_meta)
+
+    @classmethod
+    def _awaits_a_value(cls, field_meta: FieldMeta) -> bool:
+        """Report whether *field_meta* is a ``BaseModel`` column left ``UNSET`` that nothing fills.
+
+        Loom or the store fills a column with a key fill (autoincrement, derived,
+        server default) or an on-update value; any other ``UNSET`` column is a
+        value the caller owes, so ``make`` generates it as polyfactory does.
+        """
+        if field_meta.default is not msgspec.UNSET or not issubclass(cls.__model__, BaseModel):
+            return False
+        column = ModelDeclaration(cls.__model__).column_field(field_meta.name)
+        return column is not None and not column.field.is_filled_by_store
 
     @classmethod
     def _declares(cls, name: str) -> bool:
@@ -110,11 +161,23 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
 def make(model: type[T], /, **fields: Any) -> T:
     """Build a valid instance of *model*.
 
-    Every value in *fields* is used as given. Every other field is generated
-    deterministically (the same call builds the same values), honouring the
-    ``Annotated`` constraints of the type, or comes from a registered
-    ``SampleFactory`` subclass. A test must pass explicitly every value it asserts
-    on, because generated values may change.
+    A value in *fields* is used as given, except a non-empty mapping for a field
+    typed as a dataclass or Struct (or an ``Optional`` of one), or a non-empty
+    list of mappings for a list of them, which builds that field from those
+    values; for an ``Optional`` of more than one type, polyfactory chooses which
+    member the mapping builds. A field the caller leaves out keeps the model's
+    declared default (``default`` or ``default_factory``). On a ``BaseModel``, a
+    column left ``UNSET`` is generated unless loom or the store fills it
+    (autoincrement, derived key, server default, on-update value); polyfactory
+    generates it from its type, so a column typed ``X | UnsetType`` may come out
+    ``UNSET``. A field declared by a registered ``SampleFactory`` subclass comes
+    from it. Every other field is generated from a fixed seed, honouring the
+    ``Annotated`` constraints of the type, so the same call builds the same
+    values except those drawn up to the current time, which can change as the
+    clock advances (a ``date`` across days, a ``datetime`` across seconds), and
+    those the model's own ``default_factory`` produces (``uuid4``, say), which
+    the constructor calls anew for each instance. A test must pass explicitly
+    every value it asserts on, because generated values may change.
 
     Args:
         model: A dataclass or msgspec Struct.

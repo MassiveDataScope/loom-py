@@ -17,11 +17,9 @@ class OtelConfigFactory(SampleFactory[OtelConfig]):
     """An exporter section with every key at its default."""
 
     __set_as_default_factory_for_type__ = True
-    __use_defaults__ = True
 
 
 class ObservabilityConfigFactory(SampleFactory[ObservabilityConfig]):
     """Default logging, OTEL, Prometheus and no execution observers."""
 
     __set_as_default_factory_for_type__ = True
-    __use_defaults__ = True

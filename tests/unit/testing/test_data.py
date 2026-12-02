@@ -3,17 +3,34 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Annotated, Any
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Annotated, Any, ClassVar
 from urllib.parse import urlparse
+from uuid import UUID, uuid4
 
 import msgspec
 import pytest
-from polyfactory.fields import Use
+from polyfactory.fields import PostGenerated, Require, Use
 
-from loom.core.model import BigInteger, LoomFrozenStruct
+from loom.ai.declarative import PolicySpec
+from loom.core.model import (
+    BaseModel,
+    BigInteger,
+    BusinessKey,
+    Cardinality,
+    ColumnField,
+    CreatedAtField,
+    KeyHash,
+    LoomFrozenStruct,
+    ProjectionField,
+    RelationField,
+)
+from loom.core.model.enums import ServerOnUpdate
 from loom.core.model.redaction import MASK, Dsn, RedactedMap, Secret
+from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository.query import MAX_PAGE_LIMIT, MIN_PAGE_LIMIT, PageParams
+from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.testing import SampleFactory, make
 
 BUILDS = 200
@@ -203,3 +220,227 @@ class TestLoomValueTypeFields:
         headers = make(_WithHeaders).headers.reveal()
 
         assert (bool(headers), all(isinstance(v, str) for v in headers.values())) == (True, True)
+
+
+@dataclass(frozen=True)
+class _Retry:
+    retries: int = 3
+    tags: list[str] = field(default_factory=list)
+
+
+class _Shipment(msgspec.Struct, frozen=True):
+    carrier: str = "post"
+    stops: list[str] = msgspec.field(default_factory=list)
+    note: str | msgspec.UnsetType = msgspec.UNSET
+
+
+class _Order(BaseModel):
+    __tablename__ = "make_defaults_orders"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    region: str = ColumnField()
+    quantity: int = ColumnField(default=0)
+    plain: int = 4
+    maybe: str | None = None
+    note: str = msgspec.UNSET
+    created_at: datetime = CreatedAtField()
+    touched_at: datetime = ColumnField(server_onupdate=ServerOnUpdate.NOW)
+    lines: list[dict[str, Any]] = RelationField(
+        foreign_key="order_id", cardinality=Cardinality.ONE_TO_MANY
+    )
+    line_count: int = ProjectionField(loader=None)
+
+
+class _Marker(BaseModel):
+    __tablename__ = "make_defaults_markers"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    marker: msgspec.UnsetType = ColumnField()
+
+
+class _Size(msgspec.Struct):
+    size: int
+
+
+class _Ticket(BaseModel):
+    __tablename__ = "make_defaults_tickets"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    value: _Size | msgspec.UnsetType = ColumnField()
+
+
+class _TicketFactory(SampleFactory[_Ticket]):
+    __set_as_default_factory_for_type__ = True
+
+    value = Require()
+
+
+@dataclass(frozen=True)
+class _Part:
+    size: int = 1
+
+
+@dataclass(frozen=True)
+class _Budget:
+    seen: int
+    part: _Part = field(default_factory=_Part)
+
+
+class _BudgetFactory(SampleFactory[_Budget]):
+    __set_as_default_factory_for_type__ = True
+
+    seen = PostGenerated(lambda _name, values: len(values))
+
+
+class _Ledger(BaseModel):
+    __tablename__ = "make_defaults_ledgers"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    size: int = ColumnField(default=3)
+    region: str = ColumnField()
+
+
+class _Unledgered(BaseModel):
+    __tablename__ = "make_defaults_unledgered"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    region: str = ColumnField()
+
+
+@dataclass(frozen=True)
+class _Item:
+    size: int = 1
+
+
+@dataclass(frozen=True)
+class _Cart:
+    rows: list[_Item] = field(default_factory=list)
+
+
+class _CartFactory(SampleFactory[_Cart]):
+    __set_as_default_factory_for_type__ = True
+    __use_defaults__ = True
+
+
+@dataclass(frozen=True)
+class _Leaf:
+    size: int
+
+
+@dataclass(frozen=True)
+class _Node:
+    name: str
+    child: _Node | None = None
+    branch: _Node | _Leaf | None = None
+
+
+@dataclass(frozen=True)
+class _Tagged:
+    id: UUID = field(default_factory=uuid4)
+
+
+class _Summary(_Ledger):
+    size: ClassVar[int]
+
+
+EU_7_SHA256 = "ae2ba321021dd6733d674e59a82e2638dfc26dd4eee8c10eb5941ff2e35ae9a0"
+
+
+class _Keyed(BaseModel):
+    __tablename__ = "make_defaults_keyed"
+    __business_key__ = BusinessKey("region", "number")
+    id: str = ColumnField(primary_key=True, derived=KeyHash.sha256())
+    region: str = ColumnField()
+    number: str = ColumnField()
+
+
+class TestDeclaredDefaults:
+    @pytest.mark.parametrize(
+        ("built", "attribute", "default"),
+        [
+            pytest.param(lambda: make(_Retry), "retries", 3, id="dataclass-default"),
+            pytest.param(lambda: make(_Retry), "tags", [], id="dataclass-default-factory"),
+            pytest.param(lambda: make(_Shipment), "carrier", "post", id="struct-default"),
+            pytest.param(lambda: make(_Shipment), "stops", [], id="struct-default-factory"),
+            pytest.param(lambda: make(_Shipment), "note", msgspec.UNSET, id="struct-unset"),
+            pytest.param(lambda: make(_Order), "quantity", 0, id="column-default"),
+            pytest.param(lambda: make(_Summary), "size", 3, id="classvar-over-column-default"),
+            pytest.param(
+                lambda: make(PolicySpec, retries=0), "max_usd", None, id="policy-spend-cap"
+            ),
+            pytest.param(lambda: make(PoolConfig), "size", None, id="pool-size"),
+        ],
+    )
+    def test_a_field_with_a_default_keeps_it(
+        self, built: Callable[[], Any], attribute: str, default: object
+    ) -> None:
+        assert getattr(built(), attribute) == default
+
+    @pytest.mark.parametrize(
+        ("built", "expected"),
+        [
+            pytest.param(
+                lambda: (
+                    make(SqlConnectionConfig, sql_endpoint={"path": "/reports"}).sql_endpoint.path
+                ),
+                "/reports",
+                id="mapping",
+            ),
+            pytest.param(
+                lambda: make(_Cart, rows=[{"size": 3}]).rows[0].size, 3, id="list-of-mappings"
+            ),
+            pytest.param(
+                lambda: make(_Node, child={"name": "inner"}).child.name,
+                "inner",
+                id="recursive-optional",
+            ),
+            pytest.param(
+                lambda: (type(branch := make(_Node, branch={"size": 3}).branch), branch.size),
+                (_Leaf, 3),
+                id="optional-union",
+            ),
+        ],
+    )
+    def test_a_mapping_for_a_defaulted_field_builds_it(
+        self, built: Callable[[], Any], expected: object
+    ) -> None:
+        assert built() == expected
+
+    def test_a_default_factory_value_is_new_on_every_call(self) -> None:
+        assert make(_Tagged).id != make(_Tagged).id
+
+    def test_a_kept_default_draws_nothing_from_the_seed(self) -> None:
+        regions = (make(_Ledger).region, make(_Unledgered).region)
+
+        assert regions == ("xAplhfXgglySiIppgrVu", "xAplhfXgglySiIppgrVu")
+
+    def test_a_post_generated_field_does_not_see_a_kept_default(self) -> None:
+        assert make(_Budget).seen == 0
+
+
+class TestBaseModelColumns:
+    def test_an_unset_column_nothing_fills_is_generated(self) -> None:
+        assert isinstance(make(_Order).region, str)
+
+    def test_a_column_typed_only_unset_stays_unset(self) -> None:
+        assert make(_Marker).marker is msgspec.UNSET
+
+    def test_a_required_column_takes_the_given_mapping(self) -> None:
+        assert make(_Ticket, value={"size": 5}).value == {"size": 5}
+
+    @pytest.mark.parametrize(
+        ("attribute", "left"),
+        [
+            pytest.param("id", None, id="autoincrement"),
+            pytest.param("created_at", msgspec.UNSET, id="server-default"),
+            pytest.param("touched_at", msgspec.UNSET, id="server-onupdate"),
+            pytest.param("line_count", msgspec.UNSET, id="projection"),
+        ],
+    )
+    def test_a_field_loom_or_the_store_fills_is_left_to_it(
+        self, attribute: str, left: object
+    ) -> None:
+        assert getattr(make(_Order), attribute) == left
+
+    def test_a_relation_stays_unloaded_on_any_seed(self) -> None:
+        built = SampleFactory.create_factory(_Order, __random_seed__=2).build()
+
+        assert built.lines is msgspec.UNSET
+
+    def test_a_derived_key_is_derived_from_the_business_key(self) -> None:
+        assert make(_Keyed, region="eu", number="7").id == EU_7_SHA256

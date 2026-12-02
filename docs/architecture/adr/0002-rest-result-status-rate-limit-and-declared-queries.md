@@ -119,7 +119,7 @@ class Created(Generic[T]):
   refuses `Created` on a route whose `status_code` is already 201. The
   result type and the type `Created` wraps are resolved once and held on
   `CompiledRoute` (`result_type`, `created_type`).
-- `LoomRestAdapter` unwraps `Created` the same way (201, the value, and
+- The generated route unwraps `Created` the same way (201, the value, and
   `Location` when given). Only the invoker, jobs and Celery receive the
   wrapper as is; a caller that only wants the value reads `.value`.
 - The span attribute `status_code` is set before the use case runs
@@ -457,8 +457,8 @@ Unit:
   `BoundaryValidationError` with the field path.
 - `tests/unit/core/errors/test_errors.py`: `RateLimited` rounds 0.2 s up to 1
   and 1.5 s to 2; code `rate_limited`.
-- `tests/unit/rest/test_rest_adapter.py` (`TestHttpErrorMapper`, where the
-  mapper tests already live): `rate_limited` → 429 with `Retry-After`; 401
+- `tests/unit/rest/test_http_error_mapper.py` (`TestHttpErrorMapper`, where the
+  mapper tests live): `rate_limited` → 429 with `Retry-After`; 401
   still carries only the challenge; an unknown code is still 500.
 - `tests/unit/rest/test_rest_compiler.py`: `Query()` with `QuerySpec`, a field
   named like a path parameter or `profile`, a list or object field: each is an
@@ -601,7 +601,7 @@ turns into a status and a header.
 
 - `Created(value, location=None)`: when set, the 201 carries `Location`
   (RFC 9110 §15.3.2), and OpenAPI declares that header on every 201 it
-  documents. `LoomRestAdapter` answers a `Created` the same way. A location
+  documents. The generated route answers a `Created` the same way. A location
   must be non-empty and hold only characters allowed in an RFC 3986 URI
   reference (unreserved, reserved and percent-encoded); the check is per
   character, not structural. Anything else raises `ValueError`, and a
@@ -646,3 +646,4 @@ Estimated effort: `Created` 0.5 day; `RateLimited` 0.5 day; `Query()` with
 `from_query`, compiler checks and OpenAPI 2 days; tests included.
 
 > Renamed in 12.0.0: LoomRestAdapter → RestUseCaseDispatcher, _RouteRuntime → _ResolvedRoute, module rest/fastapi/router_runtime.py → rest/fastapi/router.py.
+> Removed later: `RestUseCaseDispatcher` and its `error_mapper=` hook, with `loom.core.transport`; the generated routes are the REST entry point. `HttpErrorMapper.to_http` is `response_for`, which returns a framework-neutral `HttpErrorResponse`.
