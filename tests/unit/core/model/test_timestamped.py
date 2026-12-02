@@ -43,7 +43,7 @@ class TestTimestampedModel:
         )
 
     def test_omits_default_timestamps_and_keeps_user_fields(self) -> None:
-        order = Order(id=1, total=9.99)
+        order = make(Order, id=1, total=9.99)
 
         assert msgspec.json.decode(msgspec.json.encode(order)) == {
             "id": 1,
@@ -74,14 +74,26 @@ class AcmeDraft(BaseModel):
 
 class TestSeparableTimestamps:
     @pytest.mark.parametrize(
-        ("model", "column", "absent"),
-        [(AcmeEvent, "created_at", "updated_at"), (AcmeDraft, "updated_at", "created_at")],
+        ("model", "column", "onupdate", "absent"),
+        [
+            (AcmeEvent, "created_at", None, "updated_at"),
+            (AcmeDraft, "updated_at", ServerOnUpdate.NOW, "created_at"),
+        ],
         ids=["created-only", "updated-only"],
     )
-    def test_a_model_declares_one_timestamp_as_the_timestamped_model_does(
-        self, model: type[BaseModel], column: str, absent: str
+    def test_a_model_declares_one_server_stamped_timestamp(
+        self,
+        model: type[BaseModel],
+        column: str,
+        onupdate: ServerOnUpdate | None,
+        absent: str,
     ) -> None:
         fields = make(ModelDeclaration, model=model).column_fields()
 
         assert absent not in fields
-        assert model.__loom_columns__[column] == TimestampedModel.__loom_columns__[column]
+        field = fields[column].field
+        assert (field.server_default, field.server_onupdate, field.nullable) == (
+            ServerDefault.NOW,
+            onupdate,
+            True,
+        )

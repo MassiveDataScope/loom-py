@@ -43,27 +43,30 @@ class TestCommandFields:
         assert set(fields.by_name) == {"tenant_id", "is_adult"}
 
     @pytest.mark.parametrize(
-        ("command", "all_markers", "internal", "calculated"),
+        ("command", "all_markers", "user_input", "internal", "calculated"),
         [
-            (MixedCommand, {"tenant_id", "is_adult"}, {"tenant_id"}, {"is_adult"}),
-            (PlainCommand, set(), set(), set()),
+            (MixedCommand, {"tenant_id", "is_adult"}, set(), {"tenant_id"}, {"is_adult"}),
+            (PatchCommand, {"email"}, {"email"}, set(), set()),
+            (PlainCommand, set(), set(), set(), set()),
         ],
-        ids=["marked", "plain"],
+        ids=["marked", "patch", "plain"],
     )
     def test_classifies_markers(
         self,
         command: type[Command],
         all_markers: set[str],
+        user_input: set[str],
         internal: set[str],
         calculated: set[str],
     ) -> None:
         fields = CommandFields.of(command)
+
         assert (
             set(fields.by_name),
             set(fields.input),
             set(fields.internal),
             set(fields.calculated),
-        ) == (all_markers, set(), internal, calculated)
+        ) == (all_markers, user_input, internal, calculated)
 
     @pytest.mark.parametrize(
         ("command", "names"),

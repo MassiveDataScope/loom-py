@@ -36,69 +36,83 @@ from loom.core.use_case.use_case import UseCase
 from ._lifecycle_doubles import Log, StubUnitOfWorkFactory
 
 
-class _SlowPriorityAction(UseCase[Any, str]):
-    """Commits, then queues a priority action that blocks on a gate."""
+class _GatedAction(UseCase[Any, str]):
+    """Commits, then queues an action that blocks on a gate and reports how it ended."""
 
-    def __init__(self, gate: asyncio.Event, log: Log) -> None:
+    def __init__(self, gate: asyncio.Event) -> None:
         self._gate = gate
-        self._log = log
+        self.started = asyncio.Event()
+        self.finished = asyncio.Event()
+        self.cancelled = asyncio.Event()
+
+    async def _blocked(self) -> None:
+        self.started.set()
+        try:
+            await self._gate.wait()
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+        self.finished.set()
+
+    async def ended(self) -> None:
+        """Wait, bounded, until the queued action finished or was cancelled."""
+        waits = [
+            asyncio.create_task(self.finished.wait()),
+            asyncio.create_task(self.cancelled.wait()),
+        ]
+        try:
+            async with asyncio.timeout(1):
+                await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
+
+
+class _SlowPriorityAction(_GatedAction):
+    """Queues the gated action on the shielded priority lane."""
 
     async def execute(self, value: str) -> str:
         channel = PostCommitChannel.active_channel()
         assert channel is not None
-
-        async def _slow() -> None:
-            self._log("priority.started")
-            await self._gate.wait()
-            self._log("priority.finished")
-
-        channel.enqueue_priority(_slow)
+        channel.enqueue_priority(self._blocked)
         return value
 
 
-class _SlowDispatch(UseCase[Any, str]):
-    """Commits, then queues a plain dispatch that blocks on a gate."""
-
-    def __init__(self, gate: asyncio.Event, log: Log) -> None:
-        self._gate = gate
-        self._log = log
+class _SlowDispatch(_GatedAction):
+    """Queues the gated action as a plain, cancellable dispatch."""
 
     async def execute(self, value: str) -> str:
-        async def _slow() -> None:
-            self._log("dispatch.started")
-            await self._gate.wait()
-            self._log("dispatch.finished")
-
-        add_pending_dispatch(_slow)
+        add_pending_dispatch(self._blocked)
         return value
 
 
 class TestPostCommitShield:
     @pytest.mark.parametrize(
-        ("use_case", "lane", "finishes"),
-        [(_SlowPriorityAction, "priority", True), (_SlowDispatch, "dispatch", False)],
+        ("use_case", "finishes"),
+        [(_SlowPriorityAction, True), (_SlowDispatch, False)],
         ids=["shielded-priority", "cancellable-dispatch"],
     )
     async def test_cancellation_after_commit_respects_the_lane(
-        self, use_case, lane, finishes
+        self, use_case: type[_GatedAction], finishes: bool
     ) -> None:
         log, gate = Log(), asyncio.Event()
         executor = UseCaseExecutor(
             UseCaseCompiler(),
             coordinator=OrderedCommits({DEFAULT_STORE: StubUnitOfWorkFactory(log)}),
         )
-        task = asyncio.create_task(executor.execute(use_case(gate, log), params={"value": "x"}))
-        while f"{lane}.started" not in log.entries:
-            await asyncio.sleep(0)
+        action = use_case(gate)
+        task = asyncio.create_task(executor.execute(action, params={"value": "x"}))
+        async with asyncio.timeout(1):
+            await action.started.wait()
         assert "uow.commit" in log.entries
 
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-
         gate.set()
-        await asyncio.sleep(0.01)
-        assert (f"{lane}.finished" in log.entries) is finishes
+        await action.ended()
+
+        assert action.finished.is_set() is finishes
 
     async def test_a_cancellation_before_any_commit_still_aborts_normally(self) -> None:
         """No lane, no shield, applies before a unit of work has committed anything."""
