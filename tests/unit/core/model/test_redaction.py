@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 import msgspec
 import pytest
 
-from loom.core.model import LoomFrozenStruct, StrictStruct
+from loom.core.config.convert import dump_config
+from loom.core.model import LoomFrozenStruct, LoomStruct, StrictStruct
 from loom.core.model.redaction import (
     Dsn,
     RedactedMap,
     Secret,
     is_secret_name,
     mask_dsn,
+    mask_structure,
 )
 from loom.testing import make
 
@@ -25,6 +28,10 @@ class Envelope(LoomFrozenStruct, frozen=True, kw_only=True):
 
 
 class StrictEnvelope(StrictStruct):
+    payload: dict[str, Any]
+
+
+class MutableEnvelope(LoomStruct, kw_only=True):
     payload: dict[str, Any]
 
 
@@ -40,6 +47,12 @@ class Point(NamedTuple):
 
 
 class Plain(LoomFrozenStruct, frozen=True, kw_only=True):
+    counts: dict[int, str]
+    point: Point
+    names: list[str]
+
+
+class MutablePlain(LoomStruct, kw_only=True):
     counts: dict[int, str]
     point: Point
     names: list[str]
@@ -198,10 +211,11 @@ class TestStructRepr:
             pytest.param(Envelope, "params", id="params"),
             pytest.param(Envelope, "identity", id="identity"),
             pytest.param(StrictEnvelope, "payload", id="strict_struct"),
+            pytest.param(MutableEnvelope, "payload", id="loom_struct"),
         ],
     )
     def test_a_secret_named_entry_of_a_mapping_field_is_masked(
-        self, model: type[LoomFrozenStruct], field: str
+        self, model: type[LoomStruct | LoomFrozenStruct], field: str
     ) -> None:
         struct = make(model, **{field: {"password": "hunter2"}})
 
@@ -226,7 +240,7 @@ class TestStructRepr:
             pytest.param("pair", ({"token": "hunter2"},), "pair=({'token': '***'},)", id="tuple"),
             pytest.param(
                 "inner",
-                StrictEnvelope(payload={"api_key": "hunter2"}),
+                make(StrictEnvelope, payload={"api_key": "hunter2"}),
                 "inner=StrictEnvelope(payload={'api_key': '***'})",
                 id="nested_struct",
             ),
@@ -239,8 +253,17 @@ class TestStructRepr:
 
         assert shown in repr(struct)
 
-    def test_a_struct_without_secrets_shows_as_msgspec_shows_it(self) -> None:
-        struct = make(Plain, counts={1: "one"}, point=Point(1, 2), names=["a"])
+    @pytest.mark.parametrize(
+        "model",
+        [
+            pytest.param(Plain, id="loom_frozen_struct"),
+            pytest.param(MutablePlain, id="loom_struct"),
+        ],
+    )
+    def test_a_struct_without_secrets_shows_as_msgspec_shows_it(
+        self, model: type[LoomStruct | LoomFrozenStruct]
+    ) -> None:
+        struct = make(model, counts={1: "one"}, point=Point(1, 2), names=["a"])
 
         assert repr(struct) == msgspec.Struct.__repr__(struct)
 
@@ -248,6 +271,13 @@ class TestStructRepr:
         struct = make(StrictEnvelope, payload={"password": "hunter2"})
 
         assert dict(struct.__rich_repr__()) == {"payload": {"password": "***"}}
+
+    def test_changing_a_displayed_value_leaves_the_struct_as_it_was(self) -> None:
+        struct = make(Envelope, payload={"order": {"id": 1}})
+
+        dict(struct.__rich_repr__())["payload"]["order"]["id"] = 2
+
+        assert struct.payload == {"order": {"id": 1}}
 
     def test_typed_secret_fields_keep_their_own_display(self) -> None:
         struct = make(
@@ -261,3 +291,33 @@ class TestStructRepr:
             "Settings(password=***, dsn=postgresql://app:***@db/app, "
             "options={'token': '***', 'ssl': 'require'})"
         )
+
+
+class TestMaskStructure:
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param({"order": {"id": 1}}, id="mapping"),
+            pytest.param([{"id": 1}], id="list"),
+            pytest.param(({"id": 1},), id="tuple"),
+        ],
+    )
+    def test_a_value_with_nothing_to_mask_is_returned_as_it_is(self, value: object) -> None:
+        assert mask_structure(value) is value
+
+    @pytest.mark.parametrize(
+        ("render", "shown"),
+        [
+            pytest.param(repr, "{'ports': {1: 'http'}}", id="redacted_map_repr"),
+            pytest.param(str, "{'ports': {1: 'http'}}", id="redacted_map_str"),
+            pytest.param(
+                lambda mapping: repr(dump_config(mapping)),
+                "{'ports': {1: 'http'}}",
+                id="dump_config",
+            ),
+        ],
+    )
+    def test_a_non_string_key_is_kept_as_written(
+        self, render: Callable[[RedactedMap], str], shown: str
+    ) -> None:
+        assert render(RedactedMap({"ports": {1: "http"}})) == shown

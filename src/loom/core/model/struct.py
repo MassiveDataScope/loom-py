@@ -5,12 +5,14 @@
 - :class:`LoomFrozenStruct`: an immutable value that may carry unknown
   fields, such as an external row.
 - :class:`LoomStruct`: mutable, no options.
+
+Every one of them shows secret-named entries of its fields as ``***``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, dataclass_transform
+from typing import Any, ClassVar, dataclass_transform
 
 import msgspec
 
@@ -85,7 +87,54 @@ class _RedactingStructMeta(msgspec.StructMeta):
         return super().__new__(cls, name, bases, namespace, **kwargs)
 
 
-class LoomStruct(msgspec.Struct):
+class _MaskedDisplay:
+    """How every Loom struct displays its fields: secret-named entries show as ``***``.
+
+    A base of :class:`LoomStruct` and :class:`LoomFrozenStruct` (and so of
+    :class:`StrictStruct`); it holds no state, so it adds no slot.
+    """
+
+    __slots__ = ()
+    __struct_fields__: ClassVar[tuple[str, ...]]
+
+    def __repr__(self) -> str:
+        """Show every field as msgspec does, with secret-named entries masked as ``***``."""
+        shown = ", ".join(f"{name}={value!r}" for name, value in self.__rich_repr__())
+        return f"{type(self).__name__}({shown})"
+
+    def __rich_repr__(self) -> list[tuple[str, Any]]:
+        """Each field's name and displayed value; ``repr`` and rich show the same.
+
+        Secret-named entries of mappings, lists and tuples are ``***``. A
+        :class:`Secret` or :class:`Dsn` field keeps its own display. Dicts,
+        lists and sets reached through dicts, lists, sets and tuples are copies,
+        so changing a displayed value leaves the struct as it was.
+        """
+        return [(name, _displayed(getattr(self, name))) for name in self.__struct_fields__]
+
+
+def _displayed(value: Any) -> Any:
+    """*value* masked, with the dicts, lists and sets it reaches copied."""
+    if isinstance(value, (Secret, Dsn)):
+        return value
+    return _detached(mask_structure(value))
+
+
+def _detached(value: Any) -> Any:
+    """*value* with every dict, list and set reached through builtin containers copied."""
+    kind = type(value)
+    if kind is dict:
+        return {key: _detached(item) for key, item in value.items()}
+    if kind is list:
+        return [_detached(item) for item in value]
+    if kind is tuple:
+        return tuple(_detached(item) for item in value)
+    if kind is set:
+        return set(value)
+    return value
+
+
+class LoomStruct(_MaskedDisplay, msgspec.Struct):
     """Base struct for Loom logical data types.
 
     ``LoomStruct`` is intentionally neutral. Specialised framework types such
@@ -103,7 +152,7 @@ class LoomStruct(msgspec.Struct):
 
 
 @dataclass_transform(frozen_default=True, field_specifiers=(msgspec.field,))
-class LoomFrozenStruct(msgspec.Struct, frozen=True, metaclass=_RedactingStructMeta):
+class LoomFrozenStruct(_MaskedDisplay, msgspec.Struct, frozen=True, metaclass=_RedactingStructMeta):
     """Base immutable struct for Loom value contracts.
 
     Use this for objects that cross a process boundary and are open
@@ -113,7 +162,6 @@ class LoomFrozenStruct(msgspec.Struct, frozen=True, metaclass=_RedactingStructMe
     A secret, address or redacted-mapping field must already hold that type:
     a frozen struct cannot wrap a plain value after it is built. The check
     runs before the struct's own ``__post_init__``.
-    The ``repr`` shows secret-named entries of mapping fields as ``***``.
     """
 
     @classmethod
@@ -123,22 +171,6 @@ class LoomFrozenStruct(msgspec.Struct, frozen=True, metaclass=_RedactingStructMe
         if override is not None:
             return str(override)
         return qualified_name(cls)
-
-    def __repr__(self) -> str:
-        """Show every field as msgspec does, with secret-named entries masked as ``***``."""
-        shown = ", ".join(f"{name}={value!r}" for name, value in self.__rich_repr__())
-        return f"{type(self).__name__}({shown})"
-
-    def __rich_repr__(self) -> list[tuple[str, Any]]:
-        """Each field's name and displayed value; ``repr`` and rich show the same.
-
-        Secret-named entries of mappings, lists and tuples are ``***``. A
-        :class:`Secret` or :class:`Dsn` field keeps its own display.
-        """
-        return [
-            (name, value if isinstance(value, (Secret, Dsn)) else mask_structure(value))
-            for name, value in msgspec.structs.asdict(self).items()
-        ]
 
 
 class _StrictStructMeta(_RedactingStructMeta):

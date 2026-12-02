@@ -281,19 +281,17 @@ def _split_address(value: str) -> tuple[str, str, str]:
 def mask_structure(value: Any) -> Any:
     """Return *value* with secret-named entries replaced by ``***``, at every level.
 
-    A mapping, list or tuple with nothing to mask is returned as it is. One with
-    something masked is a new ``dict``, ``list`` or ``tuple`` whose keys and
-    other entries are the ones written.
+    A value with nothing to mask is returned as it is, without a copy. A
+    mapping, list or tuple with something masked is a new ``dict``, ``list``
+    or ``tuple`` whose keys and other entries are the ones written.
     """
+    if not _holds_secret(value):
+        return value
     if isinstance(value, Mapping):
-        masked = {key: _mask_entry(str(key), item) for key, item in value.items()}
-        unchanged = all(masked[key] is item for key, item in value.items())
-        return value if unchanged else masked
+        return {key: _mask_entry(str(key), item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        items = [mask_structure(item) for item in value]
-        if all(new is old for new, old in zip(items, value, strict=True)):
-            return value
-        return tuple(items) if isinstance(value, tuple) else items
+        masked = [mask_structure(item) for item in value]
+        return tuple(masked) if isinstance(value, tuple) else masked
     if isinstance(value, Secret):
         return MASK
     if isinstance(value, Dsn):
@@ -429,6 +427,18 @@ def _mask_query(query: str) -> str:
         else:
             parts.append(piece)
     return prefix + "&".join(parts)
+
+
+def _holds_secret(value: Any) -> bool:
+    """Whether *value* holds a secret, an address or a secret-named entry to mask."""
+    if isinstance(value, Mapping):
+        return any(
+            item is not None and (is_secret_name(str(key)) or _holds_secret(item))
+            for key, item in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        return any(_holds_secret(item) for item in value)
+    return isinstance(value, (Secret, Dsn))
 
 
 def _mask_entry(key: str, value: Any) -> Any:
