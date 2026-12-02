@@ -292,7 +292,7 @@ def _command_request_schema(
     if not isinstance(command_type, type):
         return None
     if issubclass(command_type, msgspec.Struct):
-        public_struct = CommandFields.of(command_type).public_struct()
+        public_struct = CommandFields.of(command_type).public_struct(module=__name__)
         return _safe_schema(public_struct, component_registry)
 
     return _safe_schema(command_type, component_registry)

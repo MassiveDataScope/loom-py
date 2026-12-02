@@ -124,6 +124,14 @@ class _RestConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     interfaces: dict[str, Any] = msgspec.field(default_factory=dict)
     disable_routes: tuple[Any, ...] = ()
 
+    def documentation_paths(self, metrics_cfg: PrometheusObservabilityConfig) -> tuple[str, ...]:
+        """Return the effective docs, schema, metrics and health paths of the application."""
+        candidates = [self.docs_url, self.redoc_url, self.openapi_url]
+        if metrics_cfg.enabled:
+            candidates.append(metrics_cfg.scrape_path)
+        candidates.append(HEALTH_PATH)
+        return tuple(dict.fromkeys(path for path in candidates if path))
+
 
 def _fold_config_interfaces(
     discovered: DiscoveryResult,
@@ -306,18 +314,6 @@ def _discover_components(project: Project) -> DiscoveryResult:
     return discovered.with_changes(
         use_cases=discovered.use_cases + _unknown_route_use_cases(discovered, interfaces)
     )
-
-
-def _documentation_paths(
-    rest_cfg: _RestConfig,
-    metrics_cfg: PrometheusObservabilityConfig,
-) -> tuple[str, ...]:
-    """Return the effective docs, schema, metrics and health paths of the application."""
-    candidates = [rest_cfg.docs_url, rest_cfg.redoc_url, rest_cfg.openapi_url]
-    if metrics_cfg.enabled:
-        candidates.append(metrics_cfg.scrape_path)
-    candidates.append(HEALTH_PATH)
-    return tuple(dict.fromkeys(path for path in candidates if path))
 
 
 def _build_metrics_adapter(
@@ -630,7 +626,7 @@ def compose_rest(
     auth = _resolve_authentication(
         auth_cfg,
         authenticator,
-        _documentation_paths(rest_cfg, metrics_cfg) if serves_documentation else (),
+        rest_cfg.documentation_paths(metrics_cfg) if serves_documentation else (),
     )
     _require_deployed_jwt_claims(ctx, project.environment, auth.jwt_config)
     _check_sql_section(ctx, auth)

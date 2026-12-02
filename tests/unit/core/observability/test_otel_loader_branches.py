@@ -55,42 +55,26 @@ def _without(*prefixes: str) -> Iterator[None]:
         sys.modules.update(evicted)
 
 
-class TestSpanExporterLoader:
-    def test_names_the_grpc_package_when_grpc_is_absent(self) -> None:
-        with _without(_GRPC), pytest.raises(MissingExtraError) as excinfo:
-            otel._exporter_class("span", "grpc")
-        assert "etl-otel" in str(excinfo.value)
+class TestExporterLoader:
+    @pytest.mark.parametrize("signal", ["span", "log"], ids=["span", "log"])
+    @pytest.mark.parametrize(
+        ("protocol", "package"), [("grpc", _GRPC), ("http/protobuf", _HTTP)], ids=["grpc", "http"]
+    )
+    def test_reports_the_missing_exporter_extra(
+        self, signal: str, protocol: str, package: str
+    ) -> None:
+        with _without(package), pytest.raises(MissingExtraError, match="etl-otel") as excinfo:
+            otel._exporter_class(signal, protocol)
         assert isinstance(excinfo.value.__cause__, ImportError)
-
-    def test_names_the_http_package_when_http_is_absent(self) -> None:
-        with _without(_HTTP), pytest.raises(MissingExtraError) as excinfo:
-            otel._exporter_class("span", "http/protobuf")
-        assert "etl-otel" in str(excinfo.value)
-        assert isinstance(excinfo.value.__cause__, ImportError)
-
-    @pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"], ids=["grpc", "http"])
-    def test_returns_the_exporter_class_when_installed(self, protocol: str) -> None:
-        assert isinstance(otel._exporter_class("span", protocol), type)
-
-
-class TestLogExporterLoader:
-    def test_names_the_grpc_package_when_grpc_is_absent(self) -> None:
-        with _without(_GRPC), pytest.raises(MissingExtraError) as excinfo:
-            otel._exporter_class("log", "grpc")
-        assert "etl-otel" in str(excinfo.value)
-
-    def test_names_the_http_package_when_http_is_absent(self) -> None:
-        with _without(_HTTP), pytest.raises(MissingExtraError) as excinfo:
-            otel._exporter_class("log", "http/protobuf")
-        assert "etl-otel" in str(excinfo.value)
 
     def test_rejects_an_unsupported_protocol_without_importing(self) -> None:
         with pytest.raises(InvalidValue):
             otel._exporter_class("log", "thrift")
 
     @pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"], ids=["grpc", "http"])
-    def test_returns_the_exporter_class_when_installed(self, protocol: str) -> None:
-        assert isinstance(otel._exporter_class("log", protocol), type)
+    @pytest.mark.parametrize("signal", ["span", "log"], ids=["span", "log"])
+    def test_returns_the_exporter_class_when_installed(self, signal: str, protocol: str) -> None:
+        assert isinstance(otel._exporter_class(signal, protocol), type)
 
 
 class TestBuildTracerSdkGuard:

@@ -19,51 +19,27 @@ class PlainCommand(Command, frozen=True):
     email: str
 
 
-class TestGetCommandFields:
+class TestCommandFields:
     def test_returns_only_command_fields(self) -> None:
-        result = CommandFields.of(MixedCommand).by_name
-        assert "tenant_id" in result
-        assert "is_adult" in result
-        assert "nickname" not in result
-        assert "email" not in result
+        assert set(CommandFields.of(MixedCommand).by_name) == {"tenant_id", "is_adult"}
 
     def test_empty_for_no_command_fields(self) -> None:
-        result = CommandFields.of(PlainCommand).by_name
-        assert result == {}
+        assert CommandFields.of(PlainCommand).by_name == {}
 
-
-class TestGetInputFields:
     def test_excludes_internal_and_calculated(self) -> None:
-        result = CommandFields.of(MixedCommand).input
-        assert "nickname" not in result
-        assert "tenant_id" not in result
-        assert "is_adult" not in result
+        assert CommandFields.of(MixedCommand).input == {}
 
-
-class TestGetCalculatedFields:
     def test_only_calculated(self) -> None:
-        result = CommandFields.of(MixedCommand).calculated
-        assert list(result.keys()) == ["is_adult"]
-        assert result["is_adult"].calculated is True
+        assert set(CommandFields.of(MixedCommand).calculated) == {"is_adult"}
 
-
-class TestGetInternalFields:
     def test_only_internal(self) -> None:
-        result = CommandFields.of(MixedCommand).internal
-        assert list(result.keys()) == ["tenant_id"]
-        assert result["tenant_id"].internal is True
+        assert set(CommandFields.of(MixedCommand).internal) == {"tenant_id"}
 
-
-class TestIsPatchCommand:
     def test_patch_true(self) -> None:
         assert CommandFields.of(PatchCommand).is_patch is True
 
     def test_patch_false(self) -> None:
         assert CommandFields.of(PlainCommand).is_patch is False
 
-
-class TestGetPatchFields:
     def test_only_patch(self) -> None:
-        result = CommandFields.of(PatchCommand).patch
-        assert list(result.keys()) == ["email"]
-        assert result["email"].patch is True
+        assert set(CommandFields.of(PatchCommand).patch) == {"email"}

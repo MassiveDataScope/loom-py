@@ -14,12 +14,12 @@ from loom.core.model.class_store import stored_on_class
 class Command(msgspec.Struct, frozen=True, kw_only=True, omit_defaults=True, rename="camel"):
     """Base for all command structs."""
 
-    __command_fields__: ClassVar[CommandFields]
+    __loom_command_fields__: ClassVar[CommandFields]
     __patch__: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        cls.__command_fields__ = CommandFields.from_command_type(cls)
+        cls.__loom_command_fields__ = CommandFields.from_command_type(cls)
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> tuple[Self, frozenset[str]]:

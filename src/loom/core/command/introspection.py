@@ -10,7 +10,6 @@ from typing import Annotated, Any, get_args, get_origin, get_type_hints
 import msgspec
 
 from loom.core.command.field import CommandField
-from loom.core.model.class_store import stored_on_class
 from loom.core.model.inference import Annotation
 
 
@@ -37,14 +36,13 @@ class CommandFields:
         return cls(command_type, MappingProxyType(result))
 
     @staticmethod
-    @stored_on_class("__command_fields__")
     def of(command_type: type) -> CommandFields:
-        """Return the markers stored on a command class, or empty markers for other types."""
-        inherited = getattr(command_type, "__command_fields__", None)
-        by_name = (
-            inherited.by_name if isinstance(inherited, CommandFields) else MappingProxyType({})
-        )
-        return CommandFields(command_type, by_name)
+        """Read cached command metadata or snapshot a struct's declared markers."""
+        cached = command_type.__dict__.get("__loom_command_fields__")
+        if isinstance(cached, CommandFields):
+            return cached
+        markers = getattr(command_type, "__command_fields__", {})
+        return CommandFields(command_type, MappingProxyType(dict(markers)))
 
     @property
     def input(self) -> dict[str, CommandField]:
@@ -73,7 +71,7 @@ class CommandFields:
         """Whether any field is marked as a patch field."""
         return any(cf.patch for cf in self.by_name.values())
 
-    def public_struct(self) -> type[msgspec.Struct]:
+    def public_struct(self, *, module: str) -> type[msgspec.Struct]:
         """Build the public request struct, excluding internal and calculated fields."""
         struct_fields = {field.name: field for field in msgspec.structs.fields(self.command_type)}
         excluded = self.internal.keys() | self.calculated.keys()
@@ -99,6 +97,7 @@ class CommandFields:
         return msgspec.defstruct(
             f"{self.command_type.__name__}Request",
             definitions,
+            module=module,
             kw_only=True,
             rename="camel" if use_camel else None,
         )

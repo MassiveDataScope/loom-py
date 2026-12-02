@@ -97,6 +97,11 @@ class OtelConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
         """The Resource's ``service.name``: the configured one, else *app_name*, else ``loom``."""
         return self.service_name or app_name or DEFAULT_SERVICE_NAME
 
+    @property
+    def span_protocol(self) -> str:
+        """Use gRPC when configured and HTTP/protobuf otherwise."""
+        return "grpc" if self.protocol == "grpc" else "http/protobuf"
+
     def log_endpoint(self, variables: Mapping[str, str]) -> str | None:
         """Read the logs endpoint override or derive it from the generic OTLP endpoint."""
         env_endpoint = variables.get(OtelLogVariable.LOGS_ENDPOINT, "").strip()

@@ -113,18 +113,13 @@ class PartitionRange:
         return cls(cls.name_for(table, lower, interval), cls._bound(lower), cls._bound(upper))
 
     @staticmethod
-    def name_for(table: str, period: dt.date, interval: PartitionInterval | str) -> str:
+    def name_for(table: str, period: dt.date, interval: PartitionInterval) -> str:
         """Return the partition name without computing its bounds.
 
         Raises:
-            KeyError: If the interval is unknown.
             InvalidValue: If the name exceeds the Postgres identifier length.
         """
-        try:
-            suffix = PartitionInterval(interval).suffix
-        except ValueError:
-            raise KeyError(interval) from None
-        name = f"{table}_p{period.strftime(suffix)}"
+        name = f"{table}_p{period.strftime(interval.suffix)}"
         if len(name.encode()) > MAX_IDENTIFIER_LENGTH:
             raise InvalidValue(
                 f"a partition name is longer than the {MAX_IDENTIFIER_LENGTH} bytes "

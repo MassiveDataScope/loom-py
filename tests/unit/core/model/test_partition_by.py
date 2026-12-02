@@ -9,6 +9,25 @@ from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
 from loom.core.model.introspection import declared_partition
 from loom.core.model.partition import PartitionRange, RangePartition
 from loom.core.model.types import DateTime, Integer, String, Text
+from loom.testing import make
+
+
+class TestPartitionRangeNaming:
+    @pytest.mark.parametrize(
+        ("period", "expected"),
+        [("day", "events_p20260228"), ("month", "events_p202602"), ("year", "events_p2026")],
+        ids=["day", "month", "year"],
+    )
+    def test_name_for_uses_the_enum_period_suffix(self, period: str, expected: str) -> None:
+        from loom.core.model.partition import PartitionInterval
+
+        name = PartitionRange.name_for("events", dt.date(2026, 2, 28), PartitionInterval(period))
+
+        assert name == expected
+
+    def test_name_for_rejects_an_unparsed_interval(self) -> None:
+        with pytest.raises(AttributeError, match="suffix"):
+            PartitionRange.name_for("events", dt.date(2026, 2, 28), "day")  # type: ignore[arg-type]
 
 
 class AcmePartitionEvent(BaseModel, RowScoped):
@@ -41,12 +60,14 @@ def _model(partition_by: object, **extra: object) -> type:
 
 class TestPartitionDeclaration:
     def test_a_range_partition_names_its_column(self) -> None:
-        assert declared_partition(AcmePartitionEvent) == RangePartition(column="at")
+        assert declared_partition(AcmePartitionEvent) == make(RangePartition, column="at")
 
     def test_a_model_without_partition_by_is_not_partitioned(self) -> None:
         assert declared_partition(AcmePartitionPlain) is None
 
-    @pytest.mark.parametrize("strategy", ["LIST", "HASH", "list"])
+    @pytest.mark.parametrize(
+        "strategy", ["LIST", "HASH", "list"], ids=["list", "hash", "lowercase"]
+    )
     def test_list_and_hash_are_refused_by_name(self, strategy: str) -> None:
         model = _model((strategy, "at"))
         with pytest.raises(
@@ -62,6 +83,7 @@ class TestPartitionDeclaration:
             (("RANGE", "at", "x"), InvalidValue),
             (("RANGE", 3), InvalidType),
         ],
+        ids=["string", "missing-column", "extra-item", "non-string-column"],
     )
     def test_a_malformed_declaration_is_refused(
         self, value: object, error: type[Exception]
@@ -118,21 +140,27 @@ class TestPartitionDeclaration:
             "events", dt.date(2026, 11, 15), dt.date(2027, 2, 1)
         )
 
-        assert partitions == (
-            PartitionRange("events_p202611", "2026-11-01 00:00:00+00", "2026-12-01 00:00:00+00"),
-            PartitionRange("events_p202612", "2026-12-01 00:00:00+00", "2027-01-01 00:00:00+00"),
-            PartitionRange("events_p202701", "2027-01-01 00:00:00+00", "2027-02-01 00:00:00+00"),
+        assert partitions == tuple(
+            make(PartitionRange, name=name, lower=lower, upper=upper)
+            for name, lower, upper in (
+                ("events_p202611", "2026-11-01 00:00:00+00", "2026-12-01 00:00:00+00"),
+                ("events_p202612", "2026-12-01 00:00:00+00", "2027-01-01 00:00:00+00"),
+                ("events_p202701", "2027-01-01 00:00:00+00", "2027-02-01 00:00:00+00"),
+            )
         )
 
-    def test_daily_and_yearly_partitions_are_named_by_their_period(self) -> None:
+    def test_daily_partitions_cross_the_month_boundary(self) -> None:
         daily = PartitionRange.from_date_range(
             "events", dt.date(2026, 2, 28), dt.date(2026, 3, 2), "day"
         )
+
+        assert [p.name for p in daily] == ["events_p20260228", "events_p20260301"]
+
+    def test_yearly_partitions_cover_whole_calendar_years(self) -> None:
         yearly = PartitionRange.from_date_range(
             "events", dt.date(2026, 6, 1), dt.date(2027, 6, 1), "year"
         )
 
-        assert [p.name for p in daily] == ["events_p20260228", "events_p20260301"]
         assert [(p.name, p.lower, p.upper) for p in yearly] == [
             ("events_p2026", "2026-01-01 00:00:00+00", "2027-01-01 00:00:00+00"),
             ("events_p2027", "2027-01-01 00:00:00+00", "2028-01-01 00:00:00+00"),
@@ -145,13 +173,10 @@ class TestPartitionDeclaration:
 
         assert partition.name == "events_p202601"
 
-    def test_an_empty_or_reversed_range_yields_nothing(self) -> None:
-        assert (
-            PartitionRange.from_date_range("events", dt.date(2026, 3, 1), dt.date(2026, 3, 1)) == ()
-        )
-        assert (
-            PartitionRange.from_date_range("events", dt.date(2026, 3, 1), dt.date(2026, 1, 1)) == ()
-        )
+    @pytest.mark.parametrize("end_month", [3, 1], ids=["empty", "reversed"])
+    def test_an_empty_or_reversed_range_yields_nothing(self, end_month: int) -> None:
+        start, end = dt.date(2026, 3, 1), dt.date(2026, end_month, 1)
+        assert PartitionRange.from_date_range("events", start, end) == ()
 
     def test_an_unknown_interval_is_refused(self) -> None:
         start, end = dt.date(2026, 1, 1), dt.date(2026, 2, 1)

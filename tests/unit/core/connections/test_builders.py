@@ -21,6 +21,7 @@ from loom.core.connections.aws import AwsPool
 from loom.core.connections.mongo import MongoPool
 from loom.core.model.redaction import Dsn, Secret
 from loom.core.plugins.optional import import_optional
+from loom.testing import make
 from tests.helpers.aws import OTHER_REGION
 
 
@@ -132,7 +133,7 @@ class TestMongoClientBuilder:
 
 class TestMergeExtraOptionNames:
     def test_merge_extra_keeps_the_case_of_other_drivers(self) -> None:
-        connection = ClickHouseConnection(url=Dsn("clickhouse://h/db"))
+        connection = make(ClickHouseConnection, url=Dsn("clickhouse://h/db"))
 
         assert connection.merge_extra({"dsn": "x"}, {"DSN": "y"}) == {"dsn": "x", "DSN": "y"}
 
@@ -145,7 +146,17 @@ class TestClickHouseClientBuilder:
         get_client = _Recorder()
         monkeypatch.setattr(island.clickhouse_connect, "get_client", get_client)
 
-        island.build_clickhouse_client(ClickHouseConnection(url=Dsn("clickhouse://h:8123/db")))
+        island.build_clickhouse_client(
+            make(
+                ClickHouseConnection,
+                url=Dsn("clickhouse://h:8123/db"),
+                username=None,
+                password=None,
+                connect_timeout=None,
+                read_timeout=None,
+                pool=make(ConnectionPool, size=None),
+            )
+        )
 
         assert get_client.kwargs == {"dsn": "clickhouse://h:8123/db"}
 
@@ -156,14 +167,15 @@ class TestClickHouseClientBuilder:
         island = import_optional("loom.connections.clickhouse.client", extra="clickhouse")
         get_client = _Recorder()
         monkeypatch.setattr(island.clickhouse_connect, "get_client", get_client)
-        connection = ClickHouseConnection(
+        connection = make(
+            ClickHouseConnection,
             url=Dsn("clickhouse://h:8123/db"),
             username="u",
             password=Secret("p"),
             connect_timeout=3,
             read_timeout=40,
             executor_threads=2,
-            pool=ConnectionPool(size=5),
+            pool=make(ConnectionPool, size=5),
         )
 
         island.build_clickhouse_client(connection)
@@ -185,7 +197,16 @@ class TestClickHouseClientBuilder:
             return "client"
 
         monkeypatch.setattr(island.clickhouse_connect, "get_async_client", get_async_client)
-        connection = ClickHouseConnection(url=Dsn("clickhouse://h/db"), executor_threads=3)
+        connection = make(
+            ClickHouseConnection,
+            url=Dsn("clickhouse://h/db"),
+            username=None,
+            password=None,
+            connect_timeout=None,
+            read_timeout=None,
+            executor_threads=3,
+            pool=make(ConnectionPool, size=None),
+        )
 
         options = island.async_client_options(connection, query_retries=0)
         client = asyncio.run(island.open_async_client(options))
@@ -198,5 +219,5 @@ class TestClickHouseClientBuilder:
 
         with pytest.raises(ValueError, match="password"):
             island.build_clickhouse_client(
-                ClickHouseConnection(url=Dsn("clickhouse://h/db")), password="x"
+                make(ClickHouseConnection, url=Dsn("clickhouse://h/db")), password="x"
             )

@@ -69,16 +69,12 @@ _EXPORTERS: Final = {
 
 
 def _exporter_class(signal: Literal["span", "log"], protocol: str) -> type[Any]:
-    """Load an exporter on demand for the given signal and protocol.
-
-    Spans use HTTP for any protocol other than gRPC. Logs reject unknown protocols.
+    """Load an exporter on demand for the given signal and resolved protocol.
 
     Raises:
-        InvalidValue: If the logs protocol is unsupported.
+        InvalidValue: If the protocol is unsupported.
         MissingExtraError: If the exporter cannot be imported.
     """
-    if signal == "span" and protocol != "grpc":
-        protocol = "http/protobuf"
     exporter = _EXPORTERS.get((signal, protocol))
     if exporter is None:
         raise InvalidValue("OTLP protocol must be 'http/protobuf' or 'grpc'.")
@@ -188,8 +184,9 @@ def _build_exporter(config: OtelConfig) -> Any:
     }
     if config.headers:
         kwargs["headers"] = reveal_for_driver(config.headers)
-    exporter_cls = _exporter_class("span", config.protocol)
-    if config.protocol == "grpc":
+    protocol = config.span_protocol
+    exporter_cls = _exporter_class("span", protocol)
+    if protocol == "grpc":
         kwargs["insecure"] = config.insecure
     return exporter_cls(**kwargs)
 
