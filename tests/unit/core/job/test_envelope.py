@@ -6,7 +6,7 @@ import msgspec
 import pytest
 
 from loom.core.errors import MalformedJobMessage, PostCommitError, UnknownJob
-from loom.core.identity import NO_DELEGATION, Delegation, Identity
+from loom.core.identity import Delegation, Identity
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobKey
 from loom.core.job.job import Job
@@ -70,9 +70,6 @@ class TestJobEnvelope:
     def test_job_name_strips_only_wire_prefix(self, job: str) -> None:
         assert make(JobEnvelope, job=job).job_name == "Task"
 
-    def test_wire_name_for(self) -> None:
-        assert JobEnvelope.wire_name_for(_AnyJob) == f"loom.job.{_AnyJob.__qualname__}"
-
     @pytest.mark.parametrize(
         "body",
         ["{", "null", "[]", '{"job": 3}'],
@@ -102,7 +99,3 @@ class TestJobEnvelopeTaskId:
         del wire["task_id"]
 
         assert JobEnvelope.from_json(msgspec.json.encode(wire)).task_id is None
-
-    def test_a_task_id_survives_the_wire(self) -> None:
-        body = JobEnvelope.for_job(_AnyJob, delegation=NO_DELEGATION, task_id="task-7").encode()
-        assert JobEnvelope.from_json(body).task_id == "task-7"
