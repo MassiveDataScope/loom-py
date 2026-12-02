@@ -15,7 +15,7 @@ from sqlalchemy import text
 from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.discovery.base import DiscoveryResult
-from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, RowScoped
 from loom.core.model.types import Integer, String
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.rls import register_scope_source
@@ -31,8 +31,8 @@ DESK = text("SELECT coalesce(current_setting('loom.scope.desk', true), '')")
 class _Ticket(BaseModel, RowScoped):
     __tablename__ = "two_applications_tickets"
 
-    desk: str = ScopedField(String(36), primary_key=True, scope="desk")
-    id: int = ColumnField(Integer, primary_key=True)
+    desk: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="desk")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 class _Tickets:

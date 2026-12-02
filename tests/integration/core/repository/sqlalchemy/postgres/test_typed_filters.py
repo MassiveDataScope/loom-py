@@ -16,7 +16,7 @@ from sqlalchemy.pool import NullPool
 
 from loom.core.command import Command
 from loom.core.errors import BoundaryValidationError
-from loom.core.model import BaseModel, ColumnField, ColumnType, Postgres, String
+from loom.core.model import BaseModel, ColumnFieldSpec, ColumnType, Postgres, String
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec, QuerySpec
@@ -36,14 +36,14 @@ class Shade(Enum):
 class Sample(BaseModel):
     __tablename__ = "loom_it_typed_filter_samples"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    shade: Shade = ColumnField(String(16))
-    seen_at: datetime = ColumnField()
-    ref: UUID = ColumnField(Postgres.UUID)
-    inferred_ref: UUID = ColumnField()
-    due_on: date = ColumnField()
-    opens_at: time = ColumnField()
-    closes_at: time = ColumnField(ColumnType("Time", kwargs={"timezone": True}))
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    shade: Shade = ColumnFieldSpec.column(String(16))
+    seen_at: datetime = ColumnFieldSpec.column()
+    ref: UUID = ColumnFieldSpec.column(Postgres.UUID)
+    inferred_ref: UUID = ColumnFieldSpec.column()
+    due_on: date = ColumnFieldSpec.column()
+    opens_at: time = ColumnFieldSpec.column()
+    closes_at: time = ColumnFieldSpec.column(ColumnType("Time", kwargs={"timezone": True}))
 
 
 class CreateSample(Command, frozen=True):

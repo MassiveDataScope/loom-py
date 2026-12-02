@@ -20,7 +20,7 @@ from loom.core.cache import (
 )
 from loom.core.cache.keys import entity_key
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.repository import (
     CursorCodec,
     CursorResult,
@@ -45,9 +45,9 @@ _KEYS: list[_Key] = [(7, 1), (7, 2), (8, 1)]
 class AcmeCachedEntry(BaseModel):
     __tablename__ = "cached_composite_entries"
 
-    account_id: int = ColumnField(primary_key=True)
-    id: int = ColumnField(primary_key=True)
-    rank: int = ColumnField()
+    account_id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    rank: int = ColumnFieldSpec.column()
 
 
 class AcmeCreateEntry(Command, frozen=True):

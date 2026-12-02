@@ -13,7 +13,7 @@ from typing import Any, ClassVar
 
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
-from loom.core.model.redaction import Dsn, mask_dsn
+from loom.core.model.redaction import mask_dsn
 from loom.core.model.types import PositiveInt
 
 redact_uri = mask_dsn
@@ -80,6 +80,18 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
             )
         return {**built, **extra}
 
+    def require_text(self, field: str) -> None:
+        """Refuse a blank connection field; msgspec reports the ``ValueError`` with its path.
+
+        An address is judged on its display form, which is the address itself
+        when it holds no secret.
+
+        Raises:
+            InvalidValue: When *field* holds no text.
+        """
+        if not str(getattr(self, field)).strip():
+            raise InvalidValue(f"{field} must not be empty")
+
 
 class ConnectionPool(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """The ``pool`` of a connection: what the client keeps open.
@@ -89,19 +101,6 @@ class ConnectionPool(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
     """
 
     size: PositiveInt | None = None
-
-
-def require_text(value: str | Dsn, field: str) -> None:
-    """Refuse an empty or blank *value*; msgspec reports the ``ValueError`` with its path.
-
-    An address is judged on its display form, which is the address itself
-    when it holds no secret.
-
-    Raises:
-        InvalidValue: When *value* holds no text, naming *field*.
-    """
-    if not str(value).strip():
-        raise InvalidValue(f"{field} must not be empty")
 
 
 def omit_none(options: Mapping[str, Any]) -> dict[str, Any]:
@@ -114,5 +113,4 @@ __all__ = [
     "ConnectionSettings",
     "omit_none",
     "redact_uri",
-    "require_text",
 ]

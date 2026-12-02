@@ -10,11 +10,8 @@ from loom.core.model.audited import Audited, AuditedTable
 from loom.core.model.base import BaseModel, LoomStructMeta
 from loom.core.model.enums import Cardinality, OnDelete, OnUpdate, ServerDefault, ServerOnUpdate
 from loom.core.model.field import (
-    ColumnField,
-    CreatedAtField,
+    ColumnFieldSpec,
     Field,
-    ScopedField,
-    UpdatedAtField,
 )
 from loom.core.model.introspection import (
     ColumnFieldInfo,
@@ -78,8 +75,6 @@ __all__ = [
     "AuditedTable",
     "BaseModel",
     "BusinessKey",
-    "CreatedAtField",
-    "UpdatedAtField",
     "DerivedKey",
     "KeyHash",
     "KeyMismatch",
@@ -116,11 +111,10 @@ __all__ = [
     "Cardinality",
     "ColumnFieldInfo",
     "ColumnKind",
-    "ColumnField",
-    "ScopedField",
     "ColumnType",
     "Date",
     "DateTime",
+    "ColumnFieldSpec",
     "Field",
     "Float",
     "Integer",

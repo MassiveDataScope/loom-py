@@ -26,12 +26,12 @@ from loom.core.command import Command
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope as DiScope
-from loom.core.engine.post_commit import store_channel
 from loom.core.errors import ScopeOwnershipError, StoresNotCommittedError, UndeclaredStoreWrite
 from loom.core.identity import Identity
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_binding
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.uow.coordinator import Committed, RolledBack
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case import Input, Joined, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.stores.sqlalchemy.rls import elevate
@@ -191,7 +191,7 @@ class _SplitCommit(UseCase[notes.Note, None]):
         await self.notes.create(_NewNote(owner_id=U1, editor="ana", body="split"))
         await self.memos.create(_NewMemo(owner_id=T1, body=REFUSED))
         for key in _STORES:
-            channel = store_channel(key)
+            channel = InvocationScope.store_channel(key)
             assert channel is not None
             channel.enqueue(lambda key=key: self.sessions.ran.append(key))
 

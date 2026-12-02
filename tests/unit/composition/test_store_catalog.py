@@ -10,10 +10,10 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+import pymongo
 import pytest
 
 import loom.core.stores.catalog as stores_module
-import loom.stores.mongo.plugin as mongo_backend_module
 from loom.celery.runtime import CeleryRuntime
 from loom.composition import AppConfig, Project
 from loom.core.config import ConfigContext, ConfigError
@@ -120,9 +120,7 @@ class TestStoreCatalog:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         client = FakeMongoClient()
-        monkeypatch.setattr(
-            mongo_backend_module, "build_async_mongo_client", lambda _cfg, **_extra: client
-        )
+        monkeypatch.setattr(pymongo, "AsyncMongoClient", lambda **_extra: client)
         counter = _CountingResolver({"url": "mongodb://localhost:27017", "database": "demo"})
         path = fixture_project(
             "resolved_mongo",

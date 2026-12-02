@@ -2,7 +2,7 @@ import msgspec
 import pytest
 from msgspec import UnsetType
 
-from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
+from loom.core.model import BaseModel, Cardinality, ColumnFieldSpec, ProjectionField, RelationField
 
 
 def _field_types(model: type[msgspec.Struct]) -> dict[str, object]:
@@ -16,7 +16,7 @@ class TestAnnotationResolution:
 
         class Chapter(BaseModel):
             __tablename__ = "annotation_resolution_chapters"
-            id: int = ColumnField(primary_key=True, autoincrement=True)
+            id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
             pages: list[Page] = RelationField(
                 foreign_key="chapter_id",
                 cardinality=Cardinality.ONE_TO_MANY,
@@ -33,7 +33,7 @@ class TestAnnotationResolution:
     def test_subclass_without_annotations_keeps_inherited_fields(self) -> None:
         class Shelf(BaseModel):
             __tablename__ = "annotation_resolution_shelves"
-            id: int = ColumnField(primary_key=True, autoincrement=True)
+            id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
 
         class ArchivedShelf(Shelf):
             pass

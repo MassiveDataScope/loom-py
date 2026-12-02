@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.model import BaseModel, ColumnField, Integer
+from loom.core.model import BaseModel, ColumnFieldSpec, Integer
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     StoreKey,
@@ -17,29 +17,29 @@ from tests.helpers.store_test_data import StoreTestData
 
 class DefaultRecord(BaseModel):
     __tablename__ = "default_records"
-    id: int = ColumnField(Integer, primary_key=True)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 class AuditRecord(BaseModel):
     __tablename__ = "audit_records"
     __store__ = "audit"
-    id: int = ColumnField(Integer, primary_key=True)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 class SecondDefaultRecord(BaseModel):
     __tablename__ = "second_default_records"
-    id: int = ColumnField(Integer, primary_key=True)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 class DefaultRecordCopy(BaseModel):
     __tablename__ = "default_records"
-    id: int = ColumnField(Integer, primary_key=True)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 class AuditRecordOfDefaultTable(BaseModel):
     __tablename__ = "default_records"
     __store__ = "audit"
-    id: int = ColumnField(Integer, primary_key=True)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 class TestStoreCatalog:
@@ -176,7 +176,7 @@ class TestStoreCatalog:
         class LegacyRecord(BaseModel):
             __tablename__ = "legacy_records"
             __database__ = "x"
-            id: int = ColumnField(Integer, primary_key=True)
+            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
         catalog = StoreTestData().with_mongo_store("default").catalog()
 

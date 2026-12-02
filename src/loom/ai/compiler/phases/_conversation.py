@@ -16,14 +16,14 @@ refused, because the model would then choose the ``conversation_id``.
 from __future__ import annotations
 
 from loom.ai.compiler._plan import CONVERSATION_CONTEXT_FIELDS, CompiledConversation
-from loom.ai.compiler.phases._feedable import InputFeedability, is_granted
+from loom.ai.compiler.phases._feedable import feedable_input, is_granted
 from loom.ai.declarative import AgentSpecV1
 from loom.ai.errors import AgentCompilationIssue, AgentErrorCode
 from loom.core.use_case.registry import UseCaseRegistry
 
 _ConversationResult = tuple[CompiledConversation | None, list[AgentCompilationIssue]]
 
-_FEEDABILITY = InputFeedability(frozenset(CONVERSATION_CONTEXT_FIELDS))
+_OFFERED: frozenset[str] = frozenset(CONVERSATION_CONTEXT_FIELDS)
 
 _CONVERSATION_ID: str = "conversation_id"
 
@@ -64,7 +64,7 @@ def compile_conversation(
             AgentErrorCode.CONVERSATION_USECASE_UNKNOWN.issue(component=component, key=key)
         )
         return None, issues
-    accepted, reason = _FEEDABILITY.check(use_case)
+    accepted, reason = feedable_input(use_case, _OFFERED)
     if reason is not None:
         issues.append(
             AgentErrorCode.CONVERSATION_INPUT_UNSATISFIED.issue(

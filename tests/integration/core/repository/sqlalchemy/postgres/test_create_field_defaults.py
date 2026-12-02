@@ -8,7 +8,7 @@ import pytest
 
 from loom.core.command import Command
 from loom.core.errors import Conflict
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -21,9 +21,9 @@ pytestmark = pytest.mark.integration
 class AcmeAsset(BaseModel):
     __tablename__ = "loom_it_default_assets"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=32)
-    fields_present: list[str] = ColumnField()
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(length=32)
+    fields_present: list[str] = ColumnFieldSpec.column()
 
 
 class CreateAsset(Command, frozen=True):

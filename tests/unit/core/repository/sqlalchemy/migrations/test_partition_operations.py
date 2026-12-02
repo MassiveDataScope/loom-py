@@ -8,7 +8,7 @@ from alembic.operations import ops
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
-from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, Privilege, RowScoped
 from loom.core.model.types import DateTime, String, Text
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
@@ -27,9 +27,9 @@ class Event(BaseModel, RowScoped):
     __tablename__ = "events"
     __scope_privileges__ = frozenset({Privilege.SELECT})
     __partition_by__ = ("RANGE", "at")
-    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
-    at: dt.datetime = ColumnField(DateTime(), primary_key=True)
-    kind: str = ColumnField(Text)
+    owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
+    at: dt.datetime = ColumnFieldSpec.column(DateTime(), primary_key=True)
+    kind: str = ColumnFieldSpec.column(Text)
 
 
 @pytest.fixture

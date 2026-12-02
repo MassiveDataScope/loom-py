@@ -6,7 +6,7 @@ import pytest
 
 from loom.core.command import Command
 from loom.core.errors import UnsupportedQuery
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -22,8 +22,8 @@ from tests.unit.core.conftest import SessionManagerFactory
 class _Row(BaseModel):
     __tablename__ = "cursor_disabled_rows"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    rank: int = ColumnField()
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    rank: int = ColumnFieldSpec.column()
 
 
 class _CreateRow(Command, frozen=True):

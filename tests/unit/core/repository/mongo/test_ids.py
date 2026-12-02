@@ -8,26 +8,26 @@ import msgspec
 import pytest
 
 from loom.core.config import ConfigError
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.stores.mongo.ids import validate_id_field
 
 
 class _TextKey(BaseModel):
     __tablename__ = "ids_text_keys"
 
-    id: str | msgspec.UnsetType = ColumnField(primary_key=True, default=msgspec.UNSET)
+    id: str | msgspec.UnsetType = ColumnFieldSpec.column(primary_key=True, default=msgspec.UNSET)
 
 
 class _UuidKey(BaseModel):
     __tablename__ = "ids_uuid_keys"
 
-    id: UUID | msgspec.UnsetType = ColumnField(primary_key=True, default=msgspec.UNSET)
+    id: UUID | msgspec.UnsetType = ColumnFieldSpec.column(primary_key=True, default=msgspec.UNSET)
 
 
 class _IntKey(BaseModel):
     __tablename__ = "ids_int_keys"
 
-    id: int | msgspec.UnsetType = ColumnField(primary_key=True, default=msgspec.UNSET)
+    id: int | msgspec.UnsetType = ColumnFieldSpec.column(primary_key=True, default=msgspec.UNSET)
 
 
 class TestMongoGeneratedIds:

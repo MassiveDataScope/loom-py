@@ -14,7 +14,7 @@ from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.environment import Environment
-from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, RowScoped
 from loom.core.model.types import Integer
 from loom.core.stores import StoreWiring
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, load_catalog
@@ -29,8 +29,8 @@ _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 class _Entry(BaseModel, RowScoped):
     __tablename__ = "store_audit_entries"
 
-    holder: int = ScopedField(Integer, primary_key=True, scope="holder")
-    id: int = ColumnField(Integer, primary_key=True)
+    holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 class _Labels:

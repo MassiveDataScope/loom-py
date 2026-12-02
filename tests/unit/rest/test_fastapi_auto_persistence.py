@@ -12,16 +12,16 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
+import pymongo
 import pytest
 
 import loom.core.plugins.entrypoints as entrypoints_module
-import loom.stores.mongo.plugin as mongo_backend_module
 import loom.stores.sqlalchemy.plugin as sqlalchemy_backend_module
 from loom.composition import AiWiring, AppConfig
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.discovery.base import DiscoveryResult
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores import NullStorePlugin, StoreWiring
 from loom.core.stores.catalog import MODELS_ONLY, StoreCapabilities, StoreSpec
 from loom.core.stores.event import StoresKey
@@ -54,8 +54,8 @@ _MONGO_STORE = {"backend": "mongo", "url": "mongodb://localhost:27017", "databas
 class PersistenceNoneRecord(BaseModel):
     __tablename__ = "persistence_none_records_fixture"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=50)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(length=50)
 
 
 def _no_models() -> DiscoveryResult:
@@ -70,9 +70,7 @@ def _agents_only() -> DiscoveryResult:
 def fake_mongo_client(monkeypatch: pytest.MonkeyPatch) -> FakeMongoClient:
     """Serve the Mongo backend an in-memory client so no connection is attempted."""
     client = FakeMongoClient()
-    monkeypatch.setattr(
-        mongo_backend_module, "build_async_mongo_client", lambda _cfg, **_extra: client
-    )
+    monkeypatch.setattr(pymongo, "AsyncMongoClient", lambda **_extra: client)
     return client
 
 

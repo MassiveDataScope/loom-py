@@ -1,7 +1,7 @@
 """Column types: the portable and Postgres kinds a model column can declare.
 
 A :class:`ColumnType` is the descriptor stored in ``Annotated[...]`` or passed to
-``ColumnField``; its :class:`ColumnKind` is what translators and stores dispatch on.
+``ColumnFieldSpec.column``; its :class:`ColumnKind` is what translators and stores dispatch on.
 """
 
 from __future__ import annotations

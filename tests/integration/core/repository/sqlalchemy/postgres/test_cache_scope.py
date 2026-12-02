@@ -20,7 +20,7 @@ from loom.core.cache import (
     GenerationalDependencyResolver,
 )
 from loom.core.cache.decorators import cache_query
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import (
     CursorCodec,
@@ -49,9 +49,9 @@ _settings: ContextVar[Mapping[str, str] | None] = ContextVar("_settings", defaul
 class Note(BaseModel):
     __tablename__ = "loom_it_cache_scope_notes"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    tenant: str = ColumnField()
-    body: str = ColumnField()
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    tenant: str = ColumnFieldSpec.column()
+    body: str = ColumnFieldSpec.column()
 
 
 class NoteRepository(SQLAlchemyRepository[Note, int]):

@@ -16,7 +16,7 @@ from loom.core.model import (
     JSON,
     BaseModel,
     Cardinality,
-    ColumnField,
+    ColumnFieldSpec,
     Field,
     Postgres,
     RelationField,
@@ -169,7 +169,7 @@ class TestOptionalColumnTypes:
 class _Unsettable(BaseModel):
     __tablename__ = "introspection_unsettable"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     label: str | msgspec.UnsetType = msgspec.UNSET
     count: int | msgspec.UnsetType = msgspec.UNSET
     note: str | None | msgspec.UnsetType = msgspec.UNSET
@@ -215,7 +215,7 @@ class TestTemporalColumnTypes:
 class _Keyed(BaseModel):
     __tablename__ = "introspection_keyed"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     ref: UUID
     alt: UUID | None = None
 
@@ -273,14 +273,16 @@ class _Tag(bytes, Enum):
 class _Enums(BaseModel):
     __tablename__ = "enums"
     status: _Status
-    sized: _Status = ColumnField(length=12)
+    sized: _Status = ColumnFieldSpec.column(length=12)
     maybe: _Status | None = None
     priority: _Priority = _Priority.HIGH
-    colour: _Colour = ColumnField(String(8), default=_Colour.RED)
+    colour: _Colour = ColumnFieldSpec.column(String(8), default=_Colour.RED)
     mode: Annotated[Literal["a", "b"], String(1)] = "a"
     maybe_mode: Annotated[Literal["a", "b"], String(1)] | None = None
     annotated_maybe: Annotated[_Status | None, Field(length=12)] = None
-    declared_mode: Annotated[Literal["a", "b"], String(1)] | None = ColumnField(nullable=True)
+    declared_mode: Annotated[Literal["a", "b"], String(1)] | None = ColumnFieldSpec.column(
+        nullable=True
+    )
 
 
 class _MixedEnums(BaseModel):
@@ -310,7 +312,7 @@ class _PlainEnum(BaseModel):
 
 class _Literal(BaseModel):
     __tablename__ = "literals"
-    mode: Literal["a", "b"] | None = ColumnField(nullable=True)
+    mode: Literal["a", "b"] | None = ColumnFieldSpec.column(nullable=True)
 
 
 class _AnnotatedLiteral(BaseModel):
@@ -402,20 +404,20 @@ class TestAnnotatedColumnFields:
 class _Shelf(BaseModel):
     __tablename__ = "introspection_shelves"
 
-    id: int = ColumnField(primary_key=True)
-    label: str = ColumnField(length=2)
-    tags: list[str] = ColumnField()
-    words: str = ColumnField(Postgres.TSVECTOR)
-    marks: list[int] = ColumnField(Postgres.ARRAY(Integer))
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    label: str = ColumnFieldSpec.column(length=2)
+    tags: list[str] = ColumnFieldSpec.column()
+    words: str = ColumnFieldSpec.column(Postgres.TSVECTOR)
+    marks: list[int] = ColumnFieldSpec.column(Postgres.ARRAY(Integer))
 
 
 class AcmeIntrospectionBook(BaseModel):
     __tablename__ = "introspection_books"
 
-    id: int = ColumnField(primary_key=True)
-    rank: Annotated[int, msgspec.Meta(ge=1)] | None = ColumnField()
-    settings: dict[str, Any] = ColumnField(JSON)
-    shelf_id: int = ColumnField(foreign_key="introspection_shelves.id")
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    rank: Annotated[int, msgspec.Meta(ge=1)] | None = ColumnFieldSpec.column()
+    settings: dict[str, Any] = ColumnFieldSpec.column(JSON)
+    shelf_id: int = ColumnFieldSpec.column(foreign_key="introspection_shelves.id")
     shelf: _Shelf | None = RelationField(
         foreign_key="shelf_id", cardinality=Cardinality.MANY_TO_ONE
     )

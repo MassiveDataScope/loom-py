@@ -11,7 +11,7 @@ import pytest
 import loom.stores.dynamodb.plugin as backend_module
 from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.model import BaseModel, BusinessKey, ColumnField
+from loom.core.model import BaseModel, BusinessKey, ColumnFieldSpec
 from loom.core.stores import StoreWiring
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
@@ -80,8 +80,8 @@ class AcmeDynamoSlot(BaseModel):
     __tablename__ = "slots"
     __business_key__ = BusinessKey("portal")
 
-    id: str = ColumnField(primary_key=True)
-    portal: str = ColumnField()
+    id: str = ColumnFieldSpec.column(primary_key=True)
+    portal: str = ColumnFieldSpec.column()
 
 
 class TestDynamoDBModelPreparation:

@@ -15,7 +15,7 @@ from pymongo.errors import AutoReconnect, BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult
 
 from loom.core.errors import Conflict, UnsupportedQuery
-from loom.core.model import BaseModel, ColumnField, DateTime, TimestampedModel
+from loom.core.model import BaseModel, ColumnFieldSpec, DateTime, TimestampedModel
 from loom.core.model.enums import ServerDefault
 from loom.core.model.introspection import scalar_column_annotations
 from loom.core.stores.repository import (
@@ -92,9 +92,9 @@ class AcmeMongoEvent(BaseModel):
 
     __tablename__ = "events"
 
-    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
-    at: datetime = ColumnField(DateTime(tz=True))
-    created_at: datetime | None = ColumnField(
+    id: str = ColumnFieldSpec.column(primary_key=True, server_default=ServerDefault.UUID4)
+    at: datetime = ColumnFieldSpec.column(DateTime(tz=True))
+    created_at: datetime | None = ColumnFieldSpec.column(
         server_default=ServerDefault.NOW, nullable=True, default=None
     )
 
@@ -106,9 +106,9 @@ class EventCreate(BaseModel):
 class AcmeMongoInvoice(BaseModel):
     __tablename__ = "invoices"
 
-    id: UUID = ColumnField(primary_key=True)
-    amount: Decimal = ColumnField()
-    issued_on: date = ColumnField()
+    id: UUID = ColumnFieldSpec.column(primary_key=True)
+    amount: Decimal = ColumnFieldSpec.column()
+    issued_on: date = ColumnFieldSpec.column()
 
 
 class InvoiceCreate(BaseModel):
@@ -122,9 +122,9 @@ class AcmeMongoNote(BaseModel):
 
     __tablename__ = "notes"
 
-    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
-    body: str = ColumnField(length=64)
-    created_at: datetime | None = ColumnField(
+    id: str = ColumnFieldSpec.column(primary_key=True, server_default=ServerDefault.UUID4)
+    body: str = ColumnFieldSpec.column(length=64)
+    created_at: datetime | None = ColumnFieldSpec.column(
         server_default=ServerDefault.NOW, nullable=True, default=None
     )
 
@@ -137,8 +137,8 @@ class NoteCreate(BaseModel):
 class Stamped(TimestampedModel):
     __tablename__ = "stamped"
 
-    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
-    body: str = ColumnField(length=64)
+    id: str = ColumnFieldSpec.column(primary_key=True, server_default=ServerDefault.UUID4)
+    body: str = ColumnFieldSpec.column(length=64)
 
 
 class StampedUpdate(BaseModel):
@@ -150,9 +150,11 @@ class Audited(BaseModel):
 
     __tablename__ = "audited"
 
-    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
-    body: str = ColumnField(length=64)
-    touched_at: datetime | None = ColumnField(server_onupdate="NOW", nullable=True, default=None)
+    id: str = ColumnFieldSpec.column(primary_key=True, server_default=ServerDefault.UUID4)
+    body: str = ColumnFieldSpec.column(length=64)
+    touched_at: datetime | None = ColumnFieldSpec.column(
+        server_onupdate="NOW", nullable=True, default=None
+    )
 
 
 class CounterCreate(BaseModel):
@@ -170,7 +172,7 @@ class Swatch(BaseModel):
     __tablename__ = "swatches"
 
     shade: AcmeMongoShade
-    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
+    id: str = ColumnFieldSpec.column(primary_key=True, server_default=ServerDefault.UUID4)
 
 
 class SwatchCreate(BaseModel):

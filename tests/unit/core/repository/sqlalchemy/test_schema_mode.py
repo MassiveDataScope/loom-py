@@ -12,7 +12,7 @@ from loom.core.bootstrap.kernel import create_kernel
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.di.container import LoomContainer
-from loom.core.model import BaseModel, ColumnField, ColumnType, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, ColumnType, RowScoped
 from loom.core.model.scoped import ScopedTables
 from loom.core.model.types import Integer, Text
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
@@ -31,20 +31,20 @@ from tests.helpers.persistence import SessionManagerAt, build_backend, open_sess
 
 class Plain(BaseModel):
     __tablename__ = "plain_items"
-    id: int = ColumnField(Integer, primary_key=True)
-    name: str = ColumnField(Text)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    name: str = ColumnFieldSpec.column(Text)
 
 
 class Scoped(BaseModel, RowScoped):
     __tablename__ = "scoped_items"
-    holder: int = ScopedField(Integer, primary_key=True, scope="holder")
-    id: int = ColumnField(Integer, primary_key=True)
+    holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 class Zoned(BaseModel):
     __tablename__ = "zoned_items"
-    id: int = ColumnField(Integer, primary_key=True)
-    closes_at: time = ColumnField(ColumnType("Time", kwargs=(("timezone", True),)))
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    closes_at: time = ColumnFieldSpec.column(ColumnType("Time", kwargs=(("timezone", True),)))
 
 
 def _zoned() -> MetaData:

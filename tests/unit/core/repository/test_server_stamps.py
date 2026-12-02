@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.model import BaseModel, ColumnField, CreatedAtField, UpdatedAtField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.repository.record import ServerStamps
 
 _NOW = datetime(2026, 1, 2, tzinfo=UTC)
@@ -17,10 +17,10 @@ _LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
 class _Note(BaseModel):
     __tablename__ = "server_stamps_notes"
 
-    key: str = ColumnField(primary_key=True, length=16)
-    body: str = ColumnField(length=16)
-    created_at: datetime | None = CreatedAtField()
-    updated_at: datetime | None = UpdatedAtField()
+    key: str = ColumnFieldSpec.column(primary_key=True, length=16)
+    body: str = ColumnFieldSpec.column(length=16)
+    created_at: datetime | None = ColumnFieldSpec.created_at()
+    updated_at: datetime | None = ColumnFieldSpec.updated_at()
 
 
 class TestServerStamps:

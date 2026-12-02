@@ -8,7 +8,7 @@ import msgspec
 import pytest
 
 from loom.core.errors import Conflict
-from loom.core.model import BaseModel, ColumnField, CreatedAtField, UpdatedAtField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.repository import OnConflict
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from tests.helpers.aws import moto_client
@@ -27,18 +27,18 @@ def _repo(client: Any) -> DynamoDBRepository[Product, int]:
 class AcmeStamped(BaseModel):
     __tablename__ = "products"
 
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(default="")
-    created_at: datetime | None = CreatedAtField()
-    updated_at: datetime | None = UpdatedAtField()
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(default="")
+    created_at: datetime | None = ColumnFieldSpec.created_at()
+    updated_at: datetime | None = ColumnFieldSpec.updated_at()
 
 
 class AcmeCreatedOnly(BaseModel):
     __tablename__ = "products"
 
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(default="")
-    created_at: datetime | None = CreatedAtField()
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(default="")
+    created_at: datetime | None = ColumnFieldSpec.created_at()
 
 
 class StampedCreate(msgspec.Struct, omit_defaults=True):
@@ -134,7 +134,7 @@ class TestDynamoDBRepositoryRoundTrip:
 
 class AcmeDynamoDBBadge(BaseModel):
     __tablename__ = "badges"
-    id: UUID = ColumnField(primary_key=True)
+    id: UUID = ColumnFieldSpec.column(primary_key=True)
     label: str = ""
 
 

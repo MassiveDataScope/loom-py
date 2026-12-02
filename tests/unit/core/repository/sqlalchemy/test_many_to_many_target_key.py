@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.command import Command
-from loom.core.model import BaseModel, Cardinality, ColumnField, RelationField
+from loom.core.model import BaseModel, Cardinality, ColumnFieldSpec, RelationField
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all
@@ -15,14 +15,14 @@ from tests.unit.core.conftest import SessionManagerFactory
 
 class _Device(BaseModel):
     __tablename__ = "m2m_devices"
-    account_id: int = ColumnField(primary_key=True)
-    id: int = ColumnField(primary_key=True, unique=True)
-    name: str = ColumnField(length=16)
+    account_id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True, unique=True)
+    name: str = ColumnFieldSpec.column(length=16)
 
 
 class _Tag(BaseModel):
     __tablename__ = "m2m_tags"
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     devices: list[dict[str, object]] = RelationField(
         foreign_key="tag_id", cardinality=Cardinality.MANY_TO_MANY, secondary="m2m_tag_devices"
     )
@@ -30,9 +30,9 @@ class _Tag(BaseModel):
 
 class _TagDevice(BaseModel):
     __tablename__ = "m2m_tag_devices"
-    id: int = ColumnField(primary_key=True)
-    tag_id: int = ColumnField(foreign_key="m2m_tags.id")
-    device_id: int = ColumnField(foreign_key="m2m_devices.id")
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    tag_id: int = ColumnFieldSpec.column(foreign_key="m2m_tags.id")
+    device_id: int = ColumnFieldSpec.column(foreign_key="m2m_devices.id")
 
 
 class _CreateDevice(Command, frozen=True):

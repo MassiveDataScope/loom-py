@@ -18,7 +18,7 @@ from sqlalchemy.exc import OperationalError
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
-from loom.core.model import BaseModel, ColumnField, ColumnType, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, ColumnType, RowScoped
 from loom.core.model.types import Integer
 from loom.core.stores import StoreWiring
 from loom.core.stores.profile import WORKER_PROFILE
@@ -34,7 +34,7 @@ _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 class _CallerCompiled(BaseModel):
     __tablename__ = "caller_compiled_connection_only"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
 
 
 class _CallerZoned(BaseModel):
@@ -42,8 +42,8 @@ class _CallerZoned(BaseModel):
 
     __tablename__ = "caller_zoned_connection_only"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    closes_at: time = ColumnField(ColumnType("Time", kwargs=(("timezone", True),)))
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    closes_at: time = ColumnFieldSpec.column(ColumnType("Time", kwargs=(("timezone", True),)))
 
 
 class _CallerScoped(BaseModel, RowScoped):
@@ -51,8 +51,8 @@ class _CallerScoped(BaseModel, RowScoped):
 
     __tablename__ = "caller_scoped_connection_only"
 
-    holder: int = ScopedField(Integer, primary_key=True, scope="holder")
-    id: int = ColumnField(Integer, primary_key=True)
+    holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 def _wiring(database: dict[str, Any]) -> StoreWiring:

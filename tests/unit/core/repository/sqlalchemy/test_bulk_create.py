@@ -10,7 +10,7 @@ from sqlalchemy import event
 
 from loom.core.command import Command
 from loom.core.errors import Conflict, UnsupportedQuery
-from loom.core.model import BaseModel, ColumnField, ServerDefault
+from loom.core.model import BaseModel, ColumnFieldSpec, ServerDefault
 from loom.core.stores.repository import CursorCodec, OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -27,12 +27,12 @@ def _next_token() -> str:
 class _Item(BaseModel):
     __tablename__ = "bulk_items"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    sku: str = ColumnField(length=32, unique=True)
-    qty: int = ColumnField(default=0)
-    note: str | None = ColumnField(nullable=True, default=None)
-    token: str = ColumnField(length=32, default=_next_token)
-    created_at: str = ColumnField(length=32, server_default=ServerDefault.NOW)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    sku: str = ColumnFieldSpec.column(length=32, unique=True)
+    qty: int = ColumnFieldSpec.column(default=0)
+    note: str | None = ColumnFieldSpec.column(nullable=True, default=None)
+    token: str = ColumnFieldSpec.column(length=32, default=_next_token)
+    created_at: str = ColumnFieldSpec.column(length=32, server_default=ServerDefault.NOW)
 
 
 class _CreateItem(Command, frozen=True):

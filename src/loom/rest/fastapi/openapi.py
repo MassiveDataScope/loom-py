@@ -292,10 +292,41 @@ def _command_request_schema(
     if not isinstance(command_type, type):
         return None
     if issubclass(command_type, msgspec.Struct):
-        public_struct = CommandFields.of(command_type).public_struct(module=__name__)
+        public_struct = _build_public_command_struct(command_type)
         return _safe_schema(public_struct, component_registry)
 
     return _safe_schema(command_type, component_registry)
+
+
+def _build_public_command_struct(command_type: type[Any]) -> type[Any]:
+    struct_fields = {field.name: field for field in msgspec.structs.fields(command_type)}
+    fields = CommandFields.of(command_type)
+    excluded = fields.internal.keys() | fields.calculated.keys()
+    patch_fields = fields.patch
+
+    definitions: list[tuple[Any, ...]] = []
+    for name, sf in struct_fields.items():
+        if name in excluded:
+            continue
+
+        annotation = Annotation(sf.type).without(msgspec.UnsetType)
+        if name in patch_fields:
+            definitions.append((name, annotation | None, None))
+            continue
+
+        if sf.default is msgspec.NODEFAULT:
+            definitions.append((name, annotation))
+            continue
+
+        definitions.append((name, annotation, sf.default))
+
+    use_camel = any(field.encode_name != field.name for field in struct_fields.values())
+    return msgspec.defstruct(
+        f"{command_type.__name__}Request",
+        definitions,
+        kw_only=True,
+        rename="camel" if use_camel else None,
+    )
 
 
 def _safe_msgspec_schema(annotation: Any) -> JsonSchema | None:

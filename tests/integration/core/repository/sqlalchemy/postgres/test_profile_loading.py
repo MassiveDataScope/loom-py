@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import ProgrammingError
 
-from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
+from loom.core.model import BaseModel, Cardinality, ColumnFieldSpec, ProjectionField, RelationField
 from loom.core.projection.loaders import CountLoader, ExistsLoader
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec, PageParams
@@ -23,32 +23,32 @@ pytestmark = pytest.mark.integration
 class Customer(BaseModel):
     __tablename__ = "loom_it_pl_customers"
 
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=64)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=64)
 
 
 class Comment(BaseModel):
     __tablename__ = "loom_it_pl_comments"
 
-    id: int = ColumnField(primary_key=True)
-    ticket_id: int = ColumnField(foreign_key="loom_it_pl_tickets.id")
-    body: str = ColumnField(length=200)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    ticket_id: int = ColumnFieldSpec.column(foreign_key="loom_it_pl_tickets.id")
+    body: str = ColumnFieldSpec.column(length=200)
 
 
 class Watcher(BaseModel):
     __tablename__ = "loom_it_pl_watchers"
 
-    id: int = ColumnField(primary_key=True)
-    ticket_id: int = ColumnField(foreign_key="loom_it_pl_tickets.id")
-    login: str = ColumnField(length=64)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    ticket_id: int = ColumnFieldSpec.column(foreign_key="loom_it_pl_tickets.id")
+    login: str = ColumnFieldSpec.column(length=64)
 
 
 class Ticket(BaseModel):
     __tablename__ = "loom_it_pl_tickets"
 
-    id: int = ColumnField(primary_key=True)
-    title: str = ColumnField(length=64)
-    customer_id: int = ColumnField(foreign_key="loom_it_pl_customers.id")
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    title: str = ColumnFieldSpec.column(length=64)
+    customer_id: int = ColumnFieldSpec.column(foreign_key="loom_it_pl_customers.id")
 
     comments: list[Comment] = RelationField(
         foreign_key="ticket_id", cardinality=Cardinality.ONE_TO_MANY, profiles=("detail",)

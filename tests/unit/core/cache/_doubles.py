@@ -22,7 +22,7 @@ import msgspec
 from loom.core.cache import CacheConfig, CachedRepository, GenerationalDependencyResolver
 from loom.core.cache.decorators import cache_query, cached
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.model import BaseModel, ColumnField, LoomStruct
+from loom.core.model import BaseModel, ColumnFieldSpec, LoomStruct
 from loom.core.model.introspection import get_id_attribute
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
@@ -69,8 +69,8 @@ class AcmeCacheWidget(BaseModel):
 
     __tablename__ = "widgets"
 
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=32)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=32)
 
 
 class UuidWidget(BaseModel):
@@ -78,8 +78,8 @@ class UuidWidget(BaseModel):
 
     __tablename__ = "uuid_widgets"
 
-    id: UUID = ColumnField(primary_key=True)
-    name: str = ColumnField(length=32)
+    id: UUID = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=32)
 
 
 class DateWidget(BaseModel):
@@ -87,8 +87,8 @@ class DateWidget(BaseModel):
 
     __tablename__ = "date_widgets"
 
-    id: date = ColumnField(primary_key=True)
-    name: str = ColumnField(length=32)
+    id: date = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=32)
 
 
 class CodeWidget(BaseModel):
@@ -96,8 +96,8 @@ class CodeWidget(BaseModel):
 
     __tablename__ = "code_widgets"
 
-    code: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=32)
+    code: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=32)
 
 
 RowT = TypeVar("RowT", AcmeCacheWidget, UuidWidget, DateWidget, CodeWidget)

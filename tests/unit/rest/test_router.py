@@ -24,7 +24,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.model import BaseModel, ColumnField, LoomStruct, String
+from loom.core.model import BaseModel, ColumnFieldSpec, LoomStruct, String
 from loom.core.observability.event import EventKind as ObservabilityEventKind
 from loom.core.observability.event import LifecycleEvent as ObservabilityLifecycleEvent
 from loom.core.observability.event import Scope as ObservabilityScope
@@ -172,8 +172,8 @@ class QueryAwareUseCase(UseCase[Any, dict[str, Any]]):
 class _FilterRow(BaseModel):
     __tablename__ = "router_runtime_filter_rows"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    rank: int = ColumnField()
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    rank: int = ColumnFieldSpec.column()
 
 
 class CompiledFilterUseCase(UseCase[_FilterRow, str]):
@@ -217,16 +217,16 @@ class _Phase(StrEnum):
 class _Entry(BaseModel):
     __tablename__ = "router_runtime_entries"
 
-    id: int = ColumnField(primary_key=True)
-    code: str = ColumnField()
-    rank: Annotated[int, msgspec.Meta(ge=1)] = ColumnField()
-    quota: Annotated[int, msgspec.Meta(ge=1)] | None = ColumnField()
-    active: bool = ColumnField()
-    tone: _Tone = ColumnField(String(5))
-    phase: _Phase = ColumnField()
-    due: date = ColumnField()
-    seen_at: datetime = ColumnField()
-    sort_order: int = ColumnField()
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    code: str = ColumnFieldSpec.column()
+    rank: Annotated[int, msgspec.Meta(ge=1)] = ColumnFieldSpec.column()
+    quota: Annotated[int, msgspec.Meta(ge=1)] | None = ColumnFieldSpec.column()
+    active: bool = ColumnFieldSpec.column()
+    tone: _Tone = ColumnFieldSpec.column(String(5))
+    phase: _Phase = ColumnFieldSpec.column()
+    due: date = ColumnFieldSpec.column()
+    seen_at: datetime = ColumnFieldSpec.column()
+    sort_order: int = ColumnFieldSpec.column()
     nickname: str | msgspec.UnsetType = msgspec.UNSET
 
 

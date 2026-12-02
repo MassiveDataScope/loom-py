@@ -33,7 +33,6 @@ from loom.core.logger.install import configure_logging
 from loom.core.logger.subject import SubjectHasher
 from loom.core.observability.config import (
     ObservabilityConfig,
-    OtelObservabilityConfig,
 )
 from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.observability.event import LifecycleEvent, Scope
@@ -49,48 +48,6 @@ from loom.core.observability.span import (
 from loom.core.observability.topology import ROOT_SCOPES
 from loom.core.tracing.context import active_trace_id
 from loom.prometheus.lifecycle import PrometheusLifecycleObserver
-
-
-def _log_export(
-    config: OtelObservabilityConfig, identity: LogIdentity, service_name: str
-) -> list[logging.Handler]:
-    """The OTEL log export handlers: one when the configuration asks for it, else none."""
-    if not config.exports_logs or config.config is None:
-        return []
-    from loom.core.observability.observer.otel import build_log_export
-
-    return [build_log_export(config.config, identity, service_name=service_name)]
-
-
-def _resolve_tracer(
-    config: OtelObservabilityConfig, service_name: str
-) -> tuple[Tracer, SpanFlusher | None]:
-    """Resolve the tracer spans are opened on, and the exporter to flush.
-
-    Three cases, in order: OTEL disabled yields an injected no-op tracer with
-    no ambient lookup at all; a configured endpoint yields Loom's own private
-    ``TracerProvider``; an empty endpoint yields whatever provider the host
-    process installed — or a proxy that resolves to it later.
-    """
-    if not config.enabled or config.config is None:
-        return NoOpTracer(), None
-    from loom.core.observability.observer.otel import build_tracer
-
-    return build_tracer(config.config, service_name=service_name)
-
-
-def _build_observers(config: ObservabilityConfig) -> list[LifecycleObserver]:
-    """Build the observer chain declared by the observability config."""
-    observers: list[LifecycleObserver] = []
-    if config.log.enabled:
-        observers.append(LogLifecycleObserver())
-    if config.prometheus.enabled:
-        observers.append(
-            PrometheusLifecycleObserver(
-                pushgateway_url=config.prometheus.pushgateway_url,
-            )
-        )
-    return observers
 
 
 class Observability:
@@ -410,14 +367,29 @@ class Observability:
             else otel_config.resolve_service_name(service_name)
         )
         if config.log.enabled:
-            configure_logging(
-                config.log,
-                identity,
-                extra_handlers=_log_export(config.otel, identity, otel_service),
-            )
+            handlers: list[logging.Handler] = []
+            if config.otel.exports_logs and otel_config is not None:
+                from loom.core.observability.observer.otel import OtelExport
+
+                handler = OtelExport(otel_config, service_name=otel_service).build_log_export(
+                    identity
+                )
+                handlers.append(handler)
+            configure_logging(config.log, identity, extra_handlers=handlers)
         SubjectHasher(config.log.subject_key).install()
-        observers = _build_observers(config)
-        tracer, flusher = _resolve_tracer(config.otel, otel_service)
+        observers: list[LifecycleObserver] = []
+        if config.log.enabled:
+            observers.append(LogLifecycleObserver())
+        if config.prometheus.enabled:
+            observers.append(
+                PrometheusLifecycleObserver(pushgateway_url=config.prometheus.pushgateway_url)
+            )
+        if config.otel.enabled and otel_config is not None:
+            from loom.core.observability.observer.otel import OtelExport
+
+            tracer, flusher = OtelExport(otel_config, service_name=otel_service).build_tracer()
+        else:
+            tracer, flusher = NoOpTracer(), None
         scrape_port = config.prometheus.scrape_port
         scrape_addr = config.prometheus.scrape_address
         return cls(

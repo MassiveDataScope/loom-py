@@ -7,7 +7,7 @@ constraint loom compiles, the composite FK included.
 
 from __future__ import annotations
 
-from loom.core.model import BaseModel, ColumnField, OnDelete, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, OnDelete, RowScoped
 from loom.core.model.types import Boolean, Integer, String, Text
 
 SCHEMA = "rosters"
@@ -24,9 +24,9 @@ NAMING_CONVENTION = {
 class Roster(BaseModel, RowScoped):
     __tablename__ = "rosters"
     __unique__ = (("tenant_id", "code"),)
-    tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
-    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
-    code: str = ColumnField(Text)
+    tenant_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="tenant")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    code: str = ColumnFieldSpec.column(Text)
 
 
 class Seat(BaseModel, RowScoped):
@@ -35,11 +35,13 @@ class Seat(BaseModel, RowScoped):
     __partial_unique__ = {"owner": (("tenant_id", "roster_id"), "is_owner")}
     __partial_indexes__ = {"active": (("tenant_id", "roster_id"), "status_code = 'active'")}
     __indexes__ = (("tenant_id", "status_code"),)
-    tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
-    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
-    roster_id: int = ColumnField(Integer, foreign_key="rosters.id", on_delete=OnDelete.CASCADE)
-    status_code: str = ColumnField(Text)
-    is_owner: bool = ColumnField(Boolean)
+    tenant_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="tenant")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    roster_id: int = ColumnFieldSpec.column(
+        Integer, foreign_key="rosters.id", on_delete=OnDelete.CASCADE
+    )
+    status_code: str = ColumnFieldSpec.column(Text)
+    is_owner: bool = ColumnFieldSpec.column(Boolean)
 
 
 MODELS = (Roster, Seat)

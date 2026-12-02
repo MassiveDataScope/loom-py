@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from loom.core.model import BaseModel, ColumnField, DateTime
+from loom.core.model import BaseModel, ColumnFieldSpec, DateTime
 from loom.stores.mongo.query_compiler import MongoQueryCompiler
 
 
@@ -13,10 +13,12 @@ class Article(BaseModel):
 
     __tablename__ = "articles"
 
-    slug: str = ColumnField(primary_key=True, length=32)
-    title: str = ColumnField(length=64)
-    views: int = ColumnField()
-    published_at: datetime | None = ColumnField(DateTime(tz=False), nullable=True, default=None)
+    slug: str = ColumnFieldSpec.column(primary_key=True, length=32)
+    title: str = ColumnFieldSpec.column(length=64)
+    views: int = ColumnFieldSpec.column()
+    published_at: datetime | None = ColumnFieldSpec.column(
+        DateTime(tz=False), nullable=True, default=None
+    )
 
 
 @pytest.fixture

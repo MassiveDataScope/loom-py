@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import MetaData
 
 from loom.core.config import ConfigError
-from loom.core.model import Audited, BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.model import Audited, BaseModel, ColumnFieldSpec, RowScoped
 from loom.core.model.audited import AuditedTable
 from loom.core.model.types import Integer, Text
 from loom.stores.sqlalchemy.schema import audited_tables, compile_all
@@ -16,11 +16,11 @@ from tests.unit.core.doubles import Note, Plain
 class Invoice(BaseModel, RowScoped, Audited):
     __tablename__ = "invoices"
     __audit_exclude__ = frozenset({"notes_blob"})
-    tenant: int = ScopedField(Integer, primary_key=True, scope="tenant")
-    id: int = ColumnField(Integer, primary_key=True)
-    amount: int = ColumnField(Integer)
-    notes_blob: str = ColumnField(Text)
-    api_token: str = ColumnField(Text)
+    tenant: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="tenant")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    amount: int = ColumnFieldSpec.column(Integer)
+    notes_blob: str = ColumnFieldSpec.column(Text)
+    api_token: str = ColumnFieldSpec.column(Text)
 
 
 def _compiled(*models: type) -> MetaData:
@@ -59,8 +59,8 @@ class TestAuditedTables:
         class Typo(BaseModel, Audited):
             __tablename__ = "typo"
             __audit_exclude__ = frozenset({"bodyy"})
-            id: int = ColumnField(Integer, primary_key=True)
-            body: str = ColumnField(Text)
+            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            body: str = ColumnFieldSpec.column(Text)
 
         with pytest.raises(ConfigError, match=r"excludes unknown columns"):
             _compiled(Typo)
@@ -69,7 +69,7 @@ class TestAuditedTables:
         class KeyExcluded(BaseModel, Audited):
             __tablename__ = "key_excluded"
             __audit_exclude__ = frozenset({"id"})
-            id: int = ColumnField(Integer, primary_key=True)
+            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
         with pytest.raises(ConfigError, match=r"cannot exclude a primary-key column"):
             _compiled(KeyExcluded)
@@ -77,7 +77,7 @@ class TestAuditedTables:
     def test_a_secret_primary_key_is_refused(self) -> None:
         class Keys(BaseModel, Audited):
             __tablename__ = "keys"
-            api_key: str = ColumnField(Text, primary_key=True)
+            api_key: str = ColumnFieldSpec.column(Text, primary_key=True)
 
         with pytest.raises(ConfigError, match=r"cannot exclude a primary-key column"):
             _compiled(Keys)

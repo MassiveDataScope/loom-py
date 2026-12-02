@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import MetaData
 from sqlalchemy.dialects import postgresql
 
-from loom.core.model import BaseModel, ColumnField, LoomStruct, Numeric, String
+from loom.core.model import BaseModel, ColumnFieldSpec, LoomStruct, Numeric, String
 from loom.core.model.enums import Cardinality
 from loom.core.model.relation import RelationField
 from loom.stores.sqlalchemy.schema import compile_model, get_compiled, sa_table_for
@@ -34,8 +34,8 @@ class _Owner(LoomStruct):
 class _Meter(BaseModel):
     __tablename__ = "sa_table_for_meters"
 
-    id: int = ColumnField(primary_key=True)
-    label: str = ColumnField(String(12), unique=True, default="m")
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    label: str = ColumnFieldSpec.column(String(12), unique=True, default="m")
     amount: Annotated[Decimal, Numeric(precision=12, scale=2)]
     shade: AcmeTableShade
     taken_on: date

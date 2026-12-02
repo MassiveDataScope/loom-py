@@ -78,71 +78,28 @@ class _PlanSteps:
     fetches: tuple[Fetch, ...]
     check: Bind | None
 
-
-class ArgumentBinder:
-    """Builds and makes the ``execute()`` call of each execution of one executor.
-
-    Args:
-        kinds: Resolve each ``Agent()`` / ``Mcp()`` parameter.
-        repo_resolver: Resolves the repository of an entity type for the
-            loads and existence checks the caller passed no dependency for.
-    """
-
-    __slots__ = ("_kinds", "_repo_resolver", "_steps_by_use_case")
-
-    def __init__(
-        self, kinds: ExecutionKinds, repo_resolver: Callable[[type[Any]], Any] | None
-    ) -> None:
-        self._kinds = kinds
-        self._repo_resolver = repo_resolver
-        self._steps_by_use_case: dict[type[Any], _PlanSteps] = {}
-
-    async def call(
-        self,
+    @classmethod
+    def from_plan(
+        cls,
         plan: ExecutionPlan,
-        compilable: Compilable,
-        inputs: ExecutionInputs,
-        identity: Identity | None,
-        started: StartedExecution,
-    ) -> Any:
-        """Run *plan*'s steps over *inputs*, then call *compilable*'s ``execute()`` with them."""
-        steps = self._steps_by_use_case.get(plan.use_case_type)
-        if steps is None or steps.plan is not plan:
-            steps = self._steps_by_use_case[plan.use_case_type] = self._compile(plan)
-        call = _ExecuteArguments(inputs, identity, started)
-        if steps.bind is not None:
-            steps.bind(call)
-        if steps.fetches:
-            bound, record_step = call.bound, started.step
-            for fetch_one, step, label in steps.fetches:
-                bound[step.name] = await fetch_one(step, plan, call)
-                record_step(label)
-        if steps.check is not None:
-            steps.check(call)
-        started.step("Execute core logic")
-        execute = compilable.execute
-        if inspect.iscoroutinefunction(execute):
-            return await execute(**call.bound)
-        return execute(**call.bound)
-
-    def _compile(self, plan: ExecutionPlan) -> _PlanSteps:
+        executions: Callable[[ExecutionPlan], Bind | None],
+        load: FetchOne,
+        exist: FetchOne,
+    ) -> _PlanSteps:
         binds = (
-            _query(plan),
-            _params(plan),
-            _caller(plan),
-            _delivery(plan),
-            self._executions(plan),
-            _command(plan),
+            cls._query(plan),
+            cls._params(plan),
+            cls._caller(plan),
+            cls._delivery(plan),
+            executions(plan),
+            cls._command(plan),
         )
         fetches: tuple[Fetch, ...] = (
-            *((self._load, step, f"Load {step.entity_type.__name__}") for step in plan.load_steps),
-            *(
-                (self._exist, step, f"Exists {step.entity_type.__name__}")
-                for step in plan.exists_steps
-            ),
+            *((load, step, f"Load {step.entity_type.__name__}") for step in plan.load_steps),
+            *((exist, step, f"Exists {step.entity_type.__name__}") for step in plan.exists_steps),
         )
-        checks = (self._computes(plan), self._rules(plan))
-        return _PlanSteps(
+        checks = (cls._computes(plan), cls._rules(plan))
+        return cls(
             plan,
             _combined(binds),
             fetches,
@@ -187,10 +144,143 @@ class ArgumentBinder:
 
         return check
 
+    @staticmethod
+    def _query(plan: ExecutionPlan) -> Bind | None:
+        """Refuse a ``Query()`` value of the wrong type, naming the type received."""
+        binding = plan.query_binding
+        if binding is None:
+            return None
+
+        def check(call: _ExecuteArguments) -> None:
+            params = call.inputs.params
+            if not params or binding.name not in params:
+                return
+            raw = params[binding.name]
+            if not isinstance(raw, binding.query_type):
+                raise ParameterBindingError(
+                    f"{plan.use_case_type.__qualname__}: parameter '{binding.name}' takes a "
+                    f"{binding.query_type.__name__} instance, got {type(raw).__name__}"
+                )
+
+        return check
+
+    @staticmethod
+    def _params(plan: ExecutionPlan) -> Bind | None:
+        bindings = plan.param_bindings
+        if not bindings:
+            return None
+        use_case = plan.use_case_type.__qualname__
+
+        def bind(call: _ExecuteArguments) -> None:
+            params = call.inputs.params or {}
+            for binding in bindings:
+                if binding.name not in params:
+                    raise InvalidValue(f"{use_case}: missing required parameter '{binding.name}'")
+                call.bound[binding.name] = binding.coerce(params[binding.name], use_case)
+
+        return bind
+
+    @staticmethod
+    def _caller(plan: ExecutionPlan) -> Bind | None:
+        """Inject the declared caller identity; an execution with none is refused.
+
+        Raises:
+            MissingCaller: From the step, when the execution carried no identity.
+        """
+        binding = plan.caller_binding
+        if binding is None:
+            return None
+
+        def bind(call: _ExecuteArguments) -> None:
+            if call.identity is None:
+                raise MissingCaller(plan.use_case_type.__qualname__, binding.name, CALLER.spelling)
+            call.bound[binding.name] = call.identity
+
+        return bind
+
+    @staticmethod
+    def _delivery(plan: ExecutionPlan) -> Bind | None:
+        """Inject the delivery the execution was started with, or ``None`` when it had none."""
+        binding = plan.delivery_binding
+        if binding is None:
+            return None
+
+        def bind(call: _ExecuteArguments) -> None:
+            call.bound[binding.name] = call.inputs.delivery
+
+        return bind
+
+    @staticmethod
+    def _command(plan: ExecutionPlan) -> Bind | None:
+        binding = plan.input_binding
+        if binding is None:
+            return None
+        use_case = plan.use_case_type.__qualname__
+
+        def bind(call: _ExecuteArguments) -> None:
+            payload = call.inputs.payload
+            if payload is None:
+                raise InvalidValue(f"{use_case}: payload is required for a UseCase with Input()")
+            command, fields_set = binding.command_type.from_payload(payload)
+            call.bound[binding.name] = command
+            call.fields_set = cast(frozenset[str], fields_set)
+            call.started.step("Bind Input")
+
+        return bind
+
+
+class ArgumentBinder:
+    """Builds and makes the ``execute()`` call of each execution of one executor.
+
+    Args:
+        kinds: Resolve each ``Agent()`` / ``Mcp()`` parameter.
+        repo_resolver: Resolves the repository of an entity type for the
+            loads and existence checks the caller passed no dependency for.
+    """
+
+    __slots__ = ("_kinds", "_repo_resolver", "_steps_by_use_case")
+
+    def __init__(
+        self, kinds: ExecutionKinds, repo_resolver: Callable[[type[Any]], Any] | None
+    ) -> None:
+        self._kinds = kinds
+        self._repo_resolver = repo_resolver
+        self._steps_by_use_case: dict[type[Any], _PlanSteps] = {}
+
+    async def call(
+        self,
+        plan: ExecutionPlan,
+        compilable: Compilable,
+        inputs: ExecutionInputs,
+        identity: Identity | None,
+        started: StartedExecution,
+    ) -> Any:
+        """Run *plan*'s steps over *inputs*, then call *compilable*'s ``execute()`` with them."""
+        steps = self._steps_by_use_case.get(plan.use_case_type)
+        if steps is None or steps.plan is not plan:
+            steps = self._steps_by_use_case[plan.use_case_type] = _PlanSteps.from_plan(
+                plan, self._executions, self._load, self._exist
+            )
+        call = _ExecuteArguments(inputs, identity, started)
+        if steps.bind is not None:
+            steps.bind(call)
+        if steps.fetches:
+            bound, record_step = call.bound, started.step
+            for fetch_one, step, label in steps.fetches:
+                bound[step.name] = await fetch_one(step, plan, call)
+                record_step(label)
+        if steps.check is not None:
+            steps.check(call)
+        started.step("Execute core logic")
+        execute = compilable.execute
+        if inspect.iscoroutinefunction(execute):
+            return await execute(**call.bound)
+        return execute(**call.bound)
+
     def _executions(self, plan: ExecutionPlan) -> Bind | None:
         """Inject one value per execution binding, resolved in this execution.
 
-        Requires an identity, as :func:`_caller` does; an explicitly
+        Requires an identity, as :meth:`_PlanSteps._caller` does; an explicitly
         anonymous one is accepted and the handle refuses it when used. A kind
         with no resolver bound raises, naming the method that binds it. The
         resolvers read the execution the executor entered, the one the
@@ -280,87 +370,3 @@ def _combined(steps: tuple[Bind | None, ...]) -> Bind | None:
                     step(call)
 
             return run
-
-
-def _query(plan: ExecutionPlan) -> Bind | None:
-    """Refuse a ``Query()`` value that is not an instance of its type, naming the type received."""
-    binding = plan.query_binding
-    if binding is None:
-        return None
-
-    def check(call: _ExecuteArguments) -> None:
-        params = call.inputs.params
-        if not params or binding.name not in params:
-            return
-        raw = params[binding.name]
-        if not isinstance(raw, binding.query_type):
-            raise ParameterBindingError(
-                f"{plan.use_case_type.__qualname__}: parameter '{binding.name}' takes a "
-                f"{binding.query_type.__name__} instance, got {type(raw).__name__}"
-            )
-
-    return check
-
-
-def _params(plan: ExecutionPlan) -> Bind | None:
-    bindings = plan.param_bindings
-    if not bindings:
-        return None
-    use_case = plan.use_case_type.__qualname__
-
-    def bind(call: _ExecuteArguments) -> None:
-        params = call.inputs.params or {}
-        for binding in bindings:
-            if binding.name not in params:
-                raise InvalidValue(f"{use_case}: missing required parameter '{binding.name}'")
-            call.bound[binding.name] = binding.coerce(params[binding.name], use_case)
-
-    return bind
-
-
-def _caller(plan: ExecutionPlan) -> Bind | None:
-    """Inject the declared caller identity; an execution with none is refused.
-
-    Raises:
-        MissingCaller: From the step, when the execution carried no identity.
-    """
-    binding = plan.caller_binding
-    if binding is None:
-        return None
-
-    def bind(call: _ExecuteArguments) -> None:
-        if call.identity is None:
-            raise MissingCaller(plan.use_case_type.__qualname__, binding.name, CALLER.spelling)
-        call.bound[binding.name] = call.identity
-
-    return bind
-
-
-def _delivery(plan: ExecutionPlan) -> Bind | None:
-    """Inject the delivery the execution was started with, or ``None`` when it had none."""
-    binding = plan.delivery_binding
-    if binding is None:
-        return None
-
-    def bind(call: _ExecuteArguments) -> None:
-        call.bound[binding.name] = call.inputs.delivery
-
-    return bind
-
-
-def _command(plan: ExecutionPlan) -> Bind | None:
-    binding = plan.input_binding
-    if binding is None:
-        return None
-    use_case = plan.use_case_type.__qualname__
-
-    def bind(call: _ExecuteArguments) -> None:
-        payload = call.inputs.payload
-        if payload is None:
-            raise InvalidValue(f"{use_case}: payload is required for a UseCase with Input()")
-        command, fields_set = binding.command_type.from_payload(payload)
-        call.bound[binding.name] = command
-        call.fields_set = cast(frozenset[str], fields_set)
-        call.started.step("Bind Input")
-
-    return bind

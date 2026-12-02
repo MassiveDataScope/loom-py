@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy import Index, MetaData, UniqueConstraint
 
-from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopeColumn, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, Privilege, RowScoped, ScopeColumn
 from loom.core.model.types import Integer, String, Text
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 
@@ -11,23 +11,23 @@ class AcmeTableLedger(BaseModel, RowScoped):
     __tablename__ = "ledger"
     __unique__ = (("holder", "reference"),)
     __indexes__ = (("holder", "booked_on"),)
-    holder: int = ScopedField(Integer, primary_key=True, scope="holder")
-    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
-    reference: str = ColumnField(Text)
-    booked_on: str = ColumnField(Text)
+    holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    reference: str = ColumnFieldSpec.column(Text)
+    booked_on: str = ColumnFieldSpec.column(Text)
 
 
 class Readings(BaseModel, RowScoped):
     __tablename__ = "readings"
     __scope_privileges__ = frozenset({Privilege.SELECT})
-    region: int = ScopedField(Integer, primary_key=True, scope="region")
-    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
-    editor: str = ScopedField(String(36), scope="editor", on="write", elevable=True)
+    region: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="region")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    editor: str = ColumnFieldSpec.scoped(String(36), scope="editor", on="write", elevable=True)
 
 
 class Kinds(BaseModel):
     __tablename__ = "kinds"
-    id: int = ColumnField(Integer, primary_key=True)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 class TestScopedTables:

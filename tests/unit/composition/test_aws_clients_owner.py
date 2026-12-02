@@ -14,7 +14,7 @@ from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext
 from loom.core.discovery.base import DiscoveryResult
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.resources import ResourceKind
 from loom.core.stores import SERVER_PROFILE
 from loom.testing import HttpTestHarness, Override
@@ -35,7 +35,7 @@ class _PingJob(Job[int]):
 class AcmeOwnerNote(BaseModel):
     __tablename__ = "owner_notes"
 
-    id: str = ColumnField(primary_key=True)
+    id: str = ColumnFieldSpec.column(primary_key=True)
 
 
 class RecordingAwsClients(AwsClients):

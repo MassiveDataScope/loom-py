@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from loom.core.bootstrap import create_kernel
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec
 from loom.rest.autocrud import build_auto_routes
@@ -46,9 +46,9 @@ from tests.integration.support.logical_repo_fixtures import (
 class AutoProduct(BaseModel):
     __tablename__ = "auto_products"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=120)
-    opens_at: time | None = ColumnField(nullable=True, default=None)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(length=120)
+    opens_at: time | None = ColumnFieldSpec.column(nullable=True, default=None)
 
 
 # ---------------------------------------------------------------------------

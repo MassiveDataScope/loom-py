@@ -8,9 +8,6 @@ import pytest
 
 from loom.core.engine.post_commit import (
     PostCommitChannel,
-    active_channel,
-    bind_channel,
-    reset_channel,
 )
 from loom.core.errors import CodedError, PostCommitError
 
@@ -123,15 +120,15 @@ class TestPostCommitChannel:
         """A6: unbinding is the owner's job, and the only mechanism."""
         seen: list[PostCommitChannel | None] = []
         channel = PostCommitChannel()
-        token = bind_channel(channel)
-        channel.enqueue(lambda: seen.append(active_channel()))
-        assert active_channel() is channel
+        token = PostCommitChannel.bind_channel(channel)
+        channel.enqueue(lambda: seen.append(PostCommitChannel.active_channel()))
+        assert PostCommitChannel.active_channel() is channel
 
-        reset_channel(token)
+        PostCommitChannel.reset_channel(token)
         await channel.drain(committed=True)
 
         assert seen == [None]
-        assert active_channel() is None
+        assert PostCommitChannel.active_channel() is None
 
     async def test_nested_drain_from_an_action_does_not_recurse(self) -> None:
         calls: list[str] = []
@@ -151,14 +148,14 @@ class TestPostCommitChannel:
     def test_bind_and_reset_restore_previous_channel(self) -> None:
         outer = PostCommitChannel()
         inner = PostCommitChannel()
-        outer_token = bind_channel(outer)
-        inner_token = bind_channel(inner)
+        outer_token = PostCommitChannel.bind_channel(outer)
+        inner_token = PostCommitChannel.bind_channel(inner)
 
-        assert active_channel() is inner
-        reset_channel(inner_token)
-        assert active_channel() is outer
-        reset_channel(outer_token)
-        assert active_channel() is None
+        assert PostCommitChannel.active_channel() is inner
+        PostCommitChannel.reset_channel(inner_token)
+        assert PostCommitChannel.active_channel() is outer
+        PostCommitChannel.reset_channel(outer_token)
+        assert PostCommitChannel.active_channel() is None
 
     @pytest.mark.parametrize(("requeue", "after"), [(True, ["after"]), (False, [])])
     async def test_cancellation_propagates_and_requeues_only_for_a_later_drain(

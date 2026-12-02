@@ -27,7 +27,7 @@ from loom.core.command import Command
 from loom.core.model import (
     BaseModel,
     BusinessKey,
-    ColumnField,
+    ColumnFieldSpec,
     DateTime,
     KeyHash,
     String,
@@ -64,13 +64,13 @@ class OrderStatus(StrEnum):
 class AcmeContractOrder(BaseModel):
     __tablename__ = _TABLE
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    customer: str = ColumnField(length=32)
-    amount: int = ColumnField()
-    status: OrderStatus = ColumnField(String(16))
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    customer: str = ColumnFieldSpec.column(length=32)
+    amount: int = ColumnFieldSpec.column()
+    status: OrderStatus = ColumnFieldSpec.column(String(16))
     # Naive: sqlite stores no offset, so an aware value would not round-trip.
-    created_at: datetime = ColumnField(DateTime(tz=False))
-    note: str | None = ColumnField(nullable=True, default=None)
+    created_at: datetime = ColumnFieldSpec.column(DateTime(tz=False))
+    note: str | None = ColumnFieldSpec.column(nullable=True, default=None)
     tags: list[str] = []
     priority: int = 0
 
@@ -103,10 +103,12 @@ class AcmeContractListing(BaseModel):
     __tablename__ = "contract_listings"
     __business_key__ = BusinessKey("portal", "external_id")
 
-    id: str = ColumnField(primary_key=True, derived=KeyHash.uuid5(LISTING_NAMESPACE), length=36)
-    portal: str = ColumnField(length=32)
-    external_id: str = ColumnField(length=32)
-    title: str | None = ColumnField(nullable=True, default=None)
+    id: str = ColumnFieldSpec.column(
+        primary_key=True, derived=KeyHash.uuid5(LISTING_NAMESPACE), length=36
+    )
+    portal: str = ColumnFieldSpec.column(length=32)
+    external_id: str = ColumnFieldSpec.column(length=32)
+    title: str | None = ColumnFieldSpec.column(nullable=True, default=None)
 
 
 class AcmeContractSlot(BaseModel):
@@ -115,9 +117,9 @@ class AcmeContractSlot(BaseModel):
     __tablename__ = "contract_slots"
     __business_key__ = BusinessKey("portal", "slot")
 
-    id: str = ColumnField(primary_key=True, length=36)
-    portal: str = ColumnField(length=32)
-    slot: int = ColumnField()
+    id: str = ColumnFieldSpec.column(primary_key=True, length=36)
+    portal: str = ColumnFieldSpec.column(length=32)
+    slot: int = ColumnFieldSpec.column()
 
 
 class AcmeContractLine(BaseModel):
@@ -125,9 +127,9 @@ class AcmeContractLine(BaseModel):
 
     __tablename__ = "contract_lines"
 
-    order_id: int = ColumnField(primary_key=True)
-    line_no: int = ColumnField(primary_key=True)
-    quantity: int = ColumnField()
+    order_id: int = ColumnFieldSpec.column(primary_key=True)
+    line_no: int = ColumnFieldSpec.column(primary_key=True)
+    quantity: int = ColumnFieldSpec.column()
 
 
 class CreateLine(Command, frozen=True):

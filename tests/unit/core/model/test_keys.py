@@ -16,11 +16,9 @@ from loom.core.errors import BoundaryValidationError, InvalidType
 from loom.core.model import (
     BaseModel,
     BusinessKey,
-    ColumnField,
-    CreatedAtField,
+    ColumnFieldSpec,
     KeyHash,
     LoomStructMeta,
-    UpdatedAtField,
     business_key_of,
     declared_unique,
     derived_key_of,
@@ -47,9 +45,9 @@ class AcmeListing(BaseModel):
     __tablename__ = "acme_listings"
     __business_key__ = BusinessKey("portal", "external_id")
 
-    id: str = ColumnField(primary_key=True, derived=UUID5)
-    portal: str = ColumnField()
-    external_id: str = ColumnField()
+    id: str = ColumnFieldSpec.column(primary_key=True, derived=UUID5)
+    portal: str = ColumnFieldSpec.column()
+    external_id: str = ColumnFieldSpec.column()
     title: str | None = None
 
 
@@ -62,9 +60,9 @@ class AcmeSlot(BaseModel):
     __tablename__ = "acme_slots"
     __business_key__ = BusinessKey("portal", "slot")
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    portal: str = ColumnField()
-    slot: int = ColumnField()
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    portal: str = ColumnFieldSpec.column()
+    slot: int = ColumnFieldSpec.column()
 
 
 def _model(**attributes: Any) -> type[BaseModel]:
@@ -220,7 +218,10 @@ class TestKeyFor:
 
     def test_a_model_cannot_have_a_field_namedderived_id(self) -> None:
         with pytest.raises(TypeError, match="AcmeDraft.key_for cannot be a field"):
-            _model(__annotations__={"id": int, "key_for": str}, id=ColumnField(primary_key=True))
+            _model(
+                __annotations__={"id": int, "key_for": str},
+                id=ColumnFieldSpec.column(primary_key=True),
+            )
 
 
 class TestBusinessKey:
@@ -235,12 +236,12 @@ class TestBusinessKey:
 
 class TestBusinessKeyDeclaration:
     def test_a_model_without_one_has_none(self) -> None:
-        assert business_key_of(_model(id=ColumnField(primary_key=True))) is None
+        assert business_key_of(_model(id=ColumnFieldSpec.column(primary_key=True))) is None
 
     def test_an_unknown_field_is_refused_naming_the_model_and_the_field(self) -> None:
         model = _model(
             __annotations__={"id": int},
-            id=ColumnField(primary_key=True),
+            id=ColumnFieldSpec.column(primary_key=True),
             __business_key__=BusinessKey("ghost"),
         )
 
@@ -250,8 +251,8 @@ class TestBusinessKeyDeclaration:
     def test_a_nullable_field_is_refused(self) -> None:
         model = _model(
             __annotations__={"id": int, "portal": "str | None"},
-            id=ColumnField(primary_key=True),
-            portal=ColumnField(),
+            id=ColumnFieldSpec.column(primary_key=True),
+            portal=ColumnFieldSpec.column(),
             __business_key__=BusinessKey("portal"),
         )
 
@@ -261,8 +262,8 @@ class TestBusinessKeyDeclaration:
     def test_a_field_type_without_a_canonical_form_is_refused(self) -> None:
         model = _model(
             __annotations__={"id": int, "ratio": float},
-            id=ColumnField(primary_key=True),
-            ratio=ColumnField(),
+            id=ColumnFieldSpec.column(primary_key=True),
+            ratio=ColumnFieldSpec.column(),
             __business_key__=BusinessKey("ratio"),
         )
 
@@ -272,7 +273,7 @@ class TestBusinessKeyDeclaration:
     def test_a_declaration_that_is_not_a_business_key_is_refused(self) -> None:
         model = _model(
             __annotations__={"id": int},
-            id=ColumnField(primary_key=True),
+            id=ColumnFieldSpec.column(primary_key=True),
             __business_key__=("portal",),
         )
 
@@ -285,9 +286,9 @@ class TestBusinessKeyDeclaration:
     def test_a_unique_declared_by_hand_is_not_repeated(self) -> None:
         model = _model(
             __annotations__={"id": int, "portal": str, "slot": int},
-            id=ColumnField(primary_key=True),
-            portal=ColumnField(),
-            slot=ColumnField(),
+            id=ColumnFieldSpec.column(primary_key=True),
+            portal=ColumnFieldSpec.column(),
+            slot=ColumnFieldSpec.column(),
             __business_key__=BusinessKey("portal", "slot"),
             __unique__=[("slot", "portal")],
         )
@@ -308,7 +309,7 @@ class TestDerivedDeclaration:
     def test_deriving_without_a_business_key_is_refused(self) -> None:
         model = _model(
             __annotations__={"id": str},
-            id=ColumnField(primary_key=True, derived=SHA256),
+            id=ColumnFieldSpec.column(primary_key=True, derived=SHA256),
         )
 
         with pytest.raises(ValueError, match="needs a __business_key__"):
@@ -317,9 +318,9 @@ class TestDerivedDeclaration:
     def test_deriving_a_field_that_is_not_the_primary_key_is_refused(self) -> None:
         model = _model(
             __annotations__={"id": int, "code": str, "portal": str},
-            id=ColumnField(primary_key=True),
-            code=ColumnField(derived=SHA256),
-            portal=ColumnField(),
+            id=ColumnFieldSpec.column(primary_key=True),
+            code=ColumnFieldSpec.column(derived=SHA256),
+            portal=ColumnFieldSpec.column(),
             __business_key__=BusinessKey("portal"),
         )
 
@@ -329,9 +330,9 @@ class TestDerivedDeclaration:
     def test_deriving_a_composite_primary_key_is_refused(self) -> None:
         model = _model(
             __annotations__={"tenant": str, "id": str, "portal": str},
-            tenant=ColumnField(primary_key=True),
-            id=ColumnField(primary_key=True, derived=SHA256),
-            portal=ColumnField(),
+            tenant=ColumnFieldSpec.column(primary_key=True),
+            id=ColumnFieldSpec.column(primary_key=True, derived=SHA256),
+            portal=ColumnFieldSpec.column(),
             __business_key__=BusinessKey("portal"),
         )
 
@@ -341,8 +342,8 @@ class TestDerivedDeclaration:
     def test_deriving_a_key_that_is_not_text_is_refused(self) -> None:
         model = _model(
             __annotations__={"id": int, "portal": str},
-            id=ColumnField(primary_key=True, derived=SHA256),
-            portal=ColumnField(),
+            id=ColumnFieldSpec.column(primary_key=True, derived=SHA256),
+            portal=ColumnFieldSpec.column(),
             __business_key__=BusinessKey("portal"),
         )
 
@@ -352,7 +353,7 @@ class TestDerivedDeclaration:
     def test_a_key_containing_its_own_derived_field_is_refused(self) -> None:
         model = _model(
             __annotations__={"id": str},
-            id=ColumnField(primary_key=True, derived=SHA256),
+            id=ColumnFieldSpec.column(primary_key=True, derived=SHA256),
             __business_key__=BusinessKey("id"),
         )
 
@@ -362,9 +363,9 @@ class TestDerivedDeclaration:
     def test_two_derived_fields_are_refused(self) -> None:
         model = _model(
             __annotations__={"id": str, "other": str, "portal": str},
-            id=ColumnField(primary_key=True, derived=SHA256),
-            other=ColumnField(derived=SHA256),
-            portal=ColumnField(),
+            id=ColumnFieldSpec.column(primary_key=True, derived=SHA256),
+            other=ColumnFieldSpec.column(derived=SHA256),
+            portal=ColumnFieldSpec.column(),
             __business_key__=BusinessKey("portal"),
         )
 
@@ -440,9 +441,9 @@ class AcmeAudited(BaseModel):
     __tablename__ = "acme_audited"
     __business_key__ = BusinessKey("portal")
 
-    id: str = ColumnField(primary_key=True, derived=SHA256)
-    portal: str = ColumnField()
-    title: str = ColumnField(default="")
+    id: str = ColumnFieldSpec.column(primary_key=True, derived=SHA256)
+    portal: str = ColumnFieldSpec.column()
+    title: str = ColumnFieldSpec.column(default="")
 
     def __post_init__(self) -> None:
         if self.id is msgspec.UNSET:
@@ -454,16 +455,16 @@ class AcmeAudited(BaseModel):
 class AcmeLater(AcmeListing):
     __tablename__ = "acme_later"
 
-    note: str = ColumnField(default="")
+    note: str = ColumnFieldSpec.column(default="")
 
 
 class AcmeObserved(BaseModel):
     __tablename__ = "acme_observed"
     __business_key__ = BusinessKey("sensor", "observed_at")
 
-    id: str = ColumnField(primary_key=True, derived=SHA256)
-    sensor: str = ColumnField()
-    observed_at: datetime = ColumnField()
+    id: str = ColumnFieldSpec.column(primary_key=True, derived=SHA256)
+    sensor: str = ColumnFieldSpec.column()
+    observed_at: datetime = ColumnFieldSpec.column()
 
 
 class TestModelDerivesItsId:
@@ -525,8 +526,8 @@ _NFD_JOSE = "Jose\u0301"
 class AcmePlainListing(BaseModel):
     __tablename__ = "acme_plain_listings"
 
-    id: str = ColumnField(primary_key=True)
-    portal: str = ColumnField()
+    id: str = ColumnFieldSpec.column(primary_key=True)
+    portal: str = ColumnFieldSpec.column()
 
 
 class TestModelStoresTheTextItHashes:
@@ -572,7 +573,7 @@ def _derived_with(**fields: Any) -> type[BaseModel]:
             "id": str,
             **{name: annotation for name, (annotation, _) in fields.items()},
         },
-        id=ColumnField(primary_key=True, derived=SHA256),
+        id=ColumnFieldSpec.column(primary_key=True, derived=SHA256),
         __business_key__=BusinessKey(*fields),
         **{name: spec for name, (_, spec) in fields.items()},
     )
@@ -582,11 +583,11 @@ class TestServerSetKeyFields:
     @pytest.mark.parametrize(
         ("annotation", "spec"),
         [
-            (datetime, CreatedAtField()),
-            (datetime | None, CreatedAtField()),
-            (datetime, UpdatedAtField()),
-            (str, ColumnField(server_default=ServerDefault.UUID4)),
-            (int, ColumnField(autoincrement=True)),
+            (datetime, ColumnFieldSpec.created_at()),
+            (datetime | None, ColumnFieldSpec.created_at()),
+            (datetime, ColumnFieldSpec.updated_at()),
+            (str, ColumnFieldSpec.column(server_default=ServerDefault.UUID4)),
+            (int, ColumnFieldSpec.column(autoincrement=True)),
         ],
         ids=["created_at", "optional-created_at", "updated_at", "server-default", "autoincrement"],
     )
@@ -604,8 +605,8 @@ class TestServerSetKeyFields:
     def test_a_model_that_does_not_derive_may_key_on_such_a_field(self) -> None:
         model = _model(
             __annotations__={"id": int, "stamp": datetime},
-            id=ColumnField(primary_key=True),
-            stamp=CreatedAtField(),
+            id=ColumnFieldSpec.column(primary_key=True),
+            stamp=ColumnFieldSpec.created_at(),
             __business_key__=BusinessKey("stamp"),
         )
 

@@ -14,7 +14,7 @@ import pytest
 
 from loom.composition import AppConfig, Project
 from loom.core.config import ConfigContext
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.use_case import Exists, LoadById, UnservedModelError, UseCase, UseCaseErrorCode
 from tests.helpers.composition import Serving, composition_project
 
@@ -22,7 +22,7 @@ from tests.helpers.composition import Serving, composition_project
 class AcmeUnreadInvoice(BaseModel):
     __tablename__ = "unserved_model_invoices"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
 
 
 class _ReadInvoice(UseCase[object, int]):

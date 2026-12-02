@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http import trace_exporter
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -25,7 +26,9 @@ from loom.core.observability.diagnostic import ObservabilityEvent, Observability
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.observability.observer import otel as _otel
+from loom.core.observability.observer.otel import OtelExport
 from loom.core.observability.otel_ids import LoomMessageIdGenerator
+from loom.testing import make
 
 _TRACE_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
 
@@ -55,11 +58,10 @@ class TestLoomOwnedProvider:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         exporter = InMemorySpanExporter()
-        monkeypatch.setattr(_otel, "_build_exporter", lambda _config: exporter)
+        monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", lambda **_options: exporter)
 
-        tracer, flusher = _otel.build_tracer(
-            OtelConfig(endpoint=Dsn("http://collector:4318/v1/traces"))
-        )
+        config = make(OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"))
+        tracer, flusher = OtelExport(config).build_tracer()
         _emit(tracer, _TRACE_A)
         assert flusher is not None
         flusher.force_flush()
@@ -77,12 +79,16 @@ class TestLoomOwnedProvider:
     def test_the_resource_names_the_configured_service_then_the_app_then_loom(
         self, monkeypatch: pytest.MonkeyPatch, configured: str | None, app: str | None, named: str
     ) -> None:
-        monkeypatch.setattr(_otel, "_build_exporter", lambda _config: InMemorySpanExporter())
-        config = OtelConfig(
-            endpoint=Dsn("http://collector:4318/v1/traces"), service_name=configured
+        monkeypatch.setattr(
+            trace_exporter, "OTLPSpanExporter", lambda **_options: InMemorySpanExporter()
+        )
+        config = make(
+            OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"), service_name=configured
         )
 
-        _, flusher = _otel.build_tracer(config, service_name=config.resolve_service_name(app))
+        _, flusher = OtelExport(
+            config, service_name=config.resolve_service_name(app)
+        ).build_tracer()
 
         assert isinstance(flusher, TracerProvider)
         assert flusher.resource.attributes["service.name"] == named
@@ -91,15 +97,16 @@ class TestLoomOwnedProvider:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         exporter = InMemorySpanExporter()
-        monkeypatch.setattr(_otel, "_build_exporter", lambda _config: exporter)
+        monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", lambda **_options: exporter)
 
-        tracer, flusher = _otel.build_tracer(
-            OtelConfig(
+        tracer, flusher = OtelExport(
+            make(
+                OtelConfig,
                 endpoint=Dsn("http://collector:4318/v1/traces"),
                 sampler="always_off",
                 sampler_ratio=0.0,
             )
-        )
+        ).build_tracer()
         _emit(tracer, _TRACE_A)
         assert flusher is not None
         flusher.force_flush()
@@ -114,7 +121,7 @@ class TestHostProviderWithoutAdoption:
         exporter = _host_provider(monkeypatch)
 
         with caplog.at_level(logging.INFO, logger=_otel.__name__):
-            tracer, flusher = _otel.build_tracer(OtelConfig(endpoint=None))
+            tracer, flusher = OtelExport(make(OtelConfig, endpoint=None)).build_tracer()
         _emit(tracer, _TRACE_A)
 
         assert flusher is None, "Loom must not offer to flush a provider it does not own"
@@ -137,7 +144,9 @@ class TestHostProviderWithAdoption:
         host_tracer = trace.get_tracer_provider().get_tracer("host")
         host_tracer.start_span("host.before").end()
 
-        tracer, _ = _otel.build_tracer(OtelConfig(endpoint=None, adopt_host_id_generator=True))
+        tracer, _ = OtelExport(
+            make(OtelConfig, endpoint=None, adopt_host_id_generator=True)
+        ).build_tracer()
         _emit(tracer, _TRACE_A)
         host_tracer.start_span("host.after").end()
         trace.get_tracer_provider().get_tracer("host2").start_span("host.fresh").end()
@@ -155,7 +164,7 @@ class TestHostProviderWithAdoption:
     ) -> None:
         _host_provider(monkeypatch)
 
-        _otel.build_tracer(OtelConfig(endpoint=None, adopt_host_id_generator=True))
+        OtelExport(make(OtelConfig, endpoint=None, adopt_host_id_generator=True)).build_tracer()
 
         provider = trace.get_tracer_provider()
         assert isinstance(provider, TracerProvider)
@@ -171,9 +180,9 @@ class TestAdoptionOnAProxyProvider:
         monkeypatch.setattr(trace, "get_tracer_provider", lambda: proxy)
 
         with caplog.at_level(logging.WARNING, logger="loom.core.observability.otel_ids"):
-            tracer, flusher = _otel.build_tracer(
-                OtelConfig(endpoint=None, adopt_host_id_generator=True)
-            )
+            tracer, flusher = OtelExport(
+                make(OtelConfig, endpoint=None, adopt_host_id_generator=True)
+            ).build_tracer()
 
         assert flusher is None
         assert tracer is not None

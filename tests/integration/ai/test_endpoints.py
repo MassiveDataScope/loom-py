@@ -1633,7 +1633,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 
@@ -1641,8 +1641,8 @@ from loom.rest.model import RestInterface, RestRoute
 class ContainmentRecord(BaseModel):
     __tablename__ = "ai_containment_records_fixture"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=50)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(length=50)
 
 
 class ContainmentPingUseCase(UseCase[ContainmentRecord, str]):

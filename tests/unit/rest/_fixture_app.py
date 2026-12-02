@@ -16,8 +16,10 @@ import yaml
 _MODULE_PREFIX = "loom_config_fixture_app"
 _DEFAULT_STORE: dict[str, Any] = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}
 _NON_IDENTIFIER = re.compile(r"\W", re.ASCII)
-_AUTOINCREMENT_ID_FIELD = "id: int = ColumnField(primary_key=True, autoincrement=True)"
-UUID4_ID_FIELD = "id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)"
+_AUTOINCREMENT_ID_FIELD = "id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)"
+UUID4_ID_FIELD = (
+    "id: str = ColumnFieldSpec.column(primary_key=True, server_default=ServerDefault.UUID4)"
+)
 """Primary key a backend without sequences (Mongo) accepts."""
 CACHED_RECORDS_PREFIX = "/cached-records"
 """Prefix of the auto-CRUD routes of the ``@cached`` fixture model."""
@@ -46,7 +48,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.model.enums import ServerDefault
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
@@ -56,7 +58,7 @@ class ConfigRecord(BaseModel):
     __tablename__ = "config_records_fixture"
 
     {id_field}
-    name: str = ColumnField(length=50)
+    name: str = ColumnFieldSpec.column(length=50)
 
 
 class ConfigPingUseCase(UseCase[ConfigRecord, str]):
@@ -86,8 +88,8 @@ from tests.unit.rest._fixture_app import CACHED_READS
 class CachedRecord(BaseModel):
     __tablename__ = "cached_records_fixture"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=50)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(length=50)
 
 
 def _build_cached_record_repository(context: RepositoryBuildContext) -> Any:

@@ -20,7 +20,7 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import StoresNotCommittedError
 from loom.core.job.context import add_pending_dispatch
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.abc import UnitOfWork
@@ -42,16 +42,16 @@ AUDIT = StoreKey("audit")
 class _Order(BaseModel):
     __tablename__ = "sql_mongo_orders"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    ref: str = ColumnField(length=16)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    ref: str = ColumnFieldSpec.column(length=16)
 
 
 class _Entry(BaseModel):
     __tablename__ = "sql_mongo_entries"
     __store__ = "audit"
 
-    id: int = ColumnField(primary_key=True)
-    ref: str = ColumnField(length=16)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    ref: str = ColumnFieldSpec.column(length=16)
 
 
 class _New(Command, frozen=True):

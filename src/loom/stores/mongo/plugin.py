@@ -16,7 +16,7 @@ from typing import Any, ClassVar, Literal
 import msgspec
 from pymongo import AsyncMongoClient
 
-from loom.connections.mongo.client import build_async_mongo_client
+from loom.connections.mongo.client import MongoIsland
 from loom.core.config import ConfigContext
 from loom.core.connections.mongo import MongoConnection, MongoPool
 from loom.core.di.container import LoomContainer
@@ -125,8 +125,7 @@ class MongoStorePlugin:
             mongo_cfg,
             pool=MongoRepositoryPool(size=pool.size + pool.max_overflow, timeout=pool.timeout_s),
         )
-        client = build_async_mongo_client(
-            client_cfg,
+        client = MongoIsland(client_cfg).build_async_mongo_client(
             tz_aware=True,
             minPoolSize=0,
             maxIdleTimeMS=pool.recycle_s * 1000,

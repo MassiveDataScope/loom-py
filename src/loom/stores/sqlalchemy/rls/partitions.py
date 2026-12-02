@@ -43,76 +43,8 @@ _LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
 _SCHEMA_LOCK: Final = text(SCHEMA_LOCK)
 
 
-async def ensure_range_partitions(
-    target: str | AsyncConnection,
-    schema: StoreSchema,
-    model: type | str,
-    start: dt.date,
-    end: dt.date,
-    *,
-    interval: PartitionInterval | str = "month",
-    lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
-) -> tuple[str, ...]:
-    """Create the partitions of ``model`` covering ``[start, end)`` that do not exist yet.
-
-    ``target`` is the migrator's URL, connected with the store's driver
-    arguments and run in its own transaction, or an open connection of the
-    migrator, run inside the caller's transaction. Each partition is created,
-    registered and protected by the guard in that transaction.
-
-    Returns:
-        The names of the partitions created, in order.
-
-    Raises:
-        ConfigError: When ``model`` is not a range-partitioned scoped table of
-            the application, ``target`` is a URL the store section does not fit, the
-            connection does not act as the schema's owner inside it, or the guard
-            predates partition support.
-        ValueError: When ``interval`` is unknown or a partition name is too long.
-    """
-    scoped = schema.require_partitioned(model)
-    partitions = PartitionRange.from_date_range(scoped.name, start, end, interval)
-    run = _PartitionRun.from_store(schema, scoped.name, lock_timeout)
-    return await run.on(
-        target, lambda connection, table: table.create_partitions(connection, partitions)
-    )
-
-
-async def detach_range_partitions(
-    target: str | AsyncConnection,
-    schema: StoreSchema,
-    model: type | str,
-    start: dt.date,
-    end: dt.date,
-    *,
-    interval: PartitionInterval | str = "month",
-    drop: bool = False,
-    lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
-) -> tuple[str, ...]:
-    """Detach, and with ``drop`` drop, the partitions of ``model`` covering ``[start, end)``.
-
-    Each partition is unprotected and detached by the guard; a partition that
-    no longer exists is skipped. A detached table keeps its rows without
-    row-level security and without group grants; only the owner and the
-    bypass users reach it.
-
-    Returns:
-        The names of the partitions detached, in order.
-
-    Raises:
-        ConfigError: As :func:`ensure_range_partitions`.
-        ValueError: As :func:`ensure_range_partitions`.
-    """
-    scoped = schema.require_partitioned(model)
-    names = [p.name for p in PartitionRange.from_date_range(scoped.name, start, end, interval)]
-    run = _PartitionRun.from_store(schema, scoped.name, lock_timeout)
-    return await run.on(
-        target, lambda connection, table: table.detach_partitions(connection, names, drop=drop)
-    )
-
-
 @dataclass(frozen=True, slots=True)
-class _PartitionRun:
+class PartitionRun:
     """One partition command on ``table``: the migrator's checks, the schema lock, the guard call.
 
     The whole command runs synchronously in one transaction, entered once
@@ -126,7 +58,77 @@ class _PartitionRun:
     lock_timeout: str
 
     @classmethod
-    def from_store(cls, store: StoreSchema, table: str, lock_timeout: str) -> _PartitionRun:
+    async def ensure_range_partitions(
+        cls,
+        target: str | AsyncConnection,
+        schema: StoreSchema,
+        model: type | str,
+        start: dt.date,
+        end: dt.date,
+        *,
+        interval: PartitionInterval | str = "month",
+        lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
+    ) -> tuple[str, ...]:
+        """Create the partitions of ``model`` covering ``[start, end)`` that do not exist yet.
+
+        ``target`` is the migrator's URL, connected with the store's driver
+        arguments and run in its own transaction, or an open connection of the
+        migrator, run inside the caller's transaction. Each partition is created,
+        registered and protected by the guard in that transaction.
+
+        Returns:
+            The names of the partitions created, in order.
+
+        Raises:
+            ConfigError: When ``model`` is not a range-partitioned scoped table of
+                the application, ``target`` is a URL the store section does not fit, the
+                connection does not act as the schema's owner inside it, or the guard
+                predates partition support.
+            ValueError: When ``interval`` is unknown or a partition name is too long.
+        """
+        scoped = schema.require_partitioned(model)
+        partitions = PartitionRange.from_date_range(scoped.name, start, end, interval)
+        run = cls.from_store(schema, scoped.name, lock_timeout)
+        return await run.on(
+            target, lambda connection, table: table.create_partitions(connection, partitions)
+        )
+
+    @classmethod
+    async def detach_range_partitions(
+        cls,
+        target: str | AsyncConnection,
+        schema: StoreSchema,
+        model: type | str,
+        start: dt.date,
+        end: dt.date,
+        *,
+        interval: PartitionInterval | str = "month",
+        drop: bool = False,
+        lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
+    ) -> tuple[str, ...]:
+        """Detach, and with ``drop`` drop, the partitions of ``model`` covering ``[start, end)``.
+
+        Each partition is unprotected and detached by the guard; a partition that
+        no longer exists is skipped. A detached table keeps its rows without
+        row-level security and without group grants; only the owner and the
+        bypass users reach it.
+
+        Returns:
+            The names of the partitions detached, in order.
+
+        Raises:
+            ConfigError: As :meth:`ensure_range_partitions`.
+            ValueError: As :meth:`ensure_range_partitions`.
+        """
+        scoped = schema.require_partitioned(model)
+        names = [p.name for p in PartitionRange.from_date_range(scoped.name, start, end, interval)]
+        run = cls.from_store(schema, scoped.name, lock_timeout)
+        return await run.on(
+            target, lambda connection, table: table.detach_partitions(connection, names, drop=drop)
+        )
+
+    @classmethod
+    def from_store(cls, store: StoreSchema, table: str, lock_timeout: str) -> PartitionRun:
         """The command on ``table`` of ``store``, after checking the bootstrap and the timeout.
 
         Raises:

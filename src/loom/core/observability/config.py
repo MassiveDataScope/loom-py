@@ -96,11 +96,6 @@ class PrometheusObservabilityConfig(
         """Return the standalone scrape address, defaulting to loopback."""
         return (self.config if self.config is not None else _DEFAULT_SCRAPE).bind_address
 
-    @property
-    def scrape_path(self) -> str:
-        """Return the REST scrape path, defaulting to /metrics."""
-        return (self.config if self.config is not None else _DEFAULT_SCRAPE).path
-
 
 class ObservabilityConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     """Top-level observability configuration shared by all Loom runners.

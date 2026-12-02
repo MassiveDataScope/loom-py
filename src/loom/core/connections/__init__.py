@@ -21,7 +21,6 @@ from loom.core.connections._base import (
     ConnectionPool,
     ConnectionSettings,
     redact_uri,
-    require_text,
 )
 from loom.core.connections.aws import AwsClientConfig, RetryMode
 from loom.core.connections.clickhouse import ClickHouseConnection
@@ -35,5 +34,4 @@ __all__ = [
     "MongoConnection",
     "RetryMode",
     "redact_uri",
-    "require_text",
 ]

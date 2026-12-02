@@ -10,7 +10,7 @@ import pytest
 from loom.core.model import (
     BaseModel,
     Cardinality,
-    ColumnField,
+    ColumnFieldSpec,
     LoomStruct,
     ProjectionField,
     RelationField,
@@ -25,15 +25,15 @@ class _CustomerOut(LoomStruct):
 
 class AcmeCompositeCustomer(BaseModel):
     __tablename__ = "ck_customers"
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=16)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=16)
 
 
 class _Ticket(BaseModel):
     __tablename__ = "ck_tickets"
-    account_id: int = ColumnField(primary_key=True)
-    id: int = ColumnField(primary_key=True)
-    customer_id: int = ColumnField(foreign_key="ck_customers.id")
+    account_id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    customer_id: int = ColumnFieldSpec.column(foreign_key="ck_customers.id")
     customer: _CustomerOut | None = RelationField(
         foreign_key="ck_customers.id", cardinality=Cardinality.MANY_TO_ONE
     )
@@ -41,14 +41,14 @@ class _Ticket(BaseModel):
 
 class _Child(BaseModel):
     __tablename__ = "ck_children"
-    id: int = ColumnField(primary_key=True)
-    parent_id: int = ColumnField(foreign_key="ck_parents.id")
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    parent_id: int = ColumnFieldSpec.column(foreign_key="ck_parents.id")
 
 
 class AcmeCompositeParent(BaseModel):
     __tablename__ = "ck_parents"
-    account_id: int = ColumnField(primary_key=True)
-    id: int = ColumnField(primary_key=True, unique=True)
+    account_id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True, unique=True)
     children: list[dict[str, object]] = RelationField(
         foreign_key="parent_id", cardinality=Cardinality.ONE_TO_MANY, profiles=("kids",)
     )
@@ -66,22 +66,22 @@ class _FirstLetterLoader:
 
 class _Scored(BaseModel):
     __tablename__ = "ck_scored"
-    account_id: int = ColumnField(primary_key=True)
-    id: int = ColumnField(primary_key=True)
+    account_id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     score: int = ProjectionField(loader=_ByIdLoader(), default=0)
 
 
 class _Named(BaseModel):
     __tablename__ = "ck_named"
-    account_id: int = ColumnField(primary_key=True)
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=16)
+    account_id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=16)
     initial: str = ProjectionField(loader=_FirstLetterLoader(), default="")
 
 
 class _Author(BaseModel):
     __tablename__ = "ck_authors"
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     books: list[dict[str, object]] = RelationField(
         foreign_key="author_id", cardinality=Cardinality.ONE_TO_MANY
     )
@@ -89,8 +89,8 @@ class _Author(BaseModel):
 
 class AcmeCompositeBook(BaseModel):
     __tablename__ = "ck_books"
-    id: int = ColumnField(primary_key=True)
-    author_id: int = ColumnField(foreign_key="ck_authors.id")
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    author_id: int = ColumnFieldSpec.column(foreign_key="ck_authors.id")
 
 
 @pytest.fixture(autouse=True)

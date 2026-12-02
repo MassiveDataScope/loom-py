@@ -5,7 +5,7 @@ import pickle
 import pytest
 
 from loom.core.errors import InvalidType
-from loom.core.model import BaseModel, ColumnField, RelationField
+from loom.core.model import BaseModel, ColumnFieldSpec, RelationField
 from loom.core.model.enums import Cardinality
 from loom.core.model.types import Integer, Text
 from loom.testing import make
@@ -13,15 +13,15 @@ from loom.testing import make
 
 class Customer(BaseModel):
     __tablename__ = "customers"
-    id: int = ColumnField(Integer, primary_key=True)
-    full_name: str = ColumnField(Text)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    full_name: str = ColumnFieldSpec.column(Text)
 
 
 class Order(BaseModel):
     __tablename__ = "orders"
-    id: int = ColumnField(Integer, primary_key=True)
-    customer_id: int = ColumnField(Integer)
-    placed_on: str = ColumnField(Text)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    customer_id: int = ColumnFieldSpec.column(Integer)
+    placed_on: str = ColumnFieldSpec.column(Text)
     customer: Customer = RelationField(
         foreign_key="customer_id", cardinality=Cardinality.MANY_TO_ONE
     )
@@ -29,7 +29,7 @@ class Order(BaseModel):
 
 class PriorityOrder(Order):
     __tablename__ = "priority_orders"
-    rush_fee: int = ColumnField(Integer)
+    rush_fee: int = ColumnFieldSpec.column(Integer)
 
 
 class TestColumnNames:
@@ -54,8 +54,8 @@ class TestColumnNames:
 
             class Shadowed(BaseModel):
                 __tablename__ = "shadowed"
-                id: int = ColumnField(Integer, primary_key=True)
-                c: int = ColumnField(Integer)
+                id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+                c: int = ColumnFieldSpec.column(Integer)
 
     def test_the_namespace_is_read_only(self) -> None:
         with pytest.raises(AttributeError, match="read-only"):
@@ -64,8 +64,8 @@ class TestColumnNames:
     def test_a_field_named_like_a_namespace_method_is_a_column(self) -> None:
         class Odd(BaseModel):
             __tablename__ = "odd"
-            id: int = ColumnField(Integer, primary_key=True)
-            of: int = ColumnField(Integer)
+            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            of: int = ColumnFieldSpec.column(Integer)
 
         assert Odd.c.of == "of"
         with pytest.raises(AttributeError, match="no column 'of'"):

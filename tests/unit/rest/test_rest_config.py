@@ -10,7 +10,7 @@ import msgspec
 import pytest
 
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import InterfaceCompilationError, RestInterfaceCompiler, RouteSources
 from loom.rest.config import (
@@ -34,8 +34,8 @@ _ROUTE_REQUIRED_FIELDS = frozenset({"use_case", "method", "path"})
 class Ticket(BaseModel):
     __tablename__ = "rest_config_unit_tickets"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    title: str = ColumnField(length=80)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    title: str = ColumnFieldSpec.column(length=80)
 
 
 class PingUseCase(UseCase[Any, str]):

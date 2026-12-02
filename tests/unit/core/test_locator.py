@@ -252,10 +252,10 @@ class TestLocatorConfigPath:
         package.mkdir(parents=True)
         (package / "__init__.py").write_text("")
         (package / "models.py").write_text(
-            "from loom.core.model import BaseModel, ColumnField\n\n\n"
+            "from loom.core.model import BaseModel, ColumnFieldSpec\n\n\n"
             "class Gadget(BaseModel):\n"
             '    __tablename__ = "gadgets"\n'
-            "    id: int = ColumnField(primary_key=True, autoincrement=True)\n"
+            "    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)\n"
         )
         config = _config("relcodepath_models", mode="create_all")
         app_section = config["app"]

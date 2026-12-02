@@ -24,7 +24,6 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import (
     PostCommitChannel,
     PostCommitEvent,
-    active_channel,
 )
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -69,7 +68,7 @@ class _RecordingPriorityAction(UseCase[Any, str]):
         self._log = log
 
     async def execute(self, value: str) -> str:
-        channel = active_channel()
+        channel = PostCommitChannel.active_channel()
         assert channel is not None
         channel.enqueue_priority(lambda: self._log("priority.ran"))
         return value
@@ -82,7 +81,7 @@ class _NestedEnqueue(UseCase[Any, str]):
         self._log = log
 
     async def execute(self, value: str) -> str:
-        channel = active_channel()
+        channel = PostCommitChannel.active_channel()
         assert channel is not None
         channel.enqueue(lambda: self._log("nested.ran"))
         return value
@@ -102,7 +101,7 @@ class _DispatchStartsNestedExecution(UseCase[Any, str]):
         self._log = log
 
     async def execute(self, value: str) -> str:
-        channel = active_channel()
+        channel = PostCommitChannel.active_channel()
         assert channel is not None
 
         async def _dispatch() -> None:
@@ -143,7 +142,7 @@ class TestPostCommitTeardownGuard:
         """The channel must be unbound before this exceptional drain, same as the success path.
 
         Otherwise the nested execution a plain-lane dispatch starts sees the
-        channel already mid-drain as its own ``active_channel()``, opens no
+        channel already mid-drain as its own ``PostCommitChannel.active_channel()``, opens no
         channel of its own, and its enqueue lands on lists ``drain`` has
         already emptied into local deques — dropped without a trace.
         """

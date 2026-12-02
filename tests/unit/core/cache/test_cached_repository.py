@@ -21,9 +21,9 @@ from loom.core.cache import (
 from loom.core.cache.event import CacheEvent
 from loom.core.cache.keys import entity_key
 from loom.core.cache.repository import _DELEGATED_METHODS
-from loom.core.engine.post_commit import PostCommitChannel, bind_channel, reset_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import InvalidType, PostCommitError
-from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
+from loom.core.model import BaseModel, Cardinality, ColumnFieldSpec, ProjectionField, RelationField
 from loom.core.stores.repository import FilterParams, OnConflict, PageParams, PageResult, Repository
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import (
@@ -179,7 +179,7 @@ class _EntityModel:
 
 class _ModelWithDependsOn(BaseModel):
     __tablename__ = "products"
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     reviews: list[dict[str, Any]] = RelationField(
         foreign_key="product_id",
         cardinality=Cardinality.ONE_TO_MANY,
@@ -318,8 +318,8 @@ class _AutoReview(BaseModel):
     """Child model — used to resolve ONE_TO_MANY auto-inference."""
 
     __tablename__ = "auto_reviews"
-    id: int = ColumnField(primary_key=True)
-    product_id: int = ColumnField(foreign_key="auto_products.id")
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    product_id: int = ColumnFieldSpec.column(foreign_key="auto_products.id")
 
 
 class _FakeLoaderWithModel:
@@ -333,7 +333,7 @@ class _AutoProduct(BaseModel):
     """Parent model — no explicit ``depends_on`` on any field."""
 
     __tablename__ = "auto_products"
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     reviews: list[_AutoReview] = RelationField(
         foreign_key="product_id",
         cardinality=Cardinality.ONE_TO_MANY,
@@ -354,15 +354,15 @@ class _FqAutoChild(BaseModel):
     """Child model with fully-qualified FK string on the parent relation."""
 
     __tablename__ = "fq_auto_children"
-    id: int = ColumnField(primary_key=True)
-    parent_id: int = ColumnField(foreign_key="fq_auto_parents.id")
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    parent_id: int = ColumnFieldSpec.column(foreign_key="fq_auto_parents.id")
 
 
 class _FqAutoParent(BaseModel):
     """Parent model using fully-qualified FK format (``table.column``)."""
 
     __tablename__ = "fq_auto_parents"
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     children: list[_FqAutoChild] = RelationField(
         foreign_key="fq_auto_children.parent_id",  # fully-qualified
         cardinality=Cardinality.ONE_TO_MANY,
@@ -868,21 +868,21 @@ class TestPostCommitDeferral:
         """The executor binds a channel even when it owns no unit of work.
 
         A read-only execution (or a Mongo/DynamoDB backend without a
-        transaction) still has an ``active_channel()``, but nothing commits
+        transaction) still has an ``PostCommitChannel.active_channel()``, but nothing commits
         it later: it is drained with ``committed=False`` or discarded on
         failure. Deferring on channel presence alone would drop the bump
-        silently on that path; ``active_channel() is not None`` is not the
+        silently on that path; ``PostCommitChannel.active_channel() is not None`` is not the
         right predicate.
         """
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
         channel = PostCommitChannel()
-        channel_token = bind_channel(channel)
+        channel_token = PostCommitChannel.bind_channel(channel)
         try:
             await wrapped.create(_Create(name="entity-1"))
             # Bumped immediately, not queued on the bound-but-uncommitted channel.
             assert resolver.events != []
         finally:
-            reset_channel(channel_token)
+            PostCommitChannel.reset_channel(channel_token)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

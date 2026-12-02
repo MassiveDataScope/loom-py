@@ -124,14 +124,6 @@ class _RestConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     interfaces: dict[str, Any] = msgspec.field(default_factory=dict)
     disable_routes: tuple[Any, ...] = ()
 
-    def documentation_paths(self, metrics_cfg: PrometheusObservabilityConfig) -> tuple[str, ...]:
-        """Return the effective docs, schema, metrics and health paths of the application."""
-        candidates = [self.docs_url, self.redoc_url, self.openapi_url]
-        if metrics_cfg.enabled:
-            candidates.append(metrics_cfg.scrape_path)
-        candidates.append(HEALTH_PATH)
-        return tuple(dict.fromkeys(path for path in candidates if path))
-
 
 def _fold_config_interfaces(
     discovered: DiscoveryResult,
@@ -316,6 +308,18 @@ def _discover_components(project: Project) -> DiscoveryResult:
     )
 
 
+def _documentation_paths(
+    rest_cfg: _RestConfig,
+    metrics_cfg: PrometheusObservabilityConfig,
+) -> tuple[str, ...]:
+    """Return the effective docs, schema, metrics and health paths of the application."""
+    candidates = [rest_cfg.docs_url, rest_cfg.redoc_url, rest_cfg.openapi_url]
+    if metrics_cfg.enabled:
+        candidates.append(_metrics_path(metrics_cfg))
+    candidates.append(HEALTH_PATH)
+    return tuple(dict.fromkeys(path for path in candidates if path))
+
+
 def _build_metrics_adapter(
     cfg: PrometheusObservabilityConfig,
     registry: CollectorRegistry | None,
@@ -347,6 +351,11 @@ def _build_pool_metrics(
     if not cfg.enabled:
         return None
     return PrometheusPoolMetrics(registry, application=application, entrypoint=SERVER_PROFILE.name)
+
+
+def _metrics_path(cfg: PrometheusObservabilityConfig) -> str:
+    """Return the REST metrics path declared in the Prometheus config."""
+    return cfg.config.path if cfg.config is not None else "/metrics"
 
 
 def mount_request_stack(
@@ -416,7 +425,7 @@ def _mount_metrics(
         cfg: Metrics feature config.
         registry: Optional Prometheus registry override.
     """
-    path = cfg.scrape_path
+    path = _metrics_path(cfg)
     if "{" in path:
         raise InvalidValue("metrics.path must not contain path parameters")
     app.add_middleware(PrometheusMiddleware, registry=registry)
@@ -626,7 +635,7 @@ def compose_rest(
     auth = _resolve_authentication(
         auth_cfg,
         authenticator,
-        rest_cfg.documentation_paths(metrics_cfg) if serves_documentation else (),
+        _documentation_paths(rest_cfg, metrics_cfg) if serves_documentation else (),
     )
     _require_deployed_jwt_claims(ctx, project.environment, auth.jwt_config)
     _check_sql_section(ctx, auth)

@@ -10,13 +10,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import pymongo
 import pytest
 
-import loom.connections.mongo.client as mongo_island
 import loom.stores.mongo.plugin as backend_module
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
-from loom.core.model import BaseModel, ColumnField, KeyHash
+from loom.core.model import BaseModel, ColumnFieldSpec, KeyHash
 from loom.core.stores import StoreWiring, resolve_store_plugin
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.profile import SERVER_PROFILE, WORKER_PROFILE, RuntimeProfile
@@ -58,7 +58,7 @@ class AcmeMongoDerived(BaseModel):
 
     __tablename__ = "derived"
 
-    id: str = ColumnField(primary_key=True, derived=KeyHash.sha256())
+    id: str = ColumnFieldSpec.column(primary_key=True, derived=KeyHash.sha256())
 
 
 class AcmeMongoTicket(BaseModel):
@@ -66,8 +66,8 @@ class AcmeMongoTicket(BaseModel):
 
     __tablename__ = "tickets"
 
-    id: int = ColumnField(primary_key=True)
-    subject: str = ColumnField(length=32)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    subject: str = ColumnFieldSpec.column(length=32)
 
 
 def _ctx(section: dict[str, Any] | None, cursors: dict[str, Any] | None = None) -> ConfigContext:
@@ -85,9 +85,7 @@ def _wiring(
     section: dict[str, Any],
     models: Sequence[type[BaseModel]] = (),
 ) -> StoreWiring:
-    monkeypatch.setattr(
-        backend_module, "build_async_mongo_client", lambda _cfg, **_extra: fake_client
-    )
+    monkeypatch.setattr(pymongo, "AsyncMongoClient", lambda **_extra: fake_client)
     return build_backend(MongoStorePlugin(), _ctx(section), models, SERVER_PROFILE)
 
 
@@ -110,9 +108,7 @@ class TestMongoStorePluginRegistration:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(
-            backend_module, "build_async_mongo_client", lambda _cfg, **_extra: FakeMongoClient()
-        )
+        monkeypatch.setattr(pymongo, "AsyncMongoClient", lambda **_extra: FakeMongoClient())
         ctx = _ctx(_SECTION, cursors={})
 
         with pytest.raises(ConfigError, match=r"stores\.settings\.cursors\.signing: ephemeral"):
@@ -134,7 +130,7 @@ def client_options(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         seen.append(options)
         return FakeMongoClient()
 
-    monkeypatch.setattr(mongo_island, "AsyncMongoClient", _record)
+    monkeypatch.setattr(pymongo, "AsyncMongoClient", _record)
     return seen
 
 
@@ -341,9 +337,7 @@ _AUDIT = StoreKey("audit")
 
 def _audit_store(monkeypatch: pytest.MonkeyPatch, fake_client: FakeMongoClient) -> StoreWiring:
     """Wire a transactional Mongo store under a key other than ``default``."""
-    monkeypatch.setattr(
-        backend_module, "build_async_mongo_client", lambda _cfg, **_extra: fake_client
-    )
+    monkeypatch.setattr(pymongo, "AsyncMongoClient", lambda **_extra: fake_client)
     section = {"backend": "mongo", **_SECTION, "transactions": True}
     ctx = ConfigContext.from_dict(
         {

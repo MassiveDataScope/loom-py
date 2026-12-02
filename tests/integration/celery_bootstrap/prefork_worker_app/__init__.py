@@ -24,14 +24,14 @@ import loom.stores.sqlalchemy.plugin as sqlalchemy_backend
 from loom.celery.bootstrap import bootstrap_worker
 from loom.core.environment import Environment
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.model.types import Integer
 from loom.stores.sqlalchemy.session_manager import SessionManager
 
 
 class _Beat(BaseModel):
     __tablename__ = "prefork_beats"
-    id: int = ColumnField(Integer, primary_key=True)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 CHILDREN = int(os.environ.get("LOOM_PREFORK_CHILDREN", "2"))

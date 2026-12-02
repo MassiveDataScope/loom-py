@@ -5,12 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Annotated, Any, get_args, get_origin, get_type_hints
-
-import msgspec
+from typing import Annotated, get_args, get_origin, get_type_hints
 
 from loom.core.command.field import CommandField
-from loom.core.model.inference import Annotation
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,34 +67,3 @@ class CommandFields:
     def is_patch(self) -> bool:
         """Whether any field is marked as a patch field."""
         return any(cf.patch for cf in self.by_name.values())
-
-    def public_struct(self, *, module: str) -> type[msgspec.Struct]:
-        """Build the public request struct, excluding internal and calculated fields."""
-        struct_fields = {field.name: field for field in msgspec.structs.fields(self.command_type)}
-        excluded = self.internal.keys() | self.calculated.keys()
-        patch_fields = self.patch
-
-        definitions: list[tuple[Any, ...]] = []
-        for name, sf in struct_fields.items():
-            if name in excluded:
-                continue
-
-            annotation = Annotation(sf.type).without(msgspec.UnsetType)
-            if name in patch_fields:
-                definitions.append((name, annotation | None, None))
-                continue
-
-            if sf.default is msgspec.NODEFAULT:
-                definitions.append((name, annotation))
-                continue
-
-            definitions.append((name, annotation, sf.default))
-
-        use_camel = any(field.encode_name != field.name for field in struct_fields.values())
-        return msgspec.defstruct(
-            f"{self.command_type.__name__}Request",
-            definitions,
-            module=module,
-            kw_only=True,
-            rename="camel" if use_camel else None,
-        )

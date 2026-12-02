@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy.engine import make_url
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.profile import WORKER_PROFILE
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from tests.helpers.persistence import build_backend
@@ -62,7 +62,7 @@ async def _probe(url: str) -> None:
 class _Plain(BaseModel):
     __tablename__ = "privileged_create_all_rows"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
 
 
 class TestProbeRefusal:

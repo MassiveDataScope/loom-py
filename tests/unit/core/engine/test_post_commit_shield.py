@@ -27,7 +27,7 @@ import pytest
 
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.engine.post_commit import active_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.job.context import add_pending_dispatch
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -44,7 +44,7 @@ class _SlowPriorityAction(UseCase[Any, str]):
         self._log = log
 
     async def execute(self, value: str) -> str:
-        channel = active_channel()
+        channel = PostCommitChannel.active_channel()
         assert channel is not None
 
         async def _slow() -> None:

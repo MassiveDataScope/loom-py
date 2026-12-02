@@ -13,7 +13,7 @@ import pytest
 
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.log_names import LogField
-from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationField, String
+from loom.core.model import JSON, BaseModel, Cardinality, ColumnFieldSpec, RelationField, String
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
 from loom.core.use_case import Created, Query
 from loom.core.use_case.field_ref import F
@@ -839,18 +839,18 @@ class TestDeclaredQuery:
 class _Shelf(BaseModel):
     __tablename__ = "rest_compiler_shelves"
 
-    id: int = ColumnField(primary_key=True)
-    label: str = ColumnField(length=32)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    label: str = ColumnFieldSpec.column(length=32)
 
 
 class _Book(BaseModel):
     __tablename__ = "rest_compiler_books"
 
-    id: int = ColumnField(primary_key=True)
-    title: str = ColumnField(length=64)
-    pages: int = ColumnField()
-    notes: dict[str, Any] = ColumnField(JSON)
-    shelf_id: int = ColumnField(foreign_key="rest_compiler_shelves.id")
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    title: str = ColumnFieldSpec.column(length=64)
+    pages: int = ColumnFieldSpec.column()
+    notes: dict[str, Any] = ColumnFieldSpec.column(JSON)
+    shelf_id: int = ColumnFieldSpec.column(foreign_key="rest_compiler_shelves.id")
     shelf: _Shelf | None = RelationField(
         foreign_key="shelf_id", cardinality=Cardinality.MANY_TO_ONE
     )
@@ -890,8 +890,8 @@ class _Blob:
 class _Opaque(BaseModel):
     __tablename__ = "rest_compiler_opaque"
 
-    id: int = ColumnField(primary_key=True)
-    blob: _Blob = ColumnField(String(8))
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    blob: _Blob = ColumnFieldSpec.column(String(8))
 
 
 class _ListOpaque(UseCase[_Opaque, str]):
@@ -926,8 +926,8 @@ class _ListBookViews(UseCase[_Book, list[_BookView]]):
 class _Blobbed(BaseModel):
     __tablename__ = "rest_compiler_blobbed"
 
-    id: bytes = ColumnField(primary_key=True)
-    label: str = ColumnField(length=8)
+    id: bytes = ColumnFieldSpec.column(primary_key=True)
+    label: str = ColumnFieldSpec.column(length=8)
 
 
 class _ListBlobbed(UseCase[_Blobbed, PageResult[_Blobbed]]):
@@ -940,8 +940,8 @@ class _JsonKeyed(BaseModel):
 
     __tablename__ = "rest_compiler_json_keyed"
 
-    id: str = ColumnField(JSON, primary_key=True)
-    label: str = ColumnField(length=8)
+    id: str = ColumnFieldSpec.column(JSON, primary_key=True)
+    label: str = ColumnFieldSpec.column(length=8)
 
 
 class _ListJsonKeyed(UseCase[_JsonKeyed, PageResult[_JsonKeyed]]):
@@ -952,7 +952,7 @@ class _ListJsonKeyed(UseCase[_JsonKeyed, PageResult[_JsonKeyed]]):
 class _Pass(BaseModel):
     __tablename__ = "rest_compiler_passes"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     ref: UUID
 
 
@@ -966,8 +966,8 @@ class _UuidKeyed(BaseModel):
 
     __tablename__ = "rest_compiler_uuid_keyed"
 
-    id: UUID = ColumnField(primary_key=True)
-    label: str = ColumnField(length=8)
+    id: UUID = ColumnFieldSpec.column(primary_key=True)
+    label: str = ColumnFieldSpec.column(length=8)
 
 
 class _ListUuidKeyed(UseCase[_UuidKeyed, PageResult[_UuidKeyed]]):

@@ -6,11 +6,11 @@ application code, avoiding clock-skew issues in distributed deployments.
 
 Usage::
 
-    from loom.core.model import TimestampedModel, ColumnField, DateTime
+    from loom.core.model import TimestampedModel, ColumnFieldSpec, DateTime
 
     class Order(TimestampedModel):
         __tablename__ = "orders"
-        id: int = ColumnField(primary_key=True, autoincrement=True)
+        id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
         total: float
 """
 
@@ -19,15 +19,15 @@ from __future__ import annotations
 from datetime import datetime
 
 from loom.core.model.base import BaseModel
-from loom.core.model.field import CreatedAtField, UpdatedAtField
+from loom.core.model.field import ColumnFieldSpec
 
 
 class TimestampedModel(BaseModel):
     """Opt-in base for domain models that need audit timestamps.
 
     Adds ``created_at`` and ``updated_at``, declared with
-    :func:`~loom.core.model.field.CreatedAtField` and
-    :func:`~loom.core.model.field.UpdatedAtField`, as nullable server-default
+    :meth:`~loom.core.model.field.ColumnFieldSpec.created_at` and
+    :meth:`~loom.core.model.field.ColumnFieldSpec.updated_at`, as nullable server-default
     columns; a model that needs only one declares that field itself. Both
     fields are omitted from serialisation output when ``None``.
 
@@ -42,5 +42,5 @@ class TimestampedModel(BaseModel):
             ``None`` until the first flush/commit.
     """
 
-    created_at: datetime | None = CreatedAtField()
-    updated_at: datetime | None = UpdatedAtField()
+    created_at: datetime | None = ColumnFieldSpec.created_at()
+    updated_at: datetime | None = ColumnFieldSpec.updated_at()

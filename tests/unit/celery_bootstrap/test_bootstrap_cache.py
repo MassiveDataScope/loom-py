@@ -17,7 +17,7 @@ from loom.celery.bootstrap import bootstrap_worker
 from loom.core.cache import CachedRepository, cached
 from loom.core.discovery.base import DiscoveryResult
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.repository import repository_for
 from loom.stores.sqlalchemy import SQLAlchemyRepository
 from tests.unit.core.cache._doubles import SERIALIZED_BACKEND
@@ -36,8 +36,8 @@ class _NoopJob(Job[None]):
 class _CachedWorkerModel(BaseModel):
     __tablename__ = "cached_worker_model_bootstrap_test"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=120)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(length=120)
 
 
 @cached

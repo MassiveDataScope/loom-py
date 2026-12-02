@@ -21,7 +21,7 @@ import pytest
 from loom.core.config.observability import OtelConfig
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn
-from loom.core.observability.observer import otel
+from loom.core.observability.observer.otel import OtelExport
 from loom.core.plugins.optional import MissingExtraError
 from loom.testing import make
 
@@ -65,12 +65,12 @@ class TestExporterLoader:
         self, signal: str, protocol: str, package: str
     ) -> None:
         with _without(package), pytest.raises(MissingExtraError, match="etl-otel") as excinfo:
-            otel._exporter_class(signal, protocol)
+            OtelExport._exporter_class(signal, protocol)
         assert isinstance(excinfo.value.__cause__, ImportError)
 
     def test_rejects_an_unsupported_protocol_without_importing(self) -> None:
         with pytest.raises(InvalidValue):
-            otel._exporter_class("log", "thrift")
+            OtelExport._exporter_class("log", "thrift")
 
     @_PROTOCOLS
     @pytest.mark.parametrize(
@@ -83,7 +83,7 @@ class TestExporterLoader:
     ) -> None:
         module, name = exporter.rsplit(".", 1)
         expected = getattr(importlib.import_module(f"{package}.{module}"), name)
-        assert otel._exporter_class(signal, protocol) is expected
+        assert OtelExport._exporter_class(signal, protocol) is expected
 
 
 class TestBuildTracerSdkGuard:
@@ -93,12 +93,12 @@ class TestBuildTracerSdkGuard:
         config = make(OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"))
         importlib.import_module(f"{_HTTP}.trace_exporter")
         with _without("opentelemetry.sdk"), pytest.raises(ImportError) as excinfo:
-            otel.build_tracer(config)
+            OtelExport(config).build_tracer()
         assert "opentelemetry-sdk" in str(excinfo.value)
 
     def test_builds_a_private_provider_when_both_are_present(self) -> None:
         config = make(OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"))
-        tracer, provider = otel.build_tracer(config)
+        tracer, provider = OtelExport(config).build_tracer()
         assert provider is not None
         assert tracer is not None
         provider.shutdown()

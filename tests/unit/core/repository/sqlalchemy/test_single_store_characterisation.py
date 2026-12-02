@@ -29,8 +29,8 @@ from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scop
 from loom.core.authz.elevation import elevate_scope, elevated_scopes, elevation_scope
 from loom.core.command import Command
 from loom.core.discovery.base import DiscoveryResult
-from loom.core.engine.post_commit import active_channel
-from loom.core.model import BaseModel, ColumnField
+from loom.core.engine.post_commit import PostCommitChannel
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import CursorCodec, PageParams, RepoFor
 from loom.core.stores.uow.scope import current_scope
@@ -67,8 +67,8 @@ class _Named(Command, frozen=True):
 class _Note(BaseModel):
     __tablename__ = _NOTE
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=50)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(length=50)
 
 
 class _NoteCommand(Command, frozen=True):
@@ -188,7 +188,7 @@ def _enqueueing(action: Callable[[], None], *, fail: bool) -> _UseCases:
         class _Create(UseCase[model, int]):  # type: ignore[valid-type]
             async def execute(self, cmd: _Named = Input()) -> int:
                 await self.main_repo.create(cmd)
-                channel = active_channel()
+                channel = PostCommitChannel.active_channel()
                 assert channel is not None
                 channel.enqueue(action)
                 if fail:

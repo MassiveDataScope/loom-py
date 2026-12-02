@@ -15,7 +15,7 @@ from loom.core.di.scope import Scope
 from loom.core.identity import Identity
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.repository.registry import RepositoryToken
 from loom.core.stores.sql import SqlQueryService
@@ -29,8 +29,8 @@ class AcmeRecord(BaseModel):
 
     __tablename__ = "pipeline_acme_records"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=20)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(length=20)
 
 
 class AcmeLedgerEntry(BaseModel):
@@ -39,7 +39,7 @@ class AcmeLedgerEntry(BaseModel):
     __tablename__ = "pipeline_acme_ledger_entries"
     __store__ = "ledger"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
 
 
 class AcmeUnserved(BaseModel):
@@ -47,7 +47,7 @@ class AcmeUnserved(BaseModel):
 
     __tablename__ = "pipeline_acme_unserved"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
 
 
 class AcmeNamed(Command, frozen=True):

@@ -15,7 +15,7 @@ from sqlalchemy.schema import CreateTable
 
 from loom.core.model import (
     BaseModel,
-    ColumnField,
+    ColumnFieldSpec,
     Field,
     Integer,
     LoomStruct,
@@ -30,11 +30,11 @@ class Reading(BaseModel):
     __tablename__ = "nullable_readings"
 
     required: int
-    id: int | None = ColumnField(primary_key=True, autoincrement=True, default=None)
+    id: int | None = ColumnFieldSpec.column(primary_key=True, autoincrement=True, default=None)
     optional: int | None = None
     annotated_optional: Annotated[int | None, Field()] = None
-    declared_not_null: int | None = ColumnField(nullable=False, default=None)
-    declared_null: int = ColumnField(Integer, nullable=True)
+    declared_not_null: int | None = ColumnFieldSpec.column(nullable=False, default=None)
+    declared_null: int = ColumnFieldSpec.column(Integer, nullable=True)
     tiny: Annotated[int, TinyInteger]
     small: Annotated[int, SmallInteger]
 
@@ -51,14 +51,14 @@ class _Detail(LoomStruct):
 class Shapes(BaseModel):
     __tablename__ = "nullable_shapes"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
     annotated_then_optional: Annotated[int, Field()] | None = None
     unset_only: int | msgspec.UnsetType = msgspec.UNSET
-    enum_optional: _Tone | None = ColumnField(String(8), default=None)
+    enum_optional: _Tone | None = ColumnFieldSpec.column(String(8), default=None)
     struct_optional: _Detail | None = None
-    literal_none: Literal[None] = ColumnField(String(8), default=None)
-    literal_with_none: Literal["a", None] = ColumnField(String(8), default=None)
-    literal_without_none: Literal["a", "b"] = ColumnField(String(8), default="a")
+    literal_none: Literal[None] = ColumnFieldSpec.column(String(8), default=None)
+    literal_with_none: Literal["a", None] = ColumnFieldSpec.column(String(8), default=None)
+    literal_without_none: Literal["a", "b"] = ColumnFieldSpec.column(String(8), default="a")
 
 
 class TestNullableAnnotationShape:

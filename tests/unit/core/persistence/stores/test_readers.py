@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.model import BaseModel, ColumnField, Integer
+from loom.core.model import BaseModel, ColumnFieldSpec, Integer
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     StoreCatalog,
@@ -60,7 +60,7 @@ def _catalog(stores: dict[str, Any]) -> StoreCatalog:
 class _ClickRecord(BaseModel):
     __tablename__ = "reader_click_records"
     __store__ = "events"
-    id: int = ColumnField(Integer, primary_key=True)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 _CLICKHOUSE = {"backend": "clickhouse", "url": "clickhouse://ch:8123/analytics"}

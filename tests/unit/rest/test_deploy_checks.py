@@ -350,7 +350,7 @@ from __future__ import annotations
 from typing import Any
 
 from loom.core.environment import Environment
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 
@@ -358,7 +358,7 @@ from loom.rest.model import RestInterface, RestRoute
 class EnvironmentRecord(BaseModel):
     __tablename__ = "environment_records_fixture"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
 
 
 class CurrentEnvironment(UseCase[EnvironmentRecord, str]):

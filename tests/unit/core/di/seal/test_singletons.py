@@ -11,7 +11,7 @@ from loom.core.di.scope import Scope
 from loom.core.errors import InvalidUse
 from loom.core.execution import ExecutionScope, current_execution
 from loom.core.identity import ANONYMOUS
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case import UseCase
 from loom.core.use_case.factory import UseCaseFactory, main_repository
@@ -21,7 +21,7 @@ from tests.unit.core.di.graph import acme
 class AcmeSealOrder(BaseModel):
     __tablename__ = "di_seal_acme_orders"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
 
 
 class AcmeListsOrders(UseCase[AcmeSealOrder, int]):

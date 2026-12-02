@@ -5,7 +5,7 @@ from typing import Any
 from loom.core.model import (
     BaseModel,
     Cardinality,
-    ColumnField,
+    ColumnFieldSpec,
     OnDelete,
     ProjectionField,
     RelationField,
@@ -17,9 +17,9 @@ from tests.integration.fake_repo.product.review.model import ProductReview
 class Product(BaseModel):
     __tablename__ = "products"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=120)
-    price: float = ColumnField()
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(length=120)
+    price: float = ColumnFieldSpec.column()
 
     categories: list[dict[str, Any]] = RelationField(
         foreign_key="product_id",

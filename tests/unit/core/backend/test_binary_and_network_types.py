@@ -11,7 +11,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import INET
 from sqlalchemy.schema import CreateTable
 
-from loom.core.model import BaseModel, Bytes, ColumnField, Postgres, get_column_fields
+from loom.core.model import BaseModel, Bytes, ColumnFieldSpec, Postgres, get_column_fields
 from loom.core.model.types import Integer
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -20,9 +20,9 @@ from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_regis
 
 class Device(BaseModel):
     __tablename__ = "devices"
-    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
-    fingerprint: bytes = ColumnField(Bytes)
-    address: str = ColumnField(Postgres.INET)
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    fingerprint: bytes = ColumnFieldSpec.column(Bytes)
+    address: str = ColumnFieldSpec.column(Postgres.INET)
     inferred: bytes | None = None
 
 

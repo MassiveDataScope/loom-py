@@ -16,7 +16,7 @@ from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.command import Command
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.discovery.base import DiscoveryResult
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.resources import ResourceKind
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import PageParams
@@ -28,22 +28,22 @@ from tests.helpers.composition import composition_project, uow_factory
 class AcmeIsolatedInvoice(BaseModel):
     __tablename__ = "isolation_invoices"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    number: str = ColumnField(length=20)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    number: str = ColumnFieldSpec.column(length=20)
 
 
 class _Shipment(BaseModel):
     __tablename__ = "isolation_shipments"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    carrier: str = ColumnField(length=20)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    carrier: str = ColumnFieldSpec.column(length=20)
 
 
 class AcmeIsolatedAuditEntry(BaseModel):
     __tablename__ = "isolation_audit_entries"
     __store__ = "audit"
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
+    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
 
 
 class _NewInvoice(Command, frozen=True):

@@ -12,7 +12,7 @@ from sqlalchemy import event
 
 from loom.core.command import Command
 from loom.core.errors import Conflict
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec, OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
@@ -27,8 +27,8 @@ pytestmark = pytest.mark.integration
 class AcmeBulkSku(BaseModel):
     __tablename__ = "loom_it_bulk_skus"
 
-    id: int = ColumnField(primary_key=True)
-    code: str = ColumnField(length=32, unique=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    code: str = ColumnFieldSpec.column(length=32, unique=True)
 
 
 class CreateSku(Command, frozen=True):
@@ -39,8 +39,8 @@ class CreateSku(Command, frozen=True):
 class AcmeBulkTag(BaseModel):
     __tablename__ = "loom_it_bulk_tags"
 
-    id: UUID = ColumnField(primary_key=True, default=uuid4)
-    label: str = ColumnField(length=32)
+    id: UUID = ColumnFieldSpec.column(primary_key=True, default=uuid4)
+    label: str = ColumnFieldSpec.column(length=32)
 
 
 class CreateTag(Command, frozen=True):

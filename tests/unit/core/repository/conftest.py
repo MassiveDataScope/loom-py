@@ -7,7 +7,7 @@ from collections import Counter
 import pytest
 
 from loom.core.di.container import LoomContainer
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import RepositoryCatalog
 from loom.core.stores.repository.registration import build_repository_registration_module
@@ -19,37 +19,37 @@ LEDGER = StoreKey("ledger")
 class AcmeInvoice(BaseModel):
     __tablename__ = "catalog_invoices"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
 
 
 class AcmeSharedDefault(BaseModel):
     __tablename__ = "catalog_shared"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
 
 
 class AcmeOrder(BaseModel):
     __tablename__ = "catalog_orders"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
 
 
 class AcmeSharedLedger(BaseModel):
     __tablename__ = "catalog_shared"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
 
 
 class AcmeOrderCopy(BaseModel):
     __tablename__ = "catalog_orders"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
 
 
 class AcmeUnserved(BaseModel):
     __tablename__ = "catalog_unserved"
 
-    id: int = ColumnField(primary_key=True)
+    id: int = ColumnFieldSpec.column(primary_key=True)
 
 
 class CountingBuilder:

@@ -5,7 +5,7 @@ import datetime as dt
 import pytest
 
 from loom.core.errors import InvalidType, InvalidValue
-from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, RowScoped
 from loom.core.model.introspection import declared_partition
 from loom.core.model.partition import PartitionInterval, PartitionRange, RangePartition
 from loom.core.model.types import DateTime, Integer, String, Text
@@ -25,15 +25,15 @@ class TestPartitionRangeNaming:
 class AcmePartitionEvent(BaseModel, RowScoped):
     __tablename__ = "events"
     __partition_by__ = ("RANGE", "at")
-    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
-    at: dt.datetime = ColumnField(DateTime(), primary_key=True)
-    kind: str = ColumnField(Text)
+    owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
+    at: dt.datetime = ColumnFieldSpec.column(DateTime(), primary_key=True)
+    kind: str = ColumnFieldSpec.column(Text)
 
 
 class AcmePartitionPlain(BaseModel, RowScoped):
     __tablename__ = "plain"
-    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
-    id: int = ColumnField(Integer, primary_key=True)
+    owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 
 
 def _model(partition_by: object, **extra: object) -> type:
@@ -41,10 +41,10 @@ def _model(partition_by: object, **extra: object) -> type:
         "__tablename__": "events_bad",
         "__partition_by__": partition_by,
         "__annotations__": {"owner_id": str, "at": dt.datetime, "code": str, "n": int},
-        "owner_id": ScopedField(String(36), primary_key=True, scope="owner"),
-        "at": ColumnField(DateTime(), primary_key=True),
-        "code": ColumnField(Text),
-        "n": ColumnField(Integer),
+        "owner_id": ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner"),
+        "at": ColumnFieldSpec.column(DateTime(), primary_key=True),
+        "code": ColumnFieldSpec.column(Text),
+        "n": ColumnFieldSpec.column(Integer),
         **extra,
     }
     return type("Bad", (BaseModel, RowScoped), namespace)
@@ -90,13 +90,13 @@ class TestPartitionDeclaration:
             declared_partition(model)
 
     def test_a_column_outside_the_primary_key_is_refused(self) -> None:
-        model = _model(("RANGE", "at"), at=ColumnField(DateTime()))
+        model = _model(("RANGE", "at"), at=ColumnFieldSpec.column(DateTime()))
 
         with pytest.raises(ValueError, match="'at' must be part of the primary key"):
             declared_partition(model)
 
     def test_a_column_that_is_not_a_timestamp_is_refused(self) -> None:
-        model = _model(("RANGE", "n"), n=ColumnField(Integer, primary_key=True))
+        model = _model(("RANGE", "n"), n=ColumnFieldSpec.column(Integer, primary_key=True))
 
         with pytest.raises(ValueError, match="'n' must be a DateTime column"):
             declared_partition(model)
@@ -119,8 +119,8 @@ class TestPartitionDeclaration:
         class Loose(BaseModel):
             __tablename__ = "loose"
             __partition_by__ = ("RANGE", "at")
-            id: int = ColumnField(Integer, primary_key=True)
-            at: dt.datetime = ColumnField(DateTime(), primary_key=True)
+            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            at: dt.datetime = ColumnFieldSpec.column(DateTime(), primary_key=True)
 
         with pytest.raises(
             ValueError, match="Loose: __partition_by__ is only for row-scoped models"

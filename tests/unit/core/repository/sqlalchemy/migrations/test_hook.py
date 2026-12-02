@@ -8,7 +8,7 @@ from alembic.autogenerate import render_python_code
 from alembic.operations import ops
 from sqlalchemy import Column, Integer, MetaData, Table, Text
 
-from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, Privilege, RowScoped
 from loom.core.model.types import Integer as LoomInteger
 from loom.core.model.types import String
 from loom.core.model.types import Text as LoomText
@@ -28,17 +28,17 @@ from tests.unit.core.repository.sqlalchemy.migrations.conftest import StoreBuild
 
 class Note(BaseModel, RowScoped):
     __tablename__ = "notes"
-    key: str = ScopedField(String(36), primary_key=True, scope="holder")
-    id: int = ColumnField(LoomInteger, primary_key=True, autoincrement=True)
-    editor: str = ScopedField(LoomText, scope="editor", on="write", elevable=True)
-    body: str = ColumnField(LoomText)
+    key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
+    id: int = ColumnFieldSpec.column(LoomInteger, primary_key=True, autoincrement=True)
+    editor: str = ColumnFieldSpec.scoped(LoomText, scope="editor", on="write", elevable=True)
+    body: str = ColumnFieldSpec.column(LoomText)
 
 
 class Kind(BaseModel):
     __tablename__ = "kinds"
     __privileges__ = {"readers": frozenset({Privilege.SELECT})}
-    id: int = ColumnField(LoomInteger, primary_key=True, autoincrement=True)
-    name: str = ColumnField(LoomText)
+    id: int = ColumnFieldSpec.column(LoomInteger, primary_key=True, autoincrement=True)
+    name: str = ColumnFieldSpec.column(LoomText)
 
 
 @pytest.fixture

@@ -20,14 +20,14 @@ runner = CliRunner()
 
 _URL = "postgresql+asyncpg://app@db.invalid/notes"
 _MODELS = """
-from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, RowScoped
 from loom.core.model.types import Integer, String
 
 
 class Note(BaseModel, RowScoped):
     __tablename__ = "notes"
-    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
-    id: int = ColumnField(Integer, primary_key=True)
+    owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
 """
 
 

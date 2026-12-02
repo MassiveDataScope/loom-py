@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from loom.connections.mongo.loader import mongo_island
 from loom.core.connections import (
     AwsClientConfig,
     ClickHouseConnection,
@@ -82,9 +83,9 @@ class TestMongoClientBuilder:
     def test_mongo_builders_forward_the_connection_and_the_context_options(
         self, monkeypatch: pytest.MonkeyPatch, builder: str, client_name: str
     ) -> None:
-        island = import_optional("loom.connections.mongo.client", extra="mongo")
+        island = mongo_island()
         client = _Recorder()
-        monkeypatch.setattr(island, client_name, client)
+        monkeypatch.setattr(pytest.importorskip("pymongo"), client_name, client)
         connection = MongoConnection(
             url=Dsn("mongodb://h:27017"),
             database="app",
@@ -93,7 +94,7 @@ class TestMongoClientBuilder:
             server_api_version="1",
         )
 
-        getattr(island, builder)(connection, tz_aware=True)
+        getattr(island(connection), builder)(tz_aware=True)
 
         args, kwargs = client.calls[-1]
         assert args == ()
@@ -105,11 +106,23 @@ class TestMongoClientBuilder:
     def test_mongo_builder_leaves_unset_options_to_the_driver(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        island = import_optional("loom.connections.mongo.client", extra="mongo")
+        island = mongo_island()
         client = _Recorder()
-        monkeypatch.setattr(island, "MongoClient", client)
+        monkeypatch.setattr(pytest.importorskip("pymongo"), "MongoClient", client)
 
-        island.build_mongo_client(MongoConnection(url=Dsn("mongodb://h"), database="app"))
+        connection = make(
+            MongoConnection,
+            url=Dsn("mongodb://h"),
+            database="app",
+            username=None,
+            password=None,
+            connect_timeout=None,
+            read_timeout=None,
+            server_selection_timeout=None,
+            pool=make(MongoPool, size=None, timeout=None),
+            server_api_version=None,
+        )
+        island(connection).build_mongo_client()
 
         assert client.kwargs == {"host": "mongodb://h"}
 
@@ -119,7 +132,7 @@ class TestMongoClientBuilder:
         ids=["pool-exact", "pool-lower", "pool-upper", "socket-mixed", "host-exact", "host-title"],
     )
     def test_mongo_builder_refuses_reserved_option_names(self, option: str) -> None:
-        island = import_optional("loom.connections.mongo.client", extra="mongo")
+        island = mongo_island()
         connection = make(
             MongoConnection,
             url=Dsn("mongodb://h"),
@@ -129,7 +142,7 @@ class TestMongoClientBuilder:
         )
 
         with pytest.raises(ValueError, match=option):
-            island.build_mongo_client(connection, **{option: 1})
+            island(connection).build_mongo_client(**{option: 1})
 
 
 class TestMergeExtraOptionNames:

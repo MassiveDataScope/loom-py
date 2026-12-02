@@ -21,10 +21,10 @@ from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
 from tests.helpers.package_writer import PackageWriter
 
 _MODEL = (
-    "from loom.core.model import BaseModel, ColumnField\n"
+    "from loom.core.model import BaseModel, ColumnFieldSpec\n"
     "class AcmeProduct(BaseModel):\n"
     "    __tablename__ = 'acme_products'\n"
-    "    id: int = ColumnField(primary_key=True, autoincrement=True)\n"
+    "    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)\n"
 )
 _JOB = (
     "from loom.core.command import Command\n"

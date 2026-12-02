@@ -7,14 +7,15 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import pytest
+from opentelemetry.exporter.otlp.proto.http import _log_exporter
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 
 from loom.core.config.observability import OtelConfig
 from loom.core.environment import Environment
 from loom.core.logger import LogIdentity
 from loom.core.logger.install import EXPORT_HANDLER_NAME
-from loom.core.observability.observer import otel as otel_module
-from loom.core.observability.observer.otel import OtelLogHandler, build_log_export
+from loom.core.observability.observer.otel import OtelExport, OtelLogHandler
+from loom.testing import make
 
 
 @dataclass(frozen=True)
@@ -37,13 +38,13 @@ class LogExport:
 def log_export() -> Iterator[LogExport]:
     """An OTEL log export into memory, shut down when the test ends."""
     exporter = InMemoryLogRecordExporter()
-    handler = build_log_export(
-        OtelConfig(endpoint=None),
-        LogIdentity(environment=Environment.TEST),
-        service_name="loom-test",
+    handler = OtelExport(
+        make(OtelConfig, endpoint=None), service_name="loom-test"
+    ).build_log_export(
+        make(LogIdentity, environment=Environment.TEST),
         exporter=exporter,
     )
-    yield LogExport(handler, exporter)
+    yield make(LogExport, handler=handler, exporter=exporter)
     handler.close()
 
 
@@ -52,18 +53,18 @@ def configured_log_export(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[
     """The OTEL log export ``Observability.from_config`` installs, into memory."""
     built: list[InMemoryLogRecordExporter] = []
 
-    def build(_config: OtelConfig) -> InMemoryLogRecordExporter:
+    def build(**_options: object) -> InMemoryLogRecordExporter:
         built.append(InMemoryLogRecordExporter())
         return built[-1]
 
-    monkeypatch.setattr(otel_module, "_build_log_exporter", build)
+    monkeypatch.setattr(_log_exporter, "OTLPLogExporter", build)
 
     def installed() -> LogExport:
         (handler,) = [
             h for h in logging.getLogger().handlers if h.get_name() == EXPORT_HANDLER_NAME
         ]
         assert isinstance(handler, OtelLogHandler)
-        return LogExport(handler, built[-1])
+        return make(LogExport, handler=handler, exporter=built[-1])
 
     yield installed
     installed().handler.close()

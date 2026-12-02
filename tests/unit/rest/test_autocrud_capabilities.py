@@ -24,7 +24,7 @@ from loom.core.discovery.base import DiscoveryResult
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import UnsupportedQuery
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnFieldSpec
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository import BulkCreatable, Creatable, Listable, OnConflict, Readable
 from loom.core.stores.repository.registration import classify_key
@@ -51,22 +51,22 @@ _KEY_OPS = {CrudOp.GET, CrudOp.CREATE, CrudOp.UPDATE, CrudOp.DELETE}
 class CapabilityRecord(BaseModel):
     __tablename__ = "capability_records_fixture"
 
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=50)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=50)
 
 
 class OtherRecord(BaseModel):
     __tablename__ = "other_records_fixture"
 
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=50)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=50)
 
 
 class BulkOnlyRecord(BaseModel):
     __tablename__ = "bulk_only_records_fixture"
 
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=50)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=50)
 
 
 @repository_for(BulkOnlyRecord)
@@ -80,8 +80,8 @@ class _BulkOnlyRepository(BulkCreatable[BulkOnlyRecord]):
 class ReadCreateRecord(BaseModel):
     __tablename__ = "read_create_records_fixture"
 
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=50)
+    id: int = ColumnFieldSpec.column(primary_key=True)
+    name: str = ColumnFieldSpec.column(length=50)
 
 
 @repository_for(ReadCreateRecord)

@@ -19,7 +19,6 @@ from loom.core.engine.post_commit import (
     PostCommitChannel,
     PostCommitEvent,
     PostCommitKey,
-    active_channel,
 )
 from loom.core.errors import PostCommitError
 from loom.core.job.context import add_pending_dispatch, flush_pending_dispatches
@@ -131,7 +130,7 @@ class _DispatchAfterCommit(UseCase[Any, None]):
         self.bump = bump
 
     async def execute(self) -> None:
-        channel = active_channel()
+        channel = PostCommitChannel.active_channel()
         assert channel is not None
         channel.enqueue_priority(self.bump)
         self.service.dispatch_after_commit(_EmailJob)

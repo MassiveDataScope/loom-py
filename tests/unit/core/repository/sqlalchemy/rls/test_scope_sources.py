@@ -9,7 +9,7 @@ from sqlalchemy import MetaData
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.model import BaseModel, ColumnFieldSpec, RowScoped
 from loom.core.model.redaction import Dsn
 from loom.core.model.types import Integer, String, Text
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
@@ -25,10 +25,10 @@ from loom.stores.sqlalchemy.session_settings import SET_SETTINGS, settings_state
 
 class Note(BaseModel, RowScoped):
     __tablename__ = "notes"
-    key: str = ScopedField(String(36), primary_key=True, scope="holder")
-    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
-    editor: str = ScopedField(Text, scope="editor", on="write", elevable=True)
-    region: int = ScopedField(Integer, scope="region", on="read")
+    key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
+    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    editor: str = ColumnFieldSpec.scoped(Text, scope="editor", on="write", elevable=True)
+    region: int = ColumnFieldSpec.scoped(Integer, scope="region", on="read")
 
 
 @pytest.fixture(autouse=True)
