@@ -22,7 +22,6 @@ from loom.core.introspection import (
     AppIntrospection,
     ContributorRef,
     IntrospectionError,
-    describe_app,
 )
 from loom.testing import make
 from tests.helpers.imports import import_delta
@@ -65,13 +64,11 @@ class TestDescriptionWithoutContributors:
 
     def test_publishes_only_the_identity_when_there_are_no_contributors(self) -> None:
         """The identity section is the whole document when no pillar contributes."""
-        assert describe_app(_introspection()) == {
-            "app": {"name": _APP_NAME, "version": _APP_VERSION}
-        }
+        assert _introspection().describe() == {"app": {"name": _APP_NAME, "version": _APP_VERSION}}
 
 
 class TestContributorResolution:
-    """A contributor is a string until ``describe_app`` is actually called."""
+    """A contributor is a string until ``AppIntrospection.describe`` is actually called."""
 
     def test_describes_the_subject_under_its_section(self, contributor_module: str) -> None:
         ref = make(
@@ -80,7 +77,7 @@ class TestContributorResolution:
             contributor=f"{contributor_module}:echo",
             subject=("alpha", "beta"),
         )
-        assert describe_app(_introspection(ref)) == {
+        assert _introspection(ref).describe() == {
             "app": {"name": _APP_NAME, "version": _APP_VERSION},
             "agents": {"seen": ("alpha", "beta")},
         }
@@ -114,7 +111,7 @@ class TestInvalidContributors:
         )
 
         with pytest.raises(IntrospectionError, match=message):
-            describe_app(_introspection(ref))
+            _introspection(ref).describe()
 
     def test_an_attribute_error_while_the_module_imports_is_reported_as_unresolved(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -128,7 +125,7 @@ class TestInvalidContributors:
         )
 
         with pytest.raises(IntrospectionError, match="cannot be resolved") as raised:
-            describe_app(_introspection(ref))
+            _introspection(ref).describe()
 
         assert isinstance(raised.value.__cause__, AttributeError)
 
@@ -145,7 +142,7 @@ class TestInvalidContributors:
         app = _introspection(ref, ref)
 
         with pytest.raises(IntrospectionError):
-            describe_app(app)
+            app.describe()
 
     def test_fails_when_the_section_is_app(self, contributor_module: str) -> None:
         """``app`` is reserved for the application identity."""
@@ -158,7 +155,7 @@ class TestInvalidContributors:
         app = _introspection(ref)
 
         with pytest.raises(IntrospectionError):
-            describe_app(app)
+            app.describe()
 
 
 _FORBIDDEN_ROOTS: tuple[str, ...] = (
