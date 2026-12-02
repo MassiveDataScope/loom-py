@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
@@ -20,6 +21,7 @@ from loom.core.model import (
     CreatedAtField,
     Field,
     KeyHash,
+    KeyMismatch,
     LoomStructMeta,
     UpdatedAtField,
     business_key_of,
@@ -70,18 +72,6 @@ class AcmeCoded(AcmeListing):
     code: str = ColumnField(derived=SHA256)
 
 
-class AcmeAliased(BaseModel):
-    __tablename__ = "acme_aliased"
-    __business_key__ = BusinessKey("portal", "external_id")
-
-    id: LateId = msgspec.UNSET
-    portal: str
-    external_id: str
-
-
-LateId = Annotated[str, Field(primary_key=True, derived=UUID5)]
-
-
 class _ListingCommand(msgspec.Struct):
     portal: str
     external_id: str
@@ -98,6 +88,11 @@ class AcmeSlot(BaseModel):
 
 def _model(**attributes: Any) -> type[BaseModel]:
     return LoomStructMeta("AcmeDraft", (BaseModel,), {"__tablename__": "acme_drafts", **attributes})
+
+
+class _KeyNotReadyYet:
+    def __get__(self, instance: object, owner: type) -> BusinessKey:
+        raise LookupError("the registry is not ready")
 
 
 _ISO_PLUS_TWO = timezone(timedelta(hours=2))
@@ -444,6 +439,49 @@ class TestDerivedDeclaration:
         with pytest.raises(error, match=message):
             derived_key_of(model)
 
+    @pytest.mark.parametrize(
+        ("annotations", "columns", "field"),
+        [
+            (
+                {"id": Annotated[str, Field(primary_key=True, derived=UUID5)], "portal": str},
+                {},
+                "id",
+            ),
+            (
+                {"id": str, "code": Annotated[str, Field(derived=SHA256)], "portal": str},
+                {"id": ColumnField(primary_key=True, derived=UUID5)},
+                "code",
+            ),
+        ],
+        ids=["primary-key", "beside-the-id"],
+    )
+    def test_a_field_derived_through_annotated_is_refused(
+        self, annotations: dict[str, Any], columns: dict[str, Any], field: str
+    ) -> None:
+        model = _model(
+            __annotations__=annotations,
+            portal=ColumnField(),
+            __business_key__=BusinessKey("portal"),
+            **columns,
+        )
+        message = f"AcmeDraft.{field}: declare a derived field with ColumnField(derived=...)"
+
+        with pytest.raises(ValueError, match=re.escape(message)):
+            derived_key_of(model)
+
+    def test_a_child_is_declared_while_its_parents_business_key_cannot_be_read_yet(
+        self,
+    ) -> None:
+        parent = _model(
+            __annotations__={"id": int},
+            id=ColumnField(primary_key=True),
+            __business_key__=_KeyNotReadyYet(),
+        )
+
+        child = LoomStructMeta("AcmeDraftChild", (parent,), {"__tablename__": "acme_children"})
+
+        assert issubclass(child, parent)
+
 
 class TestDerivedKey:
     def test_the_id_is_the_formula_over_the_business_key_in_its_order(self) -> None:
@@ -531,6 +569,23 @@ class TestVerifyKeys:
             (drifted, "code", _LISTING_CODE),
         ]
 
+    @pytest.mark.parametrize(
+        "empty",
+        ["", AcmeBlank.EMPTY, AcmeWrappedBlank.INNER],
+        ids=["empty-text", "empty-enum", "enum-wrapping-an-empty-enum"],
+    )
+    def test_a_row_with_an_empty_business_key_part_is_refused(self, empty: object) -> None:
+        row = {"id": _LISTING_ID, "portal": "north", "external_id": empty}
+
+        with pytest.raises(
+            BoundaryValidationError, match="AcmeListing: .*'external_id' has no value"
+        ):
+            verify_keys(AcmeListing, [row])
+
+    def test_a_mismatch_names_its_field(self) -> None:
+        with pytest.raises(TypeError, match="field"):
+            KeyMismatch({"id": "stale"}, _LISTING_ID)
+
     def test_a_model_that_derives_no_key_has_nothing_to_verify(self) -> None:
         with pytest.raises(InvalidType, match="derives no key"):
             verify_keys(AcmeSlot, [])
@@ -576,13 +631,6 @@ class TestModelDerivesItsId:
         coded = AcmeCoded(portal="north", external_id="7")
 
         assert (coded.id, coded.code) == (_LISTING_ID, _LISTING_CODE)
-
-    def test_an_id_declared_through_an_alias_bound_later_is_the_one_key_for_derives(
-        self,
-    ) -> None:
-        aliased = AcmeAliased(portal="north", external_id="7")
-
-        assert (aliased.id, AcmeAliased.key_for(aliased)) == (_LISTING_ID, _LISTING_ID)
 
     @pytest.mark.parametrize(
         ("model", "values"),

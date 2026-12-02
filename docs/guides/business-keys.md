@@ -40,7 +40,8 @@ class Listing(BaseModel):
 of the formula, so keep it constant forever. The model refuses at startup an unknown field, a
 nullable field, an empty key, a field whose type has no canonical form, a derived field that is
 not `str`, a derived field beside a primary key that does not derive, and a field named
-`key_for`.
+`key_for`. A derived field is declared with `ColumnField(derived=...)`; `derived=` inside
+`Annotated` is refused at first use.
 
 A field other than the primary key may derive too, from the same business key, with its own
 formula: `code: str = ColumnField(derived=KeyHash.sha256())` beside a derived id. The model and

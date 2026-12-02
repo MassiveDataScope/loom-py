@@ -458,9 +458,9 @@ def derived_key_of(cls: type) -> DerivedKey | None:
 
     Raises:
         InvalidType: If ``derived=`` is not on a ``str`` field.
-        InvalidValue: If ``derived=`` is not on the single primary-key
-            field, the model declares no ``__business_key__``, or the key
-            contains a derived field.
+        InvalidValue: If ``derived=`` is declared outside ``ColumnField``,
+            is not on the single primary-key field, the model declares no
+            ``__business_key__``, or the key contains a derived field.
         ConfigError: If a key field is set by the store after the insert.
     """
     columns = get_column_fields(cls)
@@ -468,6 +468,12 @@ def derived_key_of(cls: type) -> DerivedKey | None:
     if not derived:
         business_key_of(cls)
         return None
+    declared_columns = _collect_inherited_dict_metadata(cls, "__loom_columns__")
+    undeclared = next((name for name in derived if name not in declared_columns), None)
+    if undeclared is not None:
+        raise InvalidValue(
+            f"{cls.__name__}.{undeclared}: declare a derived field with ColumnField(derived=...)"
+        )
     declared = getattr(cls, "__business_key__", None)
     if isinstance(declared, BusinessKey):
         _refuse_server_set_fields(cls, declared)
@@ -497,18 +503,6 @@ def derived_key_of(cls: type) -> DerivedKey | None:
             DerivedField(field, cast(Any, derived[field].field.derived)) for field in ordered[1:]
         ),
     )
-
-
-@stored_on_class("__loom_declares_derived_field__")
-def declares_derived_field(cls: type) -> bool:
-    """Whether a field of *cls* declares ``derived=``, through ``ColumnField`` or ``Annotated``.
-
-    Reads the same column fields as :func:`derived_key_of`, once per model.
-
-    Raises:
-        NameError: While an annotation names something not defined yet.
-    """
-    return any(info.field.derived for info in get_column_fields(cls).values())
 
 
 def _refuse_server_set_fields(cls: type, key: BusinessKey) -> None:

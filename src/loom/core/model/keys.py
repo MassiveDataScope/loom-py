@@ -233,6 +233,8 @@ class DerivedKey:
         The derived fields stay unset while a business-key field has no value.
         """
         self.normalize_text(model)
+        if getattr(model, self.field) is not msgspec.UNSET and not self.companions:
+            return
         unset = [
             derived
             for derived in self._derived_fields
@@ -262,7 +264,7 @@ class DerivedKey:
             values = self._read(row)
         except BoundaryValidationError:
             return False
-        return not any(self._has_no_value(value) for value in values)
+        return not any(map(self._has_no_value, values))
 
     def complete(self, values: dict[str, Any]) -> dict[str, Any]:
         """Return *values* with each derived field filled from the business key.
@@ -365,6 +367,8 @@ class DerivedKey:
         its canonical form is empty, so rows that left the part empty would
         share one id. Whitespace is text.
         """
+        if type(value) is str:
+            return value == ""
         if value is None or value is msgspec.UNSET:
             return True
         while isinstance(value, Enum):
