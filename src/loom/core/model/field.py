@@ -49,6 +49,11 @@ class Field:
             return KeyFill.SERVER_DEFAULT
         return None
 
+    @property
+    def is_filled_by_store(self) -> bool:
+        """Whether the store fills this column, by a key fill or an on-update value."""
+        return self.key_fill is not None or self.server_onupdate is not None
+
     def with_inferred_nullability(self, annotation_nullable: bool) -> Field:
         """Resolve an undeclared ``nullable`` from the annotation; primary keys stay NOT NULL."""
         if self.nullable is not None:
