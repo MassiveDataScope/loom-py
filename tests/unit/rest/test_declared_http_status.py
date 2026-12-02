@@ -164,14 +164,28 @@ class _ShiftingDetail(CodedError):
         return _ShiftingKeys()
 
 
+class _HintedKeys(Iterator[str]):
+    """Yields ``message``; its length hint asks the mapping for its length."""
+
+    def __init__(self, mapping: Mapping[str, Any]) -> None:
+        self._mapping = mapping
+        self._keys = iter(["message"])
+
+    def __next__(self) -> str:
+        return next(self._keys)
+
+    def __length_hint__(self) -> int:
+        return len(self._mapping)
+
+
 class _RaisingReservedValue(Mapping[str, Any]):
-    """A mapping whose reserved ``message`` value raises when read, even through its length."""
+    """A mapping whose reserved ``message`` value raises when read, even through a length."""
 
     def __iter__(self) -> Iterator[str]:
-        return iter(["message"])
+        return _HintedKeys(self)
 
     def __len__(self) -> int:
-        return len(list(self.items()))
+        return sum(1 for _ in self.items())
 
     def __getitem__(self, key: str) -> str:
         raise RuntimeError("secret-value-read")
