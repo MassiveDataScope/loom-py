@@ -45,6 +45,13 @@ class ActionSubject:
         named = {PostCommitKey.SENT_JOB: self.job, PostCommitKey.SENT_TASK_ID: self.task_id}
         return {key: value for key, value in named.items() if value is not None}
 
+    @classmethod
+    def subjects_of(cls, action: PostCommitAction) -> Iterable[ActionSubject]:
+        """What a log may name of ``action``, never its repr: that would log the payload."""
+        if isinstance(action, LoggedAction):
+            return action.subjects()
+        return (cls(),)
+
 
 @runtime_checkable
 class LoggedAction(Protocol):
@@ -228,6 +235,18 @@ class PostCommitChannel:
             _log_failures(failed, interrupted=False)
             raise PostCommitError(committed=committed, failures=tuple(e for _, e in failed))
 
+    async def drain_after_failure(self) -> None:
+        """Drain the actions of the stores that may have written, in a failed invocation.
+
+        The caller re-raises the failure that brought it here, so a drain
+        failure is logged rather than raised: it would hide that failure. A
+        cancellation is not caught: it is a terminal outcome of its own.
+        """
+        try:
+            await self.drain(committed=True)
+        except Exception:
+            _logger.exception(PostCommitEvent.DRAIN_FAILED_DURING_TEARDOWN)
+
     def _settle_interrupted(self, pending: collections.deque[PostCommitAction]) -> None:
         remaining = [*pending, *self._actions]
         if self._requeue_on_cancel:
@@ -260,40 +279,20 @@ def _log_unreported(
             log_never_ran(action)
 
 
-async def drain_after_failure(channel: PostCommitChannel) -> None:
-    """Drain the actions of the stores that may have written, in a failed invocation.
-
-    The caller re-raises the failure that brought it here, so a drain
-    failure is logged rather than raised: it would hide that failure. A
-    cancellation is not caught: it is a terminal outcome of its own.
-    """
-    try:
-        await channel.drain(committed=True)
-    except Exception:
-        _logger.exception(PostCommitEvent.DRAIN_FAILED_DURING_TEARDOWN)
-
-
 def log_never_ran(action: PostCommitAction) -> None:
     """Log a shielded action the interruption stopped, by job name and task id only."""
-    for subject in _describe(action):
+    for subject in ActionSubject.subjects_of(action):
         _logger.error(PostCommitEvent.SHIELDED_ACTION_NEVER_RAN, extra=subject.fields())
 
 
 def _log_failures(failures: list[_Failure], *, interrupted: bool) -> None:
     for action, error in failures:
-        for subject in _describe(action):
+        for subject in ActionSubject.subjects_of(action):
             _logger.error(
                 PostCommitEvent.ACTION_FAILED,
                 extra={**subject.fields(), PostCommitKey.INTERRUPTED: interrupted},
                 exc_info=error,
             )
-
-
-def _describe(action: PostCommitAction) -> Iterable[ActionSubject]:
-    """What a log may name of ``action``, never its repr: that would log the payload."""
-    if isinstance(action, LoggedAction):
-        return action.subjects()
-    return (ActionSubject(),)
 
 
 async def _run_all(pending: collections.deque[PostCommitAction], failures: list[_Failure]) -> None:

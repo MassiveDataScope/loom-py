@@ -2,6 +2,15 @@
 
 ## 💥 Breaking
 
+- **core:** these public names moved to their owners with no alias.
+  - `merge_extra(built, extra, connection, ...)` → `connection.merge_extra(built, extra, ...)`.
+  - `drain_after_failure(channel)` → `channel.drain_after_failure()`.
+  - `ContributorRef.contributor_callable()` → `ContributorRef.resolve()`.
+  - `get_command_fields(cls)`, `get_input_fields(cls)`, `get_calculated_fields(cls)`, `get_internal_fields(cls)`, `get_patch_fields(cls)` and `is_patch_command(cls)` → `CommandFields.of(cls).by_name`, `.input`, `.calculated`, `.internal`, `.patch` and `.is_patch`, respectively. Use `dict(fields.by_name)` for a mutable copy.
+  - `Interval` → `PartitionInterval`. `validate_interval(text)` → `PartitionInterval.parse(text)`.
+  - `range_partitions(...)` → `PartitionRange.from_date_range(...)`. `partition_name(...)` → `PartitionRange.name_for(...)`.
+  - `audited_table(model, ...)` → `AuditedTable.from_model(model, ...)`.
+
 - **jobs:** the job envelope owns its JSON wire form. Removed from `loom.core.job.envelope`, with no alias: `wire_job_name(qualname)` is `JobEnvelope.wire_name_for(job_type)`; `encode_job_message(job_type, payload=, params=, identity=, trace_id=, task_id=)` is `JobEnvelope.for_job(job_type, delegation=, payload=, params=, trace_id=, task_id=).encode()` (pass `Delegation(identity, None)` for a bare identity); `decode_job_envelope(body)` is `JobEnvelope.from_json(body)`, which also takes bytes; `job_context(trace_id, identity)` is `envelope.act_as_caller()`, and `resumed_delegation` now yields the caller. `loom.celery.constants.TASK_JOB_PREFIX` is gone: import it from `loom.core.job.envelope`. `JobEnvelope` is a `LoomFrozenStruct`. The Celery worker still rebuilds the envelope from its task kwargs in `loom.celery.runner`. Same wire bytes and field names.
 
 - **sql:** the SQL connection rules and role resolution have one owner, `SqlConnectionConfig` (`loom.core.stores.sql.config`). Removed with no alias:

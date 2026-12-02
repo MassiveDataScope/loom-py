@@ -315,7 +315,7 @@ def _documentation_paths(
     """Return the effective docs, schema, metrics and health paths of the application."""
     candidates = [rest_cfg.docs_url, rest_cfg.redoc_url, rest_cfg.openapi_url]
     if metrics_cfg.enabled:
-        candidates.append(_metrics_path(metrics_cfg))
+        candidates.append(metrics_cfg.scrape_path)
     candidates.append(HEALTH_PATH)
     return tuple(dict.fromkeys(path for path in candidates if path))
 
@@ -351,11 +351,6 @@ def _build_pool_metrics(
     if not cfg.enabled:
         return None
     return PrometheusPoolMetrics(registry, application=application, entrypoint=SERVER_PROFILE.name)
-
-
-def _metrics_path(cfg: PrometheusObservabilityConfig) -> str:
-    """Return the REST metrics path declared in the Prometheus config."""
-    return cfg.config.path if cfg.config is not None else "/metrics"
 
 
 def mount_request_stack(
@@ -425,7 +420,7 @@ def _mount_metrics(
         cfg: Metrics feature config.
         registry: Optional Prometheus registry override.
     """
-    path = _metrics_path(cfg)
+    path = cfg.scrape_path
     if "{" in path:
         raise InvalidValue("metrics.path must not contain path parameters")
     app.add_middleware(PrometheusMiddleware, registry=registry)

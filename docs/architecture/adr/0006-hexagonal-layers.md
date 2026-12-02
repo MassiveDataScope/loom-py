@@ -59,7 +59,7 @@ The adapters that build each SDK client live outside the core, in
 
 ```text
 loom/core/connections/
-  _base.py                 ConnectionSettings, ConnectionPool, merge_extra, redact_uri, require_text
+  _base.py                 ConnectionSettings (merge_extra), ConnectionPool, redact_uri, require_text
   <engine>/config.py       the connection type(s), the pool type, client_options()
   aws/source.py            AwsClientSource, the port that serves AWS clients
 loom/connections/

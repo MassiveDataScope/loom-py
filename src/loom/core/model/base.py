@@ -91,15 +91,6 @@ def _build_eval_namespace(namespace: dict[str, Any]) -> dict[str, Any]:
     return eval_ns
 
 
-def _resolve_column_default(spec: ColumnFieldSpec) -> Any:
-    """Resolve runtime default assigned to a model field in class namespace."""
-    if spec.field.default is not msgspec.UNSET:
-        return spec.field.default
-    if spec.field.primary_key and spec.field.autoincrement:
-        return None
-    return UNSET
-
-
 def _mark_optional_unset(
     attr_name: str,
     annotations: dict[str, Any],
@@ -188,7 +179,7 @@ class LoomStructMeta(_StructMeta):
         for attr_name, value in namespace.items():
             if isinstance(value, ColumnFieldSpec):
                 columns[attr_name] = value
-                defaults[attr_name] = _resolve_column_default(value)
+                defaults[attr_name] = value.struct_default()
                 continue
 
             if isinstance(value, Relation):

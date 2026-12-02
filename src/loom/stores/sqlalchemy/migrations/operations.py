@@ -16,7 +16,7 @@ from alembic.autogenerate.api import AutogenContext
 from alembic.operations import MigrateOperation, Operations
 
 from loom.core.config import ConfigError
-from loom.core.model.partition import Interval, as_date, range_partitions, validate_interval
+from loom.core.model.partition import PartitionInterval, PartitionRange, as_date
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import require_installed_revision
 from loom.stores.sqlalchemy.scoped_ddl import GuardProtection, GuardSearchPath, SyncExecutor
@@ -197,12 +197,12 @@ class EnsureRangePartitionsOp(GuardOperation):
         table: str,
         start: dt.date | str,
         end: dt.date | str,
-        interval: Interval = "month",
+        interval: PartitionInterval | str = "month",
     ):
         self.table = table
         self.start = as_date(start)
         self.end = as_date(end)
-        self.interval: Interval = validate_interval(interval)
+        self.interval = PartitionInterval.parse(interval)
 
     @classmethod
     def ensure_range_partitions(
@@ -212,7 +212,7 @@ class EnsureRangePartitionsOp(GuardOperation):
         start: dt.date | str,
         end: dt.date | str,
         *,
-        interval: Interval = "month",
+        interval: PartitionInterval | str = "month",
     ) -> None:
         operations.invoke(cls(table, start, end, interval))
 
@@ -228,7 +228,7 @@ class EnsureRangePartitionsOp(GuardOperation):
 
     def call_guard(self, connection: SyncExecutor, path: GuardSearchPath) -> None:
         """Create the partitions covering the range."""
-        partitions = range_partitions(self.table, self.start, self.end, self.interval)
+        partitions = PartitionRange.from_date_range(self.table, self.start, self.end, self.interval)
         path.table(self.table).create_partitions(connection, partitions)
 
 
@@ -243,14 +243,14 @@ class DetachRangePartitionsOp(GuardOperation):
         table: str,
         start: dt.date | str,
         end: dt.date | str,
-        interval: Interval = "month",
+        interval: PartitionInterval | str = "month",
         *,
         drop: bool = False,
     ):
         self.table = table
         self.start = as_date(start)
         self.end = as_date(end)
-        self.interval: Interval = validate_interval(interval)
+        self.interval = PartitionInterval.parse(interval)
         self.drop = drop
 
     @classmethod
@@ -261,7 +261,7 @@ class DetachRangePartitionsOp(GuardOperation):
         start: dt.date | str,
         end: dt.date | str,
         *,
-        interval: Interval = "month",
+        interval: PartitionInterval | str = "month",
         drop: bool = False,
     ) -> None:
         operations.invoke(cls(table, start, end, interval, drop=drop))
@@ -274,7 +274,7 @@ class DetachRangePartitionsOp(GuardOperation):
 
     def call_guard(self, connection: SyncExecutor, path: GuardSearchPath) -> None:
         """Detach, and with ``drop`` drop, the partitions covering the range."""
-        partitions = range_partitions(self.table, self.start, self.end, self.interval)
+        partitions = PartitionRange.from_date_range(self.table, self.start, self.end, self.interval)
         names = [partition.name for partition in partitions]
         path.table(self.table).detach_partitions(connection, names, drop=self.drop)
 
@@ -347,7 +347,7 @@ def _render_ensure_partitions(context: AutogenContext, op: EnsureRangePartitions
     context.imports.add(_IMPORT)
     return (
         f"op.ensure_range_partitions({op.table!r}, {op.start.isoformat()!r}, "
-        f"{op.end.isoformat()!r}, interval={op.interval!r})"
+        f"{op.end.isoformat()!r}, interval={str(op.interval)!r})"
     )
 
 
@@ -356,7 +356,7 @@ def _render_detach_partitions(context: AutogenContext, op: DetachRangePartitions
     context.imports.add(_IMPORT)
     return (
         f"op.detach_range_partitions({op.table!r}, {op.start.isoformat()!r}, "
-        f"{op.end.isoformat()!r}, interval={op.interval!r}, drop={op.drop!r})"
+        f"{op.end.isoformat()!r}, interval={str(op.interval)!r}, drop={op.drop!r})"
     )
 
 

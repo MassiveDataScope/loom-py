@@ -20,7 +20,6 @@ from __future__ import annotations
 from loom.core.connections._base import (
     ConnectionPool,
     ConnectionSettings,
-    merge_extra,
     redact_uri,
     require_text,
 )
@@ -35,7 +34,6 @@ __all__ = [
     "ConnectionSettings",
     "MongoConnection",
     "RetryMode",
-    "merge_extra",
     "redact_uri",
     "require_text",
 ]

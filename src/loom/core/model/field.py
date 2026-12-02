@@ -57,6 +57,14 @@ class ColumnFieldSpec:
     column_type: ColumnType | None = None
     field: Field = dataclass_field(default_factory=Field)
 
+    def struct_default(self) -> Any:
+        """Resolve runtime default assigned to a model field in class namespace."""
+        if self.field.default is not msgspec.UNSET:
+            return self.field.default
+        if self.field.primary_key and self.field.autoincrement:
+            return None
+        return msgspec.UNSET
+
 
 def ColumnField(
     column_type: ColumnType | None = None,

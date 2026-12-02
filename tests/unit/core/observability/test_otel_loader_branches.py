@@ -23,6 +23,7 @@ from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn
 from loom.core.observability.observer import otel
 from loom.core.plugins.optional import MissingExtraError
+from loom.testing import make
 
 _GRPC = "opentelemetry.exporter.otlp.proto.grpc"
 _HTTP = "opentelemetry.exporter.otlp.proto.http"
@@ -57,64 +58,64 @@ def _without(*prefixes: str) -> Iterator[None]:
 class TestSpanExporterLoader:
     def test_names_the_grpc_package_when_grpc_is_absent(self) -> None:
         with _without(_GRPC), pytest.raises(MissingExtraError) as excinfo:
-            otel._load_span_exporter_cls("grpc")
+            otel._exporter_class("span", "grpc")
         assert "etl-otel" in str(excinfo.value)
         assert isinstance(excinfo.value.__cause__, ImportError)
 
     def test_names_the_http_package_when_http_is_absent(self) -> None:
         with _without(_HTTP), pytest.raises(MissingExtraError) as excinfo:
-            otel._load_span_exporter_cls("http/protobuf")
+            otel._exporter_class("span", "http/protobuf")
         assert "etl-otel" in str(excinfo.value)
         assert isinstance(excinfo.value.__cause__, ImportError)
 
-    @pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"])
+    @pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"], ids=["grpc", "http"])
     def test_returns_the_exporter_class_when_installed(self, protocol: str) -> None:
-        assert isinstance(otel._load_span_exporter_cls(protocol), type)
+        assert isinstance(otel._exporter_class("span", protocol), type)
 
 
 class TestLogExporterLoader:
     def test_names_the_grpc_package_when_grpc_is_absent(self) -> None:
         with _without(_GRPC), pytest.raises(MissingExtraError) as excinfo:
-            otel._load_log_exporter_cls("grpc")
+            otel._exporter_class("log", "grpc")
         assert "etl-otel" in str(excinfo.value)
 
     def test_names_the_http_package_when_http_is_absent(self) -> None:
         with _without(_HTTP), pytest.raises(MissingExtraError) as excinfo:
-            otel._load_log_exporter_cls("http/protobuf")
+            otel._exporter_class("log", "http/protobuf")
         assert "etl-otel" in str(excinfo.value)
 
     def test_rejects_an_unsupported_protocol_without_importing(self) -> None:
         with pytest.raises(InvalidValue):
-            otel._load_log_exporter_cls("thrift")
+            otel._exporter_class("log", "thrift")
 
-    @pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"])
+    @pytest.mark.parametrize("protocol", ["grpc", "http/protobuf"], ids=["grpc", "http"])
     def test_returns_the_exporter_class_when_installed(self, protocol: str) -> None:
-        assert isinstance(otel._load_log_exporter_cls(protocol), type)
+        assert isinstance(otel._exporter_class("log", protocol), type)
 
 
 class TestBuildTracerSdkGuard:
     """``_build_tracer`` resolves the exporter before the SDK, and says so."""
 
     def test_returns_the_ambient_tracer_without_an_endpoint(self) -> None:
-        tracer, provider = otel.build_tracer(OtelConfig(endpoint=None))
+        tracer, provider = otel.build_tracer(make(OtelConfig, endpoint=None))
         assert provider is None
         assert tracer is not None
 
     def test_names_the_missing_exporter_before_the_missing_sdk(self) -> None:
-        config = OtelConfig(endpoint=Dsn("http://collector:4318/v1/traces"))
+        config = make(OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"))
         with _without(_HTTP, "opentelemetry.sdk"), pytest.raises(MissingExtraError) as excinfo:
             otel.build_tracer(config)
         assert "etl-otel" in str(excinfo.value)
 
     def test_names_the_missing_sdk_when_the_exporter_is_present(self) -> None:
-        config = OtelConfig(endpoint=Dsn("http://collector:4318/v1/traces"))
+        config = make(OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"))
         importlib.import_module(f"{_HTTP}.trace_exporter")
         with _without("opentelemetry.sdk"), pytest.raises(ImportError) as excinfo:
             otel.build_tracer(config)
         assert "opentelemetry-sdk" in str(excinfo.value)
 
     def test_builds_a_private_provider_when_both_are_present(self) -> None:
-        config = OtelConfig(endpoint=Dsn("http://collector:4318/v1/traces"))
+        config = make(OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"))
         tracer, provider = otel.build_tracer(config)
         assert provider is not None
         assert tracer is not None
@@ -137,23 +138,17 @@ class TestLogEndpointResolution:
         ],
     )
     def test_resolves_the_logs_endpoint(self, dsn: str) -> None:
-        config = OtelConfig(endpoint=Dsn(dsn))
-        assert otel._resolve_log_endpoint(config) == "http://collector:4318/v1/logs"
+        config = make(OtelConfig, endpoint=Dsn(dsn))
+        assert config.log_endpoint({}) == "http://collector:4318/v1/logs"
 
-    def test_returns_none_without_an_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
-        monkeypatch.delenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", raising=False)
-        assert otel._resolve_log_endpoint(OtelConfig(endpoint=None)) is None
+    def test_returns_none_without_an_endpoint(self) -> None:
+        assert make(OtelConfig, endpoint=None).log_endpoint({}) is None
 
-    def test_prefers_the_logs_specific_environment_override(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://elsewhere:4318/v1/logs")
-        config = OtelConfig(endpoint=Dsn("http://collector:4318/v1/traces"))
-        assert otel._resolve_log_endpoint(config) == "http://elsewhere:4318/v1/logs"
+    def test_prefers_the_logs_specific_environment_override(self) -> None:
+        environ = {"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": "http://elsewhere:4318/v1/logs"}
+        config = make(OtelConfig, endpoint=Dsn("http://collector:4318/v1/traces"))
+        assert config.log_endpoint(environ) == "http://elsewhere:4318/v1/logs"
 
-    def test_prefers_the_logs_specific_protocol_override(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "grpc")
-        assert otel._resolve_log_protocol(OtelConfig(endpoint=None)) == "grpc"
+    def test_prefers_the_logs_specific_protocol_override(self) -> None:
+        environ = {"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc"}
+        assert make(OtelConfig, endpoint=None).log_protocol(environ) == "grpc"

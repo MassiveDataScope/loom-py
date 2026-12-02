@@ -11,7 +11,6 @@ from typing import Self, cast
 from loom.core.engine.post_commit import (
     PostCommitChannel,
     bind_channel,
-    drain_after_failure,
     reset_channel,
 )
 from loom.core.stores.catalog import StoreKey
@@ -77,7 +76,7 @@ async def single_store(
     if failure is None:
         await settled.drain(committed=True)
         return
-    await drain_after_failure(settled)
+    await settled.drain_after_failure()
     raise failure
 
 

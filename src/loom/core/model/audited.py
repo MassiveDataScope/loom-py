@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import is_secret_name
@@ -34,6 +34,37 @@ class AuditedTable:
     key_columns: tuple[str, ...]
     excluded: frozenset[str]
 
+    @classmethod
+    def from_model(
+        cls,
+        model: type,
+        *,
+        schema: str | None,
+        name: str,
+        columns: Iterable[str],
+        key_columns: Iterable[str],
+    ) -> Self:
+        """Compile *model*'s audit declaration.
+
+        Raises:
+            InvalidValue: When the table has no primary key, an excluded column does
+                not exist, or an excluded or secret column is part of the primary
+                key.
+        """
+        names = tuple(columns)
+        keys = tuple(key_columns)
+        if not keys:
+            raise InvalidValue("an audited table has no primary key; the log keys each row by it")
+        declared = frozenset(getattr(model, "__audit_exclude__", frozenset()))
+        unknown = sorted(declared - set(names))
+        if unknown:
+            raise InvalidValue("an audited table excludes unknown columns")
+        excluded = declared | {column for column in names if is_secret_name(column)}
+        in_key = sorted(excluded & set(keys))
+        if in_key:
+            raise InvalidValue("an audited table cannot exclude a primary-key column from the log")
+        return cls(schema=schema, name=name, key_columns=keys, excluded=excluded)
+
 
 AuditedTables = Mapping[tuple[str | None, str], AuditedTable]
 
@@ -41,33 +72,3 @@ AuditedTables = Mapping[tuple[str | None, str], AuditedTable]
 def is_audited(model: type) -> bool:
     """Whether *model* carries the :class:`Audited` marker."""
     return bool(getattr(model, "__audited__", False))
-
-
-def audited_table(
-    model: type,
-    *,
-    schema: str | None,
-    name: str,
-    columns: Iterable[str],
-    key_columns: Iterable[str],
-) -> AuditedTable:
-    """Compile *model*'s audit declaration.
-
-    Raises:
-        InvalidValue: When the table has no primary key, an excluded column does
-            not exist, or an excluded or secret column is part of the primary
-            key; the message names the table and the column.
-    """
-    names = tuple(columns)
-    keys = tuple(key_columns)
-    if not keys:
-        raise InvalidValue("an audited table has no primary key; the log keys each row by it")
-    declared = frozenset(getattr(model, "__audit_exclude__", frozenset()))
-    unknown = sorted(declared - set(names))
-    if unknown:
-        raise InvalidValue("an audited table excludes unknown columns")
-    excluded = declared | {column for column in names if is_secret_name(column)}
-    in_key = sorted(excluded & set(keys))
-    if in_key:
-        raise InvalidValue("an audited table cannot exclude a primary-key column from the log")
-    return AuditedTable(schema=schema, name=name, key_columns=keys, excluded=excluded)

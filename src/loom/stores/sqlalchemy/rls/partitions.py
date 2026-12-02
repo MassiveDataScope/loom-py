@@ -5,7 +5,7 @@ application: the guard creates each one, registers it and protects it with
 its parent's scopes and privileges in the caller's transaction, and refuses
 anyone who is not the schema's owner. Retention detaches a partition after
 unprotecting it and may drop it. Names and bounds are derived by
-:func:`~loom.core.model.partition.range_partitions` and travel as bound
+:meth:`~loom.core.model.partition.PartitionRange.from_date_range` and travel as bound
 parameters; the guard quotes them.
 """
 
@@ -20,7 +20,7 @@ from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.config import ConfigError
-from loom.core.model.partition import Interval, range_partitions
+from loom.core.model.partition import PartitionInterval, PartitionRange
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
@@ -50,7 +50,7 @@ async def ensure_range_partitions(
     start: dt.date,
     end: dt.date,
     *,
-    interval: Interval = "month",
+    interval: PartitionInterval | str = "month",
     lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
 ) -> tuple[str, ...]:
     """Create the partitions of ``model`` covering ``[start, end)`` that do not exist yet.
@@ -71,7 +71,7 @@ async def ensure_range_partitions(
         ValueError: When ``interval`` is unknown or a partition name is too long.
     """
     scoped = schema.require_partitioned(model)
-    partitions = range_partitions(scoped.name, start, end, interval)
+    partitions = PartitionRange.from_date_range(scoped.name, start, end, interval)
     run = _PartitionRun.from_store(schema, scoped.name, lock_timeout)
     return await run.on(
         target, lambda connection, table: table.create_partitions(connection, partitions)
@@ -85,7 +85,7 @@ async def detach_range_partitions(
     start: dt.date,
     end: dt.date,
     *,
-    interval: Interval = "month",
+    interval: PartitionInterval | str = "month",
     drop: bool = False,
     lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
 ) -> tuple[str, ...]:
@@ -104,7 +104,7 @@ async def detach_range_partitions(
         ValueError: As :func:`ensure_range_partitions`.
     """
     scoped = schema.require_partitioned(model)
-    names = [p.name for p in range_partitions(scoped.name, start, end, interval)]
+    names = [p.name for p in PartitionRange.from_date_range(scoped.name, start, end, interval)]
     run = _PartitionRun.from_store(schema, scoped.name, lock_timeout)
     return await run.on(
         target, lambda connection, table: table.detach_partitions(connection, names, drop=drop)

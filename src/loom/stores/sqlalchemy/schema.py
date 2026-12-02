@@ -47,7 +47,7 @@ from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
-from loom.core.model.audited import AuditedTable, AuditedTables, audited_table, is_audited
+from loom.core.model.audited import AuditedTable, AuditedTables, is_audited
 from loom.core.model.enums import Cardinality, OnDelete, ServerDefault, ServerOnUpdate
 from loom.core.model.field import Field
 from loom.core.model.introspection import (
@@ -327,7 +327,7 @@ def _audited(struct_cls: type, table: Any) -> AuditedTable:
             secret column is part of the primary key.
     """
     try:
-        return audited_table(
+        return AuditedTable.from_model(
             struct_cls,
             schema=table.schema,
             name=table.name,

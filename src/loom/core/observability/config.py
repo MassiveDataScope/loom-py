@@ -29,6 +29,9 @@ class PrometheusConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
     bind_address: str = "127.0.0.1"
 
 
+_DEFAULT_SCRAPE = PrometheusConfig()
+
+
 class LogObservabilityConfig(LogSettings, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """Log backend configuration: the format and level, and whether lifecycle events are logged.
 
@@ -80,6 +83,23 @@ class PrometheusObservabilityConfig(
     enabled: bool = False
     pushgateway_url: Dsn | None = None
     config: PrometheusConfig | None = None
+
+    @property
+    def scrape_port(self) -> int | None:
+        """Return the standalone scrape port when enabled without a Pushgateway."""
+        if not self.enabled or self.pushgateway_url is not None or self.config is None:
+            return None
+        return self.config.port
+
+    @property
+    def scrape_address(self) -> str:
+        """Return the standalone scrape address, defaulting to loopback."""
+        return (self.config if self.config is not None else _DEFAULT_SCRAPE).bind_address
+
+    @property
+    def scrape_path(self) -> str:
+        """Return the REST scrape path, defaulting to /metrics."""
+        return (self.config if self.config is not None else _DEFAULT_SCRAPE).path
 
 
 class ObservabilityConfig(LoomFrozenStruct, frozen=True, kw_only=True):

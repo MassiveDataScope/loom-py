@@ -12,16 +12,17 @@ that owns one lexical scope covering both ends of a unit of work.
 from __future__ import annotations
 
 import logging
-import os
+from importlib import import_module
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from opentelemetry import trace
 from opentelemetry._logs import SeverityNumber
 from opentelemetry.trace import Tracer
 from opentelemetry.util.types import Attributes
 
-from loom.core.config.observability import DEFAULT_SERVICE_NAME, OtelConfig
+from loom.core.config.observability import DEFAULT_SERVICE_NAME, OtelConfig, OtelLogVariable
+from loom.core.environment import configured_variable
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
 from loom.core.logger.formats import RecordFields
@@ -41,7 +42,6 @@ _ERR_MISSING_SDK = (
     "OTEL span and log export requires 'opentelemetry-sdk'. "
     "Install it with: pip install 'loom-py[etl-otel]'"
 )
-_V1_LOGS_SUFFIX = "/v1/logs"
 _log = logging.getLogger(__name__)
 
 _INSTRUMENTATION_SCOPE: Final = "loom"
@@ -60,64 +60,44 @@ _SEVERITIES: Final = MappingProxyType(
 """The severity of each standard level; its name is the severity text."""
 
 
-def _load_span_exporter_cls(protocol: str) -> type[Any]:
-    """Import the OTLP span exporter class for a protocol, on demand.
-
-    The exporters are extras-only, so the import is deferred until an
-    exporter is actually requested.
-
-    Args:
-        protocol: Configured OTLP protocol.
-
-    Returns:
-        The OTLP span exporter class for the protocol.
-
-    Raises:
-        MissingExtraError: If the matching exporter package is not installed.
-    """
-    if protocol == "grpc":
-        try:
-            from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-        except ImportError as exc:
-            raise MissingExtraError(__name__, _OTEL_EXTRA, exc.name) from exc
-        return OTLPSpanExporter
-    try:
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
-            OTLPSpanExporter as HttpSpanExporter,
-        )
-    except ImportError as exc:
-        raise MissingExtraError(__name__, _OTEL_EXTRA, exc.name) from exc
-    return HttpSpanExporter
+_EXPORTERS: Final = {
+    ("span", "grpc"): ("grpc.trace_exporter", "OTLPSpanExporter"),
+    ("span", "http/protobuf"): ("http.trace_exporter", "OTLPSpanExporter"),
+    ("log", "grpc"): ("grpc._log_exporter", "OTLPLogExporter"),
+    ("log", "http/protobuf"): ("http._log_exporter", "OTLPLogExporter"),
+}
 
 
-def _load_log_exporter_cls(protocol: str) -> type[Any]:
-    """Import the OTLP log exporter class for a protocol, on demand.
+def _exporter_class(signal: Literal["span", "log"], protocol: str) -> type[Any]:
+    """Load an exporter on demand for the given signal and protocol.
 
-    Args:
-        protocol: Resolved OTLP logs protocol.
-
-    Returns:
-        The OTLP log exporter class for the protocol.
+    Spans use HTTP for any protocol other than gRPC. Logs reject unknown protocols.
 
     Raises:
-        InvalidValue: If the protocol is unsupported.
-        MissingExtraError: If its exporter package is not installed.
+        InvalidValue: If the logs protocol is unsupported.
+        MissingExtraError: If the exporter cannot be imported.
     """
-    if protocol == "grpc":
-        try:
-            from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
-        except ImportError as exc:
-            raise MissingExtraError(__name__, _OTEL_EXTRA, exc.name) from exc
-        return OTLPLogExporter
-    if protocol != "http/protobuf":
+    if signal == "span" and protocol != "grpc":
+        protocol = "http/protobuf"
+    exporter = _EXPORTERS.get((signal, protocol))
+    if exporter is None:
         raise InvalidValue("OTLP protocol must be 'http/protobuf' or 'grpc'.")
+    module_suffix, class_name = exporter
+    module_name = f"opentelemetry.exporter.otlp.proto.{module_suffix}"
     try:
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import (
-            OTLPLogExporter as HttpLogExporter,
-        )
+        module = import_module(module_name)
+        try:
+            return cast("type[Any]", getattr(module, class_name))
+        except AttributeError:
+            path = getattr(module, "__file__", None)
+            raise ImportError(
+                f"cannot import name {class_name!r} from {module_name!r} "
+                f"({path or 'unknown location'})",
+                name=module_name,
+                path=path,
+            ) from None
     except ImportError as exc:
         raise MissingExtraError(__name__, _OTEL_EXTRA, exc.name) from exc
-    return HttpLogExporter
 
 
 def build_tracer(
@@ -208,7 +188,7 @@ def _build_exporter(config: OtelConfig) -> Any:
     }
     if config.headers:
         kwargs["headers"] = reveal_for_driver(config.headers)
-    exporter_cls = _load_span_exporter_cls(config.protocol)
+    exporter_cls = _exporter_class("span", config.protocol)
     if config.protocol == "grpc":
         kwargs["insecure"] = config.insecure
     return exporter_cls(**kwargs)
@@ -323,40 +303,22 @@ def build_log_export(
 
 def _build_log_exporter(config: OtelConfig) -> LogRecordExporter:
     kwargs: dict[str, Any] = {**reveal_for_driver(config.exporter_kwargs)}
-    endpoint = _resolve_log_endpoint(config)
+    log_variables = {
+        name.value: value
+        for name in OtelLogVariable
+        if (value := configured_variable(name.value)) is not None
+    }
+    endpoint = config.log_endpoint(log_variables)
     if endpoint is not None:
         kwargs["endpoint"] = endpoint
     if config.headers:
         kwargs["headers"] = reveal_for_driver(config.headers)
 
-    protocol = _resolve_log_protocol(config)
-    exporter_cls = _load_log_exporter_cls(protocol)
+    protocol = config.log_protocol(log_variables)
+    exporter_cls = _exporter_class("log", protocol)
     if protocol == "grpc":
         kwargs["insecure"] = config.insecure
     return cast("LogRecordExporter", exporter_cls(**kwargs))
-
-
-def _resolve_log_endpoint(config: OtelConfig) -> str | None:
-    env_endpoint = os.getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "").strip()
-    if env_endpoint:
-        return env_endpoint
-
-    configured = "" if config.endpoint is None else config.endpoint.reveal()
-    endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", configured).strip()
-    if not endpoint:
-        return None
-    if endpoint.endswith("/v1/traces"):
-        return endpoint[: -len("/v1/traces")] + _V1_LOGS_SUFFIX
-    if endpoint.endswith(_V1_LOGS_SUFFIX):
-        return endpoint
-    return endpoint.rstrip("/") + _V1_LOGS_SUFFIX
-
-
-def _resolve_log_protocol(config: OtelConfig) -> str:
-    env_protocol = os.getenv("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "").strip()
-    if env_protocol:
-        return env_protocol
-    return os.getenv("OTEL_EXPORTER_OTLP_PROTOCOL", config.protocol).strip()
 
 
 __all__ = [

@@ -17,7 +17,7 @@ def describe_app(introspection: AppIntrospection) -> dict[str, Any]:
 
     The identity always appears under ``"app"``; every contributor adds its
     projection under its own section, in declaration order.  References are
-    imported when described, by :meth:`ContributorRef.contributor_callable`,
+    imported when described, by :meth:`ContributorRef.resolve`,
     which is what keeps ``loom.core`` free of pillar imports.
 
     Args:
@@ -41,7 +41,7 @@ def describe_app(introspection: AppIntrospection) -> dict[str, Any]:
     }
     for ref in introspection.contributors:
         _reject_reserved_or_duplicate_section(ref.section, document)
-        document[ref.section] = ref.contributor_callable()(ref.subject)
+        document[ref.section] = ref.resolve()(ref.subject)
     return document
 
 

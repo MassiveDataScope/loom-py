@@ -11,11 +11,7 @@ from typing import Any, get_type_hints
 
 import msgspec
 
-from loom.core.command.introspection import (
-    get_calculated_fields,
-    get_internal_fields,
-    get_patch_fields,
-)
+from loom.core.command.introspection import CommandFields
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.model import pydantic_type
 from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF
@@ -296,40 +292,10 @@ def _command_request_schema(
     if not isinstance(command_type, type):
         return None
     if issubclass(command_type, msgspec.Struct):
-        public_struct = _build_public_command_struct(command_type)
+        public_struct = CommandFields.of(command_type).public_struct()
         return _safe_schema(public_struct, component_registry)
 
     return _safe_schema(command_type, component_registry)
-
-
-def _build_public_command_struct(command_type: type[Any]) -> type[Any]:
-    struct_fields = {field.name: field for field in msgspec.structs.fields(command_type)}
-    excluded = set(get_internal_fields(command_type)) | set(get_calculated_fields(command_type))
-    patch_fields = set(get_patch_fields(command_type))
-
-    definitions: list[tuple[Any, ...]] = []
-    for name, sf in struct_fields.items():
-        if name in excluded:
-            continue
-
-        annotation = Annotation(sf.type).without(msgspec.UnsetType)
-        if name in patch_fields:
-            definitions.append((name, annotation | None, None))
-            continue
-
-        if sf.default is msgspec.NODEFAULT:
-            definitions.append((name, annotation))
-            continue
-
-        definitions.append((name, annotation, sf.default))
-
-    use_camel = any(field.encode_name != field.name for field in struct_fields.values())
-    return msgspec.defstruct(
-        f"{command_type.__name__}Request",
-        definitions,
-        kw_only=True,
-        rename="camel" if use_camel else None,
-    )
 
 
 def _safe_msgspec_schema(annotation: Any) -> JsonSchema | None:

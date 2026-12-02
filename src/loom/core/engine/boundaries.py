@@ -40,7 +40,6 @@ from loom.core.engine.post_commit import (
     PostCommitChannel,
     active_channel,
     bind_channel,
-    drain_after_failure,
     reset_channel,
 )
 from loom.core.errors import NestedElevation
@@ -279,7 +278,7 @@ class _Run:
     async def after_failure(self) -> None:
         self.unbind()
         if self.settled is not None:
-            await drain_after_failure(self.settled)
+            await self.settled.drain_after_failure()
         elif self.opened is not None:
             self.opened.discard()
 

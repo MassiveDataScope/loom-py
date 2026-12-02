@@ -55,7 +55,7 @@ class ContributorRef:
     contributor: str
     subject: object
 
-    def contributor_callable(self) -> DescribeContributor:
+    def resolve(self) -> DescribeContributor:
         """Import the contributor this reference names.
 
         Returns:

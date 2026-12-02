@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import warnings
+from collections.abc import Mapping
+from enum import StrEnum
 from urllib.parse import urlparse
 
 import msgspec
@@ -11,6 +13,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap
 
+_V1_LOGS_SUFFIX = "/v1/logs"
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 DEFAULT_SERVICE_NAME = "loom"
@@ -31,6 +34,15 @@ SAMPLERS: frozenset[str] = frozenset(
 
 def _is_local_endpoint(endpoint: str) -> bool:
     return (urlparse(endpoint).hostname or "") in _LOCAL_HOSTS
+
+
+class OtelLogVariable(StrEnum):
+    """The process variables that configure OTLP log transport."""
+
+    ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
+    LOGS_ENDPOINT = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"
+    PROTOCOL = "OTEL_EXPORTER_OTLP_PROTOCOL"
+    LOGS_PROTOCOL = "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"
 
 
 class OtelConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
@@ -84,6 +96,29 @@ class OtelConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
     def resolve_service_name(self, app_name: str | None) -> str:
         """The Resource's ``service.name``: the configured one, else *app_name*, else ``loom``."""
         return self.service_name or app_name or DEFAULT_SERVICE_NAME
+
+    def log_endpoint(self, variables: Mapping[str, str]) -> str | None:
+        """Read the logs endpoint override or derive it from the generic OTLP endpoint."""
+        env_endpoint = variables.get(OtelLogVariable.LOGS_ENDPOINT, "").strip()
+        if env_endpoint:
+            return env_endpoint
+
+        configured = "" if self.endpoint is None else self.endpoint.reveal()
+        endpoint = variables.get(OtelLogVariable.ENDPOINT, configured).strip()
+        if not endpoint:
+            return None
+        if endpoint.endswith("/v1/traces"):
+            return endpoint[: -len("/v1/traces")] + _V1_LOGS_SUFFIX
+        if endpoint.endswith(_V1_LOGS_SUFFIX):
+            return endpoint
+        return endpoint.rstrip("/") + _V1_LOGS_SUFFIX
+
+    def log_protocol(self, variables: Mapping[str, str]) -> str:
+        """Read the logs-specific, generic or configured OTLP protocol, in that order."""
+        env_protocol = variables.get(OtelLogVariable.LOGS_PROTOCOL, "").strip()
+        if env_protocol:
+            return env_protocol
+        return variables.get(OtelLogVariable.PROTOCOL, self.protocol).strip()
 
     def validate(self) -> None:
         """Validate the transport protocol, the sampler, and the link bound.

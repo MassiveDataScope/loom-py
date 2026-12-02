@@ -41,7 +41,7 @@ from loom.core.model.introspection import (
     verify_keys,
 )
 from loom.core.model.keys import BusinessKey, DerivedKey, KeyHash, KeyMismatch
-from loom.core.model.partition import PartitionRange, RangePartition, range_partitions
+from loom.core.model.partition import PartitionInterval, PartitionRange, RangePartition
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.projection import (
     Projection,
@@ -104,7 +104,7 @@ __all__ = [
     "declared_privileges",
     "declared_unique",
     "is_row_scoped",
-    "range_partitions",
+    "PartitionInterval",
     "scope_columns",
     "LoomFrozenStruct",
     "LoomStruct",

@@ -16,7 +16,6 @@ from loom.core.connections import (
     ClickHouseConnection,
     ConnectionPool,
     MongoConnection,
-    merge_extra,
 )
 from loom.core.connections.aws import AwsPool
 from loom.core.connections.mongo import MongoPool
@@ -135,7 +134,7 @@ class TestMergeExtraOptionNames:
     def test_merge_extra_keeps_the_case_of_other_drivers(self) -> None:
         connection = ClickHouseConnection(url=Dsn("clickhouse://h/db"))
 
-        assert merge_extra({"dsn": "x"}, {"DSN": "y"}, connection) == {"dsn": "x", "DSN": "y"}
+        assert connection.merge_extra({"dsn": "x"}, {"DSN": "y"}) == {"dsn": "x", "DSN": "y"}
 
 
 class TestClickHouseClientBuilder:

@@ -14,7 +14,7 @@ teardown error is what actually propagates.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -25,7 +25,6 @@ from loom.core.engine.post_commit import (
     PostCommitChannel,
     PostCommitEvent,
     active_channel,
-    drain_after_failure,
 )
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -164,7 +163,7 @@ class TestPostCommitTeardownGuard:
         assert "nested.ran" in log.entries
 
 
-class _StubChannel:
+class _StubChannel(PostCommitChannel):
     """Stands in for a channel whose ``drain`` raises whatever the test wants.
 
     Exercises ``drain_after_failure`` directly: a
@@ -191,12 +190,12 @@ class TestDrainCommittedChannelLoggingFailure:
         channel = _StubChannel(RuntimeError("shield machinery unavailable"))
 
         with caplog.at_level("ERROR"):
-            await drain_after_failure(cast(PostCommitChannel, channel))
+            await channel.drain_after_failure()
 
         assert PostCommitEvent.DRAIN_FAILED_DURING_TEARDOWN in caplog.text
 
     async def test_a_cancellation_from_drain_is_not_swallowed(self) -> None:
-        channel = cast(PostCommitChannel, _StubChannel(asyncio.CancelledError()))
+        channel = _StubChannel(asyncio.CancelledError())
 
         with pytest.raises(asyncio.CancelledError):
-            await drain_after_failure(channel)
+            await channel.drain_after_failure()

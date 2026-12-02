@@ -34,7 +34,6 @@ from loom.core.logger.subject import SubjectHasher
 from loom.core.observability.config import (
     ObservabilityConfig,
     OtelObservabilityConfig,
-    PrometheusObservabilityConfig,
 )
 from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.observability.event import LifecycleEvent, Scope
@@ -50,28 +49,6 @@ from loom.core.observability.span import (
 from loom.core.observability.topology import ROOT_SCOPES
 from loom.core.tracing.context import active_trace_id
 from loom.prometheus.lifecycle import PrometheusLifecycleObserver
-
-
-def _resolve_scrape_port(cfg: PrometheusObservabilityConfig) -> int | None:
-    """Return the scrape server port for streaming processes, or None.
-
-    Returns None when Prometheus is disabled, a Pushgateway is configured
-    (batch/ETL mode), or no port is declared in the config.
-    """
-    if not cfg.enabled:
-        return None
-    if cfg.pushgateway_url is not None:
-        return None
-    if cfg.config is None:
-        return None
-    return cfg.config.port
-
-
-def _resolve_scrape_addr(cfg: PrometheusObservabilityConfig) -> str:
-    """Return the bind address for the standalone scrape server."""
-    if cfg.config is None:
-        return "127.0.0.1"
-    return cfg.config.bind_address
 
 
 def _log_export(
@@ -441,8 +418,8 @@ class Observability:
         SubjectHasher(config.log.subject_key).install()
         observers = _build_observers(config)
         tracer, flusher = _resolve_tracer(config.otel, otel_service)
-        scrape_port = _resolve_scrape_port(config.prometheus)
-        scrape_addr = _resolve_scrape_addr(config.prometheus)
+        scrape_port = config.prometheus.scrape_port
+        scrape_addr = config.prometheus.scrape_address
         return cls(
             observers or [NoopObserver()],
             tracer=tracer,

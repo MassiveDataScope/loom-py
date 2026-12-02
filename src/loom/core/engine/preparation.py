@@ -332,18 +332,12 @@ def _computes(plan: ExecutionPlan) -> Bind | None:
     binding = plan.input_binding
     if binding is None or not plan.compute_steps:
         return None
-    computes = tuple(
-        (cast(Any, step.fn), step.accepts_context, f"Compute {step.label}")
-        for step in plan.compute_steps
-    )
+    computes = tuple((step, f"Compute {step.label}") for step in plan.compute_steps)
 
     def apply(call: _ExecuteArguments) -> None:
         command = call.bound[binding.name]
-        for fn, accepts_context, label in computes:
-            if accepts_context:
-                command = fn(command, call.fields_set, call.bound)
-            else:
-                command = fn(command, call.fields_set)
+        for step, label in computes:
+            command = step.apply(command, call.fields_set, call.bound)
             call.started.step(label)
         call.bound[binding.name] = command
 
@@ -354,24 +348,18 @@ def _rules(plan: ExecutionPlan) -> Bind | None:
     binding = plan.input_binding
     if binding is None or not plan.rule_steps:
         return None
-    rules = tuple(
-        (cast(Any, step.fn), step.accepts_context, step.label, f"Rule {step.label}")
-        for step in plan.rule_steps
-    )
+    rules = tuple((step, f"Rule {step.label}") for step in plan.rule_steps)
 
     def check(call: _ExecuteArguments) -> None:
         command = call.bound[binding.name]
         violations: list[RuleViolationError] = []
-        for fn, accepts_context, label, step_label in rules:
+        for step, label in rules:
             try:
-                if accepts_context:
-                    fn(command, call.fields_set, call.bound)
-                else:
-                    fn(command, call.fields_set)
-                call.started.step(step_label)
+                step.check(command, call.fields_set, call.bound)
+                call.started.step(label)
             except RuleViolationError as exc:
                 violations.append(exc)
-                call.started.rule_failed(label, exc)
+                call.started.rule_failed(step.label, exc)
         if violations:
             raise RuleViolationsError(violations)
 
