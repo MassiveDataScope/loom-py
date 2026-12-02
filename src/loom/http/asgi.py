@@ -101,8 +101,6 @@ class HttpErrorResponse:
     shape every error of the framework has, and its ``trace_id`` is the active
     one, or ``null`` when there is none.
 
-    Responses are unhashable because field values may be mutable.
-
     Args:
         status: HTTP status of the reply.
         code: Stable machine-readable code.
@@ -119,8 +117,6 @@ class HttpErrorResponse:
     message: str
     headers: tuple[tuple[str, str], ...] = ()
     fields: tuple[tuple[str, Any], ...] = ()
-
-    __hash__ = None
 
     RESERVED_KEYS: ClassVar[tuple[ErrorField, ...]] = (
         ErrorField.CODE,

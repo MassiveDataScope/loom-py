@@ -33,7 +33,6 @@ from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient
-from tests.unit.rest.conftest import DetailReader
 
 _LEAKY = "postgresql://db.internal:5432/orders"
 _QUERY_MESSAGE = "upstream refused the sale quote"
@@ -297,9 +296,9 @@ _MISDECLARED = (
 
 
 class TestDeclaredPublicErrorBody:
-    def test_the_detail_is_keyed_by_error_field(self, response_detail: DetailReader) -> None:
+    def test_the_detail_is_keyed_by_error_field(self) -> None:
         """Every key of a mapped detail is an ``ErrorField`` member."""
-        detail = response_detail(HttpErrorMapper().response_for(NotFound("User", id=1)))
+        detail = HttpErrorMapper().response_for(NotFound("User", id=1)).detail()
 
         assert {type(key) for key in detail} == {ErrorField}
 
@@ -308,51 +307,39 @@ class TestDeclaredPublicErrorBody:
         """``ErrorField`` lives in ``loom.http.asgi`` alone; no REST module re-exports it."""
         assert not hasattr(importlib.import_module(module), "ErrorField")
 
-    def test_a_query_failure_answers_502_with_exactly_its_public_fields(
-        self,
-        response_detail: DetailReader,
-    ) -> None:
+    def test_a_query_failure_answers_502_with_exactly_its_public_fields(self) -> None:
         """The real case: 502, the error's own text, and the failed query name."""
         response = HttpErrorMapper().response_for(QueryFailed())
 
         assert response.status == HTTPStatus.BAD_GATEWAY
-        assert response_detail(response) == {
+        assert response.detail() == {
             "code": "bad_gateway",
             "message": _QUERY_MESSAGE,
             "failed": _FAILED_QUERY,
             "trace_id": get_trace_id(),
         }
 
-    def test_a_5xx_keeps_the_fixed_message_when_public_message_is_off(
-        self,
-        response_detail: DetailReader,
-    ) -> None:
+    def test_a_5xx_keeps_the_fixed_message_when_public_message_is_off(self) -> None:
         """Extra fields are public; the message is not, unless the error opts in."""
         response = HttpErrorMapper().response_for(_HiddenUpstream())
 
         assert response.status == HTTPStatus.BAD_GATEWAY
-        assert response_detail(response) == {
+        assert response.detail() == {
             "code": "bad_gateway",
             "message": _FIXED_500,
             "failed": _FAILED_QUERY,
             "trace_id": get_trace_id(),
         }
 
-    def test_a_5xx_shows_its_own_message_when_public_message_is_on(
-        self,
-        response_detail: DetailReader,
-    ) -> None:
+    def test_a_5xx_shows_its_own_message_when_public_message_is_on(self) -> None:
         error = _HiddenUpstream()
         error.public_message = True
 
-        detail = response_detail(HttpErrorMapper().response_for(error))
+        detail = HttpErrorMapper().response_for(error).detail()
 
         assert detail["message"] == _LEAKY
 
-    def test_a_public_field_the_mapper_did_not_set_is_kept(
-        self,
-        response_detail: DetailReader,
-    ) -> None:
+    def test_a_public_field_the_mapper_did_not_set_is_kept(self) -> None:
         """``entity`` is loom's only when this response already carries it."""
 
         class _NamesTheQuery(SystemError):
@@ -362,7 +349,7 @@ class TestDeclaredPublicErrorBody:
             def public_detail(self) -> Mapping[str, Any]:
                 return {"entity": "Query"}
 
-        detail = response_detail(HttpErrorMapper().response_for(_NamesTheQuery()))
+        detail = HttpErrorMapper().response_for(_NamesTheQuery()).detail()
 
         assert detail == {
             "code": "system_error",
@@ -371,10 +358,7 @@ class TestDeclaredPublicErrorBody:
             "entity": "Query",
         }
 
-    def test_a_truthy_non_bool_public_message_keeps_the_fixed_5xx_message(
-        self,
-        response_detail: DetailReader,
-    ) -> None:
+    def test_a_truthy_non_bool_public_message_keeps_the_fixed_5xx_message(self) -> None:
         class _Declared(CodedError):
             http_status = HTTPStatus.BAD_GATEWAY
 
@@ -385,7 +369,7 @@ class TestDeclaredPublicErrorBody:
         flag: Any = "no"
         error.public_message = flag
 
-        assert response_detail(HttpErrorMapper().response_for(error))["message"] == _FIXED_500
+        assert HttpErrorMapper().response_for(error).detail()["message"] == _FIXED_500
 
 
 class TestMisdeclaredHttpStatus:
@@ -466,10 +450,7 @@ class TestMisdeclaredHttpStatus:
 
 
 class TestDeclaredStatusAcceptance:
-    def test_a_bare_status_int_is_accepted(
-        self,
-        response_detail: DetailReader,
-    ) -> None:
+    def test_a_bare_status_int_is_accepted(self) -> None:
         """``http_status = 502`` type-checks as ``int`` and is ``HTTPStatus.BAD_GATEWAY``."""
 
         class _Declared(CodedError):
@@ -481,16 +462,13 @@ class TestDeclaredStatusAcceptance:
         response = HttpErrorMapper().response_for(_Declared())
 
         assert response.status is HTTPStatus.BAD_GATEWAY
-        assert response_detail(response) == {
+        assert response.detail() == {
             "code": ErrorCode.SYSTEM_ERROR,
             "message": _FIXED_500,
             "trace_id": get_trace_id(),
         }
 
-    def test_a_bare_401_is_the_unauthorized_status(
-        self,
-        response_detail: DetailReader,
-    ) -> None:
+    def test_a_bare_401_is_the_unauthorized_status(self) -> None:
         """Normalising matters: the challenge compares with ``is``, not equality."""
 
         class _Declared(CodedError):
@@ -503,7 +481,7 @@ class TestDeclaredStatusAcceptance:
 
         assert response.status is HTTPStatus.UNAUTHORIZED
         assert response.headers == (("WWW-Authenticate", "Bearer"),)
-        assert response_detail(response)["message"] == "sign in"
+        assert response.detail()["message"] == "sign in"
 
     @pytest.mark.parametrize("status", [400, 451, 511])
     def test_the_registered_4xx_and_5xx_bounds_are_accepted(self, status: int) -> None:
@@ -516,10 +494,7 @@ class TestDeclaredStatusAcceptance:
 
         assert HttpErrorMapper().response_for(error).status is HTTPStatus(status)
 
-    def test_an_instance_may_declare_the_status_and_the_public_message(
-        self,
-        response_detail: DetailReader,
-    ) -> None:
+    def test_an_instance_may_declare_the_status_and_the_public_message(self) -> None:
         error = SystemError(_QUERY_MESSAGE, code=ErrorCode.SYSTEM_ERROR)
         error.http_status = HTTPStatus.BAD_GATEWAY
         error.public_message = True
@@ -527,7 +502,7 @@ class TestDeclaredStatusAcceptance:
         response = HttpErrorMapper().response_for(error)
 
         assert response.status == HTTPStatus.BAD_GATEWAY
-        assert response_detail(response)["message"] == _QUERY_MESSAGE
+        assert response.detail()["message"] == _QUERY_MESSAGE
 
 
 class TestDeclaredStatusAcrossRuntimes:
