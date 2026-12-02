@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from typing import Annotated, Any
+
+import msgspec
 import pydantic
 import pytest
 
@@ -44,6 +47,37 @@ class TestRegister:
 
 
 class TestParse:
+    @pytest.mark.parametrize(
+        ("alias", "default", "payload"),
+        [
+            ("legacy", 0, {"legacy": 7}),
+            ("legacy", msgspec.NODEFAULT, {"legacy": 7}),
+            (pydantic.AliasPath("legacy", "id"), 0, {"legacy": {"id": 7}}),
+            (
+                pydantic.AliasChoices("legacy", pydantic.AliasPath("old", "id")),
+                0,
+                {"old": {"id": 7}},
+            ),
+        ],
+        ids=["defaulted", "required", "path", "choices"],
+    )
+    def test_keeps_existing_validation_aliases(
+        self,
+        alias: str | pydantic.AliasPath | pydantic.AliasChoices,
+        default: int | msgspec.NoDefaultType,
+        payload: dict[str, Any],
+    ) -> None:
+        command = msgspec.defstruct(
+            "Order",
+            [("order_id", Annotated[int, pydantic.Field(validation_alias=alias)], default)],
+            bases=(Command,),
+        )
+
+        assert PydanticCommandParser().parse(command, payload) == (
+            make(command, order_id=7),
+            frozenset({"order_id"}),
+        )
+
     @pytest.mark.parametrize(
         "order",
         [{"order_id": 7}, {"orderId": 7}, {"order_id": 7, "orderId": 9}],

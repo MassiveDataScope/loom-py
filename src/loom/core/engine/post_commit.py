@@ -161,7 +161,7 @@ class PostCommitChannel:
         Args:
             other: Channel whose actions move here.
             priority_only: Move only its priority actions; the others are
-                logged as never ran (:func:`log_never_ran`) and dropped.
+                logged as never ran (:meth:`log_never_ran`) and dropped.
         """
         self._priority_actions += other._priority_actions
         if priority_only:
@@ -175,11 +175,11 @@ class PostCommitChannel:
         """Drop the publish and plain actions, keeping the priority ones (cache invalidations).
 
         Args:
-            log: Log each dropped action as never ran (:func:`log_never_ran`).
+            log: Log each dropped action as never ran (:meth:`log_never_ran`).
         """
         if log:
             for action in (*self._publish_actions, *self._actions):
-                log_never_ran(action)
+                self.log_never_ran(action)
         self._publish_groups.clear()
         self._publish_actions.clear()
         self._actions.clear()
@@ -213,10 +213,10 @@ class PostCommitChannel:
             return
         shielded_failures: list[_Failure] = []
         plain_failures: list[_Failure] = []
-        shielded_pending = collections.deque([*self._priority_actions, *self._publish_actions])
+        unsent = collections.deque([*self._priority_actions, *self._publish_actions])
         self._priority_actions, self._publish_actions = [], []
         self._publish_groups.clear()
-        shielded = held_task(_run_all(shielded_pending, shielded_failures))
+        shielded = held_task(_run_all(unsent, shielded_failures))
         pending: collections.deque[PostCommitAction] = collections.deque()
         try:
             await asyncio.shield(shielded)
@@ -225,14 +225,14 @@ class PostCommitChannel:
             await _run_all(pending, plain_failures)
         except BaseException:
             shielded.add_done_callback(
-                lambda done: _log_unreported(done, shielded_pending, shielded_failures)
+                lambda done: PostCommitChannel._log_unreported(done, unsent, shielded_failures)
             )
-            _log_failures(plain_failures, interrupted=True)
+            self._log_failures(plain_failures, interrupted=True)
             self._settle_interrupted(pending)
             raise
         failed = [*shielded_failures, *plain_failures]
         if failed:
-            _log_failures(failed, interrupted=False)
+            self._log_failures(failed, interrupted=False)
             raise PostCommitError(committed=committed, failures=tuple(e for _, e in failed))
 
     async def drain_after_failure(self) -> None:
@@ -259,40 +259,40 @@ class PostCommitChannel:
                 extra={PostCommitKey.DROPPED_ACTIONS: len(remaining)},
             )
 
+    @classmethod
+    def _log_unreported(
+        cls,
+        shielded: asyncio.Task[None],
+        unsent: collections.deque[PostCommitAction],
+        failures: list[_Failure],
+    ) -> None:
+        """Log what the shielded lanes could no longer report to the caller.
 
-_Failure = tuple[PostCommitAction, Exception]
+        Args:
+            shielded: Completed task running priority and publish actions.
+            unsent: Actions that were still queued when the task stopped.
+            failures: Exceptions collected from actions that ran.
+        """
+        cls._log_failures(failures, interrupted=True)
+        if shielded.cancelled() or shielded.exception() is not None:
+            for action in unsent:
+                cls.log_never_ran(action)
 
-
-def _log_unreported(
-    shielded: asyncio.Task[None],
-    unsent: collections.deque[PostCommitAction],
-    failures: list[_Failure],
-) -> None:
-    """Log what the shielded lanes could no longer report to a caller.
-
-    The failures it collected, and, when the task itself died (the loop closing
-    cancels it), every action it never ran.
-    """
-    _log_failures(failures, interrupted=True)
-    if shielded.cancelled() or shielded.exception() is not None:
-        for action in unsent:
-            log_never_ran(action)
-
-
-def log_never_ran(action: PostCommitAction) -> None:
-    """Log a shielded action the interruption stopped, by job name and task id only."""
-    for subject in ActionSubject.subjects_of(action):
-        _logger.error(PostCommitEvent.SHIELDED_ACTION_NEVER_RAN, extra=subject.fields())
-
-
-def _log_failures(failures: list[_Failure], *, interrupted: bool) -> None:
-    for action, error in failures:
+    @staticmethod
+    def log_never_ran(action: PostCommitAction) -> None:
+        """Log a skipped action by job name and task ID when available."""
         for subject in ActionSubject.subjects_of(action):
-            _logger.error(
-                PostCommitEvent.ACTION_FAILED,
-                extra={**subject.fields(), PostCommitKey.INTERRUPTED: interrupted},
-                exc_info=error,
-            )
+            _logger.error(PostCommitEvent.SHIELDED_ACTION_NEVER_RAN, extra=subject.fields())
+
+    @staticmethod
+    def _log_failures(failures: list[_Failure], *, interrupted: bool) -> None:
+        for action, error in failures:
+            for subject in ActionSubject.subjects_of(action):
+                _logger.error(
+                    PostCommitEvent.ACTION_FAILED,
+                    extra={**subject.fields(), PostCommitKey.INTERRUPTED: interrupted},
+                    exc_info=error,
+                )
 
 
 async def _run_all(pending: collections.deque[PostCommitAction], failures: list[_Failure]) -> None:
@@ -309,6 +309,9 @@ async def _run_one(action: PostCommitAction) -> None:
     result = action()
     if inspect.isawaitable(result):
         await result
+
+
+_Failure = tuple[PostCommitAction, Exception]
 
 
 def bind_channel(channel: PostCommitChannel | None) -> Token[PostCommitChannel | None]:

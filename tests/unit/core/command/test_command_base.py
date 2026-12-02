@@ -4,6 +4,7 @@ import pytest
 
 from loom.core.command import Command, Computed, Internal, Patch
 from loom.core.errors import BoundaryValidationError
+from loom.testing import make
 
 
 class AcmeCreateUser(Command, frozen=True):
@@ -35,6 +36,23 @@ class TestCommandCreation:
 
 
 class TestCommandFromPayload:
+    def test_tracks_encoded_child_field_after_warming_parent(self) -> None:
+        class Parent(Command):
+            token: Internal[str]
+
+            def __init_subclass__(cls) -> None:
+                pass
+
+        class Child(Parent):
+            order_id: int
+
+        Parent.from_payload({})
+
+        assert Child.from_payload({"orderId": 7}) == (
+            make(Child, order_id=7, token=None),
+            frozenset({"order_id"}),
+        )
+
     def test_full_payload(self) -> None:
         cmd, fields_set = AcmeCreateUser.from_payload(
             {"email": "a@b.com", "name": "Alice", "age": 30}
