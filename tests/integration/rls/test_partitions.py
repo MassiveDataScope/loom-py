@@ -194,7 +194,21 @@ class TestPartitions:
             assert await _sqlstate(url, create) == "42501"
             assert await _sqlstate(url, detach) == "42501"
             assert await _sqlstate(url, by_hand) == "42501"
+            may = APR.replace(month=5)
+            refused = f"must act as '{schema}_owner' inside schema '{schema}', found"
+            with pytest.raises(ConfigError, match=refused):
+                await ensure_range_partitions(url, application, notes.NoteEvent, APR, may)
         assert await _sqlstate(database.bypass, create) == "42501"
+
+    async def test_a_misconfigured_guard_event_trigger_stops_the_partitions(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        schema, database, application = await _installed(scoped_database, tmp_path)
+        await execute(database.superuser, f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE")
+        refused = rf"missing or misconfigured event triggers \['loom_guard_{schema}_ddl'\]"
+
+        with pytest.raises(ConfigError, match=refused):
+            await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
 
     async def test_partitions_created_in_a_rolled_back_transaction_do_not_exist(
         self, scoped_database: BootstrapFactory, tmp_path: Path

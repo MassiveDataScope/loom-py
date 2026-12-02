@@ -116,7 +116,7 @@ class RevisionLine(ABC):
 
     @property
     def _names(self) -> SchemaNames:
-        return self.store.require_bootstrap("migrations").names
+        return self.store.require_bootstrap(GuardPurpose.MIGRATIONS).names
 
     def _run(self, connection: Connection, guard: SchemaGuard) -> None:
         """Run the line's revisions on *connection*.

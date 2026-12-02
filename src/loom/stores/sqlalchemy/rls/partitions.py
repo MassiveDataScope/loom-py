@@ -56,7 +56,7 @@ async def ensure_range_partitions(
             a URL the store section does not fit, the connection does not act as
             the schema's owner inside it, the guard predates partition support
             (or the audit log, when the store audits), or one of its event
-            triggers is missing or disabled.
+            triggers is missing or misconfigured.
         ValueError: When ``interval`` is unknown or a partition name is too long.
     """
     scoped = schema.require_partitioned(model)
@@ -148,7 +148,7 @@ class _PartitionRun:
     def _in_callers_transaction(
         self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
     ) -> tuple[str, ...]:
-        self.guard.admit(connection, self.lock_timeout, minimum=GUARD_REVISIONS.partition_revision)
+        self._admit(connection)
         path = self.guard.path
         with path.guard_first(connection):
             return call(connection, path.table(self.table))
@@ -156,9 +156,13 @@ class _PartitionRun:
     def _in_own_transaction(
         self, connection: Connection, call: Callable[[Connection, GuardTable], tuple[str, ...]]
     ) -> tuple[str, ...]:
-        self.guard.admit(connection, self.lock_timeout, minimum=GUARD_REVISIONS.partition_revision)
+        self._admit(connection)
         path = self.guard.path
         path.put_guard_first(connection)
         changed = call(connection, path.table(self.table))
         path.assert_schema(connection)
         return changed
+
+    def _admit(self, connection: Connection) -> None:
+        """Take the schema lock and admit the migrator on a guard that manages partitions."""
+        self.guard.admit(connection, self.lock_timeout, minimum=GUARD_REVISIONS.partition_revision)
