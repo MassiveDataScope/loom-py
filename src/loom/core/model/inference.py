@@ -52,6 +52,28 @@ from loom.core.model.types import (
 )
 
 
+def resolve_type_hints(obj: Any, *, include_extras: bool = False) -> dict[str, Any]:
+    """Return the resolved annotations of *obj*, or ``{}`` when they cannot be resolved.
+
+    An annotation naming a class that is not importable from the defining
+    module — a forward reference to a model declared elsewhere, for instance —
+    is not fatal for callers that read annotations as one source of evidence
+    among several. They treat a missing hint as "unknown" and fall back to
+    other signals, so an empty mapping is the useful answer here.
+
+    Args:
+        obj: Class, function, or module whose annotations should be resolved.
+        include_extras: Keep ``Annotated[T, ...]`` metadata instead of stripping it.
+
+    Returns:
+        Mapping of attribute name to resolved annotation, empty when unresolvable.
+    """
+    try:
+        return get_type_hints(obj, include_extras=include_extras)
+    except Exception:
+        return {}
+
+
 @dataclass(frozen=True, slots=True)
 class Opaque:
     """JSON whose inner structure is not described."""
@@ -312,6 +334,84 @@ class Annotation:
         source = FieldSource("value", "value", self.hint, msgspec.NODEFAULT)
         return _Resolver(frozenset()).resolve(source)
 
+    @staticmethod
+    def _first_union_match(
+        members: tuple[Any, ...], resolve: Callable[[Annotation], type | None]
+    ) -> type | None:
+        """Return the first non-``None`` result of *resolve* over *members*.
+
+        Args:
+            members: Union members, as returned by :attr:`Annotation.inner_args`.
+            resolve: Walker applied to each member.
+
+        Returns:
+            The first resolved class, or ``None`` when no member resolves.
+        """
+        for member in members:
+            result = resolve(Annotation(member))
+            if result is not None:
+                return result
+        return None
+
+    def model_type(self) -> type | None:
+        """Unwrap list, Union and ``UnsetType`` layers down to the concrete class.
+
+        ``list[Note]``, ``Note | UnsetType`` and ``list[Note] | None`` all resolve
+        to ``Note``. An annotation whose innermost element is not a class, such as
+        ``list[dict[str, Any]]``, resolves to ``None``.
+
+        Returns:
+            The wrapped class, or ``None`` when the annotation wraps no class.
+        """
+        union_args = self.inner_args
+        if union_args is not None:
+            return self._first_union_match(union_args, Annotation.model_type)
+
+        origin = getattr(self.hint, "__origin__", None)
+        args: tuple[Any, ...] = getattr(self.hint, "__args__", ())
+
+        if origin is list and len(args) == 1:
+            return Annotation(args[0]).model_type()
+
+        return self.hint if isinstance(self.hint, type) else None
+
+    def list_element_type(self) -> type | None:
+        """Return ``T`` for a ``list[T]`` annotation, or ``None`` when there is no list.
+
+        Unlike :meth:`model_type` a list layer is required, so a bare
+        ``Note`` yields ``None``. The union arms produced when ``LoomStructMeta``
+        widens a relation field to ``list[T] | UnsetType`` are unwrapped first.
+
+        Returns:
+            The list element class, or ``None`` when absent or not a class.
+        """
+        union_args = self.inner_args
+        if union_args is not None:
+            return self._first_union_match(union_args, Annotation.list_element_type)
+
+        if get_origin(self.hint) is list:
+            args = get_args(self.hint)
+            if args and isinstance(args[0], type):
+                return args[0]
+        return None
+
+    def generic_type_arg(self, origin: Any) -> type | None:
+        """Return the single class argument of ``origin[X]``, such as ``X`` in ``RepoFor[X]``.
+
+        Args:
+            origin: The generic origin the annotation is expected to parametrise.
+
+        Returns:
+            The class argument, or ``None`` when the origin differs, the annotation
+            is not generic, or its argument is not a single class.
+        """
+        if get_origin(self.hint) is not origin:
+            return None
+        args = get_args(self.hint)
+        if len(args) != 1 or not isinstance(args[0], type):
+            return None
+        return args[0]
+
 
 @dataclass(frozen=True, slots=True)
 class AnnotatedClass:
@@ -415,6 +515,10 @@ class AnnotatedClass:
     def resolve_field(self, source: FieldSource, declaration: FieldDeclaration) -> ResolvedField:
         """The column type of *source*, one of these fields, under its *declaration*."""
         return _Resolver(frozenset({self.target})).resolve(source, declaration)
+
+    def type_hints(self, *, include_extras: bool = False) -> dict[str, Any]:
+        """Resolve the class annotations, returning an empty mapping when resolution fails."""
+        return resolve_type_hints(self.target, include_extras=include_extras)
 
 
 @dataclass(frozen=True, slots=True)

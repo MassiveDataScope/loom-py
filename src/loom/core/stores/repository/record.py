@@ -13,7 +13,7 @@ from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.model.enums import ServerDefault, ServerOnUpdate
 from loom.core.model.inference import Annotation
-from loom.core.model.introspection import derived_key_of, get_column_fields, get_id_attributes
+from loom.core.model.introspection import ModelDeclaration, ModelKeys
 
 
 class RecordLayout:
@@ -68,7 +68,7 @@ def with_derived_key(model: type, values: dict[str, Any]) -> dict[str, Any]:
         BoundaryValidationError: If *values* carries an id other than the
             derived one, or lacks a business-key field.
     """
-    derived = derived_key_of(model)
+    derived = ModelKeys.derived_key(model)
     return values if derived is None else derived.complete(values)
 
 
@@ -88,7 +88,7 @@ def refuse_key_change(model: type, written: Iterable[str]) -> None:
         BoundaryValidationError: If *model* derives its id and *written* names
             a business-key field.
     """
-    derived = derived_key_of(model)
+    derived = ModelKeys.derived_key(model)
     if derived is not None:
         derived.refuse_change(written)
 
@@ -111,7 +111,7 @@ class ServerStamps:
     @classmethod
     def of(cls, model: type) -> ServerStamps:
         """Read the stamped fields from the model's ``NOW`` server defaults and updates."""
-        fields = get_column_fields(model)
+        fields = ModelDeclaration(model).column_fields()
         return cls(
             on_create=frozenset(
                 name
@@ -154,7 +154,7 @@ def single_id_attribute(model: type, *, why_single: str) -> str:
         InvalidValue: If the model declares no primary-key field.
         ConfigError: If the primary key is composite.
     """
-    names = get_id_attributes(model)
+    names = ModelDeclaration(model).id_attributes()
     match names:
         case (name,):
             return name

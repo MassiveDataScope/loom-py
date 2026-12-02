@@ -22,7 +22,7 @@ derives its id. If the key can change, keep a random id and let the `UNIQUE` con
 ```python
 import uuid
 
-from loom.core.model import BaseModel, BusinessKey, ColumnField, KeyHash
+from loom.core.model import BaseModel, BusinessKey, ColumnField, KeyHash, ModelKeys
 
 LISTINGS_NS = uuid.UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
 
@@ -45,7 +45,7 @@ not `str`, a derived field beside a primary key that does not derive, and a fiel
 
 A field other than the primary key may derive too, from the same business key, with its own
 formula: `code: str = ColumnField(derived=KeyHash.sha256())` beside a derived id. The model and
-the repository fill it as they fill the id, an update may not write it, and `verify_keys` reports
+the repository fill it as they fill the id, an update may not write it, and `ModelKeys.verify` reports
 it when it drifted. Give it a formula other than the id's, or it only repeats the id.
 
 ## Who computes the id
@@ -90,7 +90,7 @@ the declared order.
 
 A business-key field reassigned in memory after construction (possible with a model declared
 `frozen=False`, or with `msgspec.structs.force_setattr`) leaves a stale id. The repository catches
-it at create, and writes outside loom do not, so use `verify_keys` for those and prefer frozen
+it at create, and writes outside loom do not, so use `ModelKeys.verify` for those and prefer frozen
 models, which are the default, when deriving.
 
 ## Canonical form
@@ -128,14 +128,14 @@ them when it is built, so `José` written in either form is one row with one sto
 
 Writes that bypass the repository (ETL `IntoTable`, streaming, raw SQL) do not derive keys yet.
 Compute the id with `Model.key_for(row)` before writing, and check data with
-`verify_keys(Listing, rows)`, which returns one `KeyMismatch(row, expected, field)` per derived
+`ModelKeys.verify(Listing, rows)`, which returns one `KeyMismatch(row, expected, field)` per derived
 field that does not match, with the value it should have.
 
 ## Changing a business key
 
 Redefining a business key, its fields, their order, the formula or the namespace, changes every
 derived id. It is an application migration: recompute the ids with `Model.key_for` (under the old
-definition and under the new one), rewrite the references, then use `verify_keys` to prove the
+definition and under the new one), rewrite the references, then use `ModelKeys.verify` to prove the
 result.
 
 ## Separate timestamps

@@ -32,12 +32,7 @@ from loom.core.config import ConfigError
 from loom.core.connections.aws import aws_error_code
 from loom.core.errors import Conflict, InternalError
 from loom.core.model.convert import to_struct
-from loom.core.model.introspection import (
-    business_key_of,
-    derived_key_of,
-    get_column_fields,
-    get_table_name,
-)
+from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.stores.catalog import store_of
 from loom.core.stores.repository import (
     BulkCreatable,
@@ -118,7 +113,7 @@ class DynamoDBRepository(
         self._id_attr = single_id_attribute(
             model, why_single="the repository keys each item by one partition key"
         )
-        self._column_fields = frozenset(get_column_fields(model).keys())
+        self._column_fields = frozenset(ModelDeclaration(model).column_fields().keys())
         self._stamps = ServerStamps.of(model)
         self._serializer = TypeSerializer()
         self._deserializer = TypeDeserializer()
@@ -136,7 +131,7 @@ class DynamoDBRepository(
         Distinct from ``table_name``: several models may share one DynamoDB
         table, but each keeps its own cache namespace.
         """
-        return get_table_name(self._model)
+        return ModelDeclaration(self._model).table_name()
 
     async def get_by_id(self, obj_id: IdT, profile: str = "default") -> OutputT | None:
         """Fetch one entity by its partition key via ``GetItem``."""
@@ -409,7 +404,7 @@ def refuse_business_key_without_hash(model: type) -> None:
     Raises:
         ConfigError: If the model declares a business key and derives no id from it.
     """
-    if business_key_of(model) is not None and derived_key_of(model) is None:
+    if ModelKeys.business_key(model) is not None and ModelKeys.derived_key(model) is None:
         raise ConfigError(
             f"{model.__qualname__} declares a business key, but DynamoDB only enforces "
             "its primary key; derive the key with ColumnField(primary_key=True, "

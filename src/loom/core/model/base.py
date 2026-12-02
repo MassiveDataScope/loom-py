@@ -7,7 +7,7 @@ from msgspec import UNSET, UnsetType
 
 from loom.core.errors import InvalidType
 from loom.core.model.field import ColumnFieldSpec
-from loom.core.model.introspection import derived_key_of, get_projections, get_relations
+from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
 from loom.core.model.struct import LoomStruct
@@ -27,79 +27,6 @@ _KEY_FOR = "key_for"
 _COLUMN_NAMES = "__loom_column_names__"
 _COLUMN_NAMESPACE = "c"
 _DERIVES_KEY = "__derives_key__"
-
-
-def _deriving_post_init(application_post_init: Any) -> Any:
-    """Build the ``__post_init__`` that fills derived fields, then runs the application's own."""
-
-    def __post_init__(self: Any) -> None:
-        derived = derived_key_of(type(self))
-        if derived is not None:
-            derived.fill_unset(self)
-        if application_post_init is not None:
-            application_post_init(self)
-
-    return __post_init__
-
-
-def _inherited_post_init(bases: tuple[type, ...]) -> Any:
-    return next((base.__post_init__ for base in bases if hasattr(base, "__post_init__")), None)
-
-
-def _resolve_annotation(annotation: Any, namespace: dict[str, Any]) -> Any:
-    """Resolve a stringified annotation to its actual type."""
-    if not isinstance(annotation, str):
-        return annotation
-    holder = type("_AnnotationHolder", (), {"__annotations__": {"annotation": annotation}})
-    eval_ns = {"typing": typing, **namespace}
-    hints = typing.get_type_hints(holder, globalns=eval_ns, localns=eval_ns, include_extras=True)
-    return hints["annotation"]
-
-
-def _take_class_body_annotations(namespace: dict[str, Any]) -> dict[str, Any]:
-    if "__annotations__" in namespace:
-        annotations: dict[str, Any] = namespace["__annotations__"]
-        return annotations
-    if sys.version_info >= (3, 14):
-        annotate = annotationlib.get_annotate_from_class_namespace(namespace)
-        if annotate is not None:
-            namespace.pop("__annotate__", None)
-            namespace.pop("__annotate_func__", None)
-            return annotationlib.call_annotate_function(annotate, annotationlib.Format.VALUE)
-    return {}
-
-
-def _build_eval_namespace(namespace: dict[str, Any]) -> dict[str, Any]:
-    """Build annotation evaluation namespace from module globals + class locals."""
-    eval_ns: dict[str, Any] = {}
-    module = namespace.get("__module__")
-    if module:
-        mod = sys.modules.get(module)
-        if mod:
-            eval_ns.update(vars(mod))
-    eval_ns.update(namespace)
-    return eval_ns
-
-
-def _resolve_column_default(spec: ColumnFieldSpec) -> Any:
-    """Resolve runtime default assigned to a model field in class namespace."""
-    if spec.field.default is not msgspec.UNSET:
-        return spec.field.default
-    if spec.field.primary_key and spec.field.autoincrement:
-        return None
-    return UNSET
-
-
-def _mark_optional_unset(
-    attr_name: str,
-    annotations: dict[str, Any],
-    eval_ns: dict[str, Any],
-) -> None:
-    """Widen annotation to include ``UnsetType`` for lazy-loaded fields."""
-    if attr_name not in annotations:
-        return
-    resolved = _resolve_annotation(annotations[attr_name], eval_ns)
-    annotations[attr_name] = resolved | UnsetType
 
 
 class ColumnNames:
@@ -122,7 +49,8 @@ class ColumnNames:
                 f"{model.__name__}.{_COLUMN_NAMESPACE} cannot be a field: "
                 "it is the namespace of column names"
             )
-        loaded_on_demand = get_relations(model).keys() | get_projections(model).keys()
+        declaration = ModelDeclaration(model)
+        loaded_on_demand = declaration.relations().keys() | declaration.projections().keys()
         object.__setattr__(self, "_model", model.__name__)
         object.__setattr__(
             self,
@@ -166,19 +94,19 @@ class LoomStructMeta(_StructMeta):
         columns: dict[str, ColumnFieldSpec] = {}
         relations: dict[str, Relation] = {}
         projections: dict[str, Projection] = {}
-        annotations = _take_class_body_annotations(namespace)
+        annotations = LoomStructMeta._take_class_body_annotations(namespace)
         if _KEY_FOR in annotations:
             raise InvalidType(
                 f"{name}.{_KEY_FOR} cannot be a field: it is the method that derives the key"
             )
 
-        eval_ns = _build_eval_namespace(namespace)
+        eval_ns = LoomStructMeta._build_eval_namespace(namespace)
 
         defaults: dict[str, Any] = {}
         for attr_name, value in namespace.items():
             if isinstance(value, ColumnFieldSpec):
                 columns[attr_name] = value
-                defaults[attr_name] = _resolve_column_default(value)
+                defaults[attr_name] = value.runtime_default()
                 continue
 
             if isinstance(value, Relation):
@@ -189,14 +117,14 @@ class LoomStructMeta(_StructMeta):
                 continue
 
             defaults[attr_name] = UNSET
-            _mark_optional_unset(attr_name, annotations, eval_ns)
+            LoomStructMeta._mark_optional_unset(attr_name, annotations, eval_ns)
 
         derives_here = any(spec.field.derived is not None for spec in columns.values())
         derives_inherited = any(getattr(base, _DERIVES_KEY, False) for base in bases)
         own_post_init = namespace.get("__post_init__")
         if derives_here or (derives_inherited and own_post_init is not None):
-            namespace["__post_init__"] = _deriving_post_init(
-                own_post_init or _inherited_post_init(bases)
+            namespace["__post_init__"] = LoomStructMeta._deriving_post_init(
+                own_post_init or LoomStructMeta._inherited_post_init(bases)
             )
 
         namespace.update(defaults)
@@ -214,6 +142,72 @@ class LoomStructMeta(_StructMeta):
         """The column names of this model, one attribute per column field."""
         names: ColumnNames = getattr(cls, _COLUMN_NAMES)
         return names
+
+    @staticmethod
+    def _deriving_post_init(application_post_init: Any) -> Any:
+        """Build a post-init hook that fills derived fields before the application hook."""
+
+        def __post_init__(self: Any) -> None:
+            derived = ModelKeys.derived_key(type(self))
+            if derived is not None:
+                derived.fill_unset(self)
+            if application_post_init is not None:
+                application_post_init(self)
+
+        return __post_init__
+
+    @staticmethod
+    def _inherited_post_init(bases: tuple[type, ...]) -> Any:
+        return next((base.__post_init__ for base in bases if hasattr(base, "__post_init__")), None)
+
+    @staticmethod
+    def _resolve_annotation(annotation: Any, namespace: dict[str, Any]) -> Any:
+        """Resolve a stringified annotation to its actual type."""
+        if not isinstance(annotation, str):
+            return annotation
+        holder = type("_AnnotationHolder", (), {"__annotations__": {"annotation": annotation}})
+        eval_ns = {"typing": typing, **namespace}
+        hints = typing.get_type_hints(
+            holder, globalns=eval_ns, localns=eval_ns, include_extras=True
+        )
+        return hints["annotation"]
+
+    @staticmethod
+    def _take_class_body_annotations(namespace: dict[str, Any]) -> dict[str, Any]:
+        if "__annotations__" in namespace:
+            annotations: dict[str, Any] = namespace["__annotations__"]
+            return annotations
+        if sys.version_info >= (3, 14):
+            annotate = annotationlib.get_annotate_from_class_namespace(namespace)
+            if annotate is not None:
+                namespace.pop("__annotate__", None)
+                namespace.pop("__annotate_func__", None)
+                return annotationlib.call_annotate_function(annotate, annotationlib.Format.VALUE)
+        return {}
+
+    @staticmethod
+    def _build_eval_namespace(namespace: dict[str, Any]) -> dict[str, Any]:
+        """Build annotation evaluation namespace from module globals + class locals."""
+        eval_ns: dict[str, Any] = {}
+        module = namespace.get("__module__")
+        if module:
+            mod = sys.modules.get(module)
+            if mod:
+                eval_ns.update(vars(mod))
+        eval_ns.update(namespace)
+        return eval_ns
+
+    @staticmethod
+    def _mark_optional_unset(
+        attr_name: str,
+        annotations: dict[str, Any],
+        eval_ns: dict[str, Any],
+    ) -> None:
+        """Widen annotation to include ``UnsetType`` for lazy-loaded fields."""
+        if attr_name not in annotations:
+            return
+        resolved = LoomStructMeta._resolve_annotation(annotations[attr_name], eval_ns)
+        annotations[attr_name] = resolved | UnsetType
 
 
 class BaseModel(LoomStruct, metaclass=LoomStructMeta):  # type: ignore[metaclass]
@@ -242,7 +236,7 @@ class BaseModel(LoomStruct, metaclass=LoomStructMeta):  # type: ignore[metaclass
             BoundaryValidationError: If a business-key field is missing, has
                 no value or has no canonical form.
         """
-        derived = derived_key_of(cls)
+        derived = ModelKeys.derived_key(cls)
         if derived is None:
             raise InvalidType(f"{cls.__name__} derives no key")
         return derived.id_for(row)
