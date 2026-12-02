@@ -6,7 +6,7 @@ import msgspec
 import pytest
 
 from loom.core.errors import MalformedJobMessage, PostCommitError, UnknownJob
-from loom.core.identity import Delegation
+from loom.core.identity import NO_DELEGATION
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobKey
 from loom.core.job.job import Job
@@ -48,16 +48,6 @@ class TestJobEnvelope:
     def test_ordinary_failure_log_fields(self) -> None:
         assert failure_log_fields(ValueError("failed")) == {}
 
-    @pytest.mark.parametrize(
-        "field",
-        ["payload", "params", "identity"],
-        ids=["payload", "params", "identity"],
-    )
-    def test_repr_masks_a_secret_named_entry(self, field: str) -> None:
-        envelope = make(JobEnvelope, **{field: {"password": "hunter2"}})
-
-        assert "hunter2" not in repr(envelope)
-
 
 class TestJobEnvelopeTaskId:
     def test_a_message_without_a_task_id_decodes_to_none(self) -> None:
@@ -67,7 +57,5 @@ class TestJobEnvelopeTaskId:
         assert JobEnvelope.from_json(msgspec.json.encode(wire)).task_id is None
 
     def test_a_task_id_survives_the_wire(self) -> None:
-        body = JobEnvelope.for_job(
-            _AnyJob, delegation=Delegation(None, None), task_id="task-7"
-        ).encode()
+        body = JobEnvelope.for_job(_AnyJob, delegation=NO_DELEGATION, task_id="task-7").encode()
         assert JobEnvelope.from_json(body).task_id == "task-7"

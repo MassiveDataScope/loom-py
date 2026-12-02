@@ -12,7 +12,6 @@ from loom.core.errors import MalformedJobMessage
 from loom.core.errors.summary import ErrorSummary
 from loom.core.identity import Delegation, Identity, reset_identity, set_identity
 from loom.core.job.job import Job
-from loom.core.model.redaction import mask_structure
 from loom.core.model.struct import LoomFrozenStruct
 from loom.core.tracing import active_trace_id
 
@@ -30,8 +29,7 @@ class JobEnvelope(LoomFrozenStruct, frozen=True, kw_only=True):
     ``until`` (a Unix time); the worker gives a caller without one a
     delegation from its own clock. ``task_id`` is the id of the message the
     transport assigned, for a transport that cannot read it from the message
-    itself; it is absent from a message that was never sent. Its repr masks
-    secret-named entries of ``payload``, ``params`` and ``identity``.
+    itself; it is absent from a message that was never sent.
     """
 
     job: str
@@ -84,13 +82,12 @@ class JobEnvelope(LoomFrozenStruct, frozen=True, kw_only=True):
         return msgspec.json.encode(self)
 
     def act_as_caller(self) -> AbstractContextManager[Identity | None]:
-        """Act as the caller this message carries, restoring the context after.
+        """Act as the caller and trace this message carries; yields that caller.
 
-        The worker acts as the caller the message carries, and as no one when it
-        carries none (an unreadable identity included): never as whatever the
-        worker's context held. It resumes the delegation the caller carries; a
-        caller with none gets ``now + identity.max_delegation_seconds``, and an
-        unreadable deadline has expired, so the job's execution is refused.
+        See :func:`resumed_delegation` for the contract.
+        :meth:`~loom.core.identity.Delegation.decoded` turns an unreadable
+        identity into no caller and an unreadable deadline into one that has
+        expired.
         """
         return resumed_delegation(Delegation.decoded(self.identity), self.trace_id)
 
@@ -99,21 +96,16 @@ class JobEnvelope(LoomFrozenStruct, frozen=True, kw_only=True):
         """Return the unprefixed job qualname."""
         return self.job.removeprefix(f"{TASK_JOB_PREFIX}.")
 
-    def __repr__(self) -> str:
-        """Return the fields, with secret-named entries shown as ``***``."""
-        shown = ", ".join(
-            f"{name}={mask_structure(getattr(self, name))!r}" for name in self.__struct_fields__
-        )
-        return f"JobEnvelope({shown})"
-
 
 @contextmanager
 def resumed_delegation(delegation: Delegation, trace_id: str | None) -> Iterator[Identity | None]:
-    """Act as *delegation*'s caller until its deadline, in *trace_id*, restoring both after.
+    """Act as *delegation*'s caller until its deadline, in *trace_id*, then restore both.
 
-    Yields that caller. What every consumer of a job does before running it: the
-    caller and the trace are the dispatch's, never what the consumer's context
-    held. No caller acts as no one; no trace leaves the context's trace untouched.
+    Yields that caller. The caller and the trace are the dispatch's, never what
+    the consumer's context held. No caller acts as no one; no trace leaves the
+    context's trace untouched. A caller with no deadline gets
+    ``now + identity.max_delegation_seconds``. A deadline already past refuses
+    the execution.
     """
     token = set_identity(delegation.caller, until=delegation.until)
     try:

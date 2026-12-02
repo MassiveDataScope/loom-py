@@ -8,7 +8,7 @@ import msgspec
 from hypothesis import given
 from hypothesis import strategies as st
 
-from loom.core.identity import Delegation
+from loom.core.identity import NO_DELEGATION
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.policy import Backoff, Countdown, Seconds
@@ -64,7 +64,7 @@ class TestEnvelopeProperties:
     ) -> None:
         body = JobEnvelope.for_job(
             _AnyJob,
-            delegation=Delegation(None, None),
+            delegation=NO_DELEGATION,
             payload=payload,
             params=params,
             trace_id=trace_id,
