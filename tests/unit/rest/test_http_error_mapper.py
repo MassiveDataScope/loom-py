@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import pickle
-from enum import StrEnum
+from collections.abc import Iterator, Mapping
 from http import HTTPStatus
 from typing import Any
 
@@ -38,14 +38,9 @@ from loom.http.asgi import ErrorField, HttpErrorResponse
 from loom.rest.auth import AuthenticationUnavailable
 from loom.rest.errors import HttpErrorMapper
 from loom.testing import make
+from tests.unit.rest.conftest import DetailReader
 
 _LEAKY = "store 'orders' (postgresql://db.internal:5432/orders)"
-_SERVER_CODES = [code for code, status in HttpErrorMapper._STATUS.items() if status >= 500]
-
-
-def _detail(response: HttpErrorResponse) -> dict[str, Any]:
-    """Return the structured error body the mapper always attaches."""
-    return response.detail()
 
 
 class TestHttpErrorMapper:
@@ -57,16 +52,19 @@ class TestHttpErrorMapper:
         response = HttpErrorMapper().response_for(Forbidden())
         assert response.status == 403
 
-    def test_a_plain_forbidden_body_has_no_reason_or_missing(self) -> None:
-        """A refusal without reason or missing answers only code, message and trace_id."""
-        detail = _detail(HttpErrorMapper().response_for(Forbidden()))
+    def test_a_plain_forbidden_body_has_no_reason_or_missing(
+        self, response_detail: DetailReader
+    ) -> None:
+        detail = response_detail(HttpErrorMapper().response_for(Forbidden()))
         assert set(detail) == {"code", "message", "trace_id"}
 
-    def test_forbidden_carries_its_reason_and_missing_permissions(self) -> None:
+    def test_forbidden_carries_its_reason_and_missing_permissions(
+        self, response_detail: DetailReader
+    ) -> None:
         response = HttpErrorMapper().response_for(
             Forbidden("Needs MFA", reason="mfa_required", missing=["grants.manage"])
         )
-        detail = _detail(response)
+        detail = response_detail(response)
         assert response.status == 403
         assert (detail["code"], detail["reason"], detail["missing"]) == (
             "forbidden",
@@ -74,13 +72,19 @@ class TestHttpErrorMapper:
             ["grants.manage"],
         )
 
-    def test_a_forbidden_with_only_a_reason_has_no_missing(self) -> None:
-        detail = _detail(HttpErrorMapper().response_for(Forbidden("x", reason="mfa_required")))
+    def test_a_forbidden_with_only_a_reason_has_no_missing(
+        self, response_detail: DetailReader
+    ) -> None:
+        detail = response_detail(
+            HttpErrorMapper().response_for(Forbidden("x", reason="mfa_required"))
+        )
         assert detail["reason"] == "mfa_required"
         assert "missing" not in detail
 
-    def test_a_forbidden_with_only_missing_has_no_reason(self) -> None:
-        detail = _detail(HttpErrorMapper().response_for(Forbidden("x", missing=["a.b"])))
+    def test_a_forbidden_with_only_missing_has_no_reason(
+        self, response_detail: DetailReader
+    ) -> None:
+        detail = response_detail(HttpErrorMapper().response_for(Forbidden("x", missing=["a.b"])))
         assert detail["missing"] == ["a.b"]
         assert "reason" not in detail
 
@@ -90,11 +94,12 @@ class TestHttpErrorMapper:
         ids=["unauthenticated", "custom-insufficient-authentication"],
     )
     def test_a_401_carries_the_plain_bearer_challenge(self, error: CodedError) -> None:
-        """RFC 9110 §11.6.1: a 401 without a challenge is not a valid response."""
         response = HttpErrorMapper().response_for(error)
         assert (response.status, response.headers) == (401, (("WWW-Authenticate", "Bearer"),))
 
-    def test_insufficient_authentication_challenges_a_step_up(self) -> None:
+    def test_insufficient_authentication_challenges_a_step_up(
+        self, response_detail: DetailReader
+    ) -> None:
         """RFC 9470 §3: the 401 names the error and what the next token must meet."""
         error = InsufficientAuthentication(
             "Recent multi-factor authentication required.",
@@ -104,7 +109,10 @@ class TestHttpErrorMapper:
 
         response = HttpErrorMapper().response_for(error)
 
-        assert (response.status, _detail(response)["code"]) == (401, "insufficient_authentication")
+        assert (response.status, response_detail(response)["code"]) == (
+            401,
+            "insufficient_authentication",
+        )
         assert response.headers == (
             (
                 "WWW-Authenticate",
@@ -138,16 +146,16 @@ class TestHttpErrorMapper:
         )
 
     def test_non_401_errors_carry_no_challenge(self) -> None:
-        """Only a 401 challenges the caller; a 403 is final."""
         response = HttpErrorMapper().response_for(Forbidden())
         assert response.headers == ()
 
-    def test_authentication_unavailable_maps_to_503_without_a_challenge(self) -> None:
-        """An outage is not a credential fault, so the 503 challenges no one."""
+    def test_authentication_unavailable_maps_to_503_without_a_challenge(
+        self, response_detail: DetailReader
+    ) -> None:
         response = HttpErrorMapper().response_for(
             AuthenticationUnavailable("issuer keys unreachable")
         )
-        assert (response.status, _detail(response)["code"], response.headers) == (
+        assert (response.status, response_detail(response)["code"], response.headers) == (
             503,
             ErrorCode.SERVICE_UNAVAILABLE,
             (),
@@ -164,9 +172,11 @@ class TestHttpErrorMapper:
         ],
         ids=["foreign-task", "uow-inside-scope", "stores-not-committed"],
     )
-    def test_an_invocation_scope_error_maps_to_500_with_its_code(self, error: CodedError) -> None:
+    def test_an_invocation_scope_error_maps_to_500_with_its_code(
+        self, response_detail: DetailReader, error: CodedError
+    ) -> None:
         response = HttpErrorMapper().response_for(error)
-        assert (response.status, _detail(response)["code"]) == (500, error.code)
+        assert (response.status, response_detail(response)["code"]) == (500, error.code)
 
     def test_conflict_maps_to_409(self) -> None:
         response = HttpErrorMapper().response_for(Conflict("duplicate"))
@@ -174,14 +184,13 @@ class TestHttpErrorMapper:
 
     @pytest.mark.parametrize("committed", [True, False], ids=["committed", "not-committed"])
     def test_a_post_commit_error_answers_the_fixed_500_marked_with_its_commit(
-        self, committed: bool
+        self, response_detail: DetailReader, committed: bool
     ) -> None:
-        """FR-003/A1: the client learns whether a retry would repeat the write."""
         error = PostCommitError(committed=committed, failures=(ConnectionError(_LEAKY),))
 
         response = HttpErrorMapper().response_for(error)
 
-        assert (response.status, _detail(response)) == (
+        assert (response.status, response_detail(response)) == (
             500,
             {
                 ErrorField.CODE: ErrorCode.POST_COMMIT_FAILURE,
@@ -192,7 +201,6 @@ class TestHttpErrorMapper:
         )
 
     def test_an_unsupported_format_maps_to_400(self) -> None:
-        """A declaration mistake in an ETL exposed over REST is a caller error."""
         response = HttpErrorMapper().response_for(
             UnsupportedFormatError(Format.XLSX, (Format.CSV,))
         )
@@ -203,30 +211,35 @@ class TestHttpErrorMapper:
         response = HttpErrorMapper().response_for(violations)
         assert response.status == 422
 
-    def test_rule_violations_detail_includes_violations(self) -> None:
+    def test_rule_violations_detail_includes_violations(
+        self, response_detail: DetailReader
+    ) -> None:
         violations = RuleViolationsError(
             [RuleViolationError("email", "invalid"), RuleViolationError("name", "too short")]
         )
-        detail = _detail(HttpErrorMapper().response_for(violations))
+        detail = response_detail(HttpErrorMapper().response_for(violations))
         assert "violations" in detail
         assert len(detail["violations"]) == 2
         assert detail["violations"][0] == {"field": "email", "message": "invalid"}
 
-    def test_rule_violation_body_carries_its_field(self) -> None:
-        """Two 422s from different fields are told apart by key, not by message text."""
+    def test_rule_violation_body_carries_its_field(self, response_detail: DetailReader) -> None:
         response = HttpErrorMapper().response_for(
             RuleViolationError("tenant", "malformed tenant header")
         )
         assert response.status == HTTPStatus.UNPROCESSABLE_ENTITY
-        assert _detail(response) == {
+        assert response_detail(response) == {
             ErrorField.CODE: ErrorCode.RULE_VIOLATION,
             ErrorField.MESSAGE: "malformed tenant header",
             ErrorField.FIELD: "tenant",
             ErrorField.TRACE_ID: get_trace_id(),
         }
 
-    def test_a_rejected_sql_statement_answers_the_sql_field(self) -> None:
-        detail = _detail(HttpErrorMapper().response_for(SqlExecutionError("42601 syntax error")))
+    def test_a_rejected_sql_statement_answers_the_sql_field(
+        self, response_detail: DetailReader
+    ) -> None:
+        detail = response_detail(
+            HttpErrorMapper().response_for(SqlExecutionError("42601 syntax error"))
+        )
         assert detail[ErrorField.FIELD] == "sql"
 
     @pytest.mark.parametrize(
@@ -242,22 +255,26 @@ class TestHttpErrorMapper:
         ],
         ids=lambda error: type(error).__name__,
     )
-    def test_no_other_error_body_gains_a_top_level_field(self, error: CodedError) -> None:
-        assert ErrorField.FIELD not in _detail(HttpErrorMapper().response_for(error))
+    def test_no_other_error_body_gains_a_top_level_field(
+        self, response_detail: DetailReader, error: CodedError
+    ) -> None:
+        assert ErrorField.FIELD not in response_detail(HttpErrorMapper().response_for(error))
 
-    def test_boundary_validation_maps_to_422_with_violations(self) -> None:
+    def test_boundary_validation_maps_to_422_with_violations(
+        self, response_detail: DetailReader
+    ) -> None:
         error = BoundaryValidationError("bad body", (("fullName", "Expected `str`, got `int`"),))
         response = HttpErrorMapper().response_for(error)
-        detail = _detail(response)
+        detail = response_detail(response)
         assert response.status == 422
         assert detail["code"] == ErrorCode.BOUNDARY_VALIDATION
         assert detail["violations"] == [
             {"field": "fullName", "message": "Expected `str`, got `int`"}
         ]
 
-    def test_rate_limited_maps_to_429_with_retry_after(self) -> None:
+    def test_rate_limited_maps_to_429_with_retry_after(self, response_detail: DetailReader) -> None:
         response = HttpErrorMapper().response_for(RateLimited(1.2))
-        assert (response.status, _detail(response)["code"], response.headers) == (
+        assert (response.status, response_detail(response)["code"], response.headers) == (
             429,
             ErrorCode.RATE_LIMITED,
             (("Retry-After", "2"),),
@@ -267,7 +284,9 @@ class TestHttpErrorMapper:
         response = HttpErrorMapper().response_for(CodedError("slow down", code="rate_limited"))
         assert (response.status, response.headers) == (429, ())
 
-    def test_query_validation_maps_to_400_with_its_violations(self) -> None:
+    def test_query_validation_maps_to_400_with_its_violations(
+        self, response_detail: DetailReader
+    ) -> None:
         error = BoundaryValidationError(
             "Expected `int` <= 200 - at `$.limit`",
             (("limit", "Expected `int` <= 200"),),
@@ -276,65 +295,74 @@ class TestHttpErrorMapper:
 
         response = HttpErrorMapper().response_for(error)
 
-        assert (response.status, _detail(response)["code"], _detail(response)["violations"]) == (
+        assert (
+            response.status,
+            response_detail(response)["code"],
+            response_detail(response)["violations"],
+        ) == (
             400,
             "query_validation",
             [{"field": "limit", "message": "Expected `int` <= 200"}],
         )
 
-    @pytest.mark.parametrize("code", [*_SERVER_CODES, "unknown_custom"])
-    def test_a_5xx_body_hides_the_message(self, code: ErrorCode) -> None:
-        error = SystemError(_LEAKY, code=code)
+    @pytest.mark.parametrize(
+        ("code", "status", "message"),
+        [
+            ("system_error", 500, "An unexpected error occurred"),
+            ("service_unavailable", 503, "The service is temporarily unavailable"),
+            ("unknown_custom", 500, "An unexpected error occurred"),
+        ],
+        ids=["system-error", "service-unavailable", "unknown"],
+    )
+    def test_a_5xx_body_hides_the_message(
+        self, response_detail: DetailReader, code: str, status: int, message: str
+    ) -> None:
+        response = HttpErrorMapper().response_for(SystemError(_LEAKY, code=code))
+        assert (response.status, response_detail(response)) == (
+            status,
+            {"code": code, "message": message, "trace_id": get_trace_id()},
+        )
 
-        detail = _detail(HttpErrorMapper().response_for(error))
-
-        unavailable = code == ErrorCode.SERVICE_UNAVAILABLE
-        assert detail == {
-            ErrorField.CODE: code,
-            ErrorField.MESSAGE: "The service is temporarily unavailable"
-            if unavailable
-            else "An unexpected error occurred",
-            ErrorField.TRACE_ID: get_trace_id(),
-        }
-
-    def test_unknown_code_defaults_to_500(self) -> None:
-        class _AppCode(StrEnum):
-            UNKNOWN_CUSTOM = "unknown_custom"
-
-        class _CustomError(CodedError):
-            pass
-
-        err = _CustomError("oops", code=_AppCode.UNKNOWN_CUSTOM)
-        response = HttpErrorMapper().response_for(err)
-        assert response.status == 500
-
-    def test_detail_contains_code_and_message(self) -> None:
-        detail = _detail(HttpErrorMapper().response_for(NotFound("Order", id=42)))
+    def test_detail_contains_code_and_message(self, response_detail: DetailReader) -> None:
+        detail = response_detail(HttpErrorMapper().response_for(NotFound("Order", id=42)))
         assert detail["code"] == ErrorCode.NOT_FOUND
         assert "42" in detail["message"]
 
 
 class TestResponseFor:
-    def test_the_reply_carries_its_headers_as_ordered_pairs(self) -> None:
-        response = HttpErrorMapper().response_for(RateLimited(1.2))
+    def test_retry_after_is_read_after_materializing_public_detail(self) -> None:
+        class _QuotaLimited(RateLimited, Mapping[str, str]):
+            def public_detail(self) -> Mapping[str, str]:
+                return self
 
-        assert (response.status, response.headers) == (
-            HTTPStatus.TOO_MANY_REQUESTS,
-            (("Retry-After", "2"),),
-        )
+            def __iter__(self) -> Iterator[str]:
+                return iter(("quota",))
 
-    def test_the_fields_are_a_snapshot_taken_when_mapping(self) -> None:
+            def __len__(self) -> int:
+                return 1
+
+            def __getitem__(self, key: str) -> str:
+                if key != "quota":
+                    raise KeyError(key)
+                self.retry_after = 9
+                return "orders"
+
+        response = HttpErrorMapper().response_for(_QuotaLimited(1))
+
+        assert response.headers == (("Retry-After", "9"),)
+
+    def test_mapping_snapshots_the_top_level_public_field_bindings(self) -> None:
         class _Hinted(CodedError):
             def __init__(self) -> None:
                 super().__init__("hinted", code=ErrorCode.CONFLICT)
-                self.hint = {"attempt": 1}
+                self.detail_fields = {"hint": {"attempt": 1}}
 
             def public_detail(self) -> dict[str, Any]:
-                return {"hint": self.hint}
+                return self.detail_fields
 
         error = _Hinted()
         response = HttpErrorMapper().response_for(error)
-        error.hint = {"attempt": 2}
+        error.detail_fields["hint"] = {"attempt": 2}
 
         assert response.fields == (("hint", {"attempt": 1}),)
 
@@ -362,6 +390,17 @@ class TestResponseFor:
 
 
 class TestHttpErrorResponseIsAValue:
+    @pytest.mark.parametrize("key", ["code", "message", "trace_id"], ids=str)
+    def test_construction_rejects_reserved_fields(self, key: str) -> None:
+        with pytest.raises(ValueError, match=key):
+            HttpErrorResponse(HTTPStatus.FORBIDDEN, "forbidden", "denied", fields=((key, "x"),))
+
+    @pytest.mark.parametrize("missing", [[], ["a"]], ids=["hashable-fields", "list-field"])
+    def test_responses_are_unhashable(self, missing: list[str]) -> None:
+        response = HttpErrorMapper().response_for(Forbidden(missing=missing))
+        with pytest.raises(TypeError, match="unhashable"):
+            hash(response)
+
     @pytest.mark.parametrize(
         "response",
         [
@@ -371,9 +410,7 @@ class TestHttpErrorResponseIsAValue:
         ],
         ids=["malformed-body", "rate-limited", "not-found"],
     )
-    def test_it_hashes_copies_pickles_and_converts_to_a_dict(
-        self, response: HttpErrorResponse
-    ) -> None:
-        assert hash(response) == hash(copy.deepcopy(response))
+    def test_it_copies_pickles_and_converts_to_a_dict(self, response: HttpErrorResponse) -> None:
+        assert copy.deepcopy(response) == response
         assert pickle.loads(pickle.dumps(response)) == response
         assert dataclasses.asdict(response)["code"] == response.code

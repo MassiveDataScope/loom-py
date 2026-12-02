@@ -206,14 +206,9 @@ class HttpErrorMapper:
         message = self.public_message(status, error.message, reveal=error.public_message is True)
         code = error.code
         typed = self._typed_fields(error)
-        public = self._public_detail(error, owned=(*HttpErrorResponse.RESERVED_KEYS, *typed))
-        return HttpErrorResponse(
-            status,
-            code,
-            message,
-            self._headers(error, status),
-            tuple({**typed, **public}.items()),
-        )
+        public = self._public_detail(error, typed_keys=typed.keys())
+        fields = tuple({**typed, **public}.items())
+        return HttpErrorResponse(status, code, message, self._headers(error, status), fields)
 
     def _status_for(self, error: CodedError) -> HTTPStatus:
         """Return the error's declared status, or the one its code maps to.
@@ -246,12 +241,11 @@ class HttpErrorMapper:
         return fields
 
     @staticmethod
-    def _public_detail(error: CodedError, *, owned: Collection[str]) -> Mapping[str, Any]:
+    def _public_detail(error: CodedError, *, typed_keys: Collection[str]) -> Mapping[str, Any]:
         """Return the error's ``public_detail``.
 
-        *owned* is the keys the response already carries, including a
-        type-specific field such as ``entity``. A public field must not
-        replace one of them; keys are compared as text, so enum keys match.
+        A public field may not replace a reserved or type-specific field.
+        Keys are compared as text, so enum keys match.
         """
         try:
             extra = error.public_detail()
@@ -259,7 +253,8 @@ class HttpErrorMapper:
             raise _Misdeclared(f"public_detail raised {type(exc).__name__}") from None
         if not isinstance(extra, Mapping):
             raise _Misdeclared("public_detail did not return a mapping")
-        overlap = set(owned) & set(extra)
+        keys = set(extra)
+        overlap = HttpErrorResponse.reserved_fields(keys) | keys.intersection(typed_keys)
         if overlap:
             names = ", ".join(sorted(overlap))
             raise _Misdeclared(f"public_detail overrides a field the mapper owns: {names}")

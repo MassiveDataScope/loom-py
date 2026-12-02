@@ -23,7 +23,7 @@ Starlette, :mod:`loom.rest` or :mod:`loom.ai`.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from http import HTTPStatus
@@ -101,12 +101,17 @@ class HttpErrorResponse:
     shape every error of the framework has, and its ``trace_id`` is the active
     one, or ``null`` when there is none.
 
+    Responses are unhashable because field values may be mutable.
+
     Args:
         status: HTTP status of the reply.
         code: Stable machine-readable code.
         message: Text safe to show the caller.
         headers: Headers sent after ``content-type`` and ``content-length``.
         fields: Extra detail ``(key, value)`` pairs, in order, after ``trace_id``.
+
+    Raises:
+        ValueError: A field uses a reserved detail key.
     """
 
     status: HTTPStatus
@@ -115,12 +120,25 @@ class HttpErrorResponse:
     headers: tuple[tuple[str, str], ...] = ()
     fields: tuple[tuple[str, Any], ...] = ()
 
+    __hash__ = None
+
     RESERVED_KEYS: ClassVar[tuple[ErrorField, ...]] = (
         ErrorField.CODE,
         ErrorField.MESSAGE,
         ErrorField.TRACE_ID,
     )
     """The detail keys every reply owns; a field may not take one."""
+
+    def __post_init__(self) -> None:
+        overlap = self.reserved_fields(key for key, _ in self.fields)
+        if overlap:
+            names = ", ".join(sorted(overlap))
+            raise ValueError(f"fields use reserved detail keys: {names}")
+
+    @classmethod
+    def reserved_fields(cls, keys: Iterable[str]) -> set[str]:
+        """Return the supplied keys reserved for standard error detail."""
+        return set[str](cls.RESERVED_KEYS).intersection(keys)
 
     @classmethod
     def payload_too_large(cls, max_bytes: int) -> HttpErrorResponse:
