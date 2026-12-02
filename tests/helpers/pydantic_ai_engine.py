@@ -31,9 +31,9 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
 from loom.ai.abc import AgentEngine, DepsFactory, OutputCheck, StateShape
-from loom.ai.compiler._plan import AgentPlan, CompiledInstruction, CompiledOutput
+from loom.ai.compiler import AgentPlan, CompiledInstruction, CompiledOutput
+from loom.ai.compiler.phases import compile_output
 from loom.ai.compiler.phases._instructions import compile_instructions
-from loom.ai.compiler.phases._output import compile_output
 from loom.ai.declarative import JsonSchemaOutput, PolicySpec, TypeRefOutput
 from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.inference import InferenceTarget

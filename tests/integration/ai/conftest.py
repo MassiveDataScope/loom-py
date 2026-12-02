@@ -32,7 +32,7 @@ from loom.ai.abc import (
     McpToolInfo,
     StateShape,
 )
-from loom.ai.compiler._plan import (
+from loom.ai.compiler import (
     AgentPlan,
     CompiledCapability,
     CompiledConversation,

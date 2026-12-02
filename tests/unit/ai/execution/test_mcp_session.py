@@ -21,7 +21,8 @@ from types import CoroutineType
 from typing import Any
 
 from loom.ai.abc import ConcurrentMcpSession, McpToolCallResult, McpToolInfo
-from loom.ai.execution._mcp import SharedMcpSession, mcp_session_for
+from loom.ai.execution import SharedMcpSession
+from loom.ai.execution._mcp import mcp_session_for
 from tests.helpers.gates import CallGate, await_cancelled
 
 

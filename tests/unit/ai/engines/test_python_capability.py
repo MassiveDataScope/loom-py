@@ -21,7 +21,7 @@ import pytest
 from pydantic_ai.toolsets import FunctionToolset
 
 from loom.ai.abc import McpSession, ToolsetContext
-from loom.ai.compiler._plan import (
+from loom.ai.compiler import (
     AgentPlan,
     CompiledCapability,
     CompiledMcpCapability,

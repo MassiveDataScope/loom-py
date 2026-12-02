@@ -34,6 +34,7 @@ import pytest
 import yaml
 
 from loom.ai.abc import AgentHandle, McpHandle
+from loom.ai.compiler import AgentPlan
 from loom.ai.errors import AgentCompilationError, AgentErrorCode, AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost
 from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
@@ -48,7 +49,6 @@ from loom.rest.fastapi.auto import create_app
 from loom.testing.runner import McpHandleDouble, UseCaseTest
 from tests.helpers.ai import declared_markers
 from tests.integration.ai.conftest import (
-    AgentPlan,
     CountingEngineProvider,
     CountingMcpClientFactory,
     RecordingMcpSession,

@@ -6,7 +6,7 @@ from typing import cast
 
 import pytest
 
-from loom.ai.compiler._plan import CompiledNativeCapability
+from loom.ai.compiler import CompiledCapability, CompiledNativeCapability
 from loom.ai.declarative import PolicySpec
 from loom.ai.engines.pydantic_ai._capabilities import build_capabilities, build_toolsets
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
@@ -170,7 +170,6 @@ class TestAnnouncedCapabilityKinds:
 
     def test_fails_naming_the_kind_when_a_grant_has_no_builder(self) -> None:
         """A compiled grant of an unserved kind is refused, not silently dropped."""
-        from loom.ai.compiler._plan import CompiledCapability
         from loom.ai.engines.pydantic_ai._capabilities import build_capabilities
         from loom.ai.errors import AgentCompilationError
 
