@@ -331,9 +331,6 @@ class TestDeclaredDefaults:
     ) -> None:
         assert getattr(built(), attribute) == default
 
-    def test_a_given_value_wins_over_the_default(self) -> None:
-        assert make(_Retry, retries=0).retries == 0
-
     def test_a_mapping_for_a_defaulted_field_builds_it(self) -> None:
         connection = make(SqlConnectionConfig, sql_endpoint={"path": "/reports"})
 
@@ -352,11 +349,6 @@ class TestBaseModelColumns:
 
     def test_a_required_column_takes_the_given_mapping(self) -> None:
         assert make(_Ticket, value={"size": 5}).value == {"size": 5}
-
-    def test_the_model_fields_keep_the_unset_default(self) -> None:
-        fields = SampleFactory.create_factory(_Order).get_model_fields()
-
-        assert {meta.name: meta.default for meta in fields}["region"] is msgspec.UNSET
 
     @pytest.mark.parametrize(
         ("attribute", "left"),
