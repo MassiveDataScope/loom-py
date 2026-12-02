@@ -122,6 +122,11 @@ def get_column_fields(cls: type) -> dict[str, ColumnFieldInfo]:
     return dict(_column_fields(cls))
 
 
+def column_field_of(cls: type, name: str) -> ColumnFieldInfo | None:
+    """The column *name* of *cls*, read from its stored metadata; ``None`` when it is not one."""
+    return _column_fields(cls).get(name)
+
+
 @stored_on_class("__loom_column_fields__")
 def _column_fields(cls: type) -> Mapping[str, ColumnFieldInfo]:
     declared = _collect_inherited_dict_metadata(cls, "__loom_columns__")

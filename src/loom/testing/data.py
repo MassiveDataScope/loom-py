@@ -13,7 +13,8 @@ from polyfactory.factories.msgspec_factory import MsgspecFactory
 from polyfactory.field_meta import FieldMeta, Null
 
 from loom.core.model.base import BaseModel
-from loom.core.model.introspection import get_column_fields
+from loom.core.model.inference import Annotation
+from loom.core.model.introspection import column_field_of
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 
 T = TypeVar("T")
@@ -52,10 +53,24 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
 
     @classmethod
     def get_model_fields(cls) -> list[FieldMeta]:
-        """Read the fields of the model with the reader that matches its kind."""
+        """Read the fields of the model with the reader that matches its kind.
+
+        A ``BaseModel`` column that awaits a value is read with no default and
+        without ``UnsetType`` in its type, so it is generated from a value.
+        """
         if is_dataclass(cls.__model__):
             return super().get_model_fields()
-        return super(DataclassFactory, cls).get_model_fields()
+        fields = super(DataclassFactory, cls).get_model_fields()
+        return [
+            FieldMeta.from_type(
+                Annotation(meta.annotation).without(msgspec.UnsetType),
+                name=meta.name,
+                constraints=meta.constraints,
+            )
+            if cls._awaits_a_value(meta)
+            else meta
+            for meta in fields
+        ]
 
     @classmethod
     def get_provider_map(cls) -> dict[Any, Callable[[], Any]]:
@@ -99,13 +114,12 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
 
     @classmethod
     def should_use_default_value(cls, field_meta: FieldMeta) -> bool:
-        """Leave a field with a declared default to the model, unless it must be generated.
+        """Leave a field with a declared default to the model, unless a factory declares it.
 
-        A field a factory in the chain declares is generated, since a registered
-        factory declares a field to replace a default that is not valid on its
-        own. So is a ``BaseModel`` column that still awaits a value.
+        A registered factory declares a field to replace a default that is not
+        valid on its own, so the declared field is generated.
         """
-        if cls._declares(field_meta.name) or cls._awaits_a_value(field_meta):
+        if cls._declares(field_meta.name):
             return False
         return super().should_use_default_value(field_meta)
 
@@ -119,7 +133,7 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         """
         if field_meta.default is not msgspec.UNSET or not issubclass(cls.__model__, BaseModel):
             return False
-        column = get_column_fields(cls.__model__).get(field_meta.name)
+        column = column_field_of(cls.__model__, field_meta.name)
         return column is not None and not column.field.is_filled_by_store
 
     @classmethod
@@ -143,16 +157,19 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
 def make(model: type[T], /, **fields: Any) -> T:
     """Build a valid instance of *model*.
 
-    A value in *fields* is used as given, except a mapping (or a list of
-    mappings) for a nested type, which builds that field from those values. A
-    field the caller leaves out keeps the model's declared default (``default``
-    or ``default_factory``); on a ``BaseModel``, a column left ``UNSET`` is
-    generated unless loom or the store fills it (autoincrement, derived key,
-    server default, on-update value). A field declared by a registered
-    ``SampleFactory`` subclass comes from it. Every other field is generated
-    deterministically (the same call builds the same values), honouring the
-    ``Annotated`` constraints of the type. A test must pass explicitly every
-    value it asserts on, because generated values may change.
+    A value in *fields* is used as given, except a non-empty mapping for a
+    field typed as a dataclass or Struct (or an ``Optional`` of one), or a
+    non-empty list of mappings for a list of them, which builds that field from
+    those values. A field the caller leaves out keeps the model's declared
+    default (``default`` or ``default_factory``); on a ``BaseModel``, a column
+    left ``UNSET`` is generated unless loom or the store fills it
+    (autoincrement, derived key, server default, on-update value). A field
+    declared by a registered ``SampleFactory`` subclass comes from it. Every
+    other field is generated from a fixed seed, honouring the ``Annotated``
+    constraints of the type, so the same call builds the same values except
+    those drawn up to the current time (``datetime``, ``date``). A test must
+    pass explicitly every value it asserts on, because generated values may
+    change.
 
     Args:
         model: A dataclass or msgspec Struct.

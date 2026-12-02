@@ -10,24 +10,26 @@ from urllib.parse import urlparse
 
 import msgspec
 import pytest
-from polyfactory.fields import Use
+from polyfactory.fields import PostGenerated, Use
 
 from loom.ai.declarative import PolicySpec
 from loom.core.model import (
     BaseModel,
     BigInteger,
     BusinessKey,
+    Cardinality,
     ColumnField,
     CreatedAtField,
     KeyHash,
     LoomFrozenStruct,
     ProjectionField,
+    RelationField,
 )
 from loom.core.model.enums import ServerOnUpdate
 from loom.core.model.redaction import MASK, Dsn, RedactedMap, Secret
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository.query import MAX_PAGE_LIMIT, MIN_PAGE_LIMIT, PageParams
-from loom.core.stores.sql.config import SqlConnectionConfig, SqlEndpointConfig
+from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.testing import SampleFactory, make
 
 BUILDS = 200
@@ -236,9 +238,41 @@ class _Order(BaseModel):
     id: int = ColumnField(primary_key=True, autoincrement=True)
     region: str = ColumnField()
     quantity: int = ColumnField(default=0)
+    plain: int = 4
+    maybe: str | None = None
+    note: str = msgspec.UNSET
     created_at: datetime = CreatedAtField()
     touched_at: datetime = ColumnField(server_onupdate=ServerOnUpdate.NOW)
+    lines: list[dict[str, Any]] = RelationField(
+        foreign_key="order_id", cardinality=Cardinality.ONE_TO_MANY
+    )
     line_count: int = ProjectionField(loader=None)
+
+
+class _Tally(BaseModel):
+    __tablename__ = "make_defaults_tallies"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    first: str | int = 1
+    second: str | int = 2
+    third: str | int = 3
+    region: str | msgspec.UnsetType = ColumnField()
+
+
+@dataclass(frozen=True)
+class _Part:
+    size: int = 1
+
+
+@dataclass(frozen=True)
+class _Budget:
+    seen: int
+    part: _Part = field(default_factory=_Part)
+
+
+class _BudgetFactory(SampleFactory[_Budget]):
+    __set_as_default_factory_for_type__ = True
+
+    seen = PostGenerated(lambda _name, values: len(values))
 
 
 class _Ledger(BaseModel):
@@ -288,14 +322,24 @@ class TestDeclaredDefaults:
         assert make(_Retry, retries=0).retries == 0
 
     def test_a_mapping_for_a_defaulted_field_builds_it(self) -> None:
-        connection = make(SqlConnectionConfig, sql_endpoint={"enabled": False})
+        connection = make(SqlConnectionConfig, sql_endpoint={"path": "/reports"})
 
-        assert connection.sql_endpoint == make(SqlEndpointConfig, enabled=False)
+        assert connection.sql_endpoint.path == "/reports"
+
+    def test_a_post_generated_field_does_not_see_a_kept_default(self) -> None:
+        assert make(_Budget).seen == 0
 
 
 class TestBaseModelColumns:
-    def test_an_unset_column_nothing_fills_is_generated(self) -> None:
-        assert isinstance(make(_Order).region, str)
+    @pytest.mark.parametrize(
+        "model",
+        [
+            pytest.param(_Order, id="plain-type"),
+            pytest.param(_Tally, id="unset-in-type"),
+        ],
+    )
+    def test_an_unset_column_nothing_fills_is_generated(self, model: type[Any]) -> None:
+        assert isinstance(make(model).region, str)
 
     @pytest.mark.parametrize(
         ("attribute", "left"),
