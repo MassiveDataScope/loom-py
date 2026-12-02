@@ -165,13 +165,13 @@ class _ShiftingDetail(CodedError):
 
 
 class _RaisingReservedValue(Mapping[str, Any]):
-    """A mapping whose reserved ``message`` value raises when read."""
+    """A mapping whose reserved ``message`` value raises when read, even through its length."""
 
     def __iter__(self) -> Iterator[str]:
         return iter(["message"])
 
     def __len__(self) -> int:
-        return 1
+        return len(list(self.items()))
 
     def __getitem__(self, key: str) -> str:
         raise RuntimeError("secret-value-read")
