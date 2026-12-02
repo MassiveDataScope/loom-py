@@ -52,6 +52,9 @@ class PartialKind(StrEnum):
         return "uq" if self.is_unique else "ix"
 
 
+_NO_PRIMARY_KEY = "No primary key field found on {model}"
+
+
 @dataclass(frozen=True, slots=True)
 class PartialIndex:
     """An index over ``columns`` restricted to the rows matching ``where``."""
@@ -174,7 +177,7 @@ def get_id_attributes(cls: type) -> tuple[str, ...]:
     """
     names = tuple(name for name, info in get_column_fields(cls).items() if info.field.primary_key)
     if not names:
-        raise InvalidValue(f"No primary key field found on {cls.__name__}")
+        raise InvalidValue(_NO_PRIMARY_KEY.format(model=cls.__name__))
     return names
 
 
@@ -487,7 +490,9 @@ def derived_key_of(cls: type) -> DerivedKey | None:
     if len(derived) > 1 and (len(primary) != 1 or primary[0] not in derived):
         raise InvalidValue(f"{prefix} is declared on {', '.join(derived)}; only one field derives")
     name = primary[0] if len(derived) > 1 else next(iter(derived))
-    if get_id_attributes(cls) != (name,):
+    if not primary:
+        raise InvalidValue(_NO_PRIMARY_KEY.format(model=cls.__name__))
+    if primary != (name,):
         raise InvalidValue(f"{prefix} {name!r} must be the model's single primary-key field")
     ordered = (name, *(other for other in derived if other != name))
     not_text = next((field for field in ordered if derived[field].python_type is not str), None)

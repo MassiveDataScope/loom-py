@@ -125,7 +125,7 @@ def _server_generated_names(model: type[Any]) -> frozenset[str]:
     excluded: set[str] = set()
     for name, info in get_column_fields(model).items():
         f = info.field
-        if f.primary_key or f.autoincrement or f.server_default is not None or f.derived:
+        if f.primary_key or f.key_fill is not None:
             excluded.add(name)
     return frozenset(excluded)
 

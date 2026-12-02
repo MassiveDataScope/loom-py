@@ -55,10 +55,11 @@ decode or convert, `make()`), if the id is unset and the model holds every busin
 If a field is missing, or is empty text (`""`, or an `Enum` whose value is `""`), the id stays
 unset: two rows with an empty key part would otherwise share an id. Whitespace is text and is
 hashed as given. `key_for` and every repository create given a struct (the model or a command)
-refuse such a row, naming the first
-business-key field, in key order, that has no value or no canonical form. A supplied id is never
-recomputed, so a row read from
-the database carries its stored id and pays no hashing. The id field is declared `str`: a reader
+refuse such a row. Presence is checked before content: the error names the first business-key
+field, in key order, that is missing, and only when every field is present the first that has no
+value or no canonical form. With the key `(portal, external_id)`, `{"portal": ""}` reports
+`external_id` missing. A supplied id is never recomputed, so a row read from the database
+carries its stored id and pays no hashing. The id field is declared `str`: a reader
 always sees a `str`, because rows come from the store with their id; only a model built before
 its key is complete holds `msgspec.UNSET`. An `__post_init__` of your own keeps working without
 calling `super()`: the id is derived first.
@@ -69,9 +70,11 @@ Listing(portal="idealista").id                      # msgspec.UNSET
 ```
 
 **The repository checks.** At `create` and `create_many` every repository (SQLAlchemy, Mongo,
-DynamoDB and `InMemoryRepository`) completes an unset id, verifies that a supplied id equals
-`Listing.key_for(row)`, and refuses a row still missing a business-key field, naming the model
-and the field. A mismatch stores nothing. An update that writes a business-key field is refused,
+DynamoDB and `InMemoryRepository`) given a struct (the model or a command) completes an unset id
+and every other derived field, verifies that a supplied value equals the derived one, and refuses
+a row still missing a business-key field, naming the model and the field. A mismatch stores
+nothing. A plain `dict` given to the SQLAlchemy repository's `create` or `create_many` is written
+as given, without these checks. An update that writes a business-key field is refused,
 even with an equal value.
 
 Identity must be known at creation: every business-key field has a value before the row is

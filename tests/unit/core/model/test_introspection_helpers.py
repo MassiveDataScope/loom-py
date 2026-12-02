@@ -430,11 +430,14 @@ class _Priced(BaseModel):
 
 
 class TestColumnFieldInfo:
-    def test_where_derived_was_declared_takes_no_part_in_equality_or_hash(self) -> None:
+    def test_where_derived_was_declared_takes_no_part_in_equality_hash_or_repr(self) -> None:
         info = get_column_fields(_Shelf)["label"]
         declared_in_annotation = replace(info, derives_in_annotation=True)
 
-        assert len({info, declared_in_annotation}) == 1
+        assert (len({info, declared_in_annotation}), repr(declared_in_annotation)) == (
+            1,
+            repr(info),
+        )
 
 
 class TestScalarColumnAnnotations:

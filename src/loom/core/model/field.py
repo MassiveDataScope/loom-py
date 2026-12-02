@@ -77,8 +77,9 @@ def ColumnField(
 ) -> Any:
     """Declare column metadata without using explicit ``Annotated`` syntax.
 
-    ``derived`` marks the single primary-key field the repository fills from the
-    model's ``__business_key__`` with that formula.
+    ``derived`` marks a field the model and the repository fill from the
+    model's ``__business_key__`` with that formula: the single primary-key
+    field and, beside a derived primary key, any other ``str`` field.
     """
     selected_type = db_type or column_type
     return cast(
