@@ -11,12 +11,13 @@ from __future__ import annotations
 import asyncio
 import pickle
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, get_type_hints
 
 import pytest
 from celery.backends.base import BaseBackend
 from pymongo import AsyncMongoClient
 
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import (
     ForeignSessionError,
     NestedElevation,
@@ -524,6 +525,13 @@ class TestUnscoped:
             after = current_scope()
 
         assert after is scope
+
+
+class TestStoreChannel:
+    def test_its_return_annotation_resolves_at_runtime(self) -> None:
+        hints = get_type_hints(InvocationScope.store_channel)
+
+        assert hints["return"] == PostCommitChannel | None
 
 
 def _unit_of_work(store: PhasedStore) -> UnitOfWork:
