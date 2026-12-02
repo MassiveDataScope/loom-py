@@ -3,11 +3,13 @@
 ## 💥 Breaking
 
 - **core:** these public names moved to their owners with no alias.
-  - `merge_extra(built, extra, connection, ...)` → `connection.merge_extra(built, extra, ...)`.
+  - `merge_extra(built, extra, connection, ...)` → `connection.merge_extra(built, extra, ...)`. The shared merge compares names exactly. The Mongo builders still reject reserved option names regardless of case.
   - `drain_after_failure(channel)` → `channel.drain_after_failure()`.
   - `ContributorRef.contributor_callable()` → `ContributorRef.resolve()`.
-  - `get_command_fields(cls)`, `get_input_fields(cls)`, `get_calculated_fields(cls)`, `get_internal_fields(cls)`, `get_patch_fields(cls)` and `is_patch_command(cls)` → `CommandFields.of(cls).by_name`, `.input`, `.calculated`, `.internal`, `.patch` and `.is_patch`, respectively. Use `dict(fields.by_name)` for a mutable copy.
+  - `get_command_fields(cls)`, `get_input_fields(cls)`, `get_calculated_fields(cls)`, `get_internal_fields(cls)`, `get_patch_fields(cls)` and `is_patch_command(cls)` → `CommandFields.of(cls).by_name`, `.input`, `.calculated`, `.internal`, `.patch` and `.is_patch`, respectively. Pass the class positionally. The old accessors also accepted `cls=`. Use `dict(fields.by_name)` for a mutable copy.
+  - `Command.from_payload` resolves field names per command class, including when a parent skips `super().__init_subclass__()` and its payload cache is already populated. Child fields supplied by either their Python or encoded names are accepted and recorded by their Python names in `fields_set`.
   - `Interval` → `PartitionInterval`. `validate_interval(interval=...)` → `PartitionInterval.parse(text=...)`. Passing an unhashable interval such as `[]` to `PartitionInterval.parse`, `PartitionRange.from_date_range`, `EnsureRangePartitionsOp` or `DetachRangePartitionsOp` now raises `InvalidValue` instead of `TypeError`.
+  - `EnsureRangePartitionsOp.interval` and `DetachRangePartitionsOp.interval` now hold a `PartitionInterval`. Its repr is, for example, `<PartitionInterval.DAY: 'day'>`. String equality and rendered migration code are unchanged.
   - `range_partitions(...)` → `PartitionRange.from_date_range(...)`. `partition_name(...)` → `PartitionRange.name_for(...)`. Pass a `PartitionInterval` to `name_for`. Direct strings raise `AttributeError`. Parse interval text at the caller with `PartitionInterval.parse(text)`.
   - `audited_table(model, ...)` → `AuditedTable.from_model(model, ...)`.
 

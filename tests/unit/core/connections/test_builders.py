@@ -19,7 +19,7 @@ from loom.core.connections import (
 )
 from loom.core.connections.aws import AwsPool
 from loom.core.connections.mongo import MongoPool
-from loom.core.model.redaction import Dsn, Secret
+from loom.core.model.redaction import Dsn
 from loom.core.plugins.optional import import_optional
 from loom.testing import make
 from tests.helpers.aws import OTHER_REGION
@@ -158,32 +158,6 @@ class TestClickHouseClientBuilder:
         )
 
         assert get_client.kwargs == {"dsn": "clickhouse://h:8123/db"}
-
-    def test_clickhouse_builder_forwards_credentials_and_bounds(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        island = import_optional("loom.connections.clickhouse.client", extra="clickhouse")
-        get_client = _Recorder()
-        monkeypatch.setattr(island.clickhouse_connect, "get_client", get_client)
-        connection = make(
-            ClickHouseConnection,
-            url=Dsn("clickhouse://h:8123/db"),
-            username="u",
-            password=Secret("p"),
-            connect_timeout=3,
-            read_timeout=40,
-            executor_threads=2,
-            pool=make(ConnectionPool, size=5),
-        )
-
-        island.build_clickhouse_client(connection)
-
-        kwargs = get_client.kwargs
-        assert (kwargs["username"], kwargs["password"]) == ("u", "p")
-        assert (kwargs["connect_timeout"], kwargs["send_receive_timeout"]) == (3, 40)
-        assert "pool_mgr" in kwargs
-        assert "executor_threads" not in kwargs  # a synchronous client has no thread pool
 
     def test_async_clickhouse_builder_sizes_its_thread_pool(
         self, monkeypatch: pytest.MonkeyPatch

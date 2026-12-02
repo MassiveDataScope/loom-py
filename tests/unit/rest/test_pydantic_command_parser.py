@@ -23,30 +23,12 @@ class UpdateUser(Command, frozen=True):
 
 class TestCompileSchema:
     def test_returns_pydantic_base_model_subclass(self) -> None:
-        adapter = PydanticCommandParser()
-        schema = adapter.compile_schema(CreateUser)
-
+        schema = PydanticCommandParser().compile_schema(CreateUser)
         assert issubclass(schema, pydantic.BaseModel)
 
-    @pytest.mark.parametrize(
-        "expected",
-        [
-            pytest.param("tenant_id", id="excludes_internal_fields"),
-            pytest.param("slug", id="excludes_calculated_fields"),
-        ],
-    )
-    def test_excludes_hidden_fields(self, expected: str) -> None:
-        adapter = PydanticCommandParser()
-        schema = adapter.compile_schema(CreateUser)
-
-        assert expected not in schema.model_fields
-
-    def test_includes_input_fields(self) -> None:
-        adapter = PydanticCommandParser()
-        schema = adapter.compile_schema(CreateUser)
-
-        assert "email" in schema.model_fields
-        assert "name" in schema.model_fields
+    def test_schema_has_exactly_the_public_fields(self) -> None:
+        schema = PydanticCommandParser().compile_schema(CreateUser)
+        assert set(schema.model_fields) == {"email", "name"}
 
     def test_schema_is_cached(self) -> None:
         adapter = PydanticCommandParser()
@@ -68,9 +50,8 @@ class TestRegister:
         adapter = PydanticCommandParser()
         adapter.register(CreateUser)
 
-        cmd, fields_set = adapter.parse(CreateUser, {"email": "a@b.com", "name": "Alice"})
-        assert isinstance(cmd, CreateUser)
-        assert cmd.email == "a@b.com"
+        cmd, _ = adapter.parse(CreateUser, {"email": "a@b.com", "name": "Alice"})
+        assert cmd == make(CreateUser, email="a@b.com", name="Alice", slug="", tenant_id="")
 
 
 class TestParse:
@@ -84,6 +65,7 @@ class TestParse:
         class Child(Parent):
             order_id: int
 
+        Parent.from_payload({})
         parsed = PydanticCommandParser().parse(Child, {"order_id": 7, "token": "client"})
 
         assert parsed == (make(Child, order_id=7, token=None), frozenset({"order_id"}))
@@ -92,18 +74,14 @@ class TestParse:
         adapter = PydanticCommandParser()
         cmd, fields_set = adapter.parse(CreateUser, {"email": "a@b.com", "name": "Alice"})
 
-        assert isinstance(cmd, CreateUser)
-        assert cmd.email == "a@b.com"
-        assert cmd.name == "Alice"
+        assert cmd == make(CreateUser, email="a@b.com", name="Alice", slug="", tenant_id="")
         assert fields_set == frozenset({"email", "name"})
 
     def test_patch_command_tracks_partial_fields(self) -> None:
         adapter = PydanticCommandParser()
         cmd, fields_set = adapter.parse(UpdateUser, {"email": "new@b.com"})
 
-        assert isinstance(cmd, UpdateUser)
-        assert cmd.email == "new@b.com"
-        assert cmd.name is None
+        assert cmd == make(UpdateUser, email="new@b.com", name=None, tenant_id="")
         assert fields_set == frozenset({"email"})
 
     def test_validation_error_propagates(self) -> None:
@@ -116,5 +94,4 @@ class TestParse:
         adapter = PydanticCommandParser()
         cmd, _ = adapter.parse(CreateUser, {"email": "a@b.com", "name": "Alice"})
 
-        assert cmd.slug == ""
-        assert cmd.tenant_id == ""
+        assert (cmd.slug, cmd.tenant_id) == ("", "")

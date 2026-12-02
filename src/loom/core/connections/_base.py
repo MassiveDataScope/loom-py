@@ -59,7 +59,6 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
         extra: Mapping[str, Any],
         *,
         reserved: Collection[str] = (),
-        case_insensitive: bool = False,
     ) -> dict[str, Any]:
         """Merge a context's own client options into the options built from a connection.
 
@@ -74,8 +73,6 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
             extra: The context's options.
             reserved: Further option names the island decides outside *built*
                 (the boto3 session's ``region_name``...).
-            case_insensitive: Compare option names ignoring case, for a driver
-                that reads them so (pymongo: ``maxpoolsize`` is ``maxPoolSize``).
 
         Returns:
             *built* updated with *extra*.
@@ -84,9 +81,8 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
             InvalidValue: When *extra* names a field of this connection, an option of
                 *built* or a reserved option, naming each.
         """
-        fold = str.lower if case_insensitive else str
-        taken = {fold(name) for name in (*self.__struct_fields__, *built, *reserved)}
-        clashes = sorted(name for name in extra if fold(name) in taken)
+        taken = {*self.__struct_fields__, *built, *reserved}
+        clashes = sorted(taken.intersection(extra))
         if clashes:
             raise InvalidValue(
                 f"{type(self).__name__} already decides {', '.join(clashes)}; "

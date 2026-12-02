@@ -22,6 +22,10 @@ class PlainCommand(Command, frozen=True):
 
 
 class TestCommandFields:
+    def test_requires_the_command_type_positionally(self) -> None:
+        with pytest.raises(TypeError, match="positional-only"):
+            CommandFields.of(command_type=MixedCommand)  # type: ignore[call-arg]
+
     def test_returns_only_command_fields(self) -> None:
         assert set(CommandFields.of(MixedCommand).by_name) == {"tenant_id", "is_adult"}
 

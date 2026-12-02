@@ -77,11 +77,6 @@ class PartitionRange:
     upper: str
 
     @classmethod
-    def from_period(cls, table: str, period: dt.date, interval: PartitionInterval) -> Self:
-        """Build the partition of table starting at period."""
-        return cls._from_bounds(table, period, interval.following(period), interval)
-
-    @classmethod
     def from_date_range(
         cls,
         table: str,

@@ -14,19 +14,12 @@ from loom.testing import make
 
 class TestPartitionRangeNaming:
     def test_name_for_accepts_the_last_day(self) -> None:
-        assert (
-            PartitionRange.name_for("events", dt.date.max, PartitionInterval.DAY)
-            == "events_p99991231"
-        )
+        name = PartitionRange.name_for("events", dt.date.max, PartitionInterval.DAY)
+        assert name == "events_p99991231"
 
     def test_name_for_rejects_an_unparsed_interval(self) -> None:
         with pytest.raises(AttributeError, match="suffix"):
             PartitionRange.name_for("events", dt.date(2026, 2, 28), "day")  # type: ignore[arg-type]
-
-
-class TestPartitionInterval:
-    def test_parse_accepts_text_as_a_keyword(self) -> None:
-        assert PartitionInterval.parse(text="day") is PartitionInterval.DAY
 
 
 class AcmePartitionEvent(BaseModel, RowScoped):
@@ -139,18 +132,15 @@ class TestPartitionDeclaration:
             "events", dt.date(2026, 11, 15), dt.date(2027, 2, 1)
         )
 
-        assert partitions == tuple(
-            make(PartitionRange, name=name, lower=lower, upper=upper)
-            for name, lower, upper in (
-                ("events_p202611", "2026-11-01 00:00:00+00", "2026-12-01 00:00:00+00"),
-                ("events_p202612", "2026-12-01 00:00:00+00", "2027-01-01 00:00:00+00"),
-                ("events_p202701", "2027-01-01 00:00:00+00", "2027-02-01 00:00:00+00"),
-            )
-        )
+        assert [(p.name, p.lower, p.upper) for p in partitions] == [
+            ("events_p202611", "2026-11-01 00:00:00+00", "2026-12-01 00:00:00+00"),
+            ("events_p202612", "2026-12-01 00:00:00+00", "2027-01-01 00:00:00+00"),
+            ("events_p202701", "2027-01-01 00:00:00+00", "2027-02-01 00:00:00+00"),
+        ]
 
     def test_daily_partitions_cross_the_month_boundary(self) -> None:
         daily = PartitionRange.from_date_range(
-            "events", dt.date(2026, 2, 28), dt.date(2026, 3, 2), "day"
+            "events", dt.date(2026, 2, 28), dt.date(2026, 3, 2), PartitionInterval.parse(text="day")
         )
 
         assert [p.name for p in daily] == ["events_p20260228", "events_p20260301"]

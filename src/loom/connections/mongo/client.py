@@ -59,4 +59,6 @@ def _options(connection: MongoConnection, extra: dict[str, Any]) -> dict[str, An
     built = reveal_for_driver(connection.client_options())
     if connection.server_api_version is not None:
         built["server_api"] = ServerApi(connection.server_api_version)
-    return connection.merge_extra(built, extra, case_insensitive=True)
+    taken = {str.lower(name) for name in (*connection.__struct_fields__, *built)}
+    reserved = {name for name in extra if str.lower(name) in taken}
+    return connection.merge_extra(built, extra, reserved=reserved)

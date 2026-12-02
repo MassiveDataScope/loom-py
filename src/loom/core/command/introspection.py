@@ -36,7 +36,7 @@ class CommandFields:
         return result
 
     @staticmethod
-    def of(command_type: type) -> CommandFields:
+    def of(command_type: type, /) -> CommandFields:
         """Snapshot the field markers resolved on the struct's class hierarchy."""
         markers = getattr(command_type, "__command_fields__", {})
         return CommandFields(command_type, MappingProxyType(dict(markers)))

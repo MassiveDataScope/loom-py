@@ -36,17 +36,13 @@ _DISCRIMINATOR = "discriminator"
 _MAPPING = "mapping"
 
 
-class _TokenMarkers:
-    __command_fields__ = {"token": make(CommandField, internal=True)}
-
-
 class _OwnMarkers(msgspec.Struct):
-    __command_fields__ = _TokenMarkers.__command_fields__
+    __command_fields__ = {"token": make(CommandField, internal=True)}
     token: str
 
 
-class _InheritedMarkers(msgspec.Struct, _TokenMarkers):
-    token: str
+class _InheritedMarkers(_OwnMarkers):
+    pass
 
 
 class FooRequest(msgspec.Struct):
@@ -77,7 +73,7 @@ class TestRequestSchema:
             token: str
             order_id: int
 
-        SubmitOrder.__command_fields__ = _TokenMarkers.__command_fields__
+        SubmitOrder.__command_fields__ = _OwnMarkers.__command_fields__
         components: dict[str, Any] = {}
         _command_request_schema(SubmitOrder, components)
 

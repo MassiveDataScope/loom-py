@@ -54,6 +54,13 @@ def _kinds(operations: list[ops.MigrateOperation]) -> list[type]:
 
 
 class TestPartitionOperations:
+    @pytest.mark.parametrize(
+        "operation", [EnsureRangePartitionsOp, DetachRangePartitionsOp], ids=["ensure", "detach"]
+    )
+    def test_interval_has_an_enum_repr_and_string_equality(self, operation: type) -> None:
+        interval = operation("events", "2026-01-01", "2026-01-02", "day").interval
+        assert (repr(interval), interval) == ("<PartitionInterval.DAY: 'day'>", "day")
+
     def test_creating_a_partitioned_table_renders_its_partitioning_under_the_hatch(
         self, application: StoreSchema
     ) -> None:
