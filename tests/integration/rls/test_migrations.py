@@ -19,7 +19,7 @@ import pytest
 import yaml
 from alembic import command
 from alembic.config import CommandLine
-from sqlalchemy import Connection, Engine, event, text
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
@@ -37,6 +37,7 @@ from tests.integration.rls.conftest import (
     application_for,
     execute,
     scalar,
+    streamed_results,
     upgraded_trees,
 )
 
@@ -365,15 +366,8 @@ class TestMigrations:
         with pytest.raises(ConfigError, match=extra_only):
             await asyncio.to_thread(check, config, trees.application)
 
-        def streamed(connection: Connection) -> None:
-            connection.execution_options(stream_results=True)
-
-        event.listen(Engine, "engine_connect", streamed)
-        try:
-            with pytest.raises(ConfigError, match=extra_only):
-                await asyncio.to_thread(check, config, trees.application)
-        finally:
-            event.remove(Engine, "engine_connect", streamed)
+        with streamed_results(), pytest.raises(ConfigError, match=extra_only):
+            await asyncio.to_thread(check, config, trees.application)
 
         await execute(
             database.superuser,

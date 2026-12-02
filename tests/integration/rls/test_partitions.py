@@ -11,6 +11,7 @@ import datetime as dt
 import secrets
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -224,7 +225,7 @@ class TestPartitions:
         ids=["shared-roles", "retention-months", "scram-iterations"],
     )
     async def test_a_hand_built_bootstrap_is_refused_before_the_lock_timeout_is_read(
-        self, hand_built: HandBuilt, changes: dict[str, object], refusal: str
+        self, hand_built: HandBuilt, changes: dict[str, Any], refusal: str
     ) -> None:
         database, store = hand_built(**changes)
 

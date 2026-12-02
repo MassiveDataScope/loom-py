@@ -12,10 +12,11 @@ import asyncio
 import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 import yaml
@@ -489,6 +490,7 @@ _LABELS = (
     ("statement_timeout", "timeouts"),
     ("set_config('lock_timeout'", "lock_timeout"),
     ("pg_catalog, pg_temp", "guard_first"),
+    ("pg_catalog.pg_class.relname", "table_check"),
     ("prepare_version_tables", "prepare"),
     ("assert_scoped_schema", "assert"),
 )
@@ -548,7 +550,18 @@ async def damaged_guard(
 
 
 SHARED_ROLES = make(DatabaseRoles, owner="notes_shared_owner", migrator="notes_shared_owner")
-HandBuilt = Callable[..., tuple[ScopedDatabase, StoreSchema]]
+
+
+class HandBuilt(Protocol):
+    """Build a store over the ``notes`` database whose bootstrap takes the given settings."""
+
+    def __call__(
+        self,
+        *,
+        roles: DatabaseRoles = ...,
+        audit_retention_months: int | None = ...,
+        scram_iterations: int = ...,
+    ) -> tuple[ScopedDatabase, StoreSchema]: ...
 
 
 @pytest.fixture
@@ -563,3 +576,17 @@ async def hand_built(scoped_database: BootstrapFactory, tmp_path: Path) -> HandB
         return database, replace(application, bootstrap=replace(bootstrap, **changes))
 
     return built
+
+
+@contextmanager
+def streamed_results() -> Iterator[None]:
+    """Every engine connection opened inside the block streams its results (``stream_results``)."""
+
+    def streamed(connection: Connection) -> None:
+        connection.execution_options(stream_results=True)
+
+    event.listen(Engine, "engine_connect", streamed)
+    try:
+        yield
+    finally:
+        event.remove(Engine, "engine_connect", streamed)

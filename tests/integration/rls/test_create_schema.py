@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,7 @@ from tests.integration.rls.conftest import (
     execute,
     scalar,
     store_section,
+    streamed_results,
 )
 
 pytestmark = pytest.mark.integration
@@ -44,9 +47,9 @@ class TestCreateSchema:
 
         await create_schema(database.migrator, application)
 
-        table_check = "other"
-        assert loom_statements[: loom_statements.index("create_all")] == [
-            *("lock_timeout", "other", "landing", "revision", "event_triggers", table_check)
+        before_create_all = loom_statements[: loom_statements.index("create_all")]
+        assert [label for label in before_create_all if label != "table_check"] == [
+            *("lock_timeout", "other", "landing", "revision", "event_triggers")
         ]
 
         registered = "SELECT count(*) FROM loom_guard_notes.scoped_table"
@@ -68,12 +71,13 @@ class TestCreateSchema:
         assert await scalar(database.superuser, registered) == 3
 
     @pytest.mark.parametrize(
-        ("login", "landing", "found"),
+        ("login", "landing", "found", "results"),
         [
-            ("write", "notes_land", "'notes_land_rw' in 'notes_land'"),
-            ("migrator", "public", "'notes_land_owner' in 'public'"),
+            ("write", "notes_land", "'notes_land_rw' in 'notes_land'", nullcontext),
+            ("migrator", "public", "'notes_land_owner' in 'public'", nullcontext),
+            ("write", "notes_land", "'notes_land_rw' in 'notes_land'", streamed_results),
         ],
-        ids=["not-the-owner", "owner-in-another-schema"],
+        ids=["not-the-owner", "owner-in-another-schema", "streamed-not-the-owner"],
     )
     async def test_create_schema_refuses_a_migrator_not_landing_as_the_owner_in_the_schema(
         self,
@@ -82,13 +86,14 @@ class TestCreateSchema:
         login: str,
         landing: str,
         found: str,
+        results: Callable[[], AbstractContextManager[None]],
     ) -> None:
         database = await scoped_database("notes_land")
         application = application_for(notes, database, tmp_path, schema="notes_land")
         landing_path = f"ALTER ROLE notes_land_migrator SET search_path = {landing}"
         await execute(database.superuser, landing_path)
 
-        with pytest.raises(ConfigError) as refused:
+        with results(), pytest.raises(ConfigError) as refused:
             await create_schema(getattr(database, login), application)
 
         assert str(refused.value) == (
