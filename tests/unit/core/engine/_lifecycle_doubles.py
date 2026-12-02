@@ -10,7 +10,7 @@ import pytest
 
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.engine.post_commit import active_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.job.context import add_pending_dispatch
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.scope import current_scope
@@ -203,7 +203,7 @@ class DispatchThenFail(UseCase[Any, str]):
 
 def context_is_clean() -> bool:
     """Whether no invocation scope or channel stays bound."""
-    return current_scope() is None and active_channel() is None
+    return current_scope() is None and PostCommitChannel.active_channel() is None
 
 
 def start_hanging(executor: UseCaseExecutor) -> tuple[asyncio.Task[None], list[bool]]:

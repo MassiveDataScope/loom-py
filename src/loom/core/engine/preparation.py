@@ -78,6 +78,156 @@ class _PlanSteps:
     fetches: tuple[Fetch, ...]
     check: Bind | None
 
+    @classmethod
+    def from_plan(
+        cls,
+        plan: ExecutionPlan,
+        executions: Callable[[ExecutionPlan], Bind | None],
+        load: FetchOne,
+        exist: FetchOne,
+    ) -> _PlanSteps:
+        binds = (
+            cls._query(plan),
+            cls._params(plan),
+            cls._caller(plan),
+            cls._delivery(plan),
+            executions(plan),
+            cls._command(plan),
+        )
+        fetches: tuple[Fetch, ...] = (
+            *((load, step, f"Load {step.entity_type.__name__}") for step in plan.load_steps),
+            *((exist, step, f"Exists {step.entity_type.__name__}") for step in plan.exists_steps),
+        )
+        checks = (cls._computes(plan), cls._rules(plan))
+        return cls(
+            plan,
+            _combined(binds),
+            fetches,
+            _combined(checks),
+        )
+
+    @staticmethod
+    def _computes(plan: ExecutionPlan) -> Bind | None:
+        binding = plan.input_binding
+        if binding is None or not plan.compute_steps:
+            return None
+        computes = tuple((step, f"Compute {step.label}") for step in plan.compute_steps)
+
+        def apply(call: _ExecuteArguments) -> None:
+            command = call.bound[binding.name]
+            for step, label in computes:
+                command = step.apply(command, call.fields_set, call.bound)
+                call.started.step(label)
+            call.bound[binding.name] = command
+
+        return apply
+
+    @staticmethod
+    def _rules(plan: ExecutionPlan) -> Bind | None:
+        binding = plan.input_binding
+        if binding is None or not plan.rule_steps:
+            return None
+        rules = tuple((step, f"Rule {step.label}") for step in plan.rule_steps)
+
+        def check(call: _ExecuteArguments) -> None:
+            command = call.bound[binding.name]
+            violations: list[RuleViolationError] = []
+            for step, label in rules:
+                try:
+                    step.apply(command, call.fields_set, call.bound)
+                    call.started.step(label)
+                except RuleViolationError as exc:
+                    violations.append(exc)
+                    call.started.rule_failed(step.label, exc)
+            if violations:
+                raise RuleViolationsError(violations)
+
+        return check
+
+    @staticmethod
+    def _query(plan: ExecutionPlan) -> Bind | None:
+        """Refuse a ``Query()`` value of the wrong type, naming the type received."""
+        binding = plan.query_binding
+        if binding is None:
+            return None
+
+        def check(call: _ExecuteArguments) -> None:
+            params = call.inputs.params
+            if not params or binding.name not in params:
+                return
+            raw = params[binding.name]
+            if not isinstance(raw, binding.query_type):
+                raise ParameterBindingError(
+                    f"{plan.use_case_type.__qualname__}: parameter '{binding.name}' takes a "
+                    f"{binding.query_type.__name__} instance, got {type(raw).__name__}"
+                )
+
+        return check
+
+    @staticmethod
+    def _params(plan: ExecutionPlan) -> Bind | None:
+        bindings = plan.param_bindings
+        if not bindings:
+            return None
+        use_case = plan.use_case_type.__qualname__
+
+        def bind(call: _ExecuteArguments) -> None:
+            params = call.inputs.params or {}
+            for binding in bindings:
+                if binding.name not in params:
+                    raise InvalidValue(f"{use_case}: missing required parameter '{binding.name}'")
+                call.bound[binding.name] = binding.coerce(params[binding.name], use_case)
+
+        return bind
+
+    @staticmethod
+    def _caller(plan: ExecutionPlan) -> Bind | None:
+        """Inject the declared caller identity; an execution with none is refused.
+
+        Raises:
+            MissingCaller: From the step, when the execution carried no identity.
+        """
+        binding = plan.caller_binding
+        if binding is None:
+            return None
+
+        def bind(call: _ExecuteArguments) -> None:
+            if call.identity is None:
+                raise MissingCaller(plan.use_case_type.__qualname__, binding.name, CALLER.spelling)
+            call.bound[binding.name] = call.identity
+
+        return bind
+
+    @staticmethod
+    def _delivery(plan: ExecutionPlan) -> Bind | None:
+        """Inject the delivery the execution was started with, or ``None`` when it had none."""
+        binding = plan.delivery_binding
+        if binding is None:
+            return None
+
+        def bind(call: _ExecuteArguments) -> None:
+            call.bound[binding.name] = call.inputs.delivery
+
+        return bind
+
+    @staticmethod
+    def _command(plan: ExecutionPlan) -> Bind | None:
+        binding = plan.input_binding
+        if binding is None:
+            return None
+        use_case = plan.use_case_type.__qualname__
+
+        def bind(call: _ExecuteArguments) -> None:
+            payload = call.inputs.payload
+            if payload is None:
+                raise InvalidValue(f"{use_case}: payload is required for a UseCase with Input()")
+            command, fields_set = binding.command_type.from_payload(payload)
+            call.bound[binding.name] = command
+            call.fields_set = cast(frozenset[str], fields_set)
+            call.started.step("Bind Input")
+
+        return bind
+
 
 class ArgumentBinder:
     """Builds and makes the ``execute()`` call of each execution of one executor.
@@ -108,7 +258,9 @@ class ArgumentBinder:
         """Run *plan*'s steps over *inputs*, then call *compilable*'s ``execute()`` with them."""
         steps = self._steps_by_use_case.get(plan.use_case_type)
         if steps is None or steps.plan is not plan:
-            steps = self._steps_by_use_case[plan.use_case_type] = self._compile(plan)
+            steps = self._steps_by_use_case[plan.use_case_type] = _PlanSteps.from_plan(
+                plan, self._executions, self._load, self._exist
+            )
         call = _ExecuteArguments(inputs, identity, started)
         if steps.bind is not None:
             steps.bind(call)
@@ -125,34 +277,10 @@ class ArgumentBinder:
             return await execute(**call.bound)
         return execute(**call.bound)
 
-    def _compile(self, plan: ExecutionPlan) -> _PlanSteps:
-        binds = (
-            _query(plan),
-            _params(plan),
-            _caller(plan),
-            _delivery(plan),
-            self._executions(plan),
-            _command(plan),
-        )
-        fetches: tuple[Fetch, ...] = (
-            *((self._load, step, f"Load {step.entity_type.__name__}") for step in plan.load_steps),
-            *(
-                (self._exist, step, f"Exists {step.entity_type.__name__}")
-                for step in plan.exists_steps
-            ),
-        )
-        checks = (_computes(plan), _rules(plan))
-        return _PlanSteps(
-            plan,
-            _combined(binds),
-            fetches,
-            _combined(checks),
-        )
-
     def _executions(self, plan: ExecutionPlan) -> Bind | None:
         """Inject one value per execution binding, resolved in this execution.
 
-        Requires an identity, as :func:`_caller` does; an explicitly
+        Requires an identity, as :meth:`_PlanSteps._caller` does; an explicitly
         anonymous one is accepted and the handle refuses it when used. A kind
         with no resolver bound raises, naming the method that binds it. The
         resolvers read the execution the executor entered, the one the
@@ -242,137 +370,3 @@ def _combined(steps: tuple[Bind | None, ...]) -> Bind | None:
                     step(call)
 
             return run
-
-
-def _query(plan: ExecutionPlan) -> Bind | None:
-    """Refuse a ``Query()`` value that is not an instance of its type, naming the type received."""
-    binding = plan.query_binding
-    if binding is None:
-        return None
-
-    def check(call: _ExecuteArguments) -> None:
-        params = call.inputs.params
-        if not params or binding.name not in params:
-            return
-        raw = params[binding.name]
-        if not isinstance(raw, binding.query_type):
-            raise ParameterBindingError(
-                f"{plan.use_case_type.__qualname__}: parameter '{binding.name}' takes a "
-                f"{binding.query_type.__name__} instance, got {type(raw).__name__}"
-            )
-
-    return check
-
-
-def _params(plan: ExecutionPlan) -> Bind | None:
-    bindings = plan.param_bindings
-    if not bindings:
-        return None
-    use_case = plan.use_case_type.__qualname__
-
-    def bind(call: _ExecuteArguments) -> None:
-        params = call.inputs.params or {}
-        for binding in bindings:
-            if binding.name not in params:
-                raise InvalidValue(f"{use_case}: missing required parameter '{binding.name}'")
-            call.bound[binding.name] = binding.coerce(params[binding.name], use_case)
-
-    return bind
-
-
-def _caller(plan: ExecutionPlan) -> Bind | None:
-    """Inject the declared caller identity; an execution with none is refused.
-
-    Raises:
-        MissingCaller: From the step, when the execution carried no identity.
-    """
-    binding = plan.caller_binding
-    if binding is None:
-        return None
-
-    def bind(call: _ExecuteArguments) -> None:
-        if call.identity is None:
-            raise MissingCaller(plan.use_case_type.__qualname__, binding.name, CALLER.spelling)
-        call.bound[binding.name] = call.identity
-
-    return bind
-
-
-def _delivery(plan: ExecutionPlan) -> Bind | None:
-    """Inject the delivery the execution was started with, or ``None`` when it had none."""
-    binding = plan.delivery_binding
-    if binding is None:
-        return None
-
-    def bind(call: _ExecuteArguments) -> None:
-        call.bound[binding.name] = call.inputs.delivery
-
-    return bind
-
-
-def _command(plan: ExecutionPlan) -> Bind | None:
-    binding = plan.input_binding
-    if binding is None:
-        return None
-    use_case = plan.use_case_type.__qualname__
-
-    def bind(call: _ExecuteArguments) -> None:
-        payload = call.inputs.payload
-        if payload is None:
-            raise InvalidValue(f"{use_case}: payload is required for a UseCase with Input()")
-        command, fields_set = binding.command_type.from_payload(payload)
-        call.bound[binding.name] = command
-        call.fields_set = cast(frozenset[str], fields_set)
-        call.started.step("Bind Input")
-
-    return bind
-
-
-def _computes(plan: ExecutionPlan) -> Bind | None:
-    binding = plan.input_binding
-    if binding is None or not plan.compute_steps:
-        return None
-    computes = tuple(
-        (cast(Any, step.fn), step.accepts_context, f"Compute {step.label}")
-        for step in plan.compute_steps
-    )
-
-    def apply(call: _ExecuteArguments) -> None:
-        command = call.bound[binding.name]
-        for fn, accepts_context, label in computes:
-            if accepts_context:
-                command = fn(command, call.fields_set, call.bound)
-            else:
-                command = fn(command, call.fields_set)
-            call.started.step(label)
-        call.bound[binding.name] = command
-
-    return apply
-
-
-def _rules(plan: ExecutionPlan) -> Bind | None:
-    binding = plan.input_binding
-    if binding is None or not plan.rule_steps:
-        return None
-    rules = tuple(
-        (cast(Any, step.fn), step.accepts_context, step.label, f"Rule {step.label}")
-        for step in plan.rule_steps
-    )
-
-    def check(call: _ExecuteArguments) -> None:
-        command = call.bound[binding.name]
-        violations: list[RuleViolationError] = []
-        for fn, accepts_context, label, step_label in rules:
-            try:
-                if accepts_context:
-                    fn(command, call.fields_set, call.bound)
-                else:
-                    fn(command, call.fields_set)
-                call.started.step(step_label)
-            except RuleViolationError as exc:
-                violations.append(exc)
-                call.started.rule_failed(label, exc)
-        if violations:
-            raise RuleViolationsError(violations)
-
-    return check

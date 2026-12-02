@@ -17,7 +17,7 @@ import pytest
 
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.engine.post_commit import PostCommitChannel, bind_channel, reset_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.execution import ExecutionScope
 from loom.core.identity import ANONYMOUS, Delegation, Identity, captured_delegation
@@ -59,11 +59,11 @@ from .doubles import (
 def channel() -> Iterator[PostCommitChannel]:
     """The post-commit channel an execution would bind, drained by the test where it chooses."""
     channel = PostCommitChannel()
-    token = bind_channel(channel)
+    token = PostCommitChannel.bind_channel(channel)
     try:
         yield channel
     finally:
-        reset_channel(token)
+        PostCommitChannel.reset_channel(token)
 
 
 async def run_envelope(

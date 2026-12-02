@@ -26,6 +26,7 @@ from collections.abc import AsyncGenerator
 
 import pytest
 from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http import trace_exporter
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -38,7 +39,6 @@ from loom.core.model.redaction import Dsn
 from loom.core.observability.config import ObservabilityConfig, OtelObservabilityConfig
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
-from loom.core.observability.observer import otel as _otel_module
 from loom.core.observability.span import LoomSpan
 
 _TRACE_ID_HEX = "4b3f9a1c2d8e0f7b6a5c3e1d9f2b4a0c"
@@ -576,7 +576,7 @@ class TestHostProviderCoexistence:
         monkeypatch.setattr(trace, "_TRACER_PROVIDER", None, raising=False)
         monkeypatch.setattr(trace, "_TRACER_PROVIDER_SET_ONCE", trace.Once(), raising=False)
         exporter = InMemorySpanExporter()
-        monkeypatch.setattr(_otel_module, "_build_exporter", lambda config: exporter)
+        monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", lambda **_options: exporter)
 
         runtime = Observability.from_config(
             ObservabilityConfig(

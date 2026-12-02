@@ -20,9 +20,6 @@ from loom.core.engine.post_commit import (
     PostCommitChannel,
     PostCommitEvent,
     PostCommitKey,
-    active_channel,
-    bind_channel,
-    reset_channel,
 )
 from loom.core.errors import PostCommitError
 from loom.core.job.context import clear_pending_dispatches, flush_pending_dispatches
@@ -173,7 +170,7 @@ class _DispatchAfterCommit(UseCase[Any, None]):
         self.bump = bump
 
     async def execute(self) -> None:
-        channel = active_channel()
+        channel = PostCommitChannel.active_channel()
         assert channel is not None
         channel.enqueue_priority(self.bump)
         self.service.dispatch_after_commit(EmailJob)
@@ -182,12 +179,12 @@ class _DispatchAfterCommit(UseCase[Any, None]):
 def _queued(
     service: SQSServiceFixture, channel: PostCommitChannel, *jobs: type[Job[Any]]
 ) -> list[str]:
-    token = bind_channel(channel)
+    token = PostCommitChannel.bind_channel(channel)
     try:
         payload = {"customer": "hunter2", "secret": "hunter2"}
         return [service.dispatch_after_commit(job, payload=payload).job_id for job in jobs]
     finally:
-        reset_channel(token)
+        PostCommitChannel.reset_channel(token)
 
 
 async def _kill_the_shield(drain: asyncio.Task[None]) -> list[asyncio.Task[None]]:

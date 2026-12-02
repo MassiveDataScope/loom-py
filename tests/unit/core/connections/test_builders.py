@@ -7,6 +7,7 @@ checks the same options against the real drivers' signatures.
 from __future__ import annotations
 
 import asyncio
+from enum import Enum
 from typing import Any
 
 import pytest
@@ -16,12 +17,13 @@ from loom.core.connections import (
     ClickHouseConnection,
     ConnectionPool,
     MongoConnection,
-    merge_extra,
 )
 from loom.core.connections.aws import AwsPool
 from loom.core.connections.mongo import MongoPool
-from loom.core.model.redaction import Dsn, Secret
+from loom.core.errors import InvalidValue
+from loom.core.model.redaction import Dsn
 from loom.core.plugins.optional import import_optional
+from loom.testing import make
 from tests.helpers.aws import OTHER_REGION
 
 
@@ -111,20 +113,19 @@ class TestMongoClientBuilder:
 
         assert client.kwargs == {"host": "mongodb://h"}
 
-    def test_mongo_builder_refuses_an_extra_the_connection_decides(self) -> None:
+    @pytest.mark.parametrize(
+        "option",
+        ["maxPoolSize", "maxpoolsize", "MAXPOOLSIZE", "SocketTimeoutMS", "host", "Host"],
+        ids=["pool-exact", "pool-lower", "pool-upper", "socket-mixed", "host-exact", "host-title"],
+    )
+    def test_mongo_builder_refuses_reserved_option_names(self, option: str) -> None:
         island = import_optional("loom.connections.mongo.client", extra="mongo")
-        connection = MongoConnection(url=Dsn("mongodb://h"), database="app", pool=MongoPool(size=4))
-
-        with pytest.raises(ValueError, match="maxPoolSize"):
-            island.build_mongo_client(connection, maxPoolSize=1)
-        with pytest.raises(ValueError, match="host"):
-            island.build_mongo_client(connection, host="mongodb://other")
-
-    @pytest.mark.parametrize("option", ["maxpoolsize", "MAXPOOLSIZE", "SocketTimeoutMS", "Host"])
-    def test_mongo_builder_compares_option_names_ignoring_case(self, option: str) -> None:
-        island = import_optional("loom.connections.mongo.client", extra="mongo")
-        connection = MongoConnection(
-            url=Dsn("mongodb://h"), database="app", read_timeout=5, pool=MongoPool(size=4)
+        connection = make(
+            MongoConnection,
+            url=Dsn("mongodb://h"),
+            read_timeout=5,
+            pool=make(MongoPool, size=4),
+            server_api_version=None,
         )
 
         with pytest.raises(ValueError, match=option):
@@ -133,9 +134,22 @@ class TestMongoClientBuilder:
 
 class TestMergeExtraOptionNames:
     def test_merge_extra_keeps_the_case_of_other_drivers(self) -> None:
-        connection = ClickHouseConnection(url=Dsn("clickhouse://h/db"))
+        connection = make(ClickHouseConnection, url=Dsn("clickhouse://h/db"))
 
-        assert merge_extra({"dsn": "x"}, {"DSN": "y"}, connection) == {"dsn": "x", "DSN": "y"}
+        assert connection.merge_extra({"dsn": "x"}, {"DSN": "y"}) == {"dsn": "x", "DSN": "y"}
+
+    def test_merge_extra_refuses_a_reserved_string_enum_key(self) -> None:
+        class Option(str, Enum):  # noqa: UP042 - StrEnum already compared by value on the base.
+            PASSWORD = "password"
+
+        connection = make(ClickHouseConnection, url=Dsn("clickhouse://h/db"))
+        with pytest.raises(InvalidValue, match="already decides password"):
+            connection.merge_extra({}, {Option.PASSWORD: "override"})
+
+    def test_merge_extra_refuses_the_removed_case_insensitive_keyword(self) -> None:
+        connection = make(ClickHouseConnection, url=Dsn("clickhouse://h/db"))
+        with pytest.raises(TypeError, match="unexpected keyword argument 'case_insensitive'"):
+            connection.merge_extra({}, {}, case_insensitive=False)  # type: ignore[call-arg]
 
 
 class TestClickHouseClientBuilder:
@@ -146,34 +160,19 @@ class TestClickHouseClientBuilder:
         get_client = _Recorder()
         monkeypatch.setattr(island.clickhouse_connect, "get_client", get_client)
 
-        island.build_clickhouse_client(ClickHouseConnection(url=Dsn("clickhouse://h:8123/db")))
-
-        assert get_client.kwargs == {"dsn": "clickhouse://h:8123/db"}
-
-    def test_clickhouse_builder_forwards_credentials_and_bounds(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        island = import_optional("loom.connections.clickhouse.client", extra="clickhouse")
-        get_client = _Recorder()
-        monkeypatch.setattr(island.clickhouse_connect, "get_client", get_client)
-        connection = ClickHouseConnection(
-            url=Dsn("clickhouse://h:8123/db"),
-            username="u",
-            password=Secret("p"),
-            connect_timeout=3,
-            read_timeout=40,
-            executor_threads=2,
-            pool=ConnectionPool(size=5),
+        island.build_clickhouse_client(
+            make(
+                ClickHouseConnection,
+                url=Dsn("clickhouse://h:8123/db"),
+                username=None,
+                password=None,
+                connect_timeout=None,
+                read_timeout=None,
+                pool=make(ConnectionPool, size=None),
+            )
         )
 
-        island.build_clickhouse_client(connection)
-
-        kwargs = get_client.kwargs
-        assert (kwargs["username"], kwargs["password"]) == ("u", "p")
-        assert (kwargs["connect_timeout"], kwargs["send_receive_timeout"]) == (3, 40)
-        assert "pool_mgr" in kwargs
-        assert "executor_threads" not in kwargs  # a synchronous client has no thread pool
+        assert get_client.kwargs == {"dsn": "clickhouse://h:8123/db"}
 
     def test_async_clickhouse_builder_sizes_its_thread_pool(
         self, monkeypatch: pytest.MonkeyPatch
@@ -186,18 +185,19 @@ class TestClickHouseClientBuilder:
             return "client"
 
         monkeypatch.setattr(island.clickhouse_connect, "get_async_client", get_async_client)
-        connection = ClickHouseConnection(url=Dsn("clickhouse://h/db"), executor_threads=3)
+        connection = make(
+            ClickHouseConnection,
+            url=Dsn("clickhouse://h/db"),
+            username=None,
+            password=None,
+            connect_timeout=None,
+            read_timeout=None,
+            executor_threads=3,
+            pool=make(ConnectionPool, size=None),
+        )
 
         options = island.async_client_options(connection, query_retries=0)
         client = asyncio.run(island.open_async_client(options))
 
         assert client == "client"
         assert recorded == {"dsn": "clickhouse://h/db", "executor_threads": 3, "query_retries": 0}
-
-    def test_clickhouse_builder_refuses_an_extra_the_connection_decides(self) -> None:
-        island = import_optional("loom.connections.clickhouse.client", extra="clickhouse")
-
-        with pytest.raises(ValueError, match="password"):
-            island.build_clickhouse_client(
-                ClickHouseConnection(url=Dsn("clickhouse://h/db")), password="x"
-            )

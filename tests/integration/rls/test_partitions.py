@@ -26,11 +26,7 @@ from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls import (
-    detach_range_partitions,
-    ensure_range_partitions,
-    verify,
-)
+from loom.stores.sqlalchemy.rls import PartitionRun, verify
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
@@ -125,10 +121,10 @@ class TestPartitions:
     ) -> None:
         schema, database, application = await _installed(scoped_database, tmp_path)
 
-        created = await ensure_range_partitions(
+        created = await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
-        again = await ensure_range_partitions(
+        again = await PartitionRun.ensure_range_partitions(
             database.migrator, application, "note_events", dt.date(2026, 2, 10), APR
         )
 
@@ -157,7 +153,9 @@ class TestPartitions:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         schema, database, application = await _installed(scoped_database, tmp_path)
-        await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
+        await PartitionRun.ensure_range_partitions(
+            database.migrator, application, notes.NoteEvent, JAN, APR
+        )
         await execute(
             database.bypass,
             f"INSERT INTO {schema}.note_events (owner_id, at, kind) VALUES "
@@ -181,7 +179,9 @@ class TestPartitions:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         schema, database, application = await _installed(scoped_database, tmp_path)
-        await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
+        await PartitionRun.ensure_range_partitions(
+            database.migrator, application, notes.NoteEvent, JAN, APR
+        )
         guard = f"loom_guard_{schema}"
         create = (
             f"SELECT {guard}.create_range_partition('{schema}.note_events', 'note_events_p202605', "
@@ -198,7 +198,9 @@ class TestPartitions:
             assert await _sqlstate(url, detach) == "42501"
             assert await _sqlstate(url, by_hand) == "42501"
             with pytest.raises(ConfigError) as refused:
-                await ensure_range_partitions(url, application, notes.NoteEvent, APR, MAY)
+                await PartitionRun.ensure_range_partitions(
+                    url, application, notes.NoteEvent, APR, MAY
+                )
             assert str(refused.value) == (
                 f"the migrator must act as '{schema}_owner' inside schema '{schema}', "
                 f"found '{user}' in '{schema}': run apply_bootstrap"
@@ -212,7 +214,9 @@ class TestPartitions:
         guard = f"loom_guard_{database.schema}"
 
         with pytest.raises(ConfigError) as refused:
-            await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
+            await PartitionRun.ensure_range_partitions(
+                database.migrator, application, notes.NoteEvent, JAN, APR
+            )
 
         assert str(refused.value) == (
             f"the guard of schema '{database.schema}' has missing or misconfigured event "
@@ -234,7 +238,7 @@ class TestPartitions:
         database, store = hand_built(**changes)
 
         with pytest.raises(ConfigError) as refused:
-            await ensure_range_partitions(
+            await PartitionRun.ensure_range_partitions(
                 database.migrator, store, notes.NoteEvent, JAN, APR, lock_timeout="soon"
             )
 
@@ -247,7 +251,7 @@ class TestPartitions:
         engine = create_async_engine(database.migrator, poolclass=NullPool)
         try:
             async with engine.connect() as connection:
-                created = await ensure_range_partitions(
+                created = await PartitionRun.ensure_range_partitions(
                     connection, application, notes.NoteEvent, JAN, APR
                 )
                 assert created == MONTHS
@@ -279,7 +283,7 @@ class TestPartitions:
         try:
             async with engine.connect() as connection:
                 with pytest.raises(ValueError, match="refused by the test"):
-                    await ensure_range_partitions(
+                    await PartitionRun.ensure_range_partitions(
                         connection, application, notes.NoteEvent, JAN, APR
                     )
                 path = "SELECT current_setting('search_path')"
@@ -294,7 +298,9 @@ class TestPartitions:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         schema, database, application = await _installed(scoped_database, tmp_path)
-        await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
+        await PartitionRun.ensure_range_partitions(
+            database.migrator, application, notes.NoteEvent, JAN, APR
+        )
         await execute(
             database.bypass,
             f"INSERT INTO {schema}.note_events (owner_id, at, kind) VALUES "
@@ -302,10 +308,10 @@ class TestPartitions:
             f"('{U1}', '2026-03-05', 'c')",
         )
 
-        detached = await detach_range_partitions(
+        detached = await PartitionRun.detach_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, dt.date(2026, 2, 1)
         )
-        dropped = await detach_range_partitions(
+        dropped = await PartitionRun.detach_range_partitions(
             database.migrator,
             application,
             notes.NoteEvent,
@@ -313,7 +319,7 @@ class TestPartitions:
             dt.date(2026, 3, 1),
             drop=True,
         )
-        repeated = await detach_range_partitions(
+        repeated = await PartitionRun.detach_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, dt.date(2026, 3, 1), drop=False
         )
 
@@ -328,7 +334,7 @@ class TestPartitions:
         assert await scalar(database.superuser, registered) == 4
         february = dt.date(2026, 2, 1)
         with pytest.raises(DBAPIError, match="dropped by hand"):
-            await detach_range_partitions(
+            await PartitionRun.detach_range_partitions(
                 database.migrator, application, notes.NoteEvent, JAN, february, drop=True
             )
         report = await verify(database.superuser, application)
@@ -340,7 +346,9 @@ class TestPartitions:
         _, database, application = first_revision_install
 
         with pytest.raises(ConfigError, match="guard revision pending"):
-            await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
+            await PartitionRun.ensure_range_partitions(
+                database.migrator, application, notes.NoteEvent, JAN, APR
+            )
 
     async def test_bootstrapping_again_applies_the_missing_revisions(
         self,
@@ -363,7 +371,7 @@ class TestPartitions:
         schema, _, application = first_revision_install
         database = await scoped_database(schema)
 
-        created = await ensure_range_partitions(
+        created = await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
 
@@ -373,7 +381,9 @@ class TestPartitions:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         schema, database, application = await _installed(scoped_database, tmp_path)
-        await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
+        await PartitionRun.ensure_range_partitions(
+            database.migrator, application, notes.NoteEvent, JAN, APR
+        )
         await execute(
             database.superuser,
             f"UPDATE loom_guard_{schema}.scoped_table SET privileges = ARRAY['SELECT', 'INSERT'] "

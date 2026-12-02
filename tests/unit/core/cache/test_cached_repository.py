@@ -21,7 +21,7 @@ from loom.core.cache import (
 from loom.core.cache.event import CacheEvent
 from loom.core.cache.keys import entity_key
 from loom.core.cache.repository import _DELEGATED_METHODS
-from loom.core.engine.post_commit import PostCommitChannel, bind_channel, reset_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import InvalidType, PostCommitError
 from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
 from loom.core.stores.repository import FilterParams, OnConflict, PageParams, PageResult, Repository
@@ -868,21 +868,21 @@ class TestPostCommitDeferral:
         """The executor binds a channel even when it owns no unit of work.
 
         A read-only execution (or a Mongo/DynamoDB backend without a
-        transaction) still has an ``active_channel()``, but nothing commits
+        transaction) still has an ``PostCommitChannel.active_channel()``, but nothing commits
         it later: it is drained with ``committed=False`` or discarded on
         failure. Deferring on channel presence alone would drop the bump
-        silently on that path; ``active_channel() is not None`` is not the
+        silently on that path; ``PostCommitChannel.active_channel() is not None`` is not the
         right predicate.
         """
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
         channel = PostCommitChannel()
-        channel_token = bind_channel(channel)
+        channel_token = PostCommitChannel.bind_channel(channel)
         try:
             await wrapped.create(_Create(name="entity-1"))
             # Bumped immediately, not queued on the bound-but-uncommitted channel.
             assert resolver.events != []
         finally:
-            reset_channel(channel_token)
+            PostCommitChannel.reset_channel(channel_token)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

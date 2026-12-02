@@ -38,10 +38,6 @@ from loom.core.engine.observation import StartedExecution
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.engine.post_commit import (
     PostCommitChannel,
-    active_channel,
-    bind_channel,
-    drain_after_failure,
-    reset_channel,
 )
 from loom.core.errors import NestedElevation
 from loom.core.stores.uow.coordinator import Coordinator, OrderedCommits
@@ -78,7 +74,7 @@ class OpensScope:
         result: Any = None
         error: BaseException | None = None
         async with invocation(self.coordinator) as scope:
-            scope.post_commit = active_channel()
+            scope.post_commit = PostCommitChannel.active_channel()
             try:
                 async with scope.frame(plan.frame):
                     if plan.joined:
@@ -209,7 +205,10 @@ class Boundaries:
             NestedElevation: Inside an execution that elevated a scope.
         """
         execution = _Run(
-            plan, started, work, opens=boundary.owns_transaction or active_channel() is None
+            plan,
+            started,
+            work,
+            opens=boundary.owns_transaction or PostCommitChannel.active_channel() is None,
         )
         try:
             elevated = elevated_scopes()
@@ -241,12 +240,12 @@ def outside_departed_execution() -> Iterator[None]:
     For the one execution a task that outlived its execution starts: it
     joins no scope and drains on no channel of the departed one.
     """
-    channel_token = bind_channel(None)
+    channel_token = PostCommitChannel.bind_channel(None)
     try:
         with unscoped():
             yield
     finally:
-        reset_channel(channel_token)
+        PostCommitChannel.reset_channel(channel_token)
 
 
 class _Run:
@@ -268,18 +267,18 @@ class _Run:
         self.started = started
         self.work = work
         self.opened = PostCommitChannel() if opens else None
-        self._token = None if self.opened is None else bind_channel(self.opened)
+        self._token = None if self.opened is None else PostCommitChannel.bind_channel(self.opened)
         self.settled: PostCommitChannel | None = None
 
     def unbind(self) -> None:
         if self._token is not None:
-            reset_channel(self._token)
+            PostCommitChannel.reset_channel(self._token)
             self._token = None
 
     async def after_failure(self) -> None:
         self.unbind()
         if self.settled is not None:
-            await drain_after_failure(self.settled)
+            await self.settled.drain_after_failure()
         elif self.opened is not None:
             self.opened.discard()
 

@@ -26,7 +26,6 @@ from loom.core.engine.post_commit import (
     ActionSubject,
     PostCommitEvent,
     PostCommitKey,
-    store_channel,
 )
 from loom.core.errors import StoresNotCommittedError
 from loom.core.job.context import (
@@ -39,7 +38,7 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import CommitUncertain, OrderedCommits
-from loom.core.stores.uow.scope import current_scope, unscoped
+from loom.core.stores.uow.scope import InvocationScope, current_scope, unscoped
 from loom.core.use_case import Joined, UseCase
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
@@ -178,7 +177,7 @@ class _Stores:
         """Queue one action per lane for the running execution."""
 
         async def step() -> None:
-            channel = store_channel()
+            channel = InvocationScope.store_channel()
             assert channel is not None
             channel.enqueue_priority(self.mark(f"{label}.priority"))
             add_pending_publish(self.mark(f"{label}.publish"))
@@ -468,7 +467,7 @@ class TestStorePostCommit:
             await queued.wait()
 
         async def spawn() -> None:
-            channel = store_channel()
+            channel = InvocationScope.store_channel()
             assert channel is not None
             channel.enqueue_priority(wait_for_late)
             left_running.append(asyncio.create_task(late()))
@@ -494,7 +493,7 @@ class TestStorePostCommit:
             await release.wait()
 
         async def park() -> None:
-            channel = store_channel()
+            channel = InvocationScope.store_channel()
             assert channel is not None
             channel.enqueue_priority(gate)
 

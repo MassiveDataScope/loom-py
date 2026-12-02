@@ -21,7 +21,7 @@ import pytest
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope as DiScope
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.engine.post_commit import active_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import Unauthenticated
 from loom.core.execution import ExecutionScope, execution_identity
 from loom.core.identity import ANONYMOUS, Identity, current_caller, current_identity
@@ -310,7 +310,7 @@ class TestATaskOutlivingItsExecution:
 
         task = await outliving(
             lambda: executor.execute(Run(channel_now), read_only=True),
-            inside=active_channel,
+            inside=PostCommitChannel.active_channel,
             seen=seen,
         )
         channel = await task

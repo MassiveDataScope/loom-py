@@ -22,8 +22,8 @@ from loom.core.introspection import (
     AppIntrospection,
     ContributorRef,
     IntrospectionError,
-    describe_app,
 )
+from loom.testing import make
 from tests.helpers.imports import import_delta
 
 _MODULE_NAME = "tests.unit.core.introspection._describe_contributors"
@@ -50,51 +50,31 @@ def contributor_module() -> Iterator[str]:
         sys.modules.pop(_MODULE_NAME, None)
 
 
-def _introspection(*contributors: ContributorRef) -> AppIntrospection:
-    """Build the application introspection under test."""
-    return AppIntrospection(
-        name=_APP_NAME,
-        version=_APP_VERSION,
-        contributors=contributors,
-    )
-
-
 class TestDescriptionWithoutContributors:
     """An application that contributes nothing still describes itself."""
 
     def test_publishes_only_the_identity_when_there_are_no_contributors(self) -> None:
         """The identity section is the whole document when no pillar contributes."""
-        assert describe_app(_introspection()) == {
-            "app": {"name": _APP_NAME, "version": _APP_VERSION}
-        }
+        app = make(AppIntrospection, name=_APP_NAME, version=_APP_VERSION, contributors=())
+
+        assert app.describe() == {"app": {"name": _APP_NAME, "version": _APP_VERSION}}
 
 
 class TestContributorResolution:
-    """A contributor is a string until ``describe_app`` is actually called."""
+    """A contributor is a string until ``AppIntrospection.describe`` is actually called."""
 
-    def test_places_the_contribution_under_its_section_when_the_ref_resolves(
-        self, contributor_module: str
-    ) -> None:
-        """The resolved callable's return value lands under its declared section."""
-        ref = ContributorRef(
+    def test_describes_the_subject_under_its_section(self, contributor_module: str) -> None:
+        ref = make(
+            ContributorRef,
             section="agents",
             contributor=f"{contributor_module}:echo",
             subject=("alpha", "beta"),
         )
+        app = make(AppIntrospection, name=_APP_NAME, version=_APP_VERSION, contributors=(ref,))
 
-        assert describe_app(_introspection(ref))["agents"] == {"seen": ("alpha", "beta")}
-
-    def test_keeps_the_identity_when_there_is_a_contribution(self, contributor_module: str) -> None:
-        """A contribution never displaces the reserved ``app`` section."""
-        ref = ContributorRef(
-            section="agents",
-            contributor=f"{contributor_module}:echo",
-            subject=(),
-        )
-
-        assert describe_app(_introspection(ref))["app"] == {
-            "name": _APP_NAME,
-            "version": _APP_VERSION,
+        assert app.describe() == {
+            "app": {"name": _APP_NAME, "version": _APP_VERSION},
+            "agents": {"seen": ("alpha", "beta")},
         }
 
 
@@ -121,12 +101,15 @@ class TestInvalidContributors:
     def test_an_unusable_reference_is_refused_with_its_reason(
         self, contributor_module: str, contributor: str, message: str
     ) -> None:
-        ref = ContributorRef(
-            section="agents", contributor=contributor.format(module=contributor_module), subject=()
+        ref = make(
+            ContributorRef,
+            section="agents",
+            contributor=contributor.format(module=contributor_module),
+            subject=(),
         )
 
         with pytest.raises(IntrospectionError, match=message):
-            describe_app(_introspection(ref))
+            make(AppIntrospection, contributors=(ref,)).describe()
 
     def test_an_attribute_error_while_the_module_imports_is_reported_as_unresolved(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -135,42 +118,33 @@ class TestInvalidContributors:
             "raise AttributeError('broken at import')\n"
         )
         monkeypatch.syspath_prepend(str(tmp_path))
-        ref = ContributorRef(
-            section="agents", contributor="broken_contributor:describe", subject=()
+        ref = make(
+            ContributorRef, section="agents", contributor="broken_contributor:describe", subject=()
         )
 
         with pytest.raises(IntrospectionError, match="cannot be resolved") as raised:
-            describe_app(_introspection(ref))
+            make(AppIntrospection, contributors=(ref,)).describe()
 
         assert isinstance(raised.value.__cause__, AttributeError)
 
-    def test_fails_when_two_contributors_declare_the_same_section(
-        self, contributor_module: str
+    @pytest.mark.parametrize(
+        ("section", "copies", "message"),
+        [
+            ("agents", 2, "declared by more than one contributor"),
+            ("app", 1, "reserved for the application identity"),
+        ],
+        ids=["duplicate", "reserved-app"],
+    )
+    def test_a_section_that_would_overwrite_another_is_refused(
+        self, contributor_module: str, section: str, copies: int, message: str
     ) -> None:
-        """Silently overwriting one pillar's contribution with another is not an option."""
-        ref = ContributorRef(
-            section="agents",
-            contributor=f"{contributor_module}:echo",
-            subject=(),
+        ref = make(
+            ContributorRef, section=section, contributor=f"{contributor_module}:echo", subject=()
         )
+        app = make(AppIntrospection, contributors=(ref,) * copies)
 
-        app = _introspection(ref, ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
-
-    def test_fails_when_the_section_is_app(self, contributor_module: str) -> None:
-        """``app`` is reserved for the application identity."""
-        ref = ContributorRef(
-            section="app",
-            contributor=f"{contributor_module}:echo",
-            subject=(),
-        )
-
-        app = _introspection(ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
+        with pytest.raises(IntrospectionError, match=message):
+            app.describe()
 
 
 _FORBIDDEN_ROOTS: tuple[str, ...] = (

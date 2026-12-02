@@ -47,7 +47,7 @@ from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
-from loom.core.model.audited import AuditedTable, AuditedTables, audited_table, is_audited
+from loom.core.model.audited import AuditedTable, AuditedTables
 from loom.core.model.enums import Cardinality, OnDelete, ServerDefault, ServerOnUpdate
 from loom.core.model.field import Field
 from loom.core.model.inference import AnnotatedClass, Annotation
@@ -295,7 +295,7 @@ def _register_protection(
             partition_by=None if partition is None else partition.column,
         )
         comp.scoped = comp.scoped.with_table(scoped)
-    if is_audited(struct_cls):
+    if ModelDeclaration(struct_cls).is_audited():
         comp.audited[(table.schema, table.name)] = _audited(struct_cls, table)
     schema = comp.metadata.info.get(SCHEMA_KEY)
     if schema is not None:
@@ -315,7 +315,7 @@ def _audited(struct_cls: type, table: Any) -> AuditedTable:
             secret column is part of the primary key.
     """
     try:
-        return audited_table(
+        return AuditedTable.from_model(
             struct_cls,
             schema=table.schema,
             name=table.name,

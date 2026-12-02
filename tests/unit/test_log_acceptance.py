@@ -39,7 +39,7 @@ from loom.core.model.redaction import MASK, Dsn, RedactedMap, Secret
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.observability.observer.log import LogLifecycleObserver
-from loom.core.observability.observer.otel import OtelLogHandler, build_log_export
+from loom.core.observability.observer.otel import OtelExport, OtelLogHandler
 from loom.core.tracing.context import active_trace_id
 from loom.testing import make
 from tests.helpers.loggers import LambdaLoggerHandler, configured, raised
@@ -153,7 +153,7 @@ def lambda_json(runtime_handler: LambdaLoggerHandler, monkeypatch: pytest.Monkey
 
 
 @dataclass(frozen=True, slots=True)
-class OtelExport:
+class CapturedOtelLogs:
     """The export of the test: its handler and what it exported."""
 
     handler: OtelLogHandler
@@ -161,22 +161,22 @@ class OtelExport:
 
 
 @pytest.fixture
-def otel_handler() -> Iterator[OtelExport]:
+def otel_handler() -> Iterator[CapturedOtelLogs]:
     exporter = InMemoryLogRecordExporter()
     identity = make(LogIdentity, environment=Environment.PRODUCTION, **_APP)
-    handler = build_log_export(
-        make(OtelConfig, endpoint=None),
+    handler = OtelExport(
+        make(OtelConfig, endpoint=None), service_name=_APP["service_name"]
+    ).build_log_export(
         identity,
-        service_name=_APP["service_name"],
         exporter=exporter,
     )
-    yield OtelExport(handler, exporter)
+    yield make(CapturedOtelLogs, handler=handler, exporter=exporter)
     logging.getLogger().removeHandler(handler)
     handler.close()
 
 
 @pytest.fixture
-def otel_export(otel_handler: OtelExport) -> Output:
+def otel_export(otel_handler: CapturedOtelLogs) -> Output:
     configured(_JSON, extra_handlers=[otel_handler.handler], **_APP)
     _loom_stream()
     exporter = otel_handler.exporter
@@ -239,7 +239,7 @@ class TestContextDerivedAtWrite:
         assert expected.items() <= output.fields().items()
 
     def test_reconfiguring_twice_does_not_duplicate_the_export(
-        self, otel_export: Output, otel_handler: OtelExport
+        self, otel_export: Output, otel_handler: CapturedOtelLogs
     ) -> None:
         configured(_JSON, extra_handlers=[otel_handler.handler], **_APP)
 
@@ -292,7 +292,7 @@ class TestSpanCorrelation:
     """A record written inside a recording OpenTelemetry span names the span."""
 
     def test_the_export_carries_the_active_span_as_its_context_not_as_attributes(
-        self, otel_export: Output, otel_handler: OtelExport
+        self, otel_export: Output, otel_handler: CapturedOtelLogs
     ) -> None:
         with TracerProvider().get_tracer("acceptance").start_as_current_span("work") as span:
             _LOGGER.info("order_accepted")

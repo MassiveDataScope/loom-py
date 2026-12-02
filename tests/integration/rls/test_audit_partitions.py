@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.rls import ensure_range_partitions, verify
+from loom.stores.sqlalchemy.rls import PartitionRun, verify
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import AUDIT_HORIZON_MONTHS, AuditLog
 from tests.integration.agnosticism import bookkeeping, journal
@@ -144,7 +144,7 @@ class TestAuditPartitions:
         january, february = dt.date(2026, 1, 1), dt.date(2026, 2, 1)
 
         with pytest.raises(ConfigError, match="guard revision pending"):
-            await ensure_range_partitions(
+            await PartitionRun.ensure_range_partitions(
                 database.migrator, application, journal.Entry, january, february
             )
 
@@ -156,7 +156,7 @@ class TestAuditPartitions:
         await application.create_tables(database.migrator)
         today = dt.date.today().replace(day=1)
         following = (today + dt.timedelta(days=32)).replace(day=1)
-        await ensure_range_partitions(
+        await PartitionRun.ensure_range_partitions(
             database.migrator, application, journal.Entry, today, following
         )
         partition = f"entries_p{today:%Y%m}"

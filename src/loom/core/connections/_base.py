@@ -13,7 +13,7 @@ from typing import Any, ClassVar
 
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
-from loom.core.model.redaction import Dsn, mask_dsn
+from loom.core.model.redaction import mask_dsn
 from loom.core.model.types import PositiveInt
 
 redact_uri = mask_dsn
@@ -53,6 +53,45 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
         """Return the note added to the error of each retired key that needs one."""
         return cls._RETIRED_HINTS
 
+    def reserved_option_names(
+        self, built: Mapping[str, Any], reserved: Collection[str] = ()
+    ) -> set[str]:
+        """Return connection fields, built options and any additional reserved names."""
+        return {*self.__struct_fields__, *built, *reserved}
+
+    def merge_extra(
+        self,
+        built: Mapping[str, Any],
+        extra: Mapping[str, Any],
+        *,
+        reserved: Collection[str] = (),
+    ) -> dict[str, Any]:
+        """Merge context options into the driver options built from this connection.
+
+        Raises:
+            InvalidValue: When an extra name matches a connection field, a built
+                option or an explicitly reserved name, listing the collisions.
+        """
+        clashes = sorted(self.reserved_option_names(built, reserved).intersection(extra))
+        if clashes:
+            raise InvalidValue(
+                f"{type(self).__name__} already decides {', '.join(clashes)}; "
+                "set it on the connection instead"
+            )
+        return {**built, **extra}
+
+    def require_text(self, field: str) -> None:
+        """Refuse a blank connection field; msgspec reports the ``ValueError`` with its path.
+
+        An address is judged on its display form, which is the address itself
+        when it holds no secret.
+
+        Raises:
+            InvalidValue: When *field* holds no text.
+        """
+        if not str(getattr(self, field)).strip():
+            raise InvalidValue(f"{field} must not be empty")
+
 
 class ConnectionPool(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """The ``pool`` of a connection: what the client keeps open.
@@ -64,72 +103,14 @@ class ConnectionPool(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
     size: PositiveInt | None = None
 
 
-def require_text(value: str | Dsn, field: str) -> None:
-    """Refuse an empty or blank *value*; msgspec reports the ``ValueError`` with its path.
-
-    An address is judged on its display form, which is the address itself
-    when it holds no secret.
-
-    Raises:
-        InvalidValue: When *value* holds no text, naming *field*.
-    """
-    if not str(value).strip():
-        raise InvalidValue(f"{field} must not be empty")
-
-
 def omit_none(options: Mapping[str, Any]) -> dict[str, Any]:
     """Return *options* without the ones left ``None``, which keep the driver's default."""
     return {name: value for name, value in options.items() if value is not None}
 
 
-def merge_extra(
-    built: Mapping[str, Any],
-    extra: Mapping[str, Any],
-    connection: ConnectionSettings,
-    *,
-    reserved: Collection[str] = (),
-    case_insensitive: bool = False,
-) -> dict[str, Any]:
-    """Merge a context's own client options into the options built from a connection.
-
-    A context passes options its connection does not declare (``tz_aware`` for
-    the Mongo repository, ``query_retries`` for the SQL service). It never
-    replaces what the connection decides: the connection is the one place a
-    timeout, a credential or an address is set.
-
-    Args:
-        built: Options the builder derived from *connection*: those of its
-            ``client_options()`` and the driver objects the island made of them.
-        extra: The context's options.
-        connection: The connection the options were derived from.
-        reserved: Further option names the island decides outside *built*
-            (the boto3 session's ``region_name``...).
-        case_insensitive: Compare option names ignoring case, for a driver
-            that reads them so (pymongo: ``maxpoolsize`` is ``maxPoolSize``).
-
-    Returns:
-        *built* updated with *extra*.
-
-    Raises:
-        InvalidValue: When *extra* names a field of *connection*, an option of
-            *built* or a reserved option, naming each.
-    """
-    fold = str.lower if case_insensitive else str
-    taken = {fold(name) for name in (*connection.__struct_fields__, *built, *reserved)}
-    clashes = sorted(name for name in extra if fold(name) in taken)
-    if clashes:
-        raise InvalidValue(
-            f"{type(connection).__name__} already decides {', '.join(clashes)}; "
-            "set it on the connection instead"
-        )
-    return {**built, **extra}
-
-
 __all__ = [
     "ConnectionPool",
     "ConnectionSettings",
-    "merge_extra",
     "omit_none",
     "redact_uri",
-    "require_text",
 ]

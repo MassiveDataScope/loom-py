@@ -17,13 +17,15 @@ from loom.core.symbols import import_symbol
 INTROSPECTION_STATE_ATTR = "loom_introspection"
 """Attribute an application stores its :class:`AppIntrospection` under."""
 
+_IDENTITY_SECTION = "app"
+
 
 class IntrospectionError(Exception):
     """Raised when the self-description cannot be produced."""
 
 
 class DescribeContributor(Protocol):
-    """One pillar's contribution to :func:`~loom.core.introspection.describe_app`."""
+    """One pillar's contribution to :meth:`AppIntrospection.describe`."""
 
     def __call__(self, subject: Any, /) -> Any:
         """Project the pillar's compiled state into a JSON-encodable value.
@@ -55,7 +57,7 @@ class ContributorRef:
     contributor: str
     subject: object
 
-    def contributor_callable(self) -> DescribeContributor:
+    def resolve(self) -> DescribeContributor:
         """Import the contributor this reference names.
 
         Returns:
@@ -92,3 +94,37 @@ class AppIntrospection:
     name: str
     version: str
     contributors: tuple[ContributorRef, ...] = ()
+
+    def describe(self) -> dict[str, Any]:
+        """Describe the application as one JSON-encodable document.
+
+        The identity always appears under ``"app"``; every contributor adds its
+        projection under its own section, in declaration order.  References are
+        imported when described, by :meth:`ContributorRef.resolve`,
+        which is what keeps ``loom.core`` free of pillar imports.
+
+        Returns:
+            Mapping of section name to contribution, starting with ``"app"``.
+
+        Raises:
+            IntrospectionError: When a reference cannot be resolved (malformed, or
+                its module or attribute is missing), its target is not callable, a
+                section is declared twice, or a section is the reserved ``"app"``.
+
+        Example::
+
+            AppIntrospection(name="billing", version="1.4.0").describe()
+            # {'app': {'name': 'billing', 'version': '1.4.0'}}
+        """
+        document: dict[str, Any] = {_IDENTITY_SECTION: {"name": self.name, "version": self.version}}
+        for ref in self.contributors:
+            if ref.section == _IDENTITY_SECTION:
+                raise IntrospectionError(
+                    f"section {ref.section!r} is reserved for the application identity."
+                )
+            if ref.section in document:
+                raise IntrospectionError(
+                    f"section {ref.section!r} is declared by more than one contributor."
+                )
+            document[ref.section] = ref.resolve()(ref.subject)
+        return document

@@ -31,7 +31,6 @@ from loom.core.cache.result_codec import (
     build_result_codec,
     to_payload,
 )
-from loom.core.engine.post_commit import store_channel
 from loom.core.errors import BoundaryValidationError, InvalidType, InvalidValue
 from loom.core.model import LoomType, is_pydantic_model, loom_type_of
 from loom.core.model.convert import to_struct
@@ -63,6 +62,7 @@ from loom.core.stores.repository.session_scope import (
     SupportsCacheScope,
     SupportsCallerScopedSession,
 )
+from loom.core.stores.uow.scope import InvocationScope
 
 
 def _infer_otm_cache_dep(model: type, attr_name: str, rel: Relation) -> str | None:
@@ -615,7 +615,7 @@ class CachedRepository(
 
         Deferred while the model's store is enlisted in the invocation running
         here and can still roll back, on that store's channel
-        (:func:`~loom.core.engine.post_commit.store_channel`), through
+        (:meth:`~loom.core.stores.uow.scope.InvocationScope.store_channel`), through
         :meth:`~loom.core.engine.post_commit.PostCommitChannel.enqueue_priority`
         so the bump always precedes any job dispatch queued during the same
         pipeline (:mod:`loom.core.job.context`), which might otherwise read
@@ -630,7 +630,7 @@ class CachedRepository(
         DynamoDB, Mongo without transactions): the bump runs now, so a later
         failure of the invocation cannot discard it.
         """
-        channel = store_channel(self._store)
+        channel = InvocationScope.store_channel(self._store)
         if channel is None:
             await self._resolver.bump_from_events((event,))
             return

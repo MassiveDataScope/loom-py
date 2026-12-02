@@ -6,12 +6,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.engine.post_commit import (
-    PostCommitChannel,
-    active_channel,
-    bind_channel,
-    reset_channel,
-)
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import PostCommitError
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import current_scope
@@ -49,7 +44,7 @@ class TestOwnedChannel:
 
         assert recording_session.count("rollback") == 1
         assert log == ["session_closed"]
-        assert active_channel() is None
+        assert PostCommitChannel.active_channel() is None
 
     async def test_failing_hook_raises_post_commit_error_after_the_others_ran(
         self, service: PostCommitService, log: list[str]
@@ -66,7 +61,7 @@ class TestOwnedChannel:
     async def test_channel_unbound_after_success(self, service: PostCommitService) -> None:
         await service.execute()
 
-        assert active_channel() is None
+        assert PostCommitChannel.active_channel() is None
 
     async def test_nested_call_under_active_session_enqueues_nothing_extra(
         self, outer_service: OuterService, recording_session: RecordingSession, log: list[str]
@@ -85,16 +80,16 @@ class TestBoundChannel:
     ) -> None:
         outer = PostCommitChannel()
         outer.enqueue(lambda: log.append("outer_action"))
-        token = bind_channel(outer)
+        token = PostCommitChannel.bind_channel(outer)
         try:
             await service.execute()
 
             assert log == ["body", "commit", "session_closed", "owner", "dep_a", "dep_b"]
-            assert active_channel() is outer
+            assert PostCommitChannel.active_channel() is outer
 
             await outer.drain(committed=True)
         finally:
-            reset_channel(token)
+            PostCommitChannel.reset_channel(token)
 
         assert log[-1] == "outer_action"
 

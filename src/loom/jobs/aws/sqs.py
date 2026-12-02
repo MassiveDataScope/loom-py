@@ -17,7 +17,7 @@ from loom.core.config import ConfigSection
 from loom.core.connections.aws import AwsClientConfig, aws_error_code
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.execution_observer import NullExecutionObserver
-from loom.core.engine.post_commit import ActionSubject, log_never_ran
+from loom.core.engine.post_commit import ActionSubject, PostCommitChannel
 from loom.core.job.config import JobSettings
 from loom.core.job.context import add_pending_publish, pending_publish_group
 from loom.core.job.dispatch import JobDispatch
@@ -171,7 +171,7 @@ class _PendingSQSBatch:
             await asyncio.wait(queues)
             for send in self.sends:
                 if send.task_id not in self.handed:
-                    log_never_ran(send)
+                    PostCommitChannel.log_never_ran(send)
             raise
         failed = [failure for failures in results for failure in failures]
         if not failed:

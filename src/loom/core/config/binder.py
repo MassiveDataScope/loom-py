@@ -62,7 +62,7 @@ class StructBinder:
                 a value fails type conversion.
         """
         kwargs: dict[str, object] = dict(raw)
-        hints = _resolve_hints(target)
+        hints = self._resolve_hints(target)
         sig = inspect.signature(target.__init__)
         for name, param in sig.parameters.items():
             if name == "self" or param.kind in _SKIP_KINDS:
@@ -71,31 +71,30 @@ class StructBinder:
             if annotation is None:
                 continue
             if name not in kwargs:
-                _check_required(target, name, param)
+                self._check_required(target, name, param)
                 continue
-            kwargs[name] = _convert(kwargs[name], annotation, name, target, self._strict)
+            kwargs[name] = self._convert(kwargs[name], annotation, name, target)
         return target(**kwargs)
 
+    @staticmethod
+    def _check_required(target: type, name: str, param: inspect.Parameter) -> None:
+        if param.default is inspect.Parameter.empty:
+            raise ConfigError(f"{target.__name__} requires config field {name!r}")
 
-def _check_required(target: type, name: str, param: inspect.Parameter) -> None:
-    if param.default is inspect.Parameter.empty:
-        raise ConfigError(f"{target.__name__} requires config field {name!r}")
+    def _convert(
+        self,
+        value: object,
+        annotation: object,
+        name: str,
+        target: type,
+    ) -> object:
+        try:
+            return convert_config(value, cast("type[Any]", annotation), strict=self._strict)
+        except msgspec.ValidationError as exc:
+            raise ConfigError(f"{target.__name__}.{name}: {exc}") from exc
 
-
-def _convert(
-    value: object,
-    annotation: object,
-    name: str,
-    target: type,
-    strict: bool,
-) -> object:
-    try:
-        return convert_config(value, cast("type[Any]", annotation), strict=strict)
-    except msgspec.ValidationError as exc:
-        raise ConfigError(f"{target.__name__}.{name}: {exc}") from exc
-
-
-def _resolve_hints(target: type) -> dict[str, object]:
-    module = sys.modules.get(target.__module__)
-    globalns = vars(module) if module is not None else {}
-    return get_type_hints(target.__init__, globalns=globalns)  # type: ignore[misc]
+    @staticmethod
+    def _resolve_hints(target: type) -> dict[str, object]:
+        module = sys.modules.get(target.__module__)
+        globalns = vars(module) if module is not None else {}
+        return get_type_hints(target.__init__, globalns=globalns)  # type: ignore[misc]

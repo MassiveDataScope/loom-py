@@ -288,6 +288,13 @@ class CommandStep:
         variadic = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
         return cls(fn, len(positional) >= 3 or variadic)
 
+    def apply(self, command: Any, fields_set: frozenset[str], bound: Mapping[str, Any]) -> Any:
+        """Run the function with the bound arguments when it accepts context."""
+        fn = cast(Callable[..., Any], self.fn)
+        if self.accepts_context:
+            return fn(command, fields_set, bound)
+        return fn(command, fields_set)
+
 
 _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
 

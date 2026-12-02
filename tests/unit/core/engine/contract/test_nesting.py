@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.engine.post_commit import active_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.job.context import add_pending_dispatch
 from loom.core.stores.repository.mutation import MutationEvent
@@ -32,7 +32,7 @@ class _Service:
 
     @transactional
     async def hang(self) -> None:
-        self._log(f"body.channel_bound={active_channel() is not None}")
+        self._log(f"body.channel_bound={PostCommitChannel.active_channel() is not None}")
         await asyncio.Event().wait()
 
 
@@ -86,7 +86,7 @@ class TestNestedExecutionOwnership:
         class _FromAction(UseCase[Any, str]):
             async def execute(self, value: str) -> str:
                 async def run_again() -> None:
-                    log(f"action.channel_bound={active_channel() is not None}")
+                    log(f"action.channel_bound={PostCommitChannel.active_channel() is not None}")
                     await executor.execute(Ok(), params={"value": "again"})
 
                 add_pending_dispatch(run_again)
@@ -125,7 +125,9 @@ class TestNestedExecutionOwnership:
                 try:
                     await service.hang()
                 finally:
-                    observed.append(active_channel() is None and current_scope() is None)
+                    observed.append(
+                        PostCommitChannel.active_channel() is None and current_scope() is None
+                    )
 
             task = asyncio.create_task(run())
             await asyncio.sleep(0.01)

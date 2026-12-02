@@ -405,6 +405,10 @@ class ModelDeclaration:
         """Whether the model carries the ``RowScoped`` marker."""
         return bool(getattr(self.model, "__row_scoped__", False))
 
+    def is_audited(self) -> bool:
+        """Whether the model carries the ``Audited`` marker."""
+        return bool(getattr(self.model, "__audited__", False))
+
     def privileges(self) -> Mapping[str, frozenset[Privilege]]:
         """Group privileges declared with ``__privileges__`` on an unscoped model."""
         raw = getattr(self.model, "__privileges__", None)

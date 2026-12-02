@@ -21,15 +21,13 @@ from loom.stores.sqlalchemy.rls.config import (
 )
 from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation, elevate
 from loom.stores.sqlalchemy.rls.findings import Finding
-from loom.stores.sqlalchemy.rls.partitions import (
-    detach_range_partitions,
-    ensure_range_partitions,
-)
+from loom.stores.sqlalchemy.rls.partitions import PartitionRun
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
 from loom.stores.sqlalchemy.rls.sources import register_scope_source
 from loom.stores.sqlalchemy.rls.verify import Report, verify
 
 __all__ = [
+    "PartitionRun",
     "MIN_SERVER_VERSION_NUM",
     "BootstrapConfig",
     "Finding",
@@ -41,9 +39,7 @@ __all__ = [
     "SQLAlchemyStoreElevation",
     "SchemaNames",
     "apply_bootstrap",
-    "detach_range_partitions",
     "elevate",
-    "ensure_range_partitions",
     "install_pool_reset",
     "register_scope_source",
     "validate_elevations",

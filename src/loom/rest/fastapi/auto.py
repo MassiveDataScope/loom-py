@@ -20,7 +20,6 @@ from loom.core.introspection import (
     INTROSPECTION_STATE_ATTR,
     AppIntrospection,
     IntrospectionError,
-    describe_app,
 )
 from loom.rest.auth import Authenticator
 from loom.rest.fastapi.runtime import FastAPIRuntime
@@ -190,4 +189,4 @@ def describe_fastapi_app(app: FastAPI) -> dict[str, Any]:
             "this application carries no introspection state; only applications built by "
             "'create_app' can describe themselves."
         )
-    return describe_app(introspection)
+    return introspection.describe()

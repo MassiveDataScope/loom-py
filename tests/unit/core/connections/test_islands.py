@@ -23,6 +23,7 @@ from loom.core.connections.mongo import MongoPool
 from loom.core.model.redaction import Dsn, Secret
 from loom.core.plugins.optional import import_optional
 from loom.core.stores.database import DatabaseConfig
+from loom.testing import make
 from tests.helpers.aws import OTHER_REGION
 
 
@@ -102,14 +103,15 @@ class TestClickHouseConnectionIsland:
         from clickhouse_connect.driver.httpclient import HttpClient
 
         island = import_optional("loom.connections.clickhouse.client", extra="clickhouse")
-        connection = ClickHouseConnection(
+        connection = make(
+            ClickHouseConnection,
             url=Dsn("clickhouse://h:8123/db"),
             username="u",
             password=Secret("p"),
             connect_timeout=3,
             read_timeout=40,
             executor_threads=2,
-            pool=ConnectionPool(size=5),
+            pool=make(ConnectionPool, size=5),
         )
         accepted = _parameters(clickhouse_connect.get_client)
         accepted_async = _parameters(clickhouse_connect.get_async_client)
@@ -126,6 +128,9 @@ class TestClickHouseConnectionIsland:
         assert set(recorded) <= accepted | http
         assert set(async_options) <= accepted_async | http
         assert {"pool_mgr", "send_receive_timeout"} <= set(recorded)
+        assert (recorded["username"], recorded["password"]) == ("u", "p")
+        assert (recorded["connect_timeout"], recorded["send_receive_timeout"]) == (3, 40)
+        assert "executor_threads" not in recorded
 
 
 class TestAsyncpgConnectionIsland:

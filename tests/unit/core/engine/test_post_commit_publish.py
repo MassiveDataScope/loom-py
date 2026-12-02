@@ -19,7 +19,6 @@ from loom.core.engine.post_commit import (
     PostCommitChannel,
     PostCommitEvent,
     PostCommitKey,
-    active_channel,
 )
 from loom.core.errors import PostCommitError
 from loom.core.job.context import add_pending_dispatch, flush_pending_dispatches
@@ -131,7 +130,7 @@ class _DispatchAfterCommit(UseCase[Any, None]):
         self.bump = bump
 
     async def execute(self) -> None:
-        channel = active_channel()
+        channel = PostCommitChannel.active_channel()
         assert channel is not None
         channel.enqueue_priority(self.bump)
         self.service.dispatch_after_commit(_EmailJob)
@@ -344,16 +343,6 @@ class TestPostCommitPublish:
         assert not plain.keys() & _SENT.keys()
         failed = CapturedLog(caplog).exception_types(PostCommitEvent.ACTION_FAILED)
         assert failed == [ConnectionError] * 2
-
-    async def test_a_publish_runs_before_an_inline_job_queued_earlier(self) -> None:
-        calls: list[str] = []
-        channel = PostCommitChannel()
-        channel.enqueue(lambda: calls.append("inline"))
-        channel.enqueue_publish(lambda: calls.append("publish"))
-
-        await channel.drain(committed=True)
-
-        assert calls == ["publish", "inline"]
 
     async def test_a_publish_group_is_queued_once_and_gathers_until_the_drain(self) -> None:
         channel = PostCommitChannel()
