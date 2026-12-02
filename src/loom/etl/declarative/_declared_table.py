@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import TypeAlias
 
 from loom.core.model import BaseModel
-from loom.core.model.introspection import get_table_name
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.routing import LogicalRef
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.schema import ModelTable
@@ -39,7 +39,7 @@ class DeclaredTable:
             InvalidType: A model declares no ``__tablename__``.
         """
         if isinstance(declaration, type):
-            return cls(TableRef(get_table_name(declaration)), declaration)
+            return cls(TableRef(ModelDeclaration(declaration).table_name()), declaration)
         if isinstance(declaration, TableRef):
             return cls(declaration)
         return cls(TableRef(declaration))

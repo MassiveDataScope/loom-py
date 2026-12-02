@@ -12,7 +12,7 @@ from loom.core.discovery.worker import WorkerComponents, resolve_worker_componen
 from loom.core.engine.compilable import Compilable
 from loom.core.job.job import Job
 from loom.core.log_names import LogField
-from loom.rest.autocrud import build_auto_routes
+from loom.rest.autocrud import GeneratedCrud
 
 
 def _autocrud_use_cases_from_models(
@@ -20,7 +20,9 @@ def _autocrud_use_cases_from_models(
 ) -> tuple[type[Compilable], ...]:
     """Compile AutoCRUD use cases for discovered models."""
     return tuple(
-        dict.fromkeys(route.use_case for model in models for route in build_auto_routes(model, ()))
+        dict.fromkeys(
+            route.use_case for model in models for route in GeneratedCrud(model).routes(())
+        )
     )
 
 

@@ -271,7 +271,7 @@ def _validate_structural(interface_name: str, cfg: RestInterfaceConfig) -> None:
     config-declared interface.
 
     An unknown ``include`` entry is caught here too: left to
-    :func:`~loom.rest.autocrud.build_auto_routes`, it is silently dropped
+    :meth:`~loom.rest.autocrud.GeneratedCrud.routes`, it is silently dropped
     (a typo removes an endpoint with no warning) instead of aborting startup.
     A ``model`` given without ``auto: true`` is caught for the same reason:
     ``RestInterface.__init_subclass__`` returns before CRUD generation reads

@@ -50,26 +50,14 @@ from loom.core.errors import InvalidValue
 from loom.core.model.audited import AuditedTable, AuditedTables, audited_table, is_audited
 from loom.core.model.enums import Cardinality, OnDelete, ServerDefault, ServerOnUpdate
 from loom.core.model.field import Field
+from loom.core.model.inference import AnnotatedClass, Annotation
 from loom.core.model.introspection import (
     ColumnFieldInfo,
+    ModelConstraints,
+    ModelDeclaration,
+    ModelKeys,
     PartialIndex,
-    declared_checks,
-    declared_indexes,
-    declared_partial_indexes,
-    declared_partial_unique,
-    declared_partition,
-    declared_privileges,
-    declared_unique,
-    derived_key_of,
-    extract_model_from_hint,
-    get_column_fields,
-    get_id_attribute,
-    get_id_attributes,
-    get_projections,
-    get_relations,
-    get_table_name,
-    resolve_type_hints,
-    scope_columns,
+    RowScope,
 )
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.relation import Relation
@@ -248,22 +236,22 @@ def _compile_model(
     if struct_cls in comp.compiled:
         return comp.compiled[struct_cls]
 
-    table_name = get_table_name(struct_cls)
+    table_name = ModelDeclaration(struct_cls).table_name()
     if "." in table_name:
         raise InvalidValue(
             f"{struct_cls.__name__}: __tablename__ {table_name!r} is dotted, which names a lake "
             "table and not a SQL table; use a simple __tablename__ and route the lake table "
             "with an entry in storage.tables"
         )
-    column_fields = get_column_fields(struct_cls)
+    column_fields = ModelDeclaration(struct_cls).column_fields()
     _refuse_undeclared_column_types(struct_cls, column_fields)
-    scopes = scope_columns(struct_cls)
+    scopes = RowScope(struct_cls).columns()
     boundary = next((scope for scope in scopes if scope.is_boundary), None)
     constraints, composite_columns = _foreign_key_constraints(
         struct_cls, column_fields, boundary, models_by_table, comp
     )
     constraints += _declared_constraints(struct_cls, table_name)
-    partition = declared_partition(struct_cls)
+    partition = ModelConstraints(struct_cls).partition()
 
     attrs: dict[str, Any] = {
         "__tablename__": table_name,
@@ -284,7 +272,7 @@ def _compile_model(
     _check_distinct_names(struct_cls, sa_cls.__table__)
     comp.compiled[struct_cls] = sa_cls
     comp.tables[table_name] = sa_cls
-    comp.pending[struct_cls] = get_relations(struct_cls)
+    comp.pending[struct_cls] = ModelDeclaration(struct_cls).relations()
     _register_protection(struct_cls, sa_cls.__table__, comp, scopes, partition)
     return sa_cls
 
@@ -315,7 +303,7 @@ def _register_protection(
             table,
             schema=schema,
             scoped=scoped,
-            privileges=declared_privileges(struct_cls),
+            privileges=ModelDeclaration(struct_cls).privileges(),
         )
 
 
@@ -371,7 +359,7 @@ def sa_table_for(struct_cls: type, name: str) -> Table:
         InvalidValue: If a field is undeclared: a ``Decimal``, plain enum,
             ``Literal`` or other type with no inferred column and no declared one.
     """
-    column_fields = get_column_fields(struct_cls)
+    column_fields = ModelDeclaration(struct_cls).column_fields()
     _refuse_undeclared_column_types(struct_cls, column_fields)
     columns = [
         Column(field_name, _build_sa_column_type(cast(ColumnType, info.column_type)))
@@ -395,9 +383,9 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
     check on an existing table, and changing a predicate, are written by hand in
     a revision, and ``check`` does not report them as drift.
     """
-    derived_key_of(struct_cls)
+    ModelKeys.derived_key(struct_cls)
     constraints: list[Constraint | Index] = [
-        UniqueConstraint(*columns) for columns in declared_unique(struct_cls)
+        UniqueConstraint(*columns) for columns in ModelConstraints(struct_cls).unique()
     ]
     constraints += [
         Index(
@@ -405,18 +393,18 @@ def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint 
             *columns,
             info={_RULE_KEY: ("__indexes__", ", ".join(columns))},
         )
-        for columns in declared_indexes(struct_cls)
+        for columns in ModelConstraints(struct_cls).indexes()
     ]
     constraints += [
         _partial_index_of(table_name, partial)
         for partial in (
-            *declared_partial_unique(struct_cls),
-            *declared_partial_indexes(struct_cls),
+            *ModelConstraints(struct_cls).partial_unique(),
+            *ModelConstraints(struct_cls).partial_indexes(),
         )
     ]
     constraints += [
         _check_constraint(rule, expression)
-        for rule, expression in declared_checks(struct_cls).items()
+        for rule, expression in ModelConstraints(struct_cls).checks().items()
     ]
     return constraints
 
@@ -549,11 +537,11 @@ def _constraint_for_field(
     if target is None:
         if boundary is not None:
             raise InvalidValue(
-                f"{get_table_name(struct_cls)}.{name} references {target_table}, which is "
-                "not compiled with it; compile both models together so C6, C7 and C9 apply"
+                f"{ModelDeclaration(struct_cls).table_name()}.{name} references {target_table}, "
+                "which is not compiled with it; compile both models together so C6, C7 and C9 apply"
             )
         return None
-    target_boundary = next((s for s in scope_columns(target) if s.is_boundary), None)
+    target_boundary = next((s for s in RowScope(target).columns() if s.is_boundary), None)
     if boundary is None:
         _check_c7(struct_cls, target_table, target_boundary)
         return None
@@ -573,7 +561,7 @@ def _check_c7(struct_cls: type, target_table: str, target_boundary: ScopeColumn 
 def _check_c9(struct_cls: type, action: OnDelete | None, target: type) -> None:
     if action is not None and action not in (OnDelete.RESTRICT, OnDelete.NO_ACTION):
         raise InvalidValue(f"C9: {struct_cls.__name__} references a global table with {action}")
-    for group, privileges in declared_privileges(target).items():
+    for group, privileges in ModelDeclaration(target).privileges().items():
         if privileges & {Privilege.UPDATE, Privilege.DELETE}:
             raise InvalidValue(
                 f"C9: {struct_cls.__name__} references {target.__name__}, writable by group {group}"
@@ -598,7 +586,7 @@ def _composite_fk(
             f"{target_boundary.scope!r}, not {boundary.scope!r}"
         )
     _check_c6_target_key(struct_cls, column, target, target_boundary.column, ref)
-    target_table = get_table_name(target)
+    target_table = ModelDeclaration(target).table_name()
     return ForeignKeyConstraint(
         [boundary.column, column],
         [f"{target_table}.{target_boundary.column}", f"{target_table}.{ref}"],
@@ -609,9 +597,9 @@ def _composite_fk(
 def _check_c6_target_key(
     struct_cls: type, column: str, target: type, target_boundary: str, ref: str
 ) -> None:
-    fields = get_column_fields(target)
+    fields = ModelDeclaration(target).column_fields()
     keys = [tuple(name for name, info in fields.items() if info.field.primary_key)]
-    keys += list(declared_unique(target))
+    keys += list(ModelConstraints(target).unique())
     if not any({target_boundary, ref} == set(key) for key in keys):
         raise InvalidValue(
             f"C6: {struct_cls.__name__}.{column} needs a key on "
@@ -630,7 +618,7 @@ def _configure_relationships(comp: _Compilation) -> None:
 def _attach_relations(
     sa_cls: Any, struct_cls: type, relations: dict[str, Relation], comp: _Compilation
 ) -> None:
-    hints = resolve_type_hints(struct_cls)
+    hints = AnnotatedClass(struct_cls).type_hints()
     for rel_name, rel in relations.items():
         target_sa = _resolve_relation_target(rel, hints.get(rel_name), comp)
         if target_sa is not None:
@@ -666,7 +654,7 @@ def _resolve_relation_target(rel: Relation, hint: Any, comp: _Compilation) -> An
     if rel.cardinality == Cardinality.MANY_TO_MANY:
         return _find_target_sa_by_secondary(rel.secondary, rel.foreign_key, comp)
 
-    target_model = extract_model_from_hint(hint)
+    target_model = Annotation(hint).model_type()
     if target_model is not None:
         sa = comp.compiled.get(target_model)
         if sa is not None:
@@ -758,7 +746,7 @@ def _collect_direct_deps(struct_cls: type) -> frozenset[type]:
 
     * **Relation annotations** — ``reviews: list[ProductReview]`` yields
       ``ProductReview``.  The annotation is unwrapped through
-      :func:`~loom.core.model.introspection.extract_model_from_hint` so
+      :meth:`~loom.core.model.inference.Annotation.model_type` so
       ``list[X]``, ``X | UnsetType``, etc. all resolve to ``X``.
 
     * **Projection loaders** — ``CountLoader(model=ProductReview)`` yields
@@ -773,17 +761,17 @@ def _collect_direct_deps(struct_cls: type) -> frozenset[type]:
 
     deps: set[type] = set()
 
-    hints = resolve_type_hints(struct_cls)
+    hints = AnnotatedClass(struct_cls).type_hints()
 
-    for rel_name in get_relations(struct_cls):
+    for rel_name in ModelDeclaration(struct_cls).relations():
         hint = hints.get(rel_name)
         if hint is None:
             continue
-        model = extract_model_from_hint(hint)
+        model = Annotation(hint).model_type()
         if model is not None and isinstance(model, type) and issubclass(model, BaseModel):
             deps.add(model)
 
-    for proj in get_projections(struct_cls).values():
+    for proj in ModelDeclaration(struct_cls).projections().values():
         model = _resolve_loader_model(proj.loader)
         if model is not None and issubclass(model, BaseModel):
             deps.add(model)
@@ -907,7 +895,7 @@ def compile_all(*classes: type, metadata: MetaData | None = None) -> None:
     """
     comp = _compilation_for(metadata)
     ordered = _resolve_compile_closure(*classes)
-    models_by_table = {get_table_name(cls): cls for cls in ordered}
+    models_by_table = {ModelDeclaration(cls).table_name(): cls for cls in ordered}
     for cls in ordered:
         _compile_model(cls, comp, models_by_table)
     _configure_relationships(comp)
@@ -993,10 +981,10 @@ def _compile_core_model(struct_cls: type, comp: _Compilation) -> None:
         return
 
     table: Any = sa_cls.__table__
-    id_attr = get_id_attribute(struct_cls)
-    column_fields = get_column_fields(struct_cls)
-    relations = get_relations(struct_cls)
-    projections = get_projections(struct_cls)
+    id_attr = ModelDeclaration(struct_cls).id_attribute()
+    column_fields = ModelDeclaration(struct_cls).column_fields()
+    relations = ModelDeclaration(struct_cls).relations()
+    projections = ModelDeclaration(struct_cls).projections()
 
     all_columns = tuple(table.c[name] for name in column_fields if name in table.c)
 
@@ -1021,7 +1009,7 @@ def _refuse_composite_key_loads(struct_cls: type, plans: dict[str, CoreProfilePl
     the first primary-key column, so on a composite key they attach rows to the
     wrong owner.
     """
-    key = get_id_attributes(struct_cls)
+    key = ModelDeclaration(struct_cls).id_attributes()
     if len(key) == 1:
         return
     loads = _fields_loaded_by_key(plans)
@@ -1262,7 +1250,7 @@ def _compile_one_to_x_step(
     rel: Relation,
     comp: _Compilation,
 ) -> CoreRelationStep | None:
-    hint = resolve_type_hints(struct_cls).get(rel_name)
+    hint = AnnotatedClass(struct_cls).type_hints().get(rel_name)
     target_sa = _resolve_relation_target(rel, hint, comp)
     if target_sa is None:
         return None
@@ -1277,9 +1265,9 @@ def _compile_one_to_x_step(
         target_table=target_table,
         target_cols=target_cols,
         related_struct=related_struct,
-        owner_pk_col=get_id_attribute(struct_cls),
+        owner_pk_col=ModelDeclaration(struct_cls).id_attribute(),
         fk_col=_fk_col_name(rel.foreign_key),
-        pk_col=get_id_attribute(struct_cls),
+        pk_col=ModelDeclaration(struct_cls).id_attribute(),
     )
 
 
@@ -1307,7 +1295,7 @@ def _compile_many_to_one_step(
         target_table=target_table,
         target_cols=target_cols,
         related_struct=related_struct,
-        owner_pk_col=get_id_attribute(struct_cls),
+        owner_pk_col=ModelDeclaration(struct_cls).id_attribute(),
         fk_col=owner_fk_col,
         pk_col=target_pk_name,
     )
@@ -1324,7 +1312,7 @@ def _compile_many_to_many_step(
     secondary_table: Any = comp.metadata.tables.get(rel.secondary)
     if secondary_table is None:
         return None
-    owner_table_name = get_table_name(struct_cls)
+    owner_table_name = ModelDeclaration(struct_cls).table_name()
     secondary_owner_fk, secondary_target_fk, target_ref = _inspect_secondary(
         secondary_table, owner_table_name
     )
@@ -1344,7 +1332,7 @@ def _compile_many_to_many_step(
         target_table=target_table,
         target_cols=target_cols,
         related_struct=related_struct,
-        owner_pk_col=get_id_attribute(struct_cls),
+        owner_pk_col=ModelDeclaration(struct_cls).id_attribute(),
         fk_col=secondary_owner_fk,
         pk_col=target_ref.name,
         secondary_table=secondary_table,
@@ -1371,12 +1359,12 @@ def _inspect_secondary(
 
 
 def _target_cols(related_struct: type, target_table: Any) -> tuple[Any, ...]:
-    col_fields = get_column_fields(related_struct)
+    col_fields = ModelDeclaration(related_struct).column_fields()
     return tuple(target_table.c[name] for name in col_fields if name in target_table.c)
 
 
 def _find_owner_fk_col(struct_cls: type, foreign_key: str) -> str | None:
-    for name, col_info in get_column_fields(struct_cls).items():
+    for name, col_info in ModelDeclaration(struct_cls).column_fields().items():
         if col_info.field.foreign_key == foreign_key:
             return name
     return None

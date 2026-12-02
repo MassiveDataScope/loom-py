@@ -16,7 +16,7 @@ from types import FunctionType
 from typing import Any
 
 from loom.core.execution import ExecutionBinding, ExecutionKinds
-from loom.core.model.introspection import resolve_type_hints
+from loom.core.model.inference import resolve_type_hints
 
 
 @dataclass(frozen=True, slots=True)

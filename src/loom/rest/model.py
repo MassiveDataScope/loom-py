@@ -233,7 +233,7 @@ class RestInterface(Generic[T]):
         """Auto-populate routes when ``auto=True`` and no routes are declared.
 
         Fires whenever a subclass of ``RestInterface`` is defined.  Calls
-        :func:`~loom.rest.autocrud.build_auto_routes` only when:
+        :meth:`~loom.rest.autocrud.GeneratedCrud.routes` only when:
 
         - ``cls.auto`` is ``True``
         - ``cls.routes`` is empty (user-declared routes take precedence)
@@ -245,9 +245,9 @@ class RestInterface(Generic[T]):
         model_type = _extract_model_type(cls)
         if model_type is None:
             return
-        from loom.rest.autocrud import build_auto_routes
+        from loom.rest.autocrud import GeneratedCrud
 
-        cls.routes = build_auto_routes(model_type, cls.include)
+        cls.routes = GeneratedCrud(model_type).routes(cls.include)
         cls.auto_crud_model = model_type
 
 

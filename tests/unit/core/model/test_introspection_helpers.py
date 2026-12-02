@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import typing
+from dataclasses import replace
 from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum, IntEnum, IntFlag, StrEnum
@@ -21,15 +22,8 @@ from loom.core.model import (
     Postgres,
     RelationField,
 )
-from loom.core.model.inference import Annotation
-from loom.core.model.introspection import (
-    extract_model_from_hint,
-    generic_type_arg,
-    get_column_fields,
-    list_element_type,
-    resolve_type_hints,
-    scalar_column_annotations,
-)
+from loom.core.model.inference import AnnotatedClass, Annotation
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.types import (
     BigInteger,
     Bytes,
@@ -42,6 +36,7 @@ from loom.core.model.types import (
     Time,
     Uuid,
 )
+from loom.testing import make
 from tests.unit.core.doubles import AcmeNote
 
 
@@ -74,83 +69,86 @@ class _OtherBox(Generic[_T]):
 
 class TestResolveTypeHints:
     def test_resolves_annotations_of_a_plain_class(self) -> None:
-        hints = resolve_type_hints(AcmeHintParent)
+        hints = make(AnnotatedClass, target=AcmeHintParent).type_hints()
 
         assert hints["note"] is AcmeNote
 
     def test_returns_empty_mapping_for_unresolvable_forward_reference(self) -> None:
-        assert resolve_type_hints(_Unresolvable) == {}
+        assert make(AnnotatedClass, target=_Unresolvable).type_hints() == {}
 
     def test_include_extras_keeps_annotated_metadata(self) -> None:
-        hints = resolve_type_hints(AcmeHintParent, include_extras=True)
+        hints = make(AnnotatedClass, target=AcmeHintParent).type_hints(include_extras=True)
 
         assert getattr(hints["tagged"], "__metadata__", ()) == ("unit",)
 
     def test_without_include_extras_strips_annotated_metadata(self) -> None:
-        hints = resolve_type_hints(AcmeHintParent)
+        hints = make(AnnotatedClass, target=AcmeHintParent).type_hints()
 
         assert hints["tagged"] is int
 
 
 class TestUnionInnerArgs:
-    def test_drops_none_from_a_pep604_union(self) -> None:
-        assert Annotation(int | None).inner_args == (int,)
-
-    def test_drops_unset_type_from_a_pep604_union(self) -> None:
-        assert Annotation(AcmeNote | msgspec.UnsetType).inner_args == (AcmeNote,)
-
-    def test_normalises_the_typing_union_form(self) -> None:
-        # The legacy spelling is the point of this test, so it stays verbatim.
-        hint = typing.Union[int, str]  # noqa: UP007
-
-        assert Annotation(hint).inner_args == (int, str)
-
-    def test_returns_none_for_a_non_union_annotation(self) -> None:
-        assert Annotation(list[int]).inner_args is None
+    @pytest.mark.parametrize(
+        ("hint", "expected"),
+        [
+            (int | None, (int,)),
+            (AcmeNote | msgspec.UnsetType, (AcmeNote,)),
+            (typing.Union[int, str], (int, str)),  # noqa: UP007
+            (list[int], None),
+        ],
+        ids=["none", "unset", "typing-union", "non-union"],
+    )
+    def test_removes_absent_members(self, hint: Any, expected: tuple[type, ...] | None) -> None:
+        assert make(Annotation, hint=hint).inner_args == expected
 
 
-class TestExtractModelFromHint:
+class TestModelType:
     def test_unwraps_a_list_inside_a_union(self) -> None:
-        hints = resolve_type_hints(AcmeHintParent)
+        hints = make(AnnotatedClass, target=AcmeHintParent).type_hints()
 
-        assert extract_model_from_hint(hints["notes"]) is AcmeNote
+        assert make(Annotation, hint=hints["notes"]).model_type() is AcmeNote
 
-    def test_returns_a_bare_class_unchanged(self) -> None:
-        assert extract_model_from_hint(AcmeNote) is AcmeNote
-
-    def test_returns_none_for_a_parametrised_dict(self) -> None:
-        assert extract_model_from_hint(list[dict[str, Any]]) is None
-
-    def test_returns_none_for_a_non_type_annotation(self) -> None:
-        assert extract_model_from_hint(None) is None
+    @pytest.mark.parametrize(
+        ("hint", "expected"),
+        [(AcmeNote, AcmeNote), (list[dict[str, Any]], None), (None, None)],
+        ids=["bare-class", "parameterised-dict", "non-type"],
+    )
+    def test_finds_the_wrapped_model(self, hint: Any, expected: type | None) -> None:
+        assert make(Annotation, hint=hint).model_type() is expected
 
 
 class TestListElementType:
-    def test_returns_the_element_of_a_plain_list(self) -> None:
-        assert list_element_type(list[AcmeNote]) is AcmeNote
-
-    def test_returns_the_element_of_a_list_widened_with_unset(self) -> None:
-        assert list_element_type(list[AcmeNote] | msgspec.UnsetType) is AcmeNote
-
-    def test_returns_none_for_a_non_list_annotation(self) -> None:
-        assert list_element_type(AcmeNote) is None
-
-    def test_returns_none_when_the_element_is_not_a_class(self) -> None:
-        assert list_element_type(list[dict[str, Any]]) is None
+    @pytest.mark.parametrize(
+        ("hint", "expected"),
+        [
+            (list[AcmeNote], AcmeNote),
+            (list[AcmeNote] | msgspec.UnsetType, AcmeNote),
+            (AcmeNote, None),
+            (list[dict[str, Any]], None),
+        ],
+        ids=["list", "list-or-unset", "bare-class", "non-class-element"],
+    )
+    def test_requires_a_list_with_a_concrete_element(
+        self, hint: Any, expected: type | None
+    ) -> None:
+        assert make(Annotation, hint=hint).list_element_type() is expected
 
 
 class TestGenericTypeArg:
-    def test_returns_the_single_argument_of_the_expected_origin(self) -> None:
-        assert generic_type_arg(_Box[AcmeNote], _Box) is AcmeNote
-
-    def test_returns_none_for_a_different_origin(self) -> None:
-        assert generic_type_arg(_OtherBox[AcmeNote], _Box) is None
-
-    def test_returns_none_for_a_non_generic_annotation(self) -> None:
-        assert generic_type_arg(AcmeNote, _Box) is None
-
-    def test_returns_none_when_the_argument_is_not_a_class(self) -> None:
-        assert generic_type_arg(_Box[list[int]], _Box) is None
+    @pytest.mark.parametrize(
+        ("hint", "expected"),
+        [
+            (_Box[AcmeNote], AcmeNote),
+            (_OtherBox[AcmeNote], None),
+            (AcmeNote, None),
+            (_Box[list[int]], None),
+        ],
+        ids=["matching-origin", "different-origin", "non-generic", "non-class-argument"],
+    )
+    def test_requires_the_matching_origin_and_a_class(
+        self, hint: Any, expected: type | None
+    ) -> None:
+        assert make(Annotation, hint=hint).generic_type_arg(_Box) is expected
 
 
 class _Optionals(msgspec.Struct):
@@ -160,10 +158,16 @@ class _Optionals(msgspec.Struct):
 
 class TestOptionalColumnTypes:
     def test_maps_a_pep604_optional_to_its_inner_column_type(self) -> None:
-        assert get_column_fields(_Optionals)["count"].column_type == BigInteger
+        assert (
+            make(ModelDeclaration, model=_Optionals).column_fields()["count"].column_type
+            == BigInteger
+        )
 
     def test_maps_a_typing_optional_to_its_inner_column_type(self) -> None:
-        assert get_column_fields(_Optionals)["label"].column_type == String()
+        assert (
+            make(ModelDeclaration, model=_Optionals).column_fields()["label"].column_type
+            == String()
+        )
 
 
 class _Unsettable(BaseModel):
@@ -184,14 +188,20 @@ class TestUnsetColumnTypes:
     def test_unset_type_does_not_change_the_inferred_column_type(
         self, name: str, column_type: ColumnType
     ) -> None:
-        assert get_column_fields(_Unsettable)[name].column_type == column_type
+        assert (
+            make(ModelDeclaration, model=_Unsettable).column_fields()[name].column_type
+            == column_type
+        )
 
     @pytest.mark.parametrize(("name", "nullable"), [("label", False), ("note", True)])
     def test_only_none_makes_an_unset_field_nullable(self, name: str, nullable: bool) -> None:
-        assert get_column_fields(_Unsettable)[name].field.nullable is nullable
+        assert (
+            make(ModelDeclaration, model=_Unsettable).column_fields()[name].field.nullable
+            is nullable
+        )
 
     def test_an_unset_scalar_field_is_a_scalar_column(self) -> None:
-        assert set(scalar_column_annotations(_Unsettable)) == {
+        assert set(make(ModelDeclaration, model=_Unsettable).scalar_column_annotations()) == {
             "id",
             "label",
             "count",
@@ -207,7 +217,7 @@ class _Temporal(msgspec.Struct):
 
 class TestTemporalColumnTypes:
     def test_infers_date_and_time_columns_for_date_and_time_annotations(self) -> None:
-        fields = get_column_fields(_Temporal)
+        fields = make(ModelDeclaration, model=_Temporal).column_fields()
 
         assert (fields["day"].column_type, fields["at"].column_type) == (Date, Time)
 
@@ -222,12 +232,16 @@ class _Keyed(BaseModel):
 
 class TestUuidColumnTypes:
     def test_infers_a_uuid_column_for_a_uuid_annotation_optional_or_not(self) -> None:
-        fields = get_column_fields(_Keyed)
+        fields = make(ModelDeclaration, model=_Keyed).column_fields()
 
         assert (fields["ref"].column_type, fields["alt"].column_type) == (Uuid, Uuid)
 
     def test_a_uuid_column_is_scalar(self) -> None:
-        assert scalar_column_annotations(_Keyed) == {"id": int, "ref": UUID, "alt": UUID | None}
+        assert make(ModelDeclaration, model=_Keyed).scalar_column_annotations() == {
+            "id": int,
+            "ref": UUID,
+            "alt": UUID | None,
+        }
 
 
 class _Status(StrEnum):
@@ -319,32 +333,27 @@ class _AnnotatedLiteral(BaseModel):
 
 
 class TestEnumColumnTypes:
-    def test_a_str_enum_follows_the_str_rule(self) -> None:
-        fields = get_column_fields(_Enums)
-
-        assert fields["status"].column_type == String()
-        assert fields["sized"].column_type == String(12)
-
-    def test_an_optional_str_enum_follows_the_str_rule(self) -> None:
-        assert get_column_fields(_Enums)["maybe"].column_type == String()
-
-    def test_an_int_enum_follows_the_int_rule(self) -> None:
-        assert get_column_fields(_Enums)["priority"].column_type == BigInteger
-
-    def test_a_declared_column_type_wins(self) -> None:
-        fields = get_column_fields(_Enums)
-
-        assert fields["colour"].column_type == String(8)
-        assert fields["mode"].column_type == String(1)
-
-    def test_annotated_metadata_inside_optional_or_around_it_is_honoured(self) -> None:
-        fields = get_column_fields(_Enums)
-
-        assert fields["maybe_mode"].column_type == String(1)
-        assert fields["annotated_maybe"].column_type == String(12)
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("status", String()),
+            ("sized", String(12)),
+            ("maybe", String()),
+            ("priority", BigInteger),
+            ("colour", String(8)),
+            ("mode", String(1)),
+            ("maybe_mode", String(1)),
+            ("annotated_maybe", String(12)),
+        ],
+        ids=["str", "length", "optional", "int", "declared-type", "literal", "inner", "outer"],
+    )
+    def test_infers_the_scalar_type_with_declared_metadata(
+        self, name: str, expected: ColumnType
+    ) -> None:
+        assert make(ModelDeclaration, model=_Enums).column_fields()[name].column_type == expected
 
     def test_a_column_field_without_a_type_takes_the_annotated_column_type(self) -> None:
-        info = get_column_fields(_Enums)["declared_mode"]
+        info = make(ModelDeclaration, model=_Enums).column_fields()["declared_mode"]
 
         assert (info.column_type, info.field.nullable) == (String(1), True)
 
@@ -364,7 +373,7 @@ class TestEnumColumnTypes:
     def test_an_enum_follows_the_scalar_type_it_is_mixed_with(
         self, field: str, expected: ColumnType
     ) -> None:
-        info = get_column_fields(_MixedEnums)[field]
+        info = make(ModelDeclaration, model=_MixedEnums).column_fields()[field]
 
         assert (info.column_type, info.resolved.is_undeclared) == (expected, False)
 
@@ -375,28 +384,34 @@ class TestEnumColumnTypes:
     def test_a_plain_enum_or_literal_without_a_column_type_needs_one_declared(
         self, model: type, field: str
     ) -> None:
-        info = get_column_fields(model)[field]
+        info = make(ModelDeclaration, model=model).column_fields()[field]
 
         assert (info.column_type, info.resolved.is_undeclared) == (None, True)
 
     def test_a_decimal_enum_without_a_column_type_needs_one_declared(self) -> None:
-        info = get_column_fields(_MixedEnums)["amount"]
+        info = make(ModelDeclaration, model=_MixedEnums).column_fields()["amount"]
 
         assert (info.column_type, info.resolved.is_undeclared) == (None, True)
 
     def test_declared_and_inferable_fields_need_no_declared_type(self) -> None:
-        assert not any(info.resolved.is_undeclared for info in get_column_fields(_Enums).values())
+        assert not any(
+            info.resolved.is_undeclared
+            for info in make(ModelDeclaration, model=_Enums).column_fields().values()
+        )
 
 
 class TestAnnotatedColumnFields:
     def test_a_field_in_annotated_without_a_column_type_takes_effect(self) -> None:
-        fields = get_column_fields(_AnnotatedFields)
+        fields = make(ModelDeclaration, model=_AnnotatedFields).column_fields()
 
         assert (fields["key"].field.primary_key, fields["key"].column_type) == (True, BigInteger)
         assert (fields["note"].field.nullable, fields["note"].column_type) == (True, String())
 
     def test_an_optional_inside_annotated_follows_its_scalar_type(self) -> None:
-        assert get_column_fields(_AnnotatedFields)["count"].column_type == BigInteger
+        assert (
+            make(ModelDeclaration, model=_AnnotatedFields).column_fields()["count"].column_type
+            == BigInteger
+        )
 
 
 class _Shelf(BaseModel):
@@ -428,16 +443,30 @@ class _Priced(BaseModel):
     maybe: Decimal | None = None
 
 
+class TestColumnFieldInfo:
+    def test_where_derived_was_declared_takes_no_part_in_equality_hash_or_repr(self) -> None:
+        info = make(ModelDeclaration, model=_Shelf).column_fields()["label"]
+        declared_in_annotation = replace(info, derives_in_annotation=True)
+
+        assert (len({info, declared_in_annotation}), repr(declared_in_annotation)) == (
+            1,
+            repr(info),
+        )
+
+
 class TestScalarColumnAnnotations:
     def test_scalar_columns_map_to_their_annotation_without_metadata(self) -> None:
-        assert scalar_column_annotations(AcmeIntrospectionBook) == {
+        assert make(ModelDeclaration, model=AcmeIntrospectionBook).scalar_column_annotations() == {
             "id": int,
             "rank": int | None,
             "shelf_id": int,
         }
 
     def test_json_array_and_text_search_columns_are_not_scalar(self) -> None:
-        assert set(scalar_column_annotations(_Shelf)) == {"id", "label"}
+        assert set(make(ModelDeclaration, model=_Shelf).scalar_column_annotations()) == {
+            "id",
+            "label",
+        }
 
     def test_a_decimal_without_a_column_type_is_not_listed(self) -> None:
-        assert scalar_column_annotations(_Priced) == {}
+        assert make(ModelDeclaration, model=_Priced).scalar_column_annotations() == {}

@@ -10,12 +10,13 @@ import pytest
 from loom.core.model import (
     BaseModel,
     CreatedAtField,
+    ModelDeclaration,
     TimestampedModel,
     UpdatedAtField,
-    get_column_fields,
 )
 from loom.core.model.enums import ServerDefault, ServerOnUpdate
 from loom.core.model.field import ColumnField
+from loom.testing import make
 
 
 class Order(TimestampedModel):
@@ -25,13 +26,6 @@ class Order(TimestampedModel):
 
 
 class TestTimestampedModelFields:
-    def test_has_created_at_column_spec(self) -> None:
-        # __loom_columns__ is per-class; timestamps live on TimestampedModel itself
-        assert "created_at" in TimestampedModel.__loom_columns__
-
-    def test_has_updated_at_column_spec(self) -> None:
-        assert "updated_at" in TimestampedModel.__loom_columns__
-
     @pytest.mark.parametrize(
         "column",
         [
@@ -47,45 +41,35 @@ class TestTimestampedModelFields:
         spec = TimestampedModel.__loom_columns__["updated_at"]
         assert spec.field.server_onupdate == ServerOnUpdate.NOW
 
-    def test_created_at_is_nullable(self) -> None:
-        assert get_column_fields(Order)["created_at"].field.nullable is True
+    @pytest.mark.parametrize("column", ["created_at", "updated_at"], ids=["created", "updated"])
+    def test_inherited_timestamp_is_nullable(self, column: str) -> None:
+        fields = make(ModelDeclaration, model=Order).column_fields()
 
-    def test_updated_at_is_nullable(self) -> None:
-        assert get_column_fields(Order)["updated_at"].field.nullable is True
+        assert fields[column].field.nullable is True
 
 
 class TestTimestampedModelSerialization:
-    def test_timestamps_omitted_when_none(self) -> None:
+    def test_omits_default_timestamps_and_keeps_user_fields(self) -> None:
         order = Order(id=1, total=9.99)
-        encoded = msgspec.json.encode(order)
-        data = msgspec.json.decode(encoded, type=dict)
-        assert "createdAt" not in data
-        assert "updatedAt" not in data
 
-    def test_user_fields_present(self) -> None:
-        order = Order(id=1, total=9.99)
-        encoded = msgspec.json.encode(order)
-        data = msgspec.json.decode(encoded, type=dict)
-        assert data["id"] == 1
-        assert data["total"] == pytest.approx(9.99)
+        assert msgspec.json.decode(msgspec.json.encode(order)) == {
+            "id": 1,
+            "total": pytest.approx(9.99),
+        }
 
 
 class TestTimestampedModelInheritance:
     def test_is_subclass_of_base_model(self) -> None:
-        from loom.core.model import BaseModel
-
         assert issubclass(Order, BaseModel)
 
     def test_user_model_inherits_timestamps(self) -> None:
         field_names = {f.name for f in msgspec.structs.fields(Order)}
-        assert "created_at" in field_names
-        assert "updated_at" in field_names
+        assert {"created_at", "updated_at"} <= field_names
 
     def test_no_trace_id_field(self) -> None:
         """trace_id must not be in the model — it belongs to observability."""
         field_names = {f.name for f in msgspec.structs.fields(Order)}
-        assert "trace_id" not in field_names
-        assert "created_trace_id" not in field_names
+        assert field_names.isdisjoint({"trace_id", "created_trace_id"})
 
 
 class AcmeEvent(BaseModel):
@@ -104,14 +88,14 @@ class AcmeDraft(BaseModel):
 
 class TestSeparableTimestamps:
     def test_a_model_can_declare_only_the_creation_time(self) -> None:
-        fields = get_column_fields(AcmeEvent)
+        fields = make(ModelDeclaration, model=AcmeEvent).column_fields()
 
         assert "updated_at" not in fields
         assert fields["created_at"].field.server_default == ServerDefault.NOW
         assert fields["created_at"].field.server_onupdate is None
 
     def test_a_model_can_declare_only_the_update_time(self) -> None:
-        fields = get_column_fields(AcmeDraft)
+        fields = make(ModelDeclaration, model=AcmeDraft).column_fields()
 
         assert "created_at" not in fields
         assert fields["updated_at"].field.server_default == ServerDefault.NOW

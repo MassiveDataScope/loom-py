@@ -24,7 +24,7 @@ from loom.core.di.scope import Scope
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec
-from loom.rest.autocrud import build_auto_routes
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import RouteSources
 from loom.rest.fastapi.app import create_fastapi_app
 from loom.rest.model import RestInterface, RestRoute
@@ -195,14 +195,14 @@ class TestAutoInterfaceDiscovery:
         names = {r.use_case.__name__ for r in AutoProductInterface.routes}
         assert any("AutoProduct" in n for n in names)
 
-    def test_build_auto_routes_returns_same_use_cases_as_interface(self) -> None:
-        direct = build_auto_routes(AutoProduct, include=())
+    def test_generated_routes_reuse_the_interfaces_use_cases(self) -> None:
+        direct = GeneratedCrud(AutoProduct).routes(include=())
         from_iface = AutoProductInterface.routes
         direct_ucs = {r.use_case for r in direct}
         iface_ucs = {r.use_case for r in from_iface}
-        # Since __init_subclass__ already called build_auto_routes with the
+        # Since __init_subclass__ already generated routes with the
         # same model and include=(), the UC classes should be the same objects
-        # (cached in _UC_CACHE).
+        # (cached by model).
         assert direct_ucs == iface_ucs
 
 

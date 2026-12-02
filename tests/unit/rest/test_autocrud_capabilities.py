@@ -33,7 +33,7 @@ from loom.core.use_case.constants import KEY_SEPARATOR, CrudOp
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.registry import model_entity_key
 from loom.core.use_case.use_case import UseCase
-from loom.rest.autocrud import build_auto_routes, crud_op_of
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi.auto import create_app
@@ -102,11 +102,14 @@ class _ReadCreateRepository(Creatable[ReadCreateRecord], Readable[ReadCreateReco
 
 class TestSupportedOpsFollowTheRegisteredRepository:
     def test_a_bulk_only_repository_yields_no_route(self) -> None:
-        assert build_auto_routes(BulkOnlyRecord, ()) == ()
+        assert GeneratedCrud(BulkOnlyRecord).routes(()) == ()
 
     def test_ops_come_from_the_capabilities_in_declaration_order(self) -> None:
-        routes = build_auto_routes(ReadCreateRecord, ())
-        assert tuple(crud_op_of(route.use_case) for route in routes) == (CrudOp.CREATE, CrudOp.GET)
+        routes = GeneratedCrud(ReadCreateRecord).routes(())
+        assert tuple(GeneratedCrud.crud_op_of(route.use_case) for route in routes) == (
+            CrudOp.CREATE,
+            CrudOp.GET,
+        )
 
 
 def _discovery(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> DiscoveryResult:
@@ -115,7 +118,7 @@ def _discovery(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> D
 
 
 def _ops(interface: type[RestInterface[Any]]) -> set[CrudOp]:
-    return {crud_op_of(route.use_case) for route in interface.routes}
+    return {GeneratedCrud.crud_op_of(route.use_case) for route in interface.routes}
 
 
 @pytest.fixture
@@ -158,8 +161,8 @@ class TestDefaultInclude:
         """Only a use case no interface mounts any more leaves the discovery result."""
         shared_list = next(
             r.use_case
-            for r in build_auto_routes(CapabilityRecord, ())
-            if crud_op_of(r.use_case) is CrudOp.LIST
+            for r in GeneratedCrud(CapabilityRecord).routes(())
+            if GeneratedCrud.crud_op_of(r.use_case) is CrudOp.LIST
         )
 
         class RecordsPruned(RestInterface[CapabilityRecord]):
@@ -259,12 +262,18 @@ class TestExplicitInclude:
 
         _build_bootstrap(AppConfig(name="demo"), _ctx(store=_DYNAMODB_STORE))
 
-        assert [crud_op_of(r.use_case) for r in RecordReads.routes] == [CrudOp.GET, CrudOp.CREATE]
+        assert [GeneratedCrud.crud_op_of(r.use_case) for r in RecordReads.routes] == [
+            CrudOp.GET,
+            CrudOp.CREATE,
+        ]
 
 
 class TestCrudOpOf:
     def test_maps_every_generated_use_case_to_its_operation(self) -> None:
-        ops = [crud_op_of(route.use_case) for route in build_auto_routes(CapabilityRecord, ())]
+        ops = [
+            GeneratedCrud.crud_op_of(route.use_case)
+            for route in GeneratedCrud(CapabilityRecord).routes(())
+        ]
 
         assert ops == list(CrudOp)
 
@@ -274,7 +283,7 @@ class TestCrudOpOf:
                 return "pong"
 
         with pytest.raises(ValueError, match="Ping"):
-            crud_op_of(Ping)
+            GeneratedCrud.crud_op_of(Ping)
 
 
 class _CountRecords(UseCase[Any, int]):
