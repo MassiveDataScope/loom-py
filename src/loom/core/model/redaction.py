@@ -11,6 +11,7 @@ import copy
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from functools import cache
+from itertools import islice
 from typing import Any, Generic, TypeVar, get_origin
 
 import msgspec
@@ -283,20 +284,11 @@ def mask_structure(value: Any) -> Any:
 
     A value with nothing to mask is returned as it is, without a copy. A
     mapping, list or tuple with something masked is a new ``dict``, ``list``
-    or ``tuple`` whose keys and other entries are the ones written.
+    or ``tuple`` whose keys and other entries are the ones written. A
+    container that holds itself shows the cycle as builtins do: ``{...}``,
+    ``[...]`` or ``(...)``.
     """
-    if not _holds_secret(value):
-        return value
-    if isinstance(value, Mapping):
-        return {key: _mask_entry(str(key), item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        masked = [mask_structure(item) for item in value]
-        return tuple(masked) if isinstance(value, tuple) else masked
-    if isinstance(value, Secret):
-        return MASK
-    if isinstance(value, Dsn):
-        return str(value)
-    return value
+    return _Masking().masked(value)
 
 
 def ensure_redacted(struct: msgspec.Struct) -> None:
@@ -429,24 +421,78 @@ def _mask_query(query: str) -> str:
     return prefix + "&".join(parts)
 
 
-def _holds_secret(value: Any) -> bool:
-    """Whether *value* holds a secret, an address or a secret-named entry to mask."""
-    if isinstance(value, Mapping):
-        return any(
-            item is not None and (is_secret_name(str(key)) or _holds_secret(item))
-            for key, item in value.items()
-        )
-    if isinstance(value, (list, tuple)):
-        return any(_holds_secret(item) for item in value)
-    return isinstance(value, (Secret, Dsn))
+class _Masking:
+    """One walk of a value, which knows the containers on its current path."""
+
+    __slots__ = ("_path",)
+
+    def __init__(self) -> None:
+        self._path: set[int] = set()
+
+    def masked(self, value: Any) -> Any:
+        """*value* masked; the same object when nothing inside it changes."""
+        if isinstance(value, Secret):
+            return MASK
+        if isinstance(value, Dsn):
+            return str(value)
+        if not isinstance(value, (Mapping, list, tuple)):
+            return value
+        if id(value) in self._path:
+            return _Cycle.of(value)
+        self._path.add(id(value))
+        shown = self._mapping(value) if isinstance(value, Mapping) else self._sequence(value)
+        self._path.discard(id(value))
+        return shown
+
+    def _mapping(self, value: Mapping[Any, Any]) -> Mapping[Any, Any]:
+        masked: dict[Any, Any] | None = None
+        for index, (key, item) in enumerate(value.items()):
+            shown = self._entry(str(key), item)
+            if masked is None and shown is not item:
+                masked = dict(islice(value.items(), index))
+            if masked is not None:
+                masked[key] = shown
+        return value if masked is None else masked
+
+    def _sequence(self, value: list[Any] | tuple[Any, ...]) -> list[Any] | tuple[Any, ...]:
+        masked: list[Any] | None = None
+        for index, item in enumerate(value):
+            shown = self.masked(item)
+            if masked is None and shown is not item:
+                masked = list(value[:index])
+            if masked is not None:
+                masked.append(shown)
+        if masked is None:
+            return value
+        return tuple(masked) if isinstance(value, tuple) else masked
+
+    def _entry(self, key: str, item: Any) -> Any:
+        if item is None:
+            return None
+        if is_secret_name(key):
+            return MASK
+        return self.masked(item)
 
 
-def _mask_entry(key: str, value: Any) -> Any:
-    if value is None:
-        return None
-    if is_secret_name(key):
-        return MASK
-    return mask_structure(value)
+class _Cycle:
+    """Where a container meets itself again, shown as builtins show it."""
+
+    __slots__ = ("_shown",)
+
+    def __init__(self, shown: str) -> None:
+        self._shown = shown
+
+    @classmethod
+    def of(cls, container: Mapping[Any, Any] | list[Any] | tuple[Any, ...]) -> _Cycle:
+        """The cycle mark of *container*: ``{...}``, ``[...]`` or ``(...)``."""
+        if isinstance(container, Mapping):
+            return cls("{...}")
+        if isinstance(container, list):
+            return cls("[...]")
+        return cls("(...)")
+
+    def __repr__(self) -> str:
+        return self._shown
 
 
 def _owned_mapping(value: Mapping[str, Any]) -> dict[str, Any]:

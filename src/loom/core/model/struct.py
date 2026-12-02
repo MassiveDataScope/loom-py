@@ -12,6 +12,7 @@ Every one of them shows secret-named entries of its fields as ``***``.
 from __future__ import annotations
 
 from collections.abc import Callable
+from reprlib import recursive_repr
 from typing import Any, ClassVar, dataclass_transform
 
 import msgspec
@@ -97,8 +98,12 @@ class _MaskedDisplay:
     __slots__ = ()
     __struct_fields__: ClassVar[tuple[str, ...]]
 
+    @recursive_repr()
     def __repr__(self) -> str:
-        """Show every field as msgspec does, with secret-named entries masked as ``***``."""
+        """Show every field as msgspec does, with secret-named entries masked as ``***``.
+
+        A struct met again inside its own fields shows as ``...``, as msgspec shows it.
+        """
         shown = ", ".join(f"{name}={value!r}" for name, value in self.__rich_repr__())
         return f"{type(self).__name__}({shown})"
 

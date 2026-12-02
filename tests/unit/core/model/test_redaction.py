@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, ItemsView
+from functools import reduce
 from typing import Any, NamedTuple
 
 import msgspec
@@ -31,6 +32,18 @@ class StrictEnvelope(StrictStruct):
 
 class MutableEnvelope(LoomStruct, kw_only=True):
     payload: dict[str, Any]
+
+
+class WalkedMapping(dict[str, Any]):
+    """A mapping that records in *walks* each time its entries are read."""
+
+    def __init__(self, entries: dict[str, Any], walks: list[str]) -> None:
+        super().__init__(entries)
+        self._walks = walks
+
+    def items(self) -> ItemsView[str, Any]:
+        self._walks.append("items")
+        return super().items()
 
 
 class Point(NamedTuple):
@@ -210,6 +223,10 @@ class TestStructRepr:
                 "{'inner': StrictEnvelope(payload={'token': '***'})}",
                 id="family_struct",
             ),
+            pytest.param(
+                {"password": "x", 1: "one"}, "{'password': '***', 1: 'one'}", id="sibling_key"
+            ),
+            pytest.param({"keys": [Secret("x")]}, "{'keys': ['***']}", id="secret_in_list"),
         ],
     )
     def test_a_secret_named_entry_is_masked_at_any_depth(self, value: object, shown: str) -> None:
@@ -224,6 +241,21 @@ class TestStructRepr:
         struct = make(model, payload={1: "one", "point": Point(1, 2), "names": ["a"]})
 
         assert repr(struct) == msgspec.Struct.__repr__(struct)
+
+    @pytest.mark.parametrize(
+        ("closing", "shown"),
+        [
+            pytest.param(lambda struct: struct.payload, "{...}", id="cyclic_mapping"),
+            pytest.param(lambda struct: struct, "...", id="struct_holding_itself"),
+        ],
+    )
+    def test_a_cycle_shows_as_msgspec_shows_it(
+        self, closing: Callable[[MutableEnvelope], object], shown: str
+    ) -> None:
+        struct = make(MutableEnvelope, payload={"password": "x"})
+        struct.payload["self"] = closing(struct)
+
+        assert repr(struct) == f"MutableEnvelope(payload={{'password': '***', 'self': {shown}}})"
 
     def test_rich_shows_the_masked_value(self) -> None:
         struct = make(StrictEnvelope, payload={"password": "hunter2"})
@@ -250,19 +282,26 @@ class TestMaskStructure:
 
         assert mask_structure(value) is value
 
+    def test_masking_reads_each_level_a_bounded_number_of_times(self) -> None:
+        walks: list[str] = []
+        nested = reduce(
+            lambda inner, _: WalkedMapping({"inner": inner}, walks), range(200), {"token": "x"}
+        )
+
+        mask_structure(nested)
+
+        assert len(walks) <= 2 * 200
+
     @pytest.mark.parametrize(
-        ("render", "shown"),
+        "render",
         [
-            pytest.param(repr, "{'ports': {1: 'http'}}", id="redacted_map_repr"),
-            pytest.param(str, "{'ports': {1: 'http'}}", id="redacted_map_str"),
-            pytest.param(
-                lambda mapping: repr(dump_config(mapping)),
-                "{'ports': {1: 'http'}}",
-                id="dump_config",
-            ),
+            pytest.param(repr, id="redacted_map_repr"),
+            pytest.param(str, id="redacted_map_str"),
+            pytest.param(format, id="redacted_map_format"),
+            pytest.param(lambda mapping: repr(dump_config(mapping)), id="dump_config"),
         ],
     )
     def test_a_non_string_key_is_kept_as_written(
-        self, render: Callable[[RedactedMap], str], shown: str
+        self, render: Callable[[RedactedMap], str]
     ) -> None:
-        assert render(RedactedMap({"ports": {1: "http"}})) == shown
+        assert render(RedactedMap({"ports": {1: "http"}})) == "{'ports': {1: 'http'}}"
