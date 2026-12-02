@@ -179,20 +179,14 @@ class TestCheckDeploy:
         assert "loom.rest.E001" in result.stdout
         assert "loom.cursors.E001" in result.stdout
 
-    def test_a_declared_app_rest_without_fastapi_fails_naming_path_module_and_extras(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_app_rest_checks_run_without_fastapi_installed(self, tmp_path: Path) -> None:
         config = _write(tmp_path / "app.yaml", {"app": _UNAUTHENTICATED_APP})
 
-        result = _run_cli("check", "--deploy", str(config), blocked=("fastapi",))
+        result = _run_cli("check", "--deploy", str(config), blocked=("fastapi", "starlette"))
 
-        assert result.returncode == 1
-        assert "app.rest" in result.stderr
-        assert "'fastapi'" in result.stderr
-        assert "loom-kernel[rest]" in result.stderr
-        assert "loom-kernel[lambda]" in result.stderr
-        assert "--skip app.rest" in result.stderr
-        assert "loom.rest.E001" not in result.stdout
+        assert result.returncode == 1, result.stderr
+        assert "loom.rest.E001" in result.stdout
+        assert "app.rest (" not in result.stdout.partition("skipped:")[2]
 
     def test_skipping_app_rest_runs_the_rest_of_the_checks_without_fastapi(
         self, tmp_path: Path

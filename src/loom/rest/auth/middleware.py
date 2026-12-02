@@ -12,16 +12,14 @@ TLS without touching a single authorization rule.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from http import HTTPStatus
 from typing import Any
-
-import msgspec
 
 from loom.core.errors.codes import ErrorCode
 from loom.core.identity import reset_identity, set_identity
 from loom.core.log_names import LogField
-from loom.core.tracing import get_trace_id
+from loom.http.asgi import HttpErrorResponse
 from loom.rest.auth.abc import AuthenticationUnavailable, Authenticator, RequestCredentials
 from loom.rest.auth.config import JwtAuthConfig
 from loom.rest.auth.jwt import JwtAuthenticator
@@ -34,8 +32,17 @@ _Send = Callable[[dict[str, Any]], Awaitable[None]]
 _ASGIApp = Callable[[_Scope, _Receive, _Send], Awaitable[None]]
 
 _HTTP_SCOPE = "http"
-_UNAUTHORIZED_MESSAGE = "Authentication required: missing or invalid credentials."
-_UNAVAILABLE_MESSAGE = "Authentication is temporarily unavailable."
+_UNAUTHORIZED = HttpErrorResponse(
+    HTTPStatus.UNAUTHORIZED,
+    ErrorCode.UNAUTHENTICATED,
+    "Authentication required: missing or invalid credentials.",
+    tuple(BEARER_CHALLENGE.items()),
+)
+_UNAVAILABLE = HttpErrorResponse(
+    HTTPStatus.SERVICE_UNAVAILABLE,
+    ErrorCode.SERVICE_UNAVAILABLE,
+    "Authentication is temporarily unavailable.",
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -105,12 +112,7 @@ class AuthenticationMiddleware:
                 extra={LogField.HTTP_REQUEST_METHOD: scope.get("method")},
                 exc_info=True,
             )
-            await _send_error(
-                send,
-                HTTPStatus.SERVICE_UNAVAILABLE,
-                ErrorCode.SERVICE_UNAVAILABLE,
-                _UNAVAILABLE_MESSAGE,
-            )
+            await _UNAVAILABLE.send(send)
             return
 
         if identity is None:
@@ -118,7 +120,7 @@ class AuthenticationMiddleware:
                 RestEvent.AUTHENTICATION_REFUSED,
                 extra={LogField.HTTP_REQUEST_METHOD: scope.get("method")},
             )
-            await send_unauthorized(send)
+            await _UNAUTHORIZED.send(send)
             return
 
         token = set_identity(identity)
@@ -171,48 +173,3 @@ def _credentials(scope: _Scope) -> RequestCredentials:
         path=scope.get("path", ""),
         client_host=client[0] if client else None,
     )
-
-
-async def send_unauthorized(send: _Send) -> None:
-    """Send a ``401`` using the framework's standard error body shape.
-
-    The body mirrors :class:`~loom.rest.errors.HttpErrorMapper` details
-    (``code``, ``message``, ``trace_id``) without importing the FastAPI layer,
-    keeping this module pure ASGI.
-
-    Args:
-        send: ASGI send callable of the request being refused.
-    """
-    await _send_error(
-        send,
-        HTTPStatus.UNAUTHORIZED,
-        ErrorCode.UNAUTHENTICATED,
-        _UNAUTHORIZED_MESSAGE,
-        BEARER_CHALLENGE,
-    )
-
-
-async def _send_error(
-    send: _Send,
-    status: HTTPStatus,
-    code: ErrorCode,
-    message: str,
-    extra_headers: Mapping[str, str] | None = None,
-) -> None:
-    """Send *status* with the standard ``code``/``message``/``trace_id`` body."""
-    detail = {
-        "code": code.value,
-        "message": message,
-        "trace_id": get_trace_id(),
-    }
-    body = msgspec.json.encode({"detail": detail})
-    headers = [
-        (b"content-type", b"application/json"),
-        (b"content-length", str(len(body)).encode("ascii")),
-        *(
-            (name.lower().encode("ascii"), value.encode("ascii"))
-            for name, value in (extra_headers or {}).items()
-        ),
-    ]
-    await send({"type": "http.response.start", "status": status.value, "headers": headers})
-    await send({"type": "http.response.body", "body": body})

@@ -16,7 +16,6 @@ from loom.rest.compiler import (
     RouteSources,
 )
 from loom.rest.config import RestInterfaceConfigError
-from loom.rest.dispatcher import RestUseCaseDispatcher
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.model import (
@@ -26,7 +25,6 @@ from loom.rest.model import (
     RestInterface,
     RestRoute,
 )
-from loom.rest.parser import PydanticCommandParser
 
 __all__ = [
     "ALL",
@@ -35,9 +33,7 @@ __all__ = [
     "CompiledRoute",
     "HttpErrorMapper",
     "InterfaceCompilationError",
-    "RestUseCaseDispatcher",
     "PaginationMode",
-    "PydanticCommandParser",
     "RestApiDefaults",
     "RestInterface",
     "RestInterfaceCompiler",

@@ -28,16 +28,14 @@ from loom.core.identity import (
 from loom.core.identity.context import IdentityEvent, IdentityKey
 from loom.core.log_names import LogField
 from loom.core.observability.observability import Observability
-from loom.core.transport.dispatcher import ExecutionRequest
 from loom.core.use_case.factory import UseCaseFactory
 from loom.rest.auth import AuthenticationMiddleware
 from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.dispatcher import RestUseCaseDispatcher
 from loom.rest.fastapi.router import mount_interfaces
 from tests.helpers.delegation import acting_as, assert_new_delegation
 from tests.helpers.loggers import CapturedLog, user_hash
 
-from .doubles import ALICE, BOB, CALLERS, AcmeAuthenticator, AcmeGreeting, AcmeRoutes, as_caller
+from .doubles import ALICE, BOB, CALLERS, AcmeAuthenticator, AcmeRoutes, as_caller
 
 
 @pytest.fixture
@@ -67,25 +65,6 @@ class TestRestRoute:
             "same_execution": True,
             "ambient": subject,
         }
-
-
-class TestRestAdapter:
-    """``RestUseCaseDispatcher`` builds the use case class it is handed inside its execution."""
-
-    @CALLERS
-    @pytest.mark.usefixtures("authenticated")
-    async def test_injects_a_constructor_port_and_caller_as_the_request_caller(
-        self,
-        executor: UseCaseExecutor,
-        factory: UseCaseFactory,
-        caller: Identity | None,
-        subject: str,
-    ) -> None:
-        adapter = RestUseCaseDispatcher(executor, factory=factory)
-
-        seen = await adapter.handle(AcmeGreeting, ExecutionRequest(params={}))
-
-        assert seen == {"greeting": f"hello {subject}", "runs_as": subject, "ambient": subject}
 
 
 class TestAuthenticationMiddleware:
