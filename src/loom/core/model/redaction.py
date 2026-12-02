@@ -298,8 +298,6 @@ def mask_structure(value: Any) -> Any:
         return MASK
     if isinstance(value, Dsn):
         return str(value)
-    if isinstance(value, RedactedMap):
-        return mask_structure(dict(value))
     return value
 
 
