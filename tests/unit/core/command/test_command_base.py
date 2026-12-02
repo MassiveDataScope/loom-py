@@ -24,19 +24,17 @@ class UpdateUserCamel(Command, frozen=True, rename="camel"):
 
 
 class TestCommandCreation:
-    def test_create_with_command_fields(self) -> None:
-        cmd = CreateWithInternal(email="a@b.com")
-        assert cmd.email == "a@b.com"
-        assert cmd.tenant_id == 0
-        assert cmd.is_adult is False
-
-    def test_create_override_internal(self) -> None:
-        cmd = CreateWithInternal(email="a@b.com", tenant_id=5)
-        assert cmd.tenant_id == 5
+    @pytest.mark.parametrize(
+        "overrides, tenant", [({}, 0), ({"tenant_id": 5}, 5)], ids=["default", "explicit"]
+    )
+    def test_constructs_a_command(self, overrides: dict[str, int], tenant: int) -> None:
+        cmd = CreateWithInternal(email="a@b.com", **overrides)
+        assert (cmd.email, cmd.tenant_id, cmd.is_adult) == ("a@b.com", tenant, False)
 
 
 class TestCommandFromPayload:
-    def test_tracks_encoded_child_field_after_warming_parent(self) -> None:
+    @pytest.mark.parametrize("key", ["orderId", "order_id"], ids=["encoded", "python"])
+    def test_tracks_child_field_after_warming_parent(self, key: str) -> None:
         class Parent(Command):
             token: Internal[str]
 
@@ -48,24 +46,26 @@ class TestCommandFromPayload:
 
         Parent.from_payload({})
 
-        assert Child.from_payload({"orderId": 7}) == (
+        assert Child.from_payload({key: 7}) == (
             make(Child, order_id=7, token=None),
             frozenset({"order_id"}),
         )
 
-    def test_full_payload(self) -> None:
+    @pytest.mark.parametrize(
+        ("extra", "age", "fields"),
+        [
+            pytest.param({"age": 30}, 30, {"email", "name", "age"}, id="full"),
+            pytest.param({}, None, {"email", "name"}, id="defaults"),
+            pytest.param({"unknown": "x"}, None, {"email", "name"}, id="unknown"),
+        ],
+    )
+    def test_decodes_the_payload_and_tracks_known_fields(
+        self, extra: dict[str, int | str], age: int | None, fields: set[str]
+    ) -> None:
         cmd, fields_set = AcmeCreateUser.from_payload(
-            {"email": "a@b.com", "name": "Alice", "age": 30}
+            {"email": "a@b.com", "name": "Alice", **extra}
         )
-        assert cmd.email == "a@b.com"
-        assert cmd.name == "Alice"
-        assert cmd.age == 30
-        assert fields_set == frozenset({"email", "name", "age"})
-
-    def test_partial_payload_with_defaults(self) -> None:
-        cmd, fields_set = AcmeCreateUser.from_payload({"email": "a@b.com", "name": "Alice"})
-        assert cmd.age is None
-        assert fields_set == frozenset({"email", "name"})
+        assert (cmd.email, cmd.name, cmd.age, fields_set) == ("a@b.com", "Alice", age, fields)
 
     def test_missing_required_field_raises(self) -> None:
         with pytest.raises(BoundaryValidationError):
@@ -74,12 +74,6 @@ class TestCommandFromPayload:
     def test_fields_set_tracks_payload_keys(self) -> None:
         _, fields_set = CreateWithInternal.from_payload({"email": "a@b.com"})
         assert fields_set == frozenset({"email"})
-
-    def test_extra_keys_ignored_in_fields_set(self) -> None:
-        _, fields_set = AcmeCreateUser.from_payload(
-            {"email": "a@b.com", "name": "Alice", "unknown": "x"}
-        )
-        assert fields_set == frozenset({"email", "name"})
 
     def test_fields_set_maps_camelcase_keys_to_internal_names(self) -> None:
         cmd, fields_set = UpdateUserCamel.from_payload({"fullName": "Alice"})

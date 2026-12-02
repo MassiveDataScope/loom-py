@@ -74,22 +74,21 @@ class _SlowDispatch(UseCase[Any, str]):
 
 
 class TestPostCommitShield:
-    async def test_a_cancellation_after_the_commit_does_not_abort_the_shielded_priority_lane(
-        self,
+    @pytest.mark.parametrize(
+        ("use_case", "lane", "finishes"),
+        [(_SlowPriorityAction, "priority", True), (_SlowDispatch, "dispatch", False)],
+        ids=["shielded-priority", "cancellable-dispatch"],
+    )
+    async def test_cancellation_after_commit_respects_the_lane(
+        self, use_case, lane, finishes
     ) -> None:
-        log = Log()
-        factory = StubUnitOfWorkFactory(log)
+        log, gate = Log(), asyncio.Event()
         executor = UseCaseExecutor(
-            UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: factory})
+            UseCaseCompiler(),
+            coordinator=OrderedCommits({DEFAULT_STORE: StubUnitOfWorkFactory(log)}),
         )
-        gate = asyncio.Event()
-
-        task = asyncio.create_task(
-            executor.execute(_SlowPriorityAction(gate, log), params={"value": "x"})
-        )
-        # Let the pipeline run to the commit and the drain start; the priority
-        # action blocks on the gate right after logging that it started.
-        while "priority.started" not in log.entries:
+        task = asyncio.create_task(executor.execute(use_case(gate, log), params={"value": "x"}))
+        while f"{lane}.started" not in log.entries:
             await asyncio.sleep(0)
         assert "uow.commit" in log.entries
 
@@ -97,42 +96,9 @@ class TestPostCommitShield:
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        # The caller gave up, but the shielded priority lane kept running in
-        # the background: releasing the gate lets it finish.
         gate.set()
         await asyncio.sleep(0.01)
-
-        assert "priority.finished" in log.entries
-
-    async def test_a_cancellation_after_the_commit_still_aborts_a_plain_dispatch_in_flight(
-        self,
-    ) -> None:
-        """The property the priority lane's shield must not widen: dispatches stay cancellable."""
-        log = Log()
-        factory = StubUnitOfWorkFactory(log)
-        executor = UseCaseExecutor(
-            UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: factory})
-        )
-        gate = asyncio.Event()
-
-        task = asyncio.create_task(
-            executor.execute(_SlowDispatch(gate, log), params={"value": "x"})
-        )
-        while "dispatch.started" not in log.entries:
-            await asyncio.sleep(0)
-        assert "uow.commit" in log.entries
-
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        # Unlike the priority lane, the plain lane really was interrupted: the
-        # drain aborted and re-queued the dispatch instead of resuming it, so
-        # releasing the gate now reaches nothing still waiting on it.
-        gate.set()
-        await asyncio.sleep(0.01)
-
-        assert "dispatch.finished" not in log.entries
+        assert (f"{lane}.finished" in log.entries) is finishes
 
     async def test_a_cancellation_before_any_commit_still_aborts_normally(self) -> None:
         """No lane, no shield, applies before a unit of work has committed anything."""

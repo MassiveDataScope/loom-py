@@ -24,6 +24,7 @@ class UpdateUser(Command, frozen=True):
 class TestCompileSchema:
     def test_schema_has_exactly_the_public_fields(self) -> None:
         schema = PydanticCommandParser().compile_schema(CreateUser)
+        assert issubclass(schema, pydantic.BaseModel)
         assert set(schema.model_fields) == {"email", "name"}
 
     def test_schema_is_cached(self) -> None:
@@ -55,19 +56,29 @@ class TestParse:
 
         assert parsed == (make(Child, order_id=7, token=None), frozenset({"order_id"}))
 
-    def test_returns_correct_command_and_fields_set(self) -> None:
+    @pytest.mark.parametrize(
+        ("command", "payload", "defaults"),
+        [
+            pytest.param(
+                CreateUser,
+                {"email": "a@b.com", "name": "Alice"},
+                {"slug": "", "tenant_id": ""},
+                id="create",
+            ),
+            pytest.param(
+                UpdateUser, {"email": "new@b.com"}, {"name": None, "tenant_id": ""}, id="patch"
+            ),
+        ],
+    )
+    def test_decodes_registered_schema_and_tracks_payload_fields(
+        self, command: type[Command], payload: dict[str, str], defaults: dict[str, str | None]
+    ) -> None:
         adapter = PydanticCommandParser()
-        cmd, fields_set = adapter.parse(CreateUser, {"email": "a@b.com", "name": "Alice"})
-
-        assert cmd == make(CreateUser, email="a@b.com", name="Alice", slug="", tenant_id="")
-        assert fields_set == frozenset({"email", "name"})
-
-    def test_patch_command_tracks_partial_fields(self) -> None:
-        adapter = PydanticCommandParser()
-        cmd, fields_set = adapter.parse(UpdateUser, {"email": "new@b.com"})
-
-        assert cmd == make(UpdateUser, email="new@b.com", name=None, tenant_id="")
-        assert fields_set == frozenset({"email"})
+        adapter.register(command)
+        assert adapter.parse(command, payload) == (
+            make(command, **payload, **defaults),
+            frozenset(payload),
+        )
 
     def test_validation_error_propagates(self) -> None:
         with pytest.raises(pydantic.ValidationError):

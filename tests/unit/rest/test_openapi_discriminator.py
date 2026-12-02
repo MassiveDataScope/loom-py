@@ -53,36 +53,30 @@ class Foo(msgspec.Struct):
     nested: FooRequest
 
 
+class _LateMarkers(Command):
+    token: str
+    order_id: int
+
+
 class TestRequestSchema:
-    @pytest.mark.parametrize("command", [_OwnMarkers, _InheritedMarkers], ids=["own", "inherited"])
-    def test_omits_fields_marked_internal(self, command: type) -> None:
+    @pytest.mark.parametrize(
+        ("command", "properties"),
+        [(_OwnMarkers, set()), (_InheritedMarkers, set()), (_LateMarkers, {"orderId"})],
+        ids=["own", "inherited", "late"],
+    )
+    def test_omits_internal_fields(self, command: type, properties: set[str]) -> None:
+        if command is _LateMarkers:
+            command.__command_fields__ = _OwnMarkers.__command_fields__
         components: dict[str, Any] = {}
         _command_request_schema(command, components)
-        assert components[f"{command.__name__}Request"]["properties"] == {}
+        assert set(components[f"{command.__name__}Request"]["properties"]) == properties
 
-    def test_does_not_mutate_an_unmarked_struct(self) -> None:
-        class Plain(msgspec.Struct):
-            value: str
-
-        original_attributes = dict(vars(Plain))
-        _command_request_schema(Plain)
-        assert dict(vars(Plain)) == original_attributes
-
-    def test_uses_command_markers_assigned_after_class_creation(self) -> None:
-        class SubmitOrder(Command):
-            token: str
-            order_id: int
-
-        SubmitOrder.__command_fields__ = _OwnMarkers.__command_fields__
-        components: dict[str, Any] = {}
-        _command_request_schema(SubmitOrder, components)
-
-        assert set(components["SubmitOrderRequest"]["properties"]) == {"orderId"}
-
-    def test_keeps_the_rest_component_reference_on_a_name_collision(self) -> None:
+    def test_keeps_the_rest_component_reference_without_mutating_the_input(self) -> None:
+        original_attributes = dict(vars(Foo))
         assert _command_request_schema(Foo, {}) == {
             "$ref": "#/components/schemas/loom.rest.fastapi.openapi.FooRequest"
         }
+        assert dict(vars(Foo)) == original_attributes
 
 
 class Card(msgspec.Struct, frozen=True, tag="card"):

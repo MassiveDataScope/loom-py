@@ -73,36 +73,16 @@ class TestDescriptionWithoutContributors:
 class TestContributorResolution:
     """A contributor is a string until ``describe_app`` is actually called."""
 
-    def test_resolved_contributor_can_describe_the_subject(self, contributor_module: str) -> None:
-        ref = make(ContributorRef, contributor=f"{contributor_module}:echo", subject="alpha")
-
-        contributor = ref.resolve()
-
-        assert contributor(ref.subject) == {"seen": "alpha"}
-
-    def test_places_the_contribution_under_its_section_when_the_ref_resolves(
-        self, contributor_module: str
-    ) -> None:
-        """The resolved callable's return value lands under its declared section."""
-        ref = ContributorRef(
+    def test_describes_the_subject_under_its_section(self, contributor_module: str) -> None:
+        ref = make(
+            ContributorRef,
             section="agents",
             contributor=f"{contributor_module}:echo",
             subject=("alpha", "beta"),
         )
-
-        assert describe_app(_introspection(ref))["agents"] == {"seen": ("alpha", "beta")}
-
-    def test_keeps_the_identity_when_there_is_a_contribution(self, contributor_module: str) -> None:
-        """A contribution never displaces the reserved ``app`` section."""
-        ref = ContributorRef(
-            section="agents",
-            contributor=f"{contributor_module}:echo",
-            subject=(),
-        )
-
-        assert describe_app(_introspection(ref))["app"] == {
-            "name": _APP_NAME,
-            "version": _APP_VERSION,
+        assert describe_app(_introspection(ref)) == {
+            "app": {"name": _APP_NAME, "version": _APP_VERSION},
+            "agents": {"seen": ("alpha", "beta")},
         }
 
 

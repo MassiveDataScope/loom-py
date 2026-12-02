@@ -7,23 +7,35 @@ Importing this module loads no SDK: :func:`mongo_island` loads
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from loom.core.plugins.optional import import_optional
 
 if TYPE_CHECKING:
-    from loom.connections.mongo.client import MongoIsland
+    from pymongo import AsyncMongoClient, MongoClient
+
+    from loom.core.connections.mongo.config import MongoConnection
 
 _ISLAND = "loom.connections.mongo.client"
 
 
-def mongo_island() -> type[MongoIsland]:
-    """Load the adapter for a PyMongo connection.
+class MongoIsland(Protocol):
+    """What :mod:`loom.connections.mongo.client` publishes."""
+
+    def build_mongo_client(self, connection: MongoConnection, **extra: Any) -> MongoClient[Any]: ...
+
+    def build_async_mongo_client(
+        self, connection: MongoConnection, **extra: Any
+    ) -> AsyncMongoClient[Any]: ...
+
+
+def mongo_island() -> MongoIsland:
+    """Load the pymongo island.
 
     Raises:
         MissingExtraError: When pymongo is not installed.
     """
-    return cast("type[MongoIsland]", import_optional(_ISLAND, extra="mongo").MongoIsland)
+    return cast(MongoIsland, import_optional(_ISLAND, extra="mongo"))
 
 
-__all__ = ["mongo_island"]
+__all__ = ["MongoIsland", "mongo_island"]

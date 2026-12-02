@@ -9,7 +9,6 @@
   - `ColumnField` and `column_field` → `ColumnFieldSpec.column`; `ScopedField` → `ColumnFieldSpec.scoped`; `CreatedAtField` and `UpdatedAtField` → `ColumnFieldSpec.created_at` and `ColumnFieldSpec.updated_at`.
   - `require_text(value, field)` → `connection.require_text(field)`.
   - `build_tracer(config, service_name=...)` and `build_log_export(config, identity, service_name=..., exporter=...)` moved to `OtelExport(config, service_name=...)`. Pass `identity` and the optional `exporter` to `build_log_export`.
-  - The Mongo client builders are methods of `MongoIsland(connection)`. The optional loader `mongo_island()` returns the adapter class.
   - The RLS partition entry points moved to `PartitionRun.ensure_range_partitions` and `PartitionRun.detach_range_partitions`. Alembic revision calls keep their existing names.
   - `loom.core.engine.post_commit.log_never_ran` → `PostCommitChannel.log_never_ran(action)`.
   - `ContributorRef.contributor_callable()` → `ContributorRef.resolve()`.

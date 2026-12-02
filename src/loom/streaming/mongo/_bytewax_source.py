@@ -162,7 +162,7 @@ def _build_mongo_client(source: CompiledMongoCDCSource) -> _DatabaseLike:
     Raises:
         MissingExtraError: When the ``mongo`` extra is not installed.
     """
-    client = mongo_island()(source.settings).build_mongo_client(datetime_conversion="DATETIME_AUTO")
+    client = mongo_island().build_mongo_client(source.settings, datetime_conversion="DATETIME_AUTO")
     return cast(_DatabaseLike, client)
 
 

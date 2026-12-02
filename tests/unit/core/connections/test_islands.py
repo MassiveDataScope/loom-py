@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from loom.connections.mongo.loader import mongo_island
 from loom.core.connections import (
     AwsClientConfig,
     ClickHouseConnection,
@@ -70,7 +69,7 @@ class TestAwsConnectionIsland:
 class TestMongoConnectionIsland:
     def test_pymongo_takes_the_mongo_options_in_its_units(self) -> None:
         pytest.importorskip("pymongo")
-        island = mongo_island()
+        island = import_optional("loom.connections.mongo.client", extra="mongo")
         connection = MongoConnection(
             url=Dsn("mongodb://h:27017"),
             database="app",
@@ -84,7 +83,7 @@ class TestMongoConnectionIsland:
         )
 
         # pymongo refuses an unknown option when the client is built.
-        client = island(connection).build_mongo_client(connect=False)
+        client = island.build_mongo_client(connection, connect=False)
         try:
             pool = client.options.pool_options
             assert (pool.max_pool_size, pool.connect_timeout, pool.socket_timeout) == (8, 2.0, 30.0)

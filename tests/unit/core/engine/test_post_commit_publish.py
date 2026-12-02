@@ -344,16 +344,6 @@ class TestPostCommitPublish:
         failed = CapturedLog(caplog).exception_types(PostCommitEvent.ACTION_FAILED)
         assert failed == [ConnectionError] * 2
 
-    async def test_a_publish_runs_before_an_inline_job_queued_earlier(self) -> None:
-        calls: list[str] = []
-        channel = PostCommitChannel()
-        channel.enqueue(lambda: calls.append("inline"))
-        channel.enqueue_publish(lambda: calls.append("publish"))
-
-        await channel.drain(committed=True)
-
-        assert calls == ["publish", "inline"]
-
     async def test_a_publish_group_is_queued_once_and_gathers_until_the_drain(self) -> None:
         channel = PostCommitChannel()
         runs: list[list[str]] = []

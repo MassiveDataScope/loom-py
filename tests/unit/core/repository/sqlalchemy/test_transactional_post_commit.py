@@ -6,9 +6,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.engine.post_commit import (
-    PostCommitChannel,
-)
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import PostCommitError
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import current_scope

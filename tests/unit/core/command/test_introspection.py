@@ -4,6 +4,7 @@ import pytest
 
 from loom.core.command import Command, Computed, Internal, Patch
 from loom.core.command.introspection import CommandFields
+from loom.testing import make
 
 
 class MixedCommand(Command, frozen=True):
@@ -26,37 +27,43 @@ class TestCommandFields:
         with pytest.raises(TypeError, match="positional-only"):
             CommandFields.of(command_type=MixedCommand)  # type: ignore[call-arg]
 
-    def test_returns_only_command_fields(self) -> None:
-        assert set(CommandFields.of(MixedCommand).by_name) == {"tenant_id", "is_adult"}
-
-    def test_by_name_refuses_assignment(self) -> None:
-        markers = CommandFields.of(MixedCommand).by_name
+    @pytest.mark.parametrize("direct", [True, False], ids=["constructor", "of"])
+    def test_by_name_refuses_assignment(self, direct: bool) -> None:
+        fields = CommandFields.of(MixedCommand)
+        if direct:
+            fields = make(CommandFields, command_type=MixedCommand, by_name=dict(fields.by_name))
         with pytest.raises(TypeError):
-            markers["copy"] = markers["tenant_id"]  # type: ignore[index]
+            fields.by_name["copy"] = fields.by_name["tenant_id"]  # type: ignore[index]
 
     def test_constructor_snapshots_the_supplied_markers(self) -> None:
         markers = dict(CommandFields.of(MixedCommand).by_name)
-        fields = CommandFields(MixedCommand, markers)
+        fields = make(CommandFields, command_type=MixedCommand, by_name=markers)
         markers.clear()
 
         assert set(fields.by_name) == {"tenant_id", "is_adult"}
 
-    def test_constructor_refuses_assignment(self) -> None:
-        fields = CommandFields(MixedCommand, {})
-        with pytest.raises(TypeError):
-            fields.by_name["copy"] = CommandFields.of(MixedCommand).by_name["tenant_id"]  # type: ignore[index]
-
-    def test_empty_for_no_command_fields(self) -> None:
-        assert CommandFields.of(PlainCommand).by_name == {}
-
-    def test_excludes_internal_and_calculated(self) -> None:
-        assert CommandFields.of(MixedCommand).input == {}
-
-    def test_only_calculated(self) -> None:
-        assert set(CommandFields.of(MixedCommand).calculated) == {"is_adult"}
-
-    def test_only_internal(self) -> None:
-        assert set(CommandFields.of(MixedCommand).internal) == {"tenant_id"}
+    @pytest.mark.parametrize(
+        ("command", "all_markers", "internal", "calculated"),
+        [
+            (MixedCommand, {"tenant_id", "is_adult"}, {"tenant_id"}, {"is_adult"}),
+            (PlainCommand, set(), set(), set()),
+        ],
+        ids=["marked", "plain"],
+    )
+    def test_classifies_markers(
+        self,
+        command: type[Command],
+        all_markers: set[str],
+        internal: set[str],
+        calculated: set[str],
+    ) -> None:
+        fields = CommandFields.of(command)
+        assert (
+            set(fields.by_name),
+            set(fields.input),
+            set(fields.internal),
+            set(fields.calculated),
+        ) == (all_markers, set(), internal, calculated)
 
     @pytest.mark.parametrize(
         ("command", "names"),

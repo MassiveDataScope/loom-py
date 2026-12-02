@@ -6,6 +6,6 @@ Importing this package loads no SDK; the client is built by
 
 from __future__ import annotations
 
-from loom.connections.mongo.loader import mongo_island
+from loom.connections.mongo.loader import MongoIsland, mongo_island
 
-__all__ = ["mongo_island"]
+__all__ = ["MongoIsland", "mongo_island"]

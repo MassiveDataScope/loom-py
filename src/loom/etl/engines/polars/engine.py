@@ -105,7 +105,7 @@ def _build_mongo_client(connection: MongoConnection) -> Any:
     Raises:
         MissingExtraError: When the ``mongo`` extra is not installed.
     """
-    return mongo_island()(connection).build_mongo_client()
+    return mongo_island().build_mongo_client(connection)
 
 
 __all__ = ["PolarsEtlEngine"]
