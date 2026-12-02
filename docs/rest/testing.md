@@ -91,7 +91,8 @@ unless loom or the store fills it (autoincrement, derived key, server default,
 on-update value), so relations and projections stay `UNSET`. Every other field
 is generated from a fixed seed, so the same call builds the same values, except
 those whose generator reads the clock: a generated `datetime` or `date` is drawn
-up to the current time and changes from one second to the next.
+up to the current time, so it can change as the clock advances (a `date` across
+days, a `datetime` across seconds).
 
 ```python
 from loom.testing import make

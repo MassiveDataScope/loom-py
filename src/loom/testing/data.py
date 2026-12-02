@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import is_dataclass
-from typing import Any, Generic, TypeGuard, TypeVar, get_args, get_origin
+from typing import Annotated, Any, Generic, TypeGuard, TypeVar, get_args, get_origin
 
 import msgspec
 from polyfactory.factories.base import BaseFactory, BuildContext
@@ -53,24 +53,10 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
 
     @classmethod
     def get_model_fields(cls) -> list[FieldMeta]:
-        """Read the fields of the model with the reader that matches its kind.
-
-        A ``BaseModel`` column that awaits a value is read with no default and
-        without ``UnsetType`` in its type, so it is generated from a value.
-        """
+        """Read the fields of the model with the reader that matches its kind."""
         if is_dataclass(cls.__model__):
             return super().get_model_fields()
-        fields = super(DataclassFactory, cls).get_model_fields()
-        return [
-            FieldMeta.from_type(
-                Annotation(meta.annotation).without(msgspec.UnsetType),
-                name=meta.name,
-                constraints=meta.constraints,
-            )
-            if cls._awaits_a_value(meta)
-            else meta
-            for meta in fields
-        ]
+        return super(DataclassFactory, cls).get_model_fields()
 
     @classmethod
     def get_provider_map(cls) -> dict[Any, Callable[[], Any]]:
@@ -90,7 +76,14 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         field_build_parameters: Any | None = None,
         build_context: BuildContext | None = None,
     ) -> Any:
-        """Build a ``Secret[T]`` around a generated ``T``; any other field as polyfactory does."""
+        """Generate an omitted field; a ``Secret[T]`` wraps a generated ``T``.
+
+        A ``BaseModel`` column that awaits a value is generated from its type
+        without ``UnsetType``, so it never comes out ``UNSET``.
+        """
+        owed = cls._owed_value_type(field_meta)
+        if owed is not None:
+            field_meta = FieldMeta.from_type(owed, name=field_meta.name)
         if get_origin(field_meta.annotation) is not Secret:
             return super().get_field_value(field_meta, field_build_parameters, build_context)
         (revealed,) = get_args(field_meta.annotation)
@@ -114,14 +107,35 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
 
     @classmethod
     def should_use_default_value(cls, field_meta: FieldMeta) -> bool:
-        """Leave a field with a declared default to the model, unless a factory declares it.
+        """Leave a field with a declared default to the model, unless it must be generated.
 
-        A registered factory declares a field to replace a default that is not
-        valid on its own, so the declared field is generated.
+        A field a factory in the chain declares is generated, since a registered
+        factory declares a field to replace a default that is not valid on its
+        own. So is a ``BaseModel`` column that awaits a value.
         """
-        if cls._declares(field_meta.name):
+        if cls._declares(field_meta.name) or cls._owed_value_type(field_meta) is not None:
             return False
         return super().should_use_default_value(field_meta)
+
+    @classmethod
+    def _owed_value_type(cls, field_meta: FieldMeta) -> Any | None:
+        """The type an awaiting ``BaseModel`` column is generated from, or ``None``.
+
+        It is the column's annotation without ``UnsetType``, inside an outer
+        ``Annotated`` whose metadata it keeps. ``None`` when the field does not
+        await a value or its type has no other member, so the default stands.
+        """
+        if not cls._awaits_a_value(field_meta):
+            return None
+        annotation = field_meta.annotation
+        hint, *metadata = (
+            get_args(annotation) if get_origin(annotation) is Annotated else (annotation,)
+        )
+        values = Annotation(hint)
+        if all(member is msgspec.UnsetType for member in values.alternatives):
+            return None
+        value_type = values.without(msgspec.UnsetType)
+        return Annotated[(value_type, *metadata)] if metadata else value_type
 
     @classmethod
     def _awaits_a_value(cls, field_meta: FieldMeta) -> bool:
@@ -167,7 +181,8 @@ def make(model: type[T], /, **fields: Any) -> T:
     declared by a registered ``SampleFactory`` subclass comes from it. Every
     other field is generated from a fixed seed, honouring the ``Annotated``
     constraints of the type, so the same call builds the same values except
-    those drawn up to the current time (``datetime``, ``date``). A test must
+    those drawn up to the current time, which can change as the clock advances
+    (a ``date`` across days, a ``datetime`` across seconds). A test must
     pass explicitly every value it asserts on, because generated values may
     change.
 

@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 import msgspec
 import pytest
-from polyfactory.fields import PostGenerated, Use
+from polyfactory.fields import PostGenerated, Require, Use
 
 from loom.ai.declarative import PolicySpec
 from loom.core.model import (
@@ -258,6 +258,40 @@ class _Tally(BaseModel):
     region: str | msgspec.UnsetType = ColumnField()
 
 
+class _Tagged(BaseModel):
+    __tablename__ = "make_defaults_tagged"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    region: Annotated[str | msgspec.UnsetType, "tag"] = ColumnField()
+
+
+class _Optional(BaseModel):
+    __tablename__ = "make_defaults_optional"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    region: str | None | msgspec.UnsetType = ColumnField()
+
+
+class _Marker(BaseModel):
+    __tablename__ = "make_defaults_markers"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    marker: msgspec.UnsetType = ColumnField()
+
+
+class _Size(msgspec.Struct):
+    size: int
+
+
+class _Ticket(BaseModel):
+    __tablename__ = "make_defaults_tickets"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    value: _Size | msgspec.UnsetType = ColumnField()
+
+
+class _TicketFactory(SampleFactory[_Ticket]):
+    __set_as_default_factory_for_type__ = True
+
+    value = Require()
+
+
 @dataclass(frozen=True)
 class _Part:
     size: int = 1
@@ -336,10 +370,23 @@ class TestBaseModelColumns:
         [
             pytest.param(_Order, id="plain-type"),
             pytest.param(_Tally, id="unset-in-type"),
+            pytest.param(_Tagged, id="unset-in-annotated-type"),
+            pytest.param(_Optional, id="unset-in-optional-type"),
         ],
     )
     def test_an_unset_column_nothing_fills_is_generated(self, model: type[Any]) -> None:
-        assert isinstance(make(model).region, str)
+        assert make(model).region is not msgspec.UNSET
+
+    def test_a_column_typed_only_unset_stays_unset(self) -> None:
+        assert make(_Marker).marker is msgspec.UNSET
+
+    def test_a_required_column_takes_the_given_mapping(self) -> None:
+        assert make(_Ticket, value={"size": 5}).value == {"size": 5}
+
+    def test_the_model_fields_keep_the_unset_default(self) -> None:
+        fields = SampleFactory.create_factory(_Order).get_model_fields()
+
+        assert {meta.name: meta.default for meta in fields}["region"] is msgspec.UNSET
 
     @pytest.mark.parametrize(
         ("attribute", "left"),
