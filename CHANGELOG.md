@@ -2,21 +2,23 @@
 
 ## 💥 Breaking
 
-- **stores (sqlalchemy):** one missing-source rule, on `DeferredScopedSettings`. A declared scope with no binding is `<path>.schema.scopes is missing a source for: <scopes>`, every missing scope, sorted, on both schema load and startup.
+- **stores (sqlalchemy):** one rule for the scope sources, on `DeferredScopedSettings`, on both schema load and startup. A store with scoped tables and no `schema.scopes` is ``<path>.schema.scopes is required when a model is RowScoped: run `loom schema init <schema>` to write the derived names``, the schema-load message. A declared scope with no binding is `<path>.schema.scopes is missing a source for: <scopes>`, every missing scope, sorted.
 
   Removed, with no alias:
   - `rls_session_settings(schema, product=None)` is `DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)`. It does not move onto `StoreSchema`: the schema changes with the declaration and the migration entry, and the provider changes with scope keys, elevation, actor claims and the product merge.
   - `scoped_session_settings(...)` is `DeferredScopedSettings(sources, path=path).provider(scoped, product)`.
-  - `privilege_names` and `group_privilege_names` are `GuardProtection.privilege_names` and `GuardProtection.group_privilege_names`. `GuardProtection.from_privileges(privileges)` is the catalogue check; `from_scoped` stays the guard-call constructor.
+  - `privilege_names` and `group_privilege_names` are `GuardProtection.privilege_names` and `GuardProtection.group_privilege_names`.
+  - `actor_settings()` (`loom.stores.sqlalchemy.rls.provider`) is gone. Its four keys, `loom.actor.subject`, `loom.actor.mechanism`, `loom.actor.on_behalf_of` and `loom.trace_id`, are in every result of the provider, `DeferredScopedSettings(...).provider(scoped)()`.
   - `check_dialect(dialect, scoped, ...)` takes the table names: `check_dialect(dialect, names, ...)`.
   - `GuardCatalog.table_problems` is an instance method of the catalogue that was read; `verify` reads the catalogue once for the guard review and the table protection.
   - `AuditLog.on` takes the connection and an optional schema. `startup_problems(*, audited, guard)` requires the guard schema the revision check reads.
   - `build_session_manager(...)` is `SessionManager.build(...)`.
   - `register_listeners(...)` is `GuardTable.listen(...)`.
-  - `startup_checks(...)` in `loom.stores.sqlalchemy.plugin` is a method of the store that plugin builds. `check_time_zone_columns(dialect, metadata)` stays a function.
+  - `startup_checks(...)` in `loom.stores.sqlalchemy.plugin` is a method of the store that plugin builds; the store's startup check reads the guard name from its own `schema.guard`. `check_time_zone_columns(dialect, metadata)` stays a function.
 
   What changes:
   - The missing-source message, as above. A schema that misses two scopes names both; schema load used to name only the first (`<path>.schema.scopes.<scope> is missing`), and startup used to say `<path>.schema.scopes is missing bindings for <list>`.
+  - Startup of a store with scoped tables and no `schema.scopes` gives the schema-load message above; it said `<path>.schema.scopes is missing bindings for <list>`.
 
 - **stores (sqlalchemy):** a module-level function that reads or threads a loom object is a method of that object. Removed, with no alias:
   - `check(config, schema)` (`loom.stores.sqlalchemy.migrations`) is `schema.check(config)` (`StoreSchema.check`).
@@ -25,8 +27,8 @@
   - `ensure_audit_partitions(connection)` and `drop_expired_audit_partition(connection)` are `AuditLog.on(connection).ensure_partitions()` and `AuditLog.on(connection).drop_expired_partition()`. `rls/audit.py` is gone. The SQL routines keep those names.
   - `audit_problems(...)` is `AuditLog.on(connection, schema=schema).startup_problems(audited=..., guard=guard)`. `audit_months_covered(connection, schema)` is `AuditLog.on(connection, schema=schema).months_covered()`.
   - `guard_problems`, `catalog_problems`, `owner_problems` and `access_problems` are `GuardCatalog.read` and `GuardCatalog.problems`. Startup reads the landing schema, the catalogue, the scoped tables and the audit log, and reads recording triggers only when the rest is clean; that order lives in the SQLAlchemy plugin's startup check, not on `GuardCatalog`.
-  - `table_problems(...)` is `catalog.table_problems(connection, schema=schema, scoped=scoped)` on the `GuardCatalog` that was read. The expected policy names (`loom_select`, `loom_<write>`) are `GuardProtection.expected_policies`.
-  - `require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)` is `SchemaGuard.require_installed(...)`, which reads the function catalogue once and calls `GuardRevisions.require_functions`.
+  - `table_problems(...)` is `catalog.table_problems(connection, schema=schema, scoped=scoped)` on the `GuardCatalog` that was read. The expected policy names (`loom_select`, `loom_<write>`) are `expected_policies(privilege_names)` (`loom.stores.sqlalchemy.scoped_ddl`), a function of the privilege names alone.
+  - `require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)` is `revisions.require_functions(function_lines(connection, guard), guard, minimum=minimum)`: `function_lines` (`loom.stores.sqlalchemy.rls.catalog`) reads the guard's function catalogue once.
 
   `alembic_config(script_location, url)` stays a function. `audit_shape_problems(lines)` stays a function. `Problem` and `AsyncConnection` stay as they are.
 

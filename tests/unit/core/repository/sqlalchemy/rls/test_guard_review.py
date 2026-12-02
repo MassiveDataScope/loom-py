@@ -10,14 +10,12 @@ import pytest
 
 from loom.core.schema_names import SchemaNames
 from loom.stores.sqlalchemy.rls import BootstrapConfig, DatabaseRoles, DatabaseUser
-from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS, scram_sha256_verifier
 from loom.stores.sqlalchemy.rls.guard_manifest import (
     CATALOG_CHECKS,
     FUNCTIONS,
-    GuardRevisions,
     preflight_sql,
 )
-from loom.stores.sqlalchemy.rls.integrity import GuardCatalog, GuardObject
+from loom.stores.sqlalchemy.rls.integrity import GuardCatalog
 from loom.testing import make
 
 GUARD = files("loom.stores.sqlalchemy.rls") / "guard"
@@ -39,23 +37,6 @@ def _config(**overrides: object) -> BootstrapConfig:
 def _repeated_literals(text: str) -> dict[str, int]:
     counts = Counter(m for m in LITERAL.findall(text) if len(m) - 2 >= MIN_LITERAL)
     return {literal: count for literal, count in counts.items() if count > MAX_REPEATS}
-
-
-def _function(
-    *,
-    name: str = "protect_scoped_table",
-    grants: tuple[str, ...] = ("o:EXECUTE",),
-    config: tuple[str, ...] = ("search_path=pg_catalog, g, pg_temp",),
-) -> GuardObject:
-    return make(
-        GuardObject,
-        kind="function",
-        subject="protect_scoped_table(tbl regclass)",
-        name=name,
-        owner="postgres",
-        grants=grants,
-        config=config,
-    )
 
 
 class TestGuardReview:
@@ -95,71 +76,22 @@ class TestGuardReview:
         assert "guard.constraints" in {problem.check for problem in problems}
 
     def test_a_function_search_path_puts_pg_catalog_first(
-        self, schema_row: GuardObject, reviewed: Callable[..., tuple[GuardCatalog, GuardRevisions]]
+        self, function_problems: Callable[..., set[str]]
     ) -> None:
-        catalog, revisions = reviewed(
-            schema_row, _function(config=("search_path=g, pg_catalog, pg_temp",))
-        )
+        checks = function_problems(config=("search_path=g, pg_catalog, pg_temp",))
 
-        problems = catalog.problems(owner="o", revisions=revisions)
-
-        assert {problem.check for problem in problems} == {"guard.function_config"}
+        assert checks == {"guard.function_config"}
 
     def test_execute_granted_to_a_foreign_role_is_reported(
-        self, schema_row: GuardObject, reviewed: Callable[..., tuple[GuardCatalog, GuardRevisions]]
+        self, function_problems: Callable[..., set[str]]
     ) -> None:
-        catalog, revisions = reviewed(schema_row, _function(grants=("o:EXECUTE", "r:EXECUTE")))
+        checks = function_problems(grants=("o:EXECUTE", "r:EXECUTE"))
 
-        problems = catalog.problems(owner="o", revisions=revisions)
-
-        assert {problem.check for problem in problems} == {"guard.function_grants"}
+        assert checks == {"guard.function_grants"}
 
     def test_the_password_function_pins_log_statement(
-        self, schema_row: GuardObject, reviewed: Callable[..., tuple[GuardCatalog, GuardRevisions]]
+        self, function_problems: Callable[..., set[str]]
     ) -> None:
-        catalog, revisions = reviewed(
-            schema_row, _function(name="set_password_verifier", grants=())
-        )
+        checks = function_problems(name="set_password_verifier", grants=())
 
-        problems = catalog.problems(owner="o", revisions=revisions)
-
-        assert {problem.check for problem in problems} == {"guard.function_config"}
-
-    def test_scram_iterations_default_to_the_postgres_default(self) -> None:
-        assert _config().scram_iterations == 4096
-
-    def test_scram_iterations_below_the_postgres_default_are_refused(self) -> None:
-        config = _config(scram_iterations=1000)
-
-        with pytest.raises(ValueError, match="scram_iterations"):
-            config.validated()
-
-    def test_the_verifier_carries_the_configured_iterations(self) -> None:
-        verifier = scram_sha256_verifier("pw", salt=b"0" * 16, iterations=8192)
-
-        assert verifier.startswith("SCRAM-SHA-256$8192:")
-
-    def test_revoking_public_is_opt_in(self) -> None:
-        assert _config().revoke_public is False
-
-    def test_the_document_names_every_config_column(self) -> None:
-        document = _config().document()
-
-        assert set(document) == {
-            "app_schema",
-            "owner_role",
-            "migrator_role",
-            "readers_role",
-            "writers_role",
-            "version_table",
-            "data_version_table",
-            "auditor_role",
-            "retention_months",
-            "users",
-            "revoke_public",
-        }
-
-    def test_the_bootstrap_quiets_statement_logging_locally(self) -> None:
-        for setting in ("log_statement", "log_min_duration_statement", "log_parameter_max_length"):
-            assert f"set_config('{setting}'" in QUIET_LOGS
-        assert QUIET_LOGS.count(", true)") == 3
+        assert checks == {"guard.function_config"}

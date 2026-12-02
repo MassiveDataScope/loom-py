@@ -42,7 +42,7 @@ from loom.core.stores.catalog import (
     StoreKey,
     load_catalog,
 )
-from loom.core.stores.database import DatabaseConfig, SchemaConfig, require_schema_key
+from loom.core.stores.database import DatabaseConfig, SchemaConfig
 from loom.core.stores.event import StoresKey
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
@@ -150,10 +150,7 @@ class StoreSchema:
             ),
             scoped=scoped,
             scope_sources=(
-                DeferredScopedSettings(
-                    require_schema_key(schema.scopes, spec.path, "scopes"),
-                    path=spec.path,
-                ).declared_bindings(scoped)
+                DeferredScopedSettings(schema.scopes, path=spec.path).declared_bindings(scoped)
                 if scoped
                 else {}
             ),

@@ -136,13 +136,11 @@ async def _installed(
 async def _startup_checks(
     url: str, schema: StoreSchema, revisions: GuardRevisions = GUARD_REVISIONS
 ) -> set[str]:
-    bootstrap = schema.bootstrap
-    assert bootstrap is not None
     engine = create_async_engine(url, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
-            problems = await open_check_store().startup_problems(
-                connection, bootstrap.names.guard, schema.scoped, revisions=revisions
+            problems = await open_check_store(schema=schema.database.schema).startup_problems(
+                connection, schema.scoped, revisions=revisions
             )
     finally:
         await engine.dispose()

@@ -27,6 +27,7 @@ from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.identity.context import current_identity
 from loom.core.identity.identity import ON_BEHALF_OF_ATTRIBUTE
 from loom.core.model.scoped import ScopedTables
+from loom.core.stores.database import require_schema_key
 from loom.core.tracing.context import get_trace_id
 from loom.stores.sqlalchemy.rls.sources import ScopeSource, bind_sources, require_binding_shape
 from loom.stores.sqlalchemy.session_settings import SessionSettings
@@ -97,8 +98,8 @@ class DeferredScopedSettings:
     scoped tables are only known at startup; until then any use fails.
     """
 
-    def __init__(self, scope_sources: Mapping[str, str], *, path: str) -> None:
-        self._scope_sources = dict(scope_sources)
+    def __init__(self, scope_sources: Mapping[str, str] | None, *, path: str) -> None:
+        self._scope_sources = None if scope_sources is None else dict(scope_sources)
         self._path = path
         self._provide: Callable[[], Mapping[str, str]] | None = None
 
@@ -111,18 +112,19 @@ class DeferredScopedSettings:
         """The bindings of the scopes ``scoped`` declares.
 
         Request sources are not resolved, so loading a schema does not require
-        them to be registered. Every binding is checked for shape, then every
-        declared scope must have a source.
+        them to be registered. ``schema.scopes`` must be declared, every
+        binding is checked for shape, then every declared scope must have a source.
 
         Raises:
-            ConfigError: When a binding has another shape, or a declared scope
-                has no source. Every missing scope is named.
+            ConfigError: When ``schema.scopes`` is not declared, a binding has
+                another shape, or a declared scope has no source. Every missing
+                scope is named.
         """
-        for scope, binding in sorted(self._scope_sources.items()):
+        sources = self._declared_sources(scoped)
+        for scope, binding in sorted(sources.items()):
             require_binding_shape(scope, binding, path=self._path)
-        self._require_sources(scoped)
-        declared = sorted(scoped.declared_scopes)
-        return {scope: self._scope_sources[scope] for scope in declared}
+        self._require_sources(scoped, sources)
+        return {scope: sources[scope] for scope in sorted(scoped.declared_scopes)}
 
     def provider(
         self,
@@ -132,23 +134,35 @@ class DeferredScopedSettings:
         """The session provider for ``scoped``, with ``product``'s keys merged in.
 
         Raises:
-            ConfigError: When a declared scope has no source, or a binding is
-                malformed or names an unregistered source.
+            ConfigError: When ``schema.scopes`` is not declared, a declared scope
+                has no source, or a binding is malformed or names an
+                unregistered source.
             InvalidValue: At call time, when the product emits a key under ``loom.``.
         """
-        self._require_sources(scoped)
-        sources = bind_sources(self._scope_sources, path=self._path)
-        return _ScopedProvider(scoped.declared_scopes, sources, product)
+        sources = self._declared_sources(scoped)
+        self._require_sources(scoped, sources)
+        return _ScopedProvider(
+            scoped.declared_scopes, bind_sources(sources, path=self._path), product
+        )
 
-    def _require_sources(self, scoped: ScopedTables) -> None:
-        """Refuse when a scope ``scoped`` declares has no source.
+    def _declared_sources(self, scoped: ScopedTables) -> dict[str, str]:
+        """The declared ``schema.scopes``; scoped tables require the key.
+
+        Raises:
+            ConfigError: When ``scoped`` is not empty and the key is not declared,
+                with the store section's required-key message.
+        """
+        if not scoped:
+            return self._scope_sources or {}
+        return require_schema_key(self._scope_sources, self._path, "scopes")
+
+    def _require_sources(self, scoped: ScopedTables, sources: Mapping[str, str]) -> None:
+        """Refuse when a scope ``scoped`` declares has no source in ``sources``.
 
         Raises:
             ConfigError: Naming every missing scope, in order, under this path.
         """
-        missing = sorted(
-            scope for scope in scoped.declared_scopes if scope not in self._scope_sources
-        )
+        missing = sorted(scope for scope in scoped.declared_scopes if scope not in sources)
         if missing:
             raise ConfigError(
                 f"{self._path}.schema.scopes is missing a source for: {', '.join(missing)}"

@@ -119,6 +119,19 @@ class TestBackendStores:
 
         assert str(caught.value) == "stores.audit.schema.scopes is missing a source for: holder"
 
+    def test_omitted_scopes_are_refused_with_the_schema_load_message(self) -> None:
+        schema = {"mode": "external"}
+        ctx = _context(audit={"backend": "sqlalchemy", "url": _POSTGRES, "schema": schema})
+        wiring = _build(ctx, _AUDIT, _Entry)
+
+        with pytest.raises(ConfigError) as caught:
+            wiring.prepare_models((_Entry,))
+
+        assert str(caught.value) == (
+            "stores.audit.schema.scopes is required when a model is RowScoped: "
+            "run `loom schema init <schema>` to write the derived names"
+        )
+
     def test_every_store_of_an_application_registers_the_one_codec_the_host_built(self) -> None:
         """Two codecs in one container would each refuse the other's cursors: the second is
         an error.

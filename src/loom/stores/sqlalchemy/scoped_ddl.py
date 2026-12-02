@@ -210,15 +210,6 @@ class GuardProtection:
         ]
         return cls(scopes, cls.privilege_names(scoped.privileges))
 
-    @classmethod
-    def from_privileges(cls, privileges: frozenset[Privilege]) -> GuardProtection:
-        """The policy names ``privileges`` imply, with no scope documents.
-
-        Startup compares those names with the catalogue and does not validate
-        scope columns. A guard call takes :meth:`from_scoped`.
-        """
-        return cls((), cls.privilege_names(privileges))
-
     @staticmethod
     def privilege_names(privileges: frozenset[Privilege]) -> list[str]:
         """The privileges in the guard's canonical order."""
@@ -233,14 +224,6 @@ class GuardProtection:
         readers = cls.privilege_names(privileges.get("readers", frozenset()))
         writers = cls.privilege_names(privileges.get("writers", frozenset()))
         return readers, writers
-
-    @property
-    def expected_policies(self) -> frozenset[str]:
-        """The policy names this protection creates: ``loom_select`` and ``loom_<write>``."""
-        writes = {
-            f"loom_{name.lower()}" for name in self.privileges if name != Privilege.SELECT.value
-        }
-        return frozenset({"loom_select", *writes})
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,6 +321,15 @@ class GuardTable:
     @property
     def _parameters(self) -> dict[str, str]:
         return {"schema": self.schema, "table": self.name}
+
+
+def expected_policies(privilege_names: Iterable[str]) -> frozenset[str]:
+    """The policy names the guard creates for ``privilege_names``.
+
+    ``loom_select`` always, and ``loom_<write>`` for each write privilege.
+    """
+    writes = {f"loom_{name.lower()}" for name in privilege_names if name != Privilege.SELECT.value}
+    return frozenset({"loom_select", *writes})
 
 
 def validate_timeout(value: str) -> str:

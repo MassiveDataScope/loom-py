@@ -17,7 +17,7 @@ pinned shape.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Final
 
 from sqlalchemy import text
@@ -47,6 +47,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     MISSING_EVENT_TRIGGERS,
     MISSING_EVENT_TRIGGERS_STATE,
     GuardProtection,
+    expected_policies,
 )
 
 AUDIT_SHAPE: Final = (
@@ -354,7 +355,7 @@ class GuardCatalog:
     @staticmethod
     def _protection_problems(row: Any, table: ScopedTable) -> list[Problem]:
         """How ``row`` differs from the protection ``table`` declares; empty when it matches."""
-        expected = GuardProtection.from_privileges(table.privileges).expected_policies
+        expected = expected_policies(GuardProtection.privilege_names(table.privileges))
         actual = {str(policy) for policy in row.policies}
         checks = (
             ("table.rls", bool(row.forced), "forced row-level security", "not forced"),
@@ -432,17 +433,6 @@ class AuditLog:
             return None
         await self.connection.execute(_DROP_EXPIRED_AUDIT_PARTITION, {"partition": oldest})
         return str(oldest)
-
-    async def months_in_current_schema(self) -> int | None:
-        """Months the log covers in the schema this connection landed in.
-
-        The name is the one the landing read already uses, ``current_schema()``.
-        ``None`` when that schema does not exist, which is also no log.
-        """
-        landing = (await self.connection.execute(_LANDING)).one_or_none()
-        if landing is None:
-            return None
-        return await replace(self, schema=str(landing.schema)).months_covered()
 
     async def months_covered(self) -> int | None:
         """Consecutive UTC months from this one the log has partitions for.

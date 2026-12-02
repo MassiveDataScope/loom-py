@@ -29,7 +29,7 @@ from loom.core.stores.database import (
 )
 from loom.core.stores.event import StoresKey
 from loom.core.stores.plugin import StoreWiring, no_model_preparation
-from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile, StorePluginContext
+from loom.core.stores.profile import StorePluginContext
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.registry import (
     build_sqlalchemy_repository_registration_module,
@@ -54,12 +54,13 @@ from loom.stores.sqlalchemy.schema import (
     scoped_tables,
 )
 from loom.stores.sqlalchemy.scoped_ddl import POSTGRES_DIALECT, check_dialect
-from loom.stores.sqlalchemy.session_manager import PROBE, SessionManager
+from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 
 _logger = logging.getLogger(__name__)
 
 
+PROBE: Final = "SELECT 1"
 PRIVILEGED_ROLE: Final = (
     "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
 )
@@ -94,28 +95,45 @@ class _Store:
     settings: DeferredScopedSettings | None = None
 
     @classmethod
-    def open_session_manager(
-        cls,
-        settings: DeferredScopedSettings | None,
-        config: DatabaseConfig,
-        profile: RuntimeProfile,
-        *,
-        database: StoreKey,
-        pool_metrics: PoolMetricsSink | None = None,
-        metadata: MetaData | None = None,
-    ) -> SessionManager:
-        """Build the store's session manager, and reset pooled connections when settings apply."""
+    def open(cls, spec: StoreSpec, config: DatabaseConfig, context: StorePluginContext) -> _Store:
+        """The store ``spec`` names, with its session manager built and no connection open.
+
+        A Postgres store in ``schema.mode: external`` carries scoped session
+        settings; its pooled connections are reset when they return. A
+        connection-only store compiles no model, so it has no metadata of its own.
+        """
+        postgres = make_url(str(config.url)).get_backend_name() == POSTGRES_DIALECT
+        settings = (
+            DeferredScopedSettings(config.schema.scopes, path=spec.path)
+            if config.schema.mode == EXTERNAL and postgres
+            else None
+        )
+        metadata = (
+            None
+            if context.connection_only
+            else MetaData(
+                naming_convention=configured_naming_convention(
+                    config.schema.naming_convention, path=spec.path
+                )
+            )
+        )
         session_manager = SessionManager.build(
             config,
-            profile,
-            pool_metrics=pool_metrics,
-            database=database,
+            context.profile,
+            pool_metrics=context.pool_metrics,
+            database=spec.key,
             session_settings=settings,
             metadata=metadata,
         )
         if settings is not None:
             install_pool_reset(session_manager.engine)
-        return session_manager
+        return cls(
+            key=spec.key,
+            path=spec.path,
+            schema=config.schema,
+            session_manager=session_manager,
+            settings=settings,
+        )
 
     def prepare_models(self, models: Sequence[type[BaseModel]]) -> None:
         """Compile the discovered models into the store's metadata and bind row-level security.
@@ -255,7 +273,6 @@ class _Store:
     async def startup_problems(
         self,
         connection: AsyncConnection,
-        guard: str,
         scoped: ScopedTables,
         *,
         audited: bool = False,
@@ -264,23 +281,27 @@ class _Store:
     ) -> list[Problem]:
         """Everything the application user can check before this store serves traffic.
 
-        The landing schema, the guard's catalogue, each scoped table's protection
-        and the audit log, in that order. The audit log is checked whenever it
-        exists, marked tables or not, and an application with audited tables needs
-        revision 3 and the log. ``recording`` names the tables that must carry
-        their audit trigger, so a model marked but never migrated does not write
-        unrecorded rows; those triggers are read only when nothing else differs.
-        ``revisions`` are the guard revisions the catalogue is judged against.
+        The landing schema, this store's guard catalogue, each scoped table's
+        protection and the audit log, in that order. The audit log is checked
+        whenever it exists, marked tables or not, and an application with
+        audited tables needs revision 3 and the log. ``recording`` names the
+        tables that must carry their audit trigger, so a model marked but never
+        migrated does not write unrecorded rows; those triggers are read only
+        when nothing else differs. ``revisions`` are the guard revisions the
+        catalogue is judged against.
+
+        Raises:
+            ConfigError: When the store's section declares no ``schema.guard``.
         """
         landing = (await connection.execute(_LANDING)).one_or_none()
         if landing is None:
             return [Problem("schema.landing", "current_schema()", "an existing schema", "none")]
         schema = str(landing.schema)
-        catalog = await GuardCatalog.read(connection, guard)
+        catalog = await GuardCatalog.read(connection, self._guard)
         problems = catalog.problems(owner=str(landing.owner), revisions=revisions)
         problems += await catalog.table_problems(connection, schema=schema, scoped=scoped)
         log = AuditLog.on(connection, schema=schema)
-        problems += await log.startup_problems(audited=audited, guard=guard)
+        problems += await log.startup_problems(audited=audited, guard=self._guard)
         if not problems:
             problems += await log.trigger_problems(recording)
         return problems
@@ -300,17 +321,39 @@ class _Store:
         permissive policies and owner trigger bound to this guard. The guard's
         configuration row is not readable here; ``verify`` checks it.
         """
-        guard = require_schema_key(self.schema.guard, self.path, "guard")
         problems = await self.startup_problems(
-            connection, guard, scoped, audited=audited, recording=recording
+            connection, scoped, audited=audited, recording=recording
         )
         if problems:
             details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
             raise ConfigError(
-                f"the guard {guard} or the scoped tables differ from what this release of loom "
-                f"ships: {details}"
+                f"the guard {self._guard} or the scoped tables differ from what this release "
+                f"of loom ships: {details}"
             )
-        self.warn_audit_horizon(await AuditLog.on(connection).months_in_current_schema())
+        self.warn_audit_horizon(await AuditLog.on(connection).months_covered())
+
+    @property
+    def _guard(self) -> str:
+        """The guard schema this store's section names.
+
+        Raises:
+            ConfigError: When ``schema.guard`` is not declared.
+        """
+        return require_schema_key(self.schema.guard, self.path, "guard")
+
+    async def readiness(self) -> bool:
+        """Probe the database with ``SELECT 1``.
+
+        Any failure is logged with its traceback and reported as not ready: the
+        probe exists to be answered, never to raise.
+        """
+        try:
+            async with self.session_manager.session() as session:
+                await session.execute(_PROBE)
+        except Exception:
+            _logger.warning(SqlalchemyEvent.READINESS_PROBE_FAILED, exc_info=True)
+            return False
+        return True
 
     def warn_audit_horizon(self, covered: int | None) -> None:
         """Log when the audit log's partitions run out soon; never refuse to start.
@@ -393,37 +436,8 @@ class SQLAlchemyStorePlugin:
                 ``stores.settings.cursors`` cannot build a cursor codec.
         """
         spec = context.catalog.served_by(self.name, context.store)
-        db_cfg = spec.decode(DatabaseConfig)
-        postgres = make_url(str(db_cfg.url)).get_backend_name() == POSTGRES_DIALECT
-        settings = (
-            DeferredScopedSettings(db_cfg.schema.scopes or {}, path=spec.path)
-            if db_cfg.schema.mode == EXTERNAL and postgres
-            else None
-        )
-        metadata = (
-            None
-            if context.connection_only
-            else MetaData(
-                naming_convention=configured_naming_convention(
-                    db_cfg.schema.naming_convention, path=spec.path
-                )
-            )
-        )
-        session_manager = _Store.open_session_manager(
-            settings,
-            db_cfg,
-            context.profile,
-            database=spec.key,
-            pool_metrics=context.pool_metrics,
-            metadata=metadata,
-        )
-        store = _Store(
-            key=spec.key,
-            path=spec.path,
-            schema=db_cfg.schema,
-            session_manager=session_manager,
-            settings=settings,
-        )
+        store = _Store.open(spec, spec.decode(DatabaseConfig), context)
+        session_manager, settings = store.session_manager, store.settings
         module: Callable[[LoomContainer], None]
         prepare: Callable[[Sequence[type[BaseModel]]], None]
         elevation: SQLAlchemyStoreElevation | None = None
@@ -445,7 +459,7 @@ class SQLAlchemyStorePlugin:
             lifespan_init=session_manager.lifespan,
             prepare_models=prepare,
             startup_checks=check,
-            readiness=session_manager.readiness,
+            readiness=store.readiness,
             elevation=elevation,
         )
 

@@ -120,8 +120,9 @@ async def verify(url: str, schema: StoreSchema) -> Report:
     database = schema.database_at(url, source="url")
     async with connect_store(database) as connection:
         await connection.run_sync(path.put_guard_first)
+        row = (await connection.execute(_GUARD_CONFIG)).one_or_none()
         catalog = await GuardCatalog.read(connection, bootstrap.names.guard)
-        findings = await _guard_integrity(connection, catalog, bootstrap)
+        findings = _guard_integrity(row, catalog, bootstrap)
         audit = await audit_state(connection, bootstrap.schema, bootstrap.names.guard)
         findings += audit_findings(audit, schema.recording_audit_tables)
         if audit.relations or schema.audited:
@@ -150,10 +151,7 @@ def _finding(problem: Problem, table: str | None = None) -> Finding:
     )
 
 
-async def _guard_integrity(
-    connection: AsyncConnection, catalog: GuardCatalog, bootstrap: BootstrapConfig
-) -> list[Finding]:
-    row = (await connection.execute(_GUARD_CONFIG)).one_or_none()
+def _guard_integrity(row: Any, catalog: GuardCatalog, bootstrap: BootstrapConfig) -> list[Finding]:
     installer = None if row is None else str(row.installer)
     problems = catalog.problems(owner=bootstrap.roles.owner, installer=installer)
     return [_finding(problem) for problem in problems] + _config_findings(row, bootstrap)

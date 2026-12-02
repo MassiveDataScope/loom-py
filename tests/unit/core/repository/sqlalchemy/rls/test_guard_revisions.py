@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+import loom.stores.sqlalchemy.rls.catalog as guard_catalog
 import loom.stores.sqlalchemy.rls.guard_manifest as manifest
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
@@ -20,7 +21,6 @@ from loom.stores.sqlalchemy.rls.guard_manifest import (
     catalog_digest,
 )
 from loom.stores.sqlalchemy.rls.integrity import GuardCatalog
-from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
 from loom.testing import make
 
 GUARD = "loom_guard_s1"
@@ -151,7 +151,7 @@ class TestRequireInstalledRevision:
     ) -> None:
         executor = ScriptedExecutor(function_lines[2])
 
-        accepted = SchemaGuard.require_installed(executor, GUARD, revisions=revisions)
+        accepted = revisions.require_functions(guard_catalog.function_lines(executor, GUARD), GUARD)
 
         assert accepted is None
 
@@ -161,7 +161,7 @@ class TestRequireInstalledRevision:
         executor = ScriptedExecutor(["a function nobody released"])
 
         with pytest.raises(ConfigError, match="not one this release"):
-            SchemaGuard.require_installed(executor, GUARD, revisions=revisions)
+            revisions.require_functions(guard_catalog.function_lines(executor, GUARD), GUARD)
 
     def test_a_guard_below_the_minimum_is_pending(
         self, revisions: GuardRevisions, function_lines: dict[int, list[str]]
@@ -169,7 +169,7 @@ class TestRequireInstalledRevision:
         executor = ScriptedExecutor(function_lines[1])
 
         with pytest.raises(ConfigError, match="guard revision pending"):
-            SchemaGuard.require_installed(executor, GUARD, revisions=revisions)
+            revisions.require_functions(guard_catalog.function_lines(executor, GUARD), GUARD)
 
 
 class TestPending:

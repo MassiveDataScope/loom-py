@@ -85,8 +85,12 @@ class TestGuardFirstOperations:
     def test_a_guard_operation_without_the_guard_option_is_refused(
         self, bind: RecordingExecutor
     ) -> None:
-        with pytest.raises(ConfigError, match="run_alembic_env"):
+        with pytest.raises(ConfigError) as refused:
             _run(OpenHatchOp(), bind, {"version_table_schema": "notes"})
+
+        assert str(refused.value) == (
+            "guard operations run only through loom's RevisionLine.run_alembic_env"
+        )
 
     def test_a_partition_operation_checks_the_guard_revision_before_calling_the_guard(
         self, bind: RecordingExecutor
@@ -126,5 +130,9 @@ class TestAlembicRegistration:
     ) -> None:
         context = MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True})
 
-        with pytest.raises(ConfigError, match="run_alembic_env"):
+        with pytest.raises(ConfigError) as refused:
             Operations(context).invoke(operation_type.__new__(operation_type))
+
+        assert str(refused.value) == (
+            "guard operations run only through loom's RevisionLine.run_alembic_env"
+        )

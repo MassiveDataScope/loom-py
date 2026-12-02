@@ -14,21 +14,26 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
+from loom.core.model.redaction import Dsn
 from loom.core.schema_names import sql_identifier
+from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls import (
     detach_range_partitions,
     ensure_range_partitions,
     verify,
 )
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
+from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     SHARED_ROLES,
@@ -423,3 +428,32 @@ class TestForeignParent:
         assert [(f.check, f.actual) for f in report.findings if f.check in registry_checks] == [
             ("registry", "registered tables: ['note_events', 'note_items', 'notes', 'stray']")
         ]
+
+    async def test_the_migrations_guard_refuses_the_partition(
+        self, foreign_parent: tuple[ScopedDatabase, StoreSchema]
+    ) -> None:
+        database, application = foreign_parent
+        guard = SchemaGuard.from_store(application, purpose=GuardPurpose.MIGRATIONS)
+
+        async with connect_store(application.database.with_url(database.migrator)) as connection:
+            with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['stray'\]"):
+                await connection.run_sync(guard.require_matching_registry)
+
+
+class TestGuardRegistryRead:
+    async def test_it_runs_only_the_registry_statement(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        schema, database, _ = await _installed(scoped_database, tmp_path)
+        guard = {"guard": f"loom_guard_{schema}"}
+        statements: list[str] = []
+
+        def record(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+            statements.append(statement)
+
+        async with connect_store(DatabaseConfig(url=Dsn(database.superuser))) as connection:
+            await connection.execute(text(scoped_ddl.GUARD_FIRST), guard)
+            event.listen(connection.sync_engine, "before_cursor_execute", record)
+            await connection.run_sync(GuardRegistry.read, schema=schema)
+
+        assert [statement.replace("$1", ":schema") for statement in statements] == [REGISTERED]

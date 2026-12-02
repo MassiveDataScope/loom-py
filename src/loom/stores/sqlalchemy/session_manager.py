@@ -3,9 +3,9 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from typing import Any, Final, cast
+from typing import Any, cast
 
-from sqlalchemy import MetaData, event, text
+from sqlalchemy import MetaData, event
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -31,9 +31,6 @@ from loom.stores.sqlalchemy.session_settings import (
 )
 
 _log = logging.getLogger(__name__)
-
-PROBE: Final = "SELECT 1"
-_READINESS_PROBE: Final = text(PROBE)
 
 
 class SessionManager:
@@ -291,20 +288,6 @@ class SessionManager:
             yield
         finally:
             await self.close()
-
-    async def readiness(self) -> bool:
-        """Probe the database with ``SELECT 1``.
-
-        Any failure is logged with its traceback and reported as not ready: the
-        probe exists to be answered, never to raise.
-        """
-        try:
-            async with self.session() as session:
-                await session.execute(_READINESS_PROBE)
-        except Exception:
-            _log.warning(SqlalchemyEvent.READINESS_PROBE_FAILED, exc_info=True)
-            return False
-        return True
 
     @property
     def engine(self) -> AsyncEngine:

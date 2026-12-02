@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.model.scoped import ScopedTables
+from loom.core.stores.database import SchemaConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
+from loom.testing import make
 from tests.helpers.persistence import open_check_store
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
@@ -24,12 +26,11 @@ async def _problems(
     engine = create_async_engine(database.write, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
-            problems = await open_check_store().startup_problems(
-                connection,
-                f"loom_guard_{database.schema}",
-                ScopedTables(),
-                audited=audited,
-                recording=recording,
+            store = open_check_store(
+                schema=make(SchemaConfig, guard=f"loom_guard_{database.schema}")
+            )
+            problems = await store.startup_problems(
+                connection, ScopedTables(), audited=audited, recording=recording
             )
     finally:
         await engine.dispose()

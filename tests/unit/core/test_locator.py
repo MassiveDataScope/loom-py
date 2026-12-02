@@ -127,8 +127,13 @@ class TestScopedApplicationSchema:
 
         config_path = _write(tmp_path, "a.yaml", _config(SCOPED_MODULE, **schema))
 
-        with pytest.raises(ConfigError, match=rf"stores\.default\.schema\.{missing}"):
+        with pytest.raises(ConfigError) as caught:
             StoreSchema.from_config(config_path)
+
+        assert str(caught.value) == (
+            f"stores.default.schema.{missing} is required when a model is RowScoped: "
+            "run `loom schema init <schema>` to write the derived names"
+        )
 
     def test_a_missing_name_points_at_schema_init(self, tmp_path: Path) -> None:
         schema = _scoped_schema()

@@ -1,4 +1,4 @@
-"""Catalogue rows the guard-review tests build."""
+"""The guard review of one function row, the rest of the catalogue matching its revision."""
 
 from __future__ import annotations
 
@@ -18,8 +18,12 @@ from loom.testing import make
 
 
 @pytest.fixture
-def schema_row() -> GuardObject:
-    return make(
+def function_problems() -> Callable[..., set[str]]:
+    lines = dict.fromkeys(CATALOG_CHECKS, ())
+    lines[FUNCTIONS] = ("present",)
+    digests = {check: catalog_digest(held) for check, held in lines.items()}
+    revisions = GuardRevisions(released=(make(GuardRevision, number=1, catalog=digests),))
+    schema = make(
         GuardObject,
         kind="schema",
         name="g",
@@ -29,22 +33,28 @@ def schema_row() -> GuardObject:
         config=(),
     )
 
-
-@pytest.fixture
-def reviewed() -> Callable[..., tuple[GuardCatalog, GuardRevisions]]:
-    def build(*objects: GuardObject) -> tuple[GuardCatalog, GuardRevisions]:
-        lines = dict.fromkeys(CATALOG_CHECKS, ())
-        lines[FUNCTIONS] = ("present",)
-        catalog = {check: catalog_digest(held) for check, held in lines.items()}
-        revision = make(GuardRevision, number=1, catalog=catalog)
-        revisions = GuardRevisions(released=(revision,), minimum_compatible=1)
-        reviewed_catalog = make(
+    def review(
+        *,
+        name: str = "protect_scoped_table",
+        grants: tuple[str, ...] = ("o:EXECUTE",),
+        config: tuple[str, ...] = ("search_path=pg_catalog, g, pg_temp",),
+    ) -> set[str]:
+        function = make(
+            GuardObject,
+            kind="function",
+            subject="protect_scoped_table(tbl regclass)",
+            name=name,
+            owner="postgres",
+            grants=grants,
+            config=config,
+        )
+        catalog = make(
             GuardCatalog,
             guard="g",
             lines=lines,
-            objects=objects,
+            objects=(schema, function),
             missing_event_triggers=(),
         )
-        return reviewed_catalog, revisions
+        return {problem.check for problem in catalog.problems(owner="o", revisions=revisions)}
 
-    return build
+    return review
