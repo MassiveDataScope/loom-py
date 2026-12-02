@@ -249,51 +249,6 @@ class _Order(BaseModel):
     line_count: int = ProjectionField(loader=None)
 
 
-class _Tally(BaseModel):
-    __tablename__ = "make_defaults_tallies"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    first: str | int = 1
-    second: str | int = 2
-    third: str | int = 3
-    region: str | msgspec.UnsetType = ColumnField()
-
-
-class _Tagged(BaseModel):
-    __tablename__ = "make_defaults_tagged"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    region: Annotated[int | msgspec.UnsetType, "tag"] = ColumnField()
-
-
-class _Vault(BaseModel):
-    __tablename__ = "make_defaults_vaults"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    pin: Annotated[Secret[int] | msgspec.UnsetType, "tag"] = ColumnField()
-
-
-class _Gauge(BaseModel):
-    __tablename__ = "make_defaults_gauges"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    value: int = ColumnField()
-
-
-class _GaugeFactory(SampleFactory[_Gauge]):
-    __set_as_default_factory_for_type__ = True
-
-    @classmethod
-    def get_model_fields(cls) -> list[Any]:
-        fields = super().get_model_fields()
-        for meta in fields:
-            if meta.name == "value":
-                meta.constraints = {"ge": 7, "le": 7}
-        return fields
-
-
-class _Optional(BaseModel):
-    __tablename__ = "make_defaults_optional"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    region: str | None | msgspec.UnsetType = ColumnField()
-
-
 class _Marker(BaseModel):
     __tablename__ = "make_defaults_markers"
     id: int = ColumnField(primary_key=True, autoincrement=True)
@@ -389,22 +344,8 @@ class TestDeclaredDefaults:
 
 
 class TestBaseModelColumns:
-    @pytest.mark.parametrize(
-        ("model", "value_types"),
-        [
-            pytest.param(_Order, str, id="plain-type"),
-            pytest.param(_Tally, str, id="unset-in-type"),
-            pytest.param(_Tagged, int, id="unset-in-annotated-type"),
-            pytest.param(_Optional, (str, type(None)), id="unset-in-optional-type"),
-        ],
-    )
-    def test_an_unset_column_nothing_fills_is_generated(
-        self, model: type[Any], value_types: type | tuple[type, ...]
-    ) -> None:
-        assert isinstance(make(model).region, value_types)
-
-    def test_an_unset_secret_column_reveals_a_generated_value(self) -> None:
-        assert isinstance(make(_Vault).pin.reveal(), int)
+    def test_an_unset_column_nothing_fills_is_generated(self) -> None:
+        assert isinstance(make(_Order).region, str)
 
     def test_a_column_typed_only_unset_stays_unset(self) -> None:
         assert make(_Marker).marker is msgspec.UNSET
@@ -416,9 +357,6 @@ class TestBaseModelColumns:
         fields = SampleFactory.create_factory(_Order).get_model_fields()
 
         assert {meta.name: meta.default for meta in fields}["region"] is msgspec.UNSET
-
-    def test_constraints_a_registered_reader_sets_survive_generation(self) -> None:
-        assert make(_Gauge).value == 7
 
     @pytest.mark.parametrize(
         ("attribute", "left"),

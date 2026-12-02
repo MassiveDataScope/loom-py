@@ -88,7 +88,10 @@ wrapped in `Annotated`, reaches the constructor as given; that is not
 supported. A field you leave out keeps the model's declared default (`default`
 or `default_factory`). On a `BaseModel`, a column left `UNSET` is generated
 unless loom or the store fills it (autoincrement, derived key, server default,
-on-update value), so relations and projections stay `UNSET`. Every other field
+on-update value), so relations and projections stay `UNSET`. Such a column is
+generated as polyfactory generates its type, so one typed `X | UnsetType` may
+come out `UNSET`: pass the value, or type the column `X`, when a test needs one.
+Every other field
 is generated from a fixed seed, so the same call builds the same values, except
 those whose generator reads the clock: a generated `datetime` or `date` is drawn
 up to the current time, so it can change as the clock advances (a `date` across
