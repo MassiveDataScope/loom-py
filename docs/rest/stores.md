@@ -992,7 +992,7 @@ class Measurement(BaseModel):
   `pool.size`, `pool_pre_ping` → `pool.pre_ping`, ...), the same in the API,
   the worker and streaming sinks; the old keys stop startup naming the new
   one. `SessionManager.from_config` and `loom.streaming.SqlAlchemyDatabaseConfig`
-  are replaced by `build_session_manager(DatabaseConfig, profile)` and
+  are replaced by `SessionManager.build(DatabaseConfig, profile)` and
   `loom.core.stores.DatabaseConfig`.
 - Pool defaults now come from the entry point. The worker opens at most two
   connections per process (it allowed thirty); the API keeps five plus five

@@ -12,7 +12,7 @@ from loom.core.stores.catalog import DEFAULT_STORE, load_catalog
 from loom.core.stores.database import load_database_config
 from loom.core.stores.profile import SERVER_PROFILE, STREAMING_PROFILE
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
-from loom.stores.sqlalchemy.session_manager import SessionManager, build_session_manager
+from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.streaming.nodes._table import IntoTable
 from loom.streaming.nodes._table.config import resolve_sqlalchemy_table_config
 from tests.helpers.composition import composition_project, uow_factory
@@ -75,7 +75,7 @@ def _streaming_manager(database: dict[str, Any]) -> SessionManager:
     )
     node = IntoTable(payload=_Row, table="orders", name="orders_sink")
     resolved = resolve_sqlalchemy_table_config(node, ctx, load_catalog(ctx))
-    return build_session_manager(resolved.database, STREAMING_PROFILE, database=DEFAULT_STORE)
+    return SessionManager.build(resolved.database, STREAMING_PROFILE, database=DEFAULT_STORE)
 
 
 class TestEntrypointsSamePool:

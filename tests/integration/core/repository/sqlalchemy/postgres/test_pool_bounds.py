@@ -22,7 +22,7 @@ from loom.core.model.redaction import Dsn, RedactedMap
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import DatabaseConfig, PoolConfig
 from loom.core.stores.profile import SERVER_PROFILE
-from loom.stores.sqlalchemy.session_manager import SessionManager, build_session_manager
+from loom.stores.sqlalchemy.session_manager import SessionManager
 
 _CALLERS = 12
 _HOLD_SECONDS = 1.5
@@ -67,7 +67,7 @@ class TestPoolBounds:
             pool=PoolConfig(size=2, max_overflow=1, timeout=_TIMEOUT_SECONDS),
             connect_args=RedactedMap({"server_settings": {"application_name": application}}),
         )
-        manager = build_session_manager(config, SERVER_PROFILE, database=DEFAULT_STORE)
+        manager = SessionManager.build(config, SERVER_PROFILE, database=DEFAULT_STORE)
         outcomes: list[str] = []
         durations: list[float] = []
         stop = asyncio.Event()

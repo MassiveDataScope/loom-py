@@ -22,7 +22,6 @@ from loom.core.model.redaction import Dsn
 from loom.core.schema_names import SchemaNames
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.plugin import _startup_problems
 from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
@@ -33,6 +32,7 @@ from loom.stores.sqlalchemy.rls import (
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.scoped_ddl import SESSION_LOCK, SESSION_UNLOCK
+from tests.helpers.persistence import open_check_store
 from tests.integration.agnosticism import bookkeeping, notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -141,7 +141,7 @@ async def _startup_checks(
     engine = create_async_engine(url, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
-            problems = await _startup_problems(
+            problems = await open_check_store().startup_problems(
                 connection, bootstrap.names.guard, schema.scoped, revisions=revisions
             )
     finally:

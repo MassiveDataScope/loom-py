@@ -67,14 +67,14 @@ class _PingJob(Job[dict[str, Any]]):
 
 def _record_startup_checks(report: Path) -> None:
     """Append this process's pid to *report* each time the startup checks run."""
-    run_checks = sqlalchemy_backend._run_startup_checks
+    run_checks = sqlalchemy_backend._Store.run_startup_checks
 
-    async def recorded(*args: Any, **kwargs: Any) -> None:
+    async def recorded(store: Any, *args: Any, **kwargs: Any) -> None:
         with report.open("a") as handle:
             handle.write(f"{os.getpid()}\n")
-        await run_checks(*args, **kwargs)
+        await run_checks(store, *args, **kwargs)
 
-    sqlalchemy_backend._run_startup_checks = recorded  # type: ignore[assignment]
+    sqlalchemy_backend._Store.run_startup_checks = recorded  # type: ignore[method-assign]
 
 
 def _name_connections(manager: SessionManager) -> None:

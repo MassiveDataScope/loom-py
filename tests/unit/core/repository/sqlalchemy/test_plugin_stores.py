@@ -114,8 +114,10 @@ class TestBackendStores:
         ctx = _context(audit={"backend": "sqlalchemy", "url": _POSTGRES, "schema": schema})
         wiring = _build(ctx, _AUDIT, _Entry)
 
-        with pytest.raises(ConfigError, match=r"stores\.audit\.schema\.scopes is missing .*holder"):
+        with pytest.raises(ConfigError) as caught:
             wiring.prepare_models((_Entry,))
+
+        assert str(caught.value) == "stores.audit.schema.scopes is missing a source for: holder"
 
     def test_every_store_of_an_application_registers_the_one_codec_the_host_built(self) -> None:
         """Two codecs in one container would each refuse the other's cursors: the second is

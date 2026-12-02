@@ -2,14 +2,30 @@
 
 ## 💥 Breaking
 
+- **stores (sqlalchemy):** one missing-source rule, on `DeferredScopedSettings`. A declared scope with no binding is `<path>.schema.scopes is missing a source for: <scopes>`, every missing scope, sorted, on both schema load and startup.
+
+  Removed, with no alias:
+  - `rls_session_settings(schema, product=None)` is `DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)`. It does not move onto `StoreSchema`: the schema changes with the declaration and the migration entry, and the provider changes with scope keys, elevation, actor claims and the product merge.
+  - `scoped_session_settings(...)` is `DeferredScopedSettings(sources, path=path).provider(scoped, product)`.
+  - `privilege_names` and `group_privilege_names` are `GuardProtection.privilege_names` and `GuardProtection.group_privilege_names`. `GuardProtection.from_privileges(privileges)` is the catalogue check; `from_scoped` stays the guard-call constructor.
+  - `check_dialect(dialect, scoped, ...)` takes the table names: `check_dialect(dialect, names, ...)`.
+  - `GuardCatalog.table_problems` is an instance method of the catalogue that was read; `verify` reads the catalogue once for the guard review and the table protection.
+  - `AuditLog.on` takes the connection and an optional schema. `startup_problems(*, audited, guard)` requires the guard schema the revision check reads.
+  - `build_session_manager(...)` is `SessionManager.build(...)`.
+  - `register_listeners(...)` is `GuardTable.listen(...)`.
+  - `startup_checks(...)` in `loom.stores.sqlalchemy.plugin` is a method of the store that plugin builds. `check_time_zone_columns(dialect, metadata)` stays a function.
+
+  What changes:
+  - The missing-source message, as above. A schema that misses two scopes names both; schema load used to name only the first (`<path>.schema.scopes.<scope> is missing`), and startup used to say `<path>.schema.scopes is missing bindings for <list>`.
+
 - **stores (sqlalchemy):** a module-level function that reads or threads a loom object is a method of that object. Removed, with no alias:
   - `check(config, schema)` (`loom.stores.sqlalchemy.migrations`) is `schema.check(config)` (`StoreSchema.check`).
   - `run_alembic_env(*, kind)` is `RevisionLine.run_alembic_env(*, kind)`. The shipped `env.py` calls that. A guard operation outside it raises `ConfigError` (`guard operations run only through loom's RevisionLine.run_alembic_env`).
   - `create_schema(migrator_url, schema, *, lock_timeout=...)` (`loom.stores.sqlalchemy.rls`) is `schema.create_tables(migrator_url, *, lock_timeout=...)`. `rls/schema.py` is gone. The refusal prefix stays `create_schema:`, and startup still names `create_schema(migrator_url, schema)`.
   - `ensure_audit_partitions(connection)` and `drop_expired_audit_partition(connection)` are `AuditLog.on(connection).ensure_partitions()` and `AuditLog.on(connection).drop_expired_partition()`. `rls/audit.py` is gone. The SQL routines keep those names.
-  - `audit_problems(...)` is `AuditLog.on(connection, schema=schema, guard=guard).startup_problems(audited=...)`. `audit_months_covered(connection, schema)` is `AuditLog.on(connection, schema=schema).months_covered()`.
+  - `audit_problems(...)` is `AuditLog.on(connection, schema=schema).startup_problems(audited=..., guard=guard)`. `audit_months_covered(connection, schema)` is `AuditLog.on(connection, schema=schema).months_covered()`.
   - `guard_problems`, `catalog_problems`, `owner_problems` and `access_problems` are `GuardCatalog.read` and `GuardCatalog.problems`. Startup reads the landing schema, the catalogue, the scoped tables and the audit log, and reads recording triggers only when the rest is clean; that order lives in the SQLAlchemy plugin's startup check, not on `GuardCatalog`.
-  - `table_problems(...)` is `GuardCatalog.table_problems(...)`. The expected policy names (`loom_select`, `loom_<write>`) are `GuardProtection.expected_policies`.
+  - `table_problems(...)` is `catalog.table_problems(connection, schema=schema, scoped=scoped)` on the `GuardCatalog` that was read. The expected policy names (`loom_select`, `loom_<write>`) are `GuardProtection.expected_policies`.
   - `require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)` is `SchemaGuard.require_installed(...)`, which reads the function catalogue once and calls `GuardRevisions.require_functions`.
 
   `alembic_config(script_location, url)` stays a function. `audit_shape_problems(lines)` stays a function. `Problem` and `AsyncConnection` stay as they are.
@@ -47,7 +63,7 @@
 
 - **stores (sqlalchemy):** the scoped-table calls to the guard go through two objects of `loom.stores.sqlalchemy.scoped_ddl`: `GuardSearchPath(schema, guard)` puts the guard first (`put_guard_first`, `put_application_first`, the `guard_first(connection)` bracket that restores the application-first path unless a `DBAPIError` aborted the transaction), opens the hatch, prepares the version tables and runs the schema assertion; `GuardTable(schema, name)`, which validates both names when built, protects a table (with a `GuardProtection`, the scope documents and privilege names in the guard's wire format, built and validated by `GuardProtection.from_scoped(scoped)`), unprotects and grants it, and creates, detaches and lists its partitions. Two calls stay direct: the DDL listener opens the hatch with the statement itself when no `GuardSearchPath` is on the connection (outside `create_schema` the guard's name is unknown), and the audit and bootstrap calls (`rls.audit`, `rls.bootstrap`) are not part of this change. Each Alembic guard operation is a `GuardOperation`: it makes its own call (`call_guard(connection, path)`), declares the guard revision it needs (`minimum_revision`), runs with `op.run(operations)`, and registers itself with Alembic when its class is defined. Same statements, transactions, messages and error types. Removed, with no alias:
   - `scope_documents(scoped)` is `GuardProtection.from_scoped(scoped).scopes`.
-  - `protect_parameters`, `grant_parameters`, `table_parameters`, `create_partition_parameters`, `detach_partition_parameters`, `create_partition_calls` and `detach_partition_calls` are the methods of `GuardTable`; the readers' and writers' privilege names of an unscoped table are `group_privilege_names(privileges)`.
+  - `protect_parameters`, `grant_parameters`, `table_parameters`, `create_partition_parameters`, `detach_partition_parameters`, `create_partition_calls` and `detach_partition_calls` are the methods of `GuardTable`; the readers' and writers' privilege names of an unscoped table are `GuardProtection.group_privilege_names(privileges)`.
   - `run_guard_operation(operations, op)` is `op.run(operations)`.
   - The type aliases `Parameters`, `GuardCall` and `PartitionCall` are gone.
 
@@ -105,7 +121,7 @@
 
 - **stores (sqlalchemy):** `create_store_engine` and `SessionManager` refuse an `isolation_level` keyword, and an `execution_options` that sets `isolation_level`, with a `TypeError`; they used to accept them. A store section whose `connect_args` sets `isolation_level` or `autocommit` is refused, as `user` and `password` are. These are the places loom checks; a driver option in the URL query (psycopg's `?autocommit=true`) is outside them. Set the level in the section, `stores.<name>.isolation_level`. An `AUTOCOMMIT` engine is no longer possible through them, so the session manager's `session_settings` check for it is gone.
 
-- **model (scoped tables):** `ScopedTables` (`loom.core.model.scoped`) is a frozen, read-only mapping built from its tables, `ScopedTables(tables)`, still keyed by `(schema, name)` and equal to a plain mapping with the same items; it was an alias of `Mapping[tuple[str | None, str], ScopedTable]`, so code that passed a `dict` where loom takes scoped tables (`scoped_session_settings`, `startup_checks`, `startup_problems`, `StoreSchema(scoped=...)`) passes `ScopedTables(...)`. Two tables that share a name are refused with `InvalidValue`, since the guard registers tables by name. It answers what the loose functions answered, which are gone with no alias:
+- **model (scoped tables):** `ScopedTables` (`loom.core.model.scoped`) is a frozen, read-only mapping built from its tables, `ScopedTables(tables)`, still keyed by `(schema, name)` and equal to a plain mapping with the same items; it was an alias of `Mapping[tuple[str | None, str], ScopedTable]`, so code that passed a `dict` where loom takes scoped tables (`DeferredScopedSettings.provider`, the store's `startup_checks`, `startup_problems`, `StoreSchema(scoped=...)`) passes `ScopedTables(...)`. Two tables that share a name are refused with `InvalidValue`, since the guard registers tables by name. It answers what the loose functions answered, which are gone with no alias:
   - `declared_scopes(scoped)` is now the property `scoped.declared_scopes`, and `elevable_scopes(scoped)` (`loom.core.stores.elevation`) the property `scoped.elevable_scopes`.
   - `scoped.names`, `scoped.by_name`, `scoped.names_granting(privilege)` and `scoped.partitioned(name)` replace the name sets and indexes each caller built; `StoreSchema.require_partitioned(model)` is the partition operations' refusal, with the same message.
   - `registered_model_tables(registered, scoped)` is gone: the registry rule belongs to the guard's adapter, `GuardRegistry.drift(scoped) -> RegistryDrift(expected, registered)` (`loom.stores.sqlalchemy.rls.registry`), with `missing` and `extra` and falsy when the two agree. `GuardRegistry.read(connection, *, schema)` is the one reader of a guard's registry; it is synchronous (async callers use `AsyncConnection.run_sync`) and the caller puts the guard first on the search path. `verify` and the migrations' registry check both use them.

@@ -120,13 +120,14 @@ async def verify(url: str, schema: StoreSchema) -> Report:
     database = schema.database_at(url, source="url")
     async with connect_store(database) as connection:
         await connection.run_sync(path.put_guard_first)
-        findings = await _guard_integrity(connection, bootstrap)
+        catalog = await GuardCatalog.read(connection, bootstrap.names.guard)
+        findings = await _guard_integrity(connection, catalog, bootstrap)
         audit = await audit_state(connection, bootstrap.schema, bootstrap.names.guard)
         findings += audit_findings(audit, schema.recording_audit_tables)
         if audit.relations or schema.audited:
             findings += await audit_shape_findings(connection, bootstrap.schema)
         findings += await _registry(connection, schema.scoped, bootstrap)
-        findings += await _protection(connection, schema.scoped, bootstrap)
+        findings += await _protection(connection, catalog, schema.scoped, bootstrap)
         findings += await _assertion(connection, path)
         await connection.run_sync(path.put_guard_first)
         acl, sequences = await _acl(connection, bootstrap.schema)
@@ -150,11 +151,10 @@ def _finding(problem: Problem, table: str | None = None) -> Finding:
 
 
 async def _guard_integrity(
-    connection: AsyncConnection, bootstrap: BootstrapConfig
+    connection: AsyncConnection, catalog: GuardCatalog, bootstrap: BootstrapConfig
 ) -> list[Finding]:
     row = (await connection.execute(_GUARD_CONFIG)).one_or_none()
     installer = None if row is None else str(row.installer)
-    catalog = await GuardCatalog.read(connection, bootstrap.names.guard)
     problems = catalog.problems(owner=bootstrap.roles.owner, installer=installer)
     return [_finding(problem) for problem in problems] + _config_findings(row, bootstrap)
 
@@ -218,12 +218,11 @@ async def _registry(
 
 async def _protection(
     connection: AsyncConnection,
+    catalog: GuardCatalog,
     scoped: ScopedTables,
     bootstrap: BootstrapConfig,
 ) -> list[Finding]:
-    problems = await GuardCatalog.table_problems(
-        connection, guard=bootstrap.names.guard, schema=bootstrap.schema, scoped=scoped
-    )
+    problems = await catalog.table_problems(connection, schema=bootstrap.schema, scoped=scoped)
     return [_finding(problem, problem.subject) for problem in problems]
 
 

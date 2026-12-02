@@ -13,9 +13,7 @@ from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.profile import SERVER_PROFILE
-from loom.stores.sqlalchemy.session_manager import (
-    build_session_manager,
-)
+from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import (
     SET_SETTINGS,
     SessionSettings,
@@ -84,7 +82,7 @@ class TestSessionSettings:
         self,
     ) -> None:
         with pytest.raises(ValueError, match="postgresql"):
-            build_session_manager(
+            SessionManager.build(
                 DatabaseConfig(url=Dsn("sqlite+aiosqlite:///:memory:")),
                 SERVER_PROFILE,
                 session_settings=lambda: None,
@@ -154,7 +152,7 @@ class TestSessionSettings:
         assert manager.session_factory.kw["sync_session_class"].__name__ == "LoomSession"
 
     async def test_the_configured_constructor_installs_the_provider_on_a_postgres_url(self) -> None:
-        manager = build_session_manager(
+        manager = SessionManager.build(
             DatabaseConfig(url=Dsn("postgresql+asyncpg://user:secret@localhost/db")),
             SERVER_PROFILE,
             session_settings=lambda: None,

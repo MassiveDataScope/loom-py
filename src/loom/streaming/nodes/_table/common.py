@@ -52,7 +52,7 @@ SQLAlchemy example::
 
     from loom.core.config import ConfigContext
     from loom.core.stores import STREAMING_PROFILE, load_database_config
-    from loom.stores.sqlalchemy import build_session_manager
+    from loom.stores.sqlalchemy import SessionManager
     from loom.streaming.nodes._table import SqlAlchemySinkConfig
 
     ctx = ConfigContext.from_yaml("config.yaml")
@@ -61,7 +61,7 @@ SQLAlchemy example::
         default_table="orders",
     )
     db_cfg = load_database_config(ctx, sink_cfg.store)
-    session_manager = build_session_manager(db_cfg, STREAMING_PROFILE, database=sink_cfg.store)
+    session_manager = SessionManager.build(db_cfg, STREAMING_PROFILE, database=sink_cfg.store)
 
 Delta example::
 

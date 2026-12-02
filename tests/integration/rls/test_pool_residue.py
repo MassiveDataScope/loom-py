@@ -13,9 +13,9 @@ from sqlalchemy.pool import NullPool
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.stores.database import PoolConfig
 from loom.stores.sqlalchemy.rls import (
+    DeferredScopedSettings,
     install_pool_reset,
     register_scope_source,
-    rls_session_settings,
 )
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
 from tests.helpers.persistence import open_session_manager_at
@@ -62,7 +62,9 @@ class TestPoolResidue:
 
         manager = open_session_manager_at(
             database.write,
-            session_settings=rls_session_settings(application),
+            session_settings=DeferredScopedSettings.from_schema(application).provider(
+                application.scoped
+            ),
             pool=PoolConfig(size=1, max_overflow=0),
         )
         install_pool_reset(manager.engine)

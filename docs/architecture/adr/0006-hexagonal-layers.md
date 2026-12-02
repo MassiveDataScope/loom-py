@@ -133,7 +133,7 @@ types never import the config layer.
 ### One client builder per engine
 
 Each engine's client is built in one island, `loom.connections.<engine>.client`
-(`aws`, `mongo`, `clickhouse`); the relational one is `build_session_manager`,
+(`aws`, `mongo`, `clickhouse`); the relational one is `SessionManager.build`,
 in the SQLAlchemy island. Core paths load an island with the typed loader of
 the engine's contract package (`aws_island`, `mongo_island`,
 `clickhouse_island` from `loom.connections.<engine>`, wrapping

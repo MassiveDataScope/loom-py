@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -27,7 +27,7 @@ from loom.core.errors import InvalidValue
 from loom.core.model.field import Reach
 from loom.core.model.partition import PartitionRange
 from loom.core.model.privilege import Privilege
-from loom.core.model.scoped import ScopedTable, ScopedTables
+from loom.core.model.scoped import ScopedTable
 from loom.core.schema_names import schema_identifier, sql_identifier
 
 if TYPE_CHECKING:
@@ -208,7 +208,31 @@ class GuardProtection:
             {"col": s.column, "scope": s.scope, "on": s.on, "elevable": s.elevable}
             for s in scoped.scopes
         ]
-        return cls(scopes, privilege_names(scoped.privileges))
+        return cls(scopes, cls.privilege_names(scoped.privileges))
+
+    @classmethod
+    def from_privileges(cls, privileges: frozenset[Privilege]) -> GuardProtection:
+        """The policy names ``privileges`` imply, with no scope documents.
+
+        Startup compares those names with the catalogue and does not validate
+        scope columns. A guard call takes :meth:`from_scoped`.
+        """
+        return cls((), cls.privilege_names(privileges))
+
+    @staticmethod
+    def privilege_names(privileges: frozenset[Privilege]) -> list[str]:
+        """The privileges in the guard's canonical order."""
+        return [privilege.value for privilege in _ORDER if privilege in privileges]
+
+    @classmethod
+    def group_privilege_names(
+        cls,
+        privileges: Mapping[str, frozenset[Privilege]],
+    ) -> tuple[list[str], list[str]]:
+        """The privileges of an unscoped table's readers and writers, in canonical order."""
+        readers = cls.privilege_names(privileges.get("readers", frozenset()))
+        writers = cls.privilege_names(privileges.get("writers", frozenset()))
+        return readers, writers
 
     @property
     def expected_policies(self) -> frozenset[str]:
@@ -284,23 +308,36 @@ class GuardTable:
         """The table's current partitions, by name."""
         return [str(row[0]) for row in connection.execute(_PARTITIONS, self._parameters)]
 
+    @classmethod
+    def listen(
+        cls,
+        table: Table,
+        *,
+        schema: str,
+        scoped: ScopedTable | None,
+        privileges: Mapping[str, frozenset[Privilege]],
+    ) -> None:
+        """Attach the Postgres-only listeners once per table.
+
+        The table's name is validated here, when the model compiles.
+        """
+        if table.info.get(_REGISTERED):
+            return
+        table.info[_REGISTERED] = True
+        if scoped is not None:
+            guarded = cls(schema, table.name)
+            protect = partial(guarded.protect, protection=GuardProtection.from_scoped(scoped))
+            event.listen(table, "before_create", _postgres_only(_open_hatch))
+            event.listen(table, "after_create", _postgres_only(protect))
+            return
+        if any(privileges.values()):
+            readers, writers = GuardProtection.group_privilege_names(privileges)
+            grant = partial(cls(schema, table.name).grant, readers=readers, writers=writers)
+            event.listen(table, "after_create", _postgres_only(grant))
+
     @property
     def _parameters(self) -> dict[str, str]:
         return {"schema": self.schema, "table": self.name}
-
-
-def privilege_names(privileges: frozenset[Privilege]) -> list[str]:
-    """The privileges in the guard's canonical order."""
-    return [p.value for p in _ORDER if p in privileges]
-
-
-def group_privilege_names(
-    privileges: Mapping[str, frozenset[Privilege]],
-) -> tuple[list[str], list[str]]:
-    """The privileges of an unscoped table's readers and writers, each in canonical order."""
-    readers = privilege_names(privileges.get("readers", frozenset()))
-    writers = privilege_names(privileges.get("writers", frozenset()))
-    return readers, writers
 
 
 def validate_timeout(value: str) -> str:
@@ -312,16 +349,16 @@ def validate_timeout(value: str) -> str:
 
 def check_dialect(
     dialect: str,
-    scoped: ScopedTables,
+    names: Collection[str],
     *,
     allow_unprotected: bool,
     path: str,
 ) -> tuple[str, ...]:
-    """Return the scoped tables a non-Postgres dialect leaves unprotected, or raise.
+    """Return the scoped table names a non-Postgres dialect leaves unprotected, or raise.
 
     Args:
         dialect: The engine's dialect name.
-        scoped: The store's scoped tables.
+        names: The scoped tables' names.
         allow_unprotected: The store's ``schema.allow_unprotected_dialect``.
         path: Dotted path of the store's section, which the message names.
 
@@ -329,41 +366,15 @@ def check_dialect(
         ConfigError: When scoped tables exist on a non-Postgres dialect and the
             product did not opt in with ``allow_unprotected_dialect``.
     """
-    if dialect == POSTGRES_DIALECT or not scoped:
+    if dialect == POSTGRES_DIALECT or not names:
         return ()
-    names = tuple(sorted(scoped.names))
+    ordered = tuple(sorted(names))
     if not allow_unprotected:
         raise ConfigError(
-            f"dialect {dialect!r} cannot protect scoped tables {', '.join(names)}; "
+            f"dialect {dialect!r} cannot protect scoped tables {', '.join(ordered)}; "
             f"set {path}.schema.allow_unprotected_dialect: true only for tests"
         )
-    return names
-
-
-def register_listeners(
-    table: Table,
-    *,
-    schema: str,
-    scoped: ScopedTable | None,
-    privileges: Mapping[str, frozenset[Privilege]],
-) -> None:
-    """Attach the Postgres-only listeners once per table.
-
-    The table's name is validated here, when the model compiles.
-    """
-    if table.info.get(_REGISTERED):
-        return
-    table.info[_REGISTERED] = True
-    if scoped is not None:
-        guarded = GuardTable(schema, table.name)
-        protect = partial(guarded.protect, protection=GuardProtection.from_scoped(scoped))
-        event.listen(table, "before_create", _postgres_only(_open_hatch))
-        event.listen(table, "after_create", _postgres_only(protect))
-        return
-    if any(privileges.values()):
-        readers, writers = group_privilege_names(privileges)
-        grant = partial(GuardTable(schema, table.name).grant, readers=readers, writers=writers)
-        event.listen(table, "after_create", _postgres_only(grant))
+    return ordered
 
 
 def _open_hatch(connection: Connection) -> None:

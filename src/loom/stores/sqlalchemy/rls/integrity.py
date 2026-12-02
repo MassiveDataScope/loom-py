@@ -47,7 +47,6 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     MISSING_EVENT_TRIGGERS,
     MISSING_EVENT_TRIGGERS_STATE,
     GuardProtection,
-    privilege_names,
 )
 
 AUDIT_SHAPE: Final = (
@@ -322,23 +321,21 @@ class GuardCatalog:
                 )
         return problems
 
-    @classmethod
     async def table_problems(
-        cls,
+        self,
         connection: AsyncConnection,
         *,
-        guard: str,
         schema: str,
         scoped: ScopedTables,
     ) -> list[Problem]:
         """Compare every scoped model table with its canonical protection in the catalogue.
 
-        A table the catalogue does not have is missing; one it has is compared
-        on forced row-level security, policy names, permissiveness and the
-        owner trigger.
+        Uses this catalog's guard name. A table the catalogue does not have is
+        missing; one it has is compared on forced row-level security, policy
+        names, permissiveness and the owner trigger.
         """
         parameters = {
-            **guard_parameters(guard),
+            **guard_parameters(self.guard),
             _SCHEMA_PARAM: schema,
             "trigger": OWNER_TRIGGER,
             "names": sorted(scoped.names),
@@ -351,13 +348,13 @@ class GuardCatalog:
             if row is None:
                 problems.append(Problem("table.missing", table.name, "present", _MISSING))
             else:
-                problems += cls._protection_problems(row, table)
+                problems += self._protection_problems(row, table)
         return problems
 
     @staticmethod
     def _protection_problems(row: Any, table: ScopedTable) -> list[Problem]:
         """How ``row`` differs from the protection ``table`` declares; empty when it matches."""
-        expected = GuardProtection((), privilege_names(table.privileges)).expected_policies
+        expected = GuardProtection.from_privileges(table.privileges).expected_policies
         actual = {str(policy) for policy in row.policies}
         checks = (
             ("table.rls", bool(row.forced), "forced row-level security", "not forced"),
@@ -383,27 +380,20 @@ class AuditLog:
 
     Partition changes follow the guard already first on that connection: the
     statements name the guard's own functions and take no schema, so the log
-    that runs them is built with :meth:`on` and neither ``schema`` nor
-    ``guard``. A read names ``schema`` when the caller has one; ``None`` is
-    ``current_schema()`` in the months query. ``guard`` is the guard schema
-    the revision check reads.
+    that runs them is built with :meth:`on` and no schema. A read names
+    ``schema`` when the caller has one; ``None`` is ``current_schema()`` in
+    the months query. The revision check takes the guard schema itself.
 
     The caller's transaction stays the caller's. The lock timeout is set
     inside ``ensure_partitions``, and retention drops at most one partition.
+    A revision check names its guard schema on :meth:`startup_problems`.
     """
 
     connection: AsyncConnection
     schema: str | None = None
-    guard: str | None = None
 
     @classmethod
-    def on(
-        cls,
-        connection: AsyncConnection,
-        *,
-        schema: str | None = None,
-        guard: str | None = None,
-    ) -> AuditLog:
+    def on(cls, connection: AsyncConnection, *, schema: str | None = None) -> AuditLog:
         """The log ``connection`` reaches.
 
         Args:
@@ -411,10 +401,8 @@ class AuditLog:
                 caller's, including its transaction.
             schema: The application schema a read names. ``None`` selects
                 ``current_schema()`` in the months query.
-            guard: The guard schema a revision check names. Omitted when the
-                statement follows the connection's path.
         """
-        return cls(connection, schema, guard)
+        return cls(connection, schema)
 
     async def ensure_partitions(self) -> int:
         """Cover the next :data:`AUDIT_HORIZON_MONTHS` months; return how many partitions were made.
@@ -467,15 +455,15 @@ class AuditLog:
         ).scalar()
         return None if covered is None else int(covered)
 
-    async def startup_problems(self, *, audited: bool) -> list[Problem]:
+    async def startup_problems(self, *, audited: bool, guard: str) -> list[Problem]:
         """The audit log's revision, shape and read access, as any role sees them.
 
         A readable log is reported here, with the shape, even when other
         startup checks also differ. The trigger check is separate: it runs
         only once the rest is clean. ``guard`` is the guard schema the
-        revision check reads.
+        revision check reads; the check does not run without it.
         """
-        if audited and (older := await self._older_than_audit()):
+        if audited and (older := await self._older_than_audit(guard)):
             return [older]
         parameters = {_SCHEMA_PARAM: self.schema}
         shape = [str(row.line) for row in await self.connection.execute(_AUDIT_SHAPE, parameters)]
@@ -495,11 +483,8 @@ class AuditLog:
             if name not in present
         ]
 
-    async def _older_than_audit(self) -> Problem | None:
+    async def _older_than_audit(self, guard: str) -> Problem | None:
         """A problem when the installed guard predates the audit log's revision."""
-        guard = self.guard
-        if guard is None:
-            return None
         if (await self.connection.execute(_AUDIT_SUPPORTED, guard_parameters(guard))).scalar():
             return None
         return Problem(

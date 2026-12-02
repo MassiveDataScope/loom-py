@@ -102,7 +102,7 @@ def _session_manager_builder() -> Callable[
 ]:
     """Return the configured session-manager constructor, or fail naming its extra."""
     try:
-        from loom.stores.sqlalchemy.session_manager import build_session_manager
+        from loom.stores.sqlalchemy.session_manager import SessionManager
     except ImportError as exc:
         raise ImportError(
             "IntoTable(engine=SQLALCHEMY) requires SQLAlchemy. "
@@ -110,7 +110,7 @@ def _session_manager_builder() -> Callable[
         ) from exc
     return cast(
         Callable[[DatabaseConfig, RuntimeProfile], _SharedSessionManagerProtocol],
-        build_session_manager,
+        SessionManager.build,
     )
 
 

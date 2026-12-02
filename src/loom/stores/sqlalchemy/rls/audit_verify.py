@@ -77,9 +77,7 @@ async def audit_state(connection: AsyncConnection, schema: str, guard: str) -> A
         relations=frozenset(str(row.relname) for row in relations),
         sequences=frozenset(str(row.relname) for row in relations if row.relkind == "S"),
         registry={str(row.relname): frozenset(row.excluded or ()) for row in registry},
-        months_covered=(
-            await AuditLog.on(connection, schema=schema, guard=guard).months_covered() or 0
-        ),
+        months_covered=(await AuditLog.on(connection, schema=schema).months_covered() or 0),
         expired=tuple(str(row.relname) for row in expired),
     )
 

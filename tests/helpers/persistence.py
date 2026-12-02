@@ -19,11 +19,12 @@ from loom.core.stores import (
     StoreWiring,
 )
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreKey, load_catalog
-from loom.core.stores.database import DatabaseConfig, PoolConfig
+from loom.core.stores.database import DatabaseConfig, PoolConfig, SchemaConfig
 from loom.core.stores.repository import CursorCodec
 from loom.testing import make
 
 if TYPE_CHECKING:
+    from loom.stores.sqlalchemy.plugin import _Store
     from loom.stores.sqlalchemy.session_manager import SessionManager
 
 SessionManagerAt = Callable[..., "SessionManager"]
@@ -81,9 +82,39 @@ def open_session_manager_at(
     :class:`~loom.stores.sqlalchemy.session_manager.SessionManager` keywords.
     The caller closes it.
     """
-    from loom.stores.sqlalchemy.session_manager import build_session_manager
+    from loom.stores.sqlalchemy.session_manager import SessionManager
 
     section = make(DatabaseConfig, pool=pool or PoolConfig())
     if url is not None:
         section = section.with_url(url)
-    return build_session_manager(section, SERVER_PROFILE, database=store, **options)
+    return SessionManager.build(section, SERVER_PROFILE, database=store, **options)
+
+
+def open_check_store(
+    *,
+    schema: SchemaConfig | None = None,
+    path: str = "stores.default",
+    key: StoreKey = DEFAULT_STORE,
+    session_settings: Any = None,
+) -> _Store:
+    """A SQLAlchemy store for a startup decision that does not connect.
+
+    ``session_settings`` makes ``has_session_settings`` true, and the URL Postgres,
+    which is what the session manager accepts. The caller closes ``session_manager``
+    when the test keeps the engine.
+    """
+    from loom.stores.sqlalchemy.plugin import _Store
+
+    url = (
+        "postgresql+asyncpg://u:p@localhost/db"
+        if session_settings is not None
+        else "sqlite+aiosqlite://"
+    )
+    return make(
+        _Store,
+        key=key,
+        path=path,
+        schema=schema or SchemaConfig(),
+        session_manager=open_session_manager_at(url, store=key, session_settings=session_settings),
+        settings=None,
+    )

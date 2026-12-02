@@ -78,7 +78,7 @@ from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
-from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY, register_listeners
+from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY, GuardTable
 
 _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
     ColumnKind.STRING: String,
@@ -311,7 +311,7 @@ def _register_protection(
         comp.audited[(table.schema, table.name)] = _audited(struct_cls, table)
     schema = comp.metadata.info.get(SCHEMA_KEY)
     if schema is not None:
-        register_listeners(
+        GuardTable.listen(
             table,
             schema=schema,
             scoped=scoped,

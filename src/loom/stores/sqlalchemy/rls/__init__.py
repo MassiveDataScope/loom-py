@@ -25,7 +25,7 @@ from loom.stores.sqlalchemy.rls.partitions import (
     detach_range_partitions,
     ensure_range_partitions,
 )
-from loom.stores.sqlalchemy.rls.provider import install_pool_reset, rls_session_settings
+from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
 from loom.stores.sqlalchemy.rls.sources import register_scope_source
 from loom.stores.sqlalchemy.rls.verify import Report, verify
 
@@ -36,6 +36,7 @@ __all__ = [
     "Report",
     "DatabaseRoles",
     "DatabaseUser",
+    "DeferredScopedSettings",
     "ReadOnlyElevation",
     "SQLAlchemyStoreElevation",
     "SchemaNames",
@@ -45,7 +46,6 @@ __all__ = [
     "ensure_range_partitions",
     "install_pool_reset",
     "register_scope_source",
-    "rls_session_settings",
     "validate_elevations",
     "verify",
 ]

@@ -58,11 +58,7 @@ async def _months_covered(database: ScopedDatabase) -> int | None:
     engine = create_async_engine(database.read, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
-            return await AuditLog.on(
-                connection,
-                schema=database.schema,
-                guard=f"loom_guard_{database.schema}",
-            ).months_covered()
+            return await AuditLog.on(connection, schema=database.schema).months_covered()
     finally:
         await engine.dispose()
 

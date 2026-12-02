@@ -31,8 +31,6 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     GuardSearchPath,
     GuardTable,
     check_dialect,
-    group_privilege_names,
-    privilege_names,
 )
 from loom.testing import make
 from tests.helpers.recording_executor import RecordingExecutor
@@ -131,12 +129,12 @@ class TestScopedGuardStatements:
         assert "evtowner = n.nspowner" in MISSING_EVENT_TRIGGERS
 
     def test_privileges_follow_the_guard_canonical_order(self) -> None:
-        names = privilege_names(frozenset({Privilege.DELETE, Privilege.SELECT}))
+        names = GuardProtection.privilege_names(frozenset({Privilege.DELETE, Privilege.SELECT}))
 
         assert names == ["SELECT", "DELETE"]
 
     def test_a_group_without_privileges_gets_an_empty_list(self) -> None:
-        names = group_privilege_names({"readers": frozenset({Privilege.SELECT})})
+        names = GuardProtection.group_privilege_names({"readers": frozenset({Privilege.SELECT})})
 
         assert names == (["SELECT"], [])
 
@@ -302,13 +300,15 @@ class TestScopedListeners:
         scoped = scoped_tables(metadata)
 
         with pytest.raises(ConfigError, match=r"sqlite.*notes"):
-            check_dialect("sqlite", scoped, allow_unprotected=False, path="stores.default")
+            check_dialect("sqlite", scoped.names, allow_unprotected=False, path="stores.default")
 
-        assert check_dialect("sqlite", scoped, allow_unprotected=True, path="stores.default") == (
-            "notes",
-        )
+        assert check_dialect(
+            "sqlite", scoped.names, allow_unprotected=True, path="stores.default"
+        ) == ("notes",)
         assert (
-            check_dialect("postgresql", scoped, allow_unprotected=False, path="stores.default")
+            check_dialect(
+                "postgresql", scoped.names, allow_unprotected=False, path="stores.default"
+            )
             == ()
         )
 

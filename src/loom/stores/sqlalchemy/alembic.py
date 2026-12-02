@@ -305,7 +305,7 @@ class StoreSchema:
         database = self.database_at(migrator_url, source="migrator_url")
         check_dialect(
             database.backend_name,
-            self.scoped,
+            self.scoped.names,
             allow_unprotected=self.database.schema.allow_unprotected_dialect,
             path=self.path,
         )

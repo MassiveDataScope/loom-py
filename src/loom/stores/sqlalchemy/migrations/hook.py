@@ -29,7 +29,7 @@ from loom.stores.sqlalchemy.migrations.operations import (
     ProtectScopedTableOp,
     UnprotectScopedTableOp,
 )
-from loom.stores.sqlalchemy.scoped_ddl import GuardProtection, group_privilege_names
+from loom.stores.sqlalchemy.scoped_ddl import GuardProtection
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
@@ -93,7 +93,7 @@ class _Rewriter:
         privileges = self._privileges.get(op.table_name)
         if privileges is None:
             return [op]
-        return [op, GrantTableOp(op.table_name, *group_privilege_names(privileges))]
+        return [op, GrantTableOp(op.table_name, *GuardProtection.group_privilege_names(privileges))]
 
     def _touches_scope(self, op: ops.ModifyTableOps) -> bool:
         scoped = self._scoped.get(op.table_name)

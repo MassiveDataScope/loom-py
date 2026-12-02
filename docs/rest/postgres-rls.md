@@ -458,26 +458,26 @@ key: the value or `''` for each scope, `'on'` or `''` for each elevation flag. A
 a pooled connection is therefore always overwritten, and the pool reset clears it when
 the connection returns.
 
-{func}`~loom.stores.sqlalchemy.rls.rls_session_settings` builds the same
+{meth}`DeferredScopedSettings.provider
+<loom.stores.sqlalchemy.rls.DeferredScopedSettings.provider>` builds the same
 provider for programmatic use, for a session manager a script builds itself:
 
 ```python
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.stores.sqlalchemy import SessionManager
-from loom.stores.sqlalchemy.rls import install_pool_reset, rls_session_settings
+from loom.stores.sqlalchemy.rls import DeferredScopedSettings, install_pool_reset
 
 schema = StoreSchema.from_config()
-sessions = SessionManager(
-    schema.database, session_settings=rls_session_settings(schema), store=DEFAULT_STORE
-)
+settings = DeferredScopedSettings.from_schema(schema).provider(schema.scoped)
+sessions = SessionManager(schema.database, session_settings=settings, store=DEFAULT_STORE)
 install_pool_reset(sessions.engine)
 ```
 
-`rls_session_settings(schema, product=None)` validates the bindings when it is
-called. A product provider passed as `product=` may add its own keys; a key under
-`loom.scope.`, in any letter case, raises `ValueError`. The automatic wiring merges no
-product provider.
+`DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)` validates
+the bindings when it is called. A product provider passed as `product` may add its own
+keys; a key under `loom.scope.`, in any letter case, raises `ValueError`. The automatic
+wiring merges no product provider.
 
 Cursor tokens are bound to these values: a repository signs every `loom.scope.` key the
 provider returns for the caller into the token, so a cursor issued in one tenant, or

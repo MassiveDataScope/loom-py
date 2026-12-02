@@ -21,10 +21,10 @@ from sqlalchemy.pool import NullPool
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin, _startup_problems
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.rls import verify
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources, register_scope_source
-from tests.helpers.persistence import build_backend
+from tests.helpers.persistence import build_backend, open_check_store
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
 
@@ -93,7 +93,7 @@ async def _startup_checks(product: Installed) -> set[str]:
     engine = create_async_engine(product.database.write, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
-            problems = await _startup_problems(
+            problems = await open_check_store().startup_problems(
                 connection, product.guard, product.application.scoped
             )
     finally:

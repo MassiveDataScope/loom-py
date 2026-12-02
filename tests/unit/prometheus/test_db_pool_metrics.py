@@ -17,7 +17,7 @@ from loom.core.stores.database import DatabaseConfig, PoolConfig
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.rest.fastapi.auto import create_app
-from loom.stores.sqlalchemy.session_manager import SessionManager, build_session_manager
+from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.unit.rest._fixture_app import write_project
 
 _LABELS = {"application": "shop", "entrypoint": "server", "database": "default"}
@@ -35,7 +35,7 @@ def _manager(
         if registry is not None
         else None
     )
-    return build_session_manager(config, SERVER_PROFILE, pool_metrics=sink, database=DEFAULT_STORE)
+    return SessionManager.build(config, SERVER_PROFILE, pool_metrics=sink, database=DEFAULT_STORE)
 
 
 def _sample(registry: CollectorRegistry, name: str) -> float | None:
