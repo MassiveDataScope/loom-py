@@ -36,7 +36,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import (
     ForeignSessionError,
     NestedIdentityMismatch,
@@ -60,6 +59,7 @@ from loom.core.stores.uow.coordinator import (
 )
 
 if TYPE_CHECKING:
+    from loom.core.engine.post_commit import PostCommitChannel
     from loom.core.stores.repository.mutation import MutationEvent
 
 
@@ -341,6 +341,8 @@ class InvocationScope:
         Raises:
             UndeclaredStoreWrite: For a job dispatch while a read-only execution runs.
         """
+        from loom.core.engine.post_commit import PostCommitChannel
+
         if store is None:
             if execution_ended():
                 return None
