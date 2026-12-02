@@ -7,7 +7,6 @@ import pytest
 from loom.core.config import ConfigError
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.model import BaseModel
-from loom.core.model.introspection import get_table_name
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import RepositoryCatalog
 from loom.core.stores.repository.registry import RepositoryToken
@@ -109,27 +108,14 @@ class TestRepositoryCatalogForTable:
 
 
 class TestRepositoryCatalogIndex:
-    def test_no_table_name_is_read_after_construction(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        container: LoomContainer,
-        served_models: dict[StoreKey, tuple[type[BaseModel], ...]],
+    def test_lookups_use_the_table_names_indexed_at_construction(
+        self, catalog: RepositoryCatalog, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        reads: list[type] = []
+        monkeypatch.setattr(AcmeOrder, "__tablename__", "renamed_orders")
+        monkeypatch.setattr(AcmeSharedLedger, "__tablename__", "renamed_shared")
 
-        def spy(model: type) -> str:
-            reads.append(model)
-            return get_table_name(model)
-
-        monkeypatch.setattr("loom.core.stores.repository.catalog.get_table_name", spy)
-        catalog = RepositoryCatalog(container, served_models)
-        built = len(reads)
-
-        for _ in range(3):
-            catalog.for_table("catalog_orders")
-            catalog.for_table("catalog_shared", store=LEDGER)
-
-        assert (built, len(reads)) == (4, 4)
+        assert catalog.for_table("catalog_orders") is catalog[AcmeOrder]
+        assert catalog.for_table("catalog_shared", store=LEDGER) is catalog[AcmeSharedLedger]
 
     def test_a_store_serving_two_models_of_one_table_is_refused(
         self, container: LoomContainer

@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from alembic.operations import ops
 
 from loom.core.errors import InvalidValue
-from loom.core.model.introspection import declared_privileges, get_table_name, is_row_scoped
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.privilege import Privilege
 from loom.stores.sqlalchemy.migrations.operations import (
     DropPartitionsOp,
@@ -59,9 +59,9 @@ class _Rewriter:
     def __init__(self, schema: StoreSchema) -> None:
         self._scoped = schema.scoped.by_name
         self._privileges: dict[str, Mapping[str, frozenset[Privilege]]] = {
-            get_table_name(model): declared_privileges(model)
+            ModelDeclaration(model).table_name(): ModelDeclaration(model).privileges()
             for model in schema.models
-            if not is_row_scoped(model) and declared_privileges(model)
+            if not ModelDeclaration(model).is_row_scoped() and ModelDeclaration(model).privileges()
         }
 
     def rewrite(

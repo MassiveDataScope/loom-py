@@ -13,7 +13,7 @@ from polyfactory.factories.msgspec_factory import MsgspecFactory
 from polyfactory.field_meta import FieldMeta, Null
 
 from loom.core.model.base import BaseModel
-from loom.core.model.introspection import column_field_of
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 
 T = TypeVar("T")
@@ -119,7 +119,7 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         """
         if field_meta.default is not msgspec.UNSET or not issubclass(cls.__model__, BaseModel):
             return False
-        column = column_field_of(cls.__model__, field_meta.name)
+        column = ModelDeclaration(cls.__model__).column_fields().get(field_meta.name)
         return column is not None and not column.field.is_filled_by_store
 
     @classmethod
