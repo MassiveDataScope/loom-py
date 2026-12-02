@@ -952,6 +952,9 @@ command.upgrade(config, "head")
   migrator's `role` and `search_path` defaults;
 - refuses a guard below the minimum compatible revision with `ConfigError`
   (`guard revision pending`), before any guard call;
+- refuses a guard whose two event triggers are missing or misconfigured with
+  `ConfigError` (`the guard of schema '<schema>' has missing or misconfigured event
+  triggers [...]: run apply_bootstrap again`);
 - sets `lock_timeout` and takes
   `pg_advisory_lock(hashtextextended('loom.schema:' || schema, 0))`, the lock the
   bootstrap and `create_schema` take, so two deployments on one schema serialize, a

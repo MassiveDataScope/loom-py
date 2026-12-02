@@ -11,11 +11,6 @@ from tests.unit.core.repository.sqlalchemy.migrations.conftest import SCHEMA, St
 NAMES = SchemaNames.derived(SCHEMA)
 
 
-@pytest.fixture
-def line(build_store: StoreBuilder) -> RevisionLine:
-    return RevisionLine.from_store(build_store(), RevisionKind.STRUCTURE, read_only=False)
-
-
 class TestVersionTable:
     @pytest.mark.parametrize(
         ("kind", "table"),

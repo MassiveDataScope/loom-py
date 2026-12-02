@@ -12,7 +12,7 @@ the run connects with the store section at ``sqlalchemy.url``
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Final
+from typing import Final
 
 from alembic import command, context
 from alembic.config import Config
@@ -22,13 +22,9 @@ from sqlalchemy.exc import DBAPIError
 from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.alembic import SQLALCHEMY_URL, AlembicAttribute, StoreSchema
-from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.integrity import sqlstate_of
-from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine
-from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE, GuardPurpose, SchemaGuard
-
-if TYPE_CHECKING:
-    from loom.core.stores.database import DatabaseConfig
+from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine, StructureLine
+from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE
 
 _SCRIPT_LOCATION: Final = "script_location"
 
@@ -79,7 +75,7 @@ def check(config: Config, schema: StoreSchema) -> None:
     Raises:
         ConfigError: Naming the first drift found.
     """
-    guard = SchemaGuard.from_store(schema, purpose=GuardPurpose.MIGRATIONS)
+    line = StructureLine(schema, read_only=True)
     config.attributes[AlembicAttribute.STORE_SCHEMA] = schema
     config.attributes[AlembicAttribute.READ_ONLY] = True
     try:
@@ -90,9 +86,4 @@ def check(config: Config, schema: StoreSchema) -> None:
         if sqlstate_of(exc) != GUARD_SQLSTATE:
             raise
         raise ConfigError(f"guard assertion failed: {exc.orig}") from exc
-    asyncio.run(_require_matching_registry(guard, schema.migration_database(config)))
-
-
-async def _require_matching_registry(guard: SchemaGuard, database: DatabaseConfig) -> None:
-    async with connect_store(database) as connection:
-        await connection.run_sync(guard.require_matching_registry)
+    asyncio.run(line.require_matching_registry(schema.migration_database(config)))

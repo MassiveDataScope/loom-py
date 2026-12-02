@@ -7,9 +7,12 @@ from sqlalchemy import MetaData
 
 from loom.core.model.redaction import Dsn
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
+from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine, StructureLine
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
 from loom.stores.sqlalchemy.rls import BootstrapConfig, DatabaseRoles, DatabaseUser, SchemaNames
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 from loom.stores.sqlalchemy.scoped_ddl import (
     DEFAULT_LOCK_TIMEOUT,
@@ -88,3 +91,18 @@ def build_store() -> StoreBuilder:
         )
 
     return build
+
+
+@pytest.fixture
+def guard(build_store: StoreBuilder) -> SchemaGuard:
+    return SchemaGuard.from_store(build_store(), purpose=GuardPurpose.MIGRATIONS)
+
+
+@pytest.fixture
+def structure_line(build_store: StoreBuilder) -> StructureLine:
+    return StructureLine(build_store(), read_only=False)
+
+
+@pytest.fixture
+def line(build_store: StoreBuilder) -> RevisionLine:
+    return RevisionLine.from_store(build_store(), RevisionKind.STRUCTURE, read_only=False)

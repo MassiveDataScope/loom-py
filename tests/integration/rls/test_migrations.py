@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -20,18 +19,19 @@ import pytest
 import yaml
 from alembic import command
 from alembic.config import CommandLine
-from sqlalchemy import Connection, Engine, event, text
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.core.model.redaction import RedactedMap
-from loom.stores.sqlalchemy.alembic import AlembicAttribute
+from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import alembic_config, check
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from tests.integration.agnosticism import bookkeeping, notes, sites
 from tests.integration.rls.conftest import (
     BootstrapFactory,
+    NoopRevision,
     ScopedDatabase,
     Trees,
     application_for,
@@ -106,40 +106,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     pass
 '''
-
-
-_LABELS = (
-    ("SELECT current_user, current_schema()", "landing"),
-    ("'functions' AS kind", "revision"),
-    ("pg_event_trigger", "event_triggers"),
-    ("pg_advisory_unlock", "unlock"),
-    ("pg_advisory_lock", "lock"),
-    ("statement_timeout", "timeouts"),
-    ("set_config('lock_timeout'", "lock_timeout"),
-    ("pg_catalog, pg_temp", "guard_first"),
-    ("prepare_version_tables", "prepare"),
-    ("assert_scoped_schema", "assert"),
-)
-
-
-@pytest.fixture
-def loom_statements() -> Iterator[list[str]]:
-    """Every statement, commit and rollback any engine runs meanwhile; unlabelled ones as other."""
-    log: list[str] = []
-
-    def executed(_conn: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
-        log.append(next((label for fragment, label in _LABELS if fragment in statement), "other"))
-
-    listeners = {
-        "before_cursor_execute": executed,
-        "commit": lambda _conn: log.append("commit"),
-        "rollback": lambda _conn: log.append("rollback"),
-    }
-    for name, listener in listeners.items():
-        event.listen(Engine, name, listener)
-    yield log
-    for name, listener in listeners.items():
-        event.remove(Engine, name, listener)
 
 
 async def _upgrade_in_subprocess(location: Path, url: str, config_path: Path) -> None:
@@ -392,10 +358,15 @@ class TestMigrations:
             "ALTER TABLE notes_check.notes ADD COLUMN body text NOT NULL DEFAULT ''",
             "ALTER TABLE notes_check.notes ALTER COLUMN body DROP DEFAULT",
         )
+        registry = "loom_guard_notes_check.scoped_table"
+        extra = "'notes_check.alembic_version'::regclass"
+        await execute(database.superuser, f"INSERT INTO {registry} VALUES ({extra}, '[]', '{{}}')")
+        with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['alembic_version'\]"):
+            await asyncio.to_thread(check, config, trees.application)
+
         await execute(
             database.superuser,
-            "DELETE FROM loom_guard_notes_check.scoped_table "
-            "WHERE rel = 'notes_check.note_events'::regclass",
+            f"DELETE FROM {registry} WHERE rel IN ({extra}, 'notes_check.note_events'::regclass)",
         )
         with pytest.raises(ConfigError, match="registry.*note_events"):
             await asyncio.to_thread(check, config, trees.application)
@@ -454,13 +425,15 @@ class TestMigrations:
         assert await scalar(database.superuser, tables) == 0
 
     async def test_a_structural_run_keeps_its_statement_order(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
+        self,
+        scoped_database: BootstrapFactory,
+        tmp_path: Path,
+        loom_statements: list[str],
+        noop_revision: NoopRevision,
     ) -> None:
         database = await scoped_database("notes_order")
         application = application_for(notes, database, tmp_path, schema="notes_order")
-        trees = Trees(tmp_path, application)
-        config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "noop")
+        config = await noop_revision(database, application)
         loom_statements.clear()
 
         await asyncio.to_thread(command.upgrade, config, "head")
@@ -474,19 +447,24 @@ class TestMigrations:
         ]
 
     async def test_an_audited_revision_puts_the_guard_first_once_before_its_assertion(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
+        self,
+        scoped_database: BootstrapFactory,
+        tmp_path: Path,
+        loom_statements: list[str],
+        noop_revision: NoopRevision,
     ) -> None:
         database = await scoped_database("books_order")
         application = application_for(bookkeeping, database, tmp_path, schema="books_order")
-        trees = Trees(tmp_path, application)
-        config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "noop")
+        config = await noop_revision(database, application)
         loom_statements.clear()
 
         await asyncio.to_thread(command.upgrade, config, "head")
 
         revision = " ".join(loom_statements).split("commit")[1].split()
-        assert revision.count("guard_first") == 1
+        assert [label for label in revision if label in {"guard_first", "assert"}] == [
+            "guard_first",
+            "assert",
+        ]
 
     async def test_a_data_run_keeps_its_statement_order_without_structure_guard_calls(
         self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
@@ -587,32 +565,29 @@ class TestMigrations:
             )
 
     async def test_a_guard_below_the_minimum_revision_stops_the_runner(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, noop_revision: NoopRevision
     ) -> None:
         database = await scoped_database("books_pending", revisions=GUARD_REVISIONS.as_of(2))
         application = application_for(bookkeeping, database, tmp_path, schema="books_pending")
-        trees = Trees(tmp_path, application)
-        config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "noop")
+        config = await noop_revision(database, application)
 
         with pytest.raises(ConfigError, match="guard revision pending"):
             await asyncio.to_thread(command.upgrade, config, "head")
 
-    async def test_a_misconfigured_guard_event_trigger_stops_the_runner(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+    async def test_misconfigured_event_triggers_stop_the_runner(
+        self, damaged_guard: tuple[ScopedDatabase, StoreSchema], noop_revision: NoopRevision
     ) -> None:
-        database = await scoped_database("notes_untriggered")
-        application = application_for(notes, database, tmp_path, schema="notes_untriggered")
-        trees = Trees(tmp_path, application)
-        config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "noop")
-        await execute(
-            database.superuser, "ALTER EVENT TRIGGER loom_guard_notes_untriggered_drop DISABLE"
-        )
-        refused = r"missing or misconfigured event triggers \['loom_guard_notes_untriggered_drop'\]"
+        database, application = damaged_guard
+        config = await noop_revision(database, application)
+        guard = f"loom_guard_{database.schema}"
 
-        with pytest.raises(ConfigError, match=refused):
+        with pytest.raises(ConfigError) as refused:
             await asyncio.to_thread(command.upgrade, config, "head")
+
+        assert str(refused.value) == (
+            f"the guard of schema '{database.schema}' has missing or misconfigured event "
+            f"triggers ['{guard}_ddl', '{guard}_drop']: run apply_bootstrap again"
+        )
 
     async def test_a_partitioned_table_takes_partitions_from_a_revision_and_checks_clean(
         self, scoped_database: BootstrapFactory, tmp_path: Path

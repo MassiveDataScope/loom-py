@@ -4,22 +4,12 @@ import pytest
 
 from loom.stores.sqlalchemy.migrations.revision_line import StructureLine
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
-from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
+from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
 from loom.stores.sqlalchemy.scoped_ddl import GUARD_FIRST
 from tests.unit.core.repository.sqlalchemy.migrations.conftest import (
     StatementRecorder,
     StoreBuilder,
 )
-
-
-@pytest.fixture
-def guard(build_store: StoreBuilder) -> SchemaGuard:
-    return SchemaGuard.from_store(build_store(), purpose=GuardPurpose.MIGRATIONS)
-
-
-@pytest.fixture
-def structure_line(build_store: StoreBuilder) -> StructureLine:
-    return StructureLine(build_store(), read_only=False)
 
 
 class TestGuardedRun:

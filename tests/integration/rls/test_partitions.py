@@ -10,7 +10,6 @@ from __future__ import annotations
 import datetime as dt
 import secrets
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,17 +22,13 @@ from loom.core.config import ConfigError
 from loom.core.schema_names import sql_identifier
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls import (
-    DatabaseRoles,
     create_schema,
     detach_range_partitions,
     ensure_range_partitions,
     verify,
 )
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
-from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
-from loom.testing import make
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -203,28 +198,31 @@ class TestPartitions:
             )
         assert await _sqlstate(database.bypass, create) == "42501"
 
-    async def test_a_misconfigured_guard_event_trigger_stops_the_partitions(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+    async def test_misconfigured_event_triggers_stop_the_partitions(
+        self, damaged_guard: tuple[ScopedDatabase, StoreSchema]
     ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
-        await execute(database.superuser, f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE")
-        refused = rf"missing or misconfigured event triggers \['loom_guard_{schema}_ddl'\]"
+        database, application = damaged_guard
+        guard = f"loom_guard_{database.schema}"
 
-        with pytest.raises(ConfigError, match=refused):
+        with pytest.raises(ConfigError) as refused:
             await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
 
-    async def test_a_hand_built_bootstrap_is_refused_before_the_lock_timeout_is_read(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        database = await scoped_database("np_shared")
-        application = application_for(notes, database, tmp_path, schema="np_shared")
-        roles = make(DatabaseRoles, owner="np_shared_owner", migrator="np_shared_owner")
-        shared = replace(application, bootstrap=replace(application.bootstrap, roles=roles))
+        assert str(refused.value) == (
+            f"the guard of schema '{database.schema}' has missing or misconfigured event "
+            f"triggers ['{guard}_ddl', '{guard}_drop']: run apply_bootstrap again"
+        )
 
-        with pytest.raises(ConfigError, match=r"\.schema: database roles must have distinct"):
+    async def test_a_hand_built_bootstrap_is_refused_before_the_lock_timeout_is_read(
+        self, shared_roles: tuple[ScopedDatabase, StoreSchema]
+    ) -> None:
+        database, shared = shared_roles
+
+        with pytest.raises(ConfigError) as refused:
             await ensure_range_partitions(
                 database.migrator, shared, notes.NoteEvent, JAN, APR, lock_timeout="soon"
             )
+
+        assert str(refused.value).startswith(f"{shared.path}.schema: database roles must")
 
     async def test_partitions_created_in_a_rolled_back_transaction_do_not_exist(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -414,13 +412,3 @@ class TestForeignParent:
         assert [(f.check, f.actual) for f in report.findings if f.check in registry_checks] == [
             ("registry", "registered tables: ['note_events', 'note_items', 'notes', 'stray']")
         ]
-
-    async def test_the_migrations_guard_refuses_the_partition(
-        self, foreign_parent: tuple[ScopedDatabase, StoreSchema]
-    ) -> None:
-        database, application = foreign_parent
-        guard = SchemaGuard.from_store(application, purpose=GuardPurpose.MIGRATIONS)
-
-        async with connect_store(application.database.with_url(database.migrator)) as connection:
-            with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['stray'\]"):
-                await connection.run_sync(guard.require_matching_registry)

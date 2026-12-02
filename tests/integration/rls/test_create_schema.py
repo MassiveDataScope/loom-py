@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import secrets
-from dataclasses import replace
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.rls import DatabaseRoles, create_schema, verify
-from loom.testing import make
+from loom.stores.sqlalchemy.rls import create_schema, verify
+from loom.stores.sqlalchemy.rls.integrity import startup_problems
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -26,29 +27,54 @@ from tests.integration.rls.conftest import (
 
 pytestmark = pytest.mark.integration
 
+_TRIGGERS = "guard.event_triggers"
+_TRIGGER_DETAILS = (
+    "loom_guard_{schema}_ddl: missing or misconfigured; "
+    "loom_guard_{schema}_drop: missing or misconfigured"
+)
+Surface = Callable[[ScopedDatabase, StoreSchema], Awaitable[str]]
 
-@pytest.fixture
-async def untriggered(
-    scoped_database: BootstrapFactory, tmp_path: Path
-) -> tuple[ScopedDatabase, StoreSchema]:
-    """A created ``notes`` schema whose guard's ``ddl_command_end`` trigger is disabled."""
-    schema = f"evt{secrets.token_hex(3)}"
-    database = await scoped_database(schema)
-    application = application_for(notes, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
-    await execute(database.superuser, f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE")
-    return database, application
+
+async def _create_schema_refusal(database: ScopedDatabase, application: StoreSchema) -> str:
+    with pytest.raises(ConfigError) as refused:
+        await create_schema(database.migrator, application)
+    return str(refused.value)
+
+
+async def _verify_findings(database: ScopedDatabase, application: StoreSchema) -> str:
+    report = await verify(database.superuser, application)
+    return "; ".join(f.actual for f in report.findings if f.check == _TRIGGERS)
+
+
+async def _startup_problems(database: ScopedDatabase, application: StoreSchema) -> str:
+    engine = create_async_engine(database.write, poolclass=NullPool)
+    try:
+        async with engine.connect() as connection:
+            guard = f"loom_guard_{database.schema}"
+            problems = await startup_problems(connection, guard, application.scoped)
+    finally:
+        await engine.dispose()
+    return "; ".join(f"{p.subject}: {p.actual}" for p in problems if p.check == _TRIGGERS)
 
 
 class TestCreateSchema:
     async def test_create_schema_protects_every_scoped_table_whatever_the_migrators_path(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
     ) -> None:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
         await execute(database.superuser, "ALTER ROLE notes_migrator SET search_path = notes")
+        loom_statements.clear()
 
         await create_schema(database.migrator, application)
+
+        assert loom_statements[:5] == [
+            "lock_timeout",
+            "other",
+            "landing",
+            "revision",
+            "event_triggers",
+        ]
 
         registered = "SELECT count(*) FROM loom_guard_notes.scoped_table"
         assert await scalar(database.superuser, registered) == 3
@@ -98,15 +124,17 @@ class TestCreateSchema:
         )
 
     async def test_create_schema_refuses_a_hand_built_bootstrap_with_shared_roles(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, shared_roles: tuple[ScopedDatabase, StoreSchema]
     ) -> None:
-        database = await scoped_database("notes_shared")
-        application = application_for(notes, database, tmp_path, schema="notes_shared")
-        roles = make(DatabaseRoles, owner="notes_shared_owner", migrator="notes_shared_owner")
-        shared = replace(application, bootstrap=replace(application.bootstrap, roles=roles))
+        database, shared = shared_roles
 
-        with pytest.raises(ConfigError, match=r"\.schema: database roles must have distinct"):
+        with pytest.raises(ConfigError) as refused:
             await create_schema(database.migrator, shared)
+
+        assert str(refused.value) == (
+            f"{shared.path}.schema: database roles must have distinct names; "
+            "repeated: ['notes_shared_owner']"
+        )
 
     async def test_the_standard_backend_wires_scopes_and_refuses_bypass_connections(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -176,25 +204,40 @@ class TestCreateSchema:
         finally:
             clear_scope_sources()
 
-    async def test_verify_and_create_schema_name_a_misconfigured_event_trigger_alike(
-        self, untriggered: tuple[ScopedDatabase, StoreSchema]
+    @pytest.mark.parametrize(
+        ("surface", "expected"),
+        [
+            (
+                _create_schema_refusal,
+                "the guard of schema '{schema}' has missing or misconfigured event triggers "
+                "['loom_guard_{schema}_ddl', 'loom_guard_{schema}_drop']: "
+                "run apply_bootstrap again",
+            ),
+            (_verify_findings, _TRIGGER_DETAILS),
+            (_startup_problems, _TRIGGER_DETAILS),
+        ],
+        ids=["create", "verify", "startup"],
+    )
+    async def test_misconfigured_event_triggers_read_alike_everywhere(
+        self,
+        damaged_guard: tuple[ScopedDatabase, StoreSchema],
+        surface: Surface,
+        expected: str,
     ) -> None:
-        database, application = untriggered
+        database, application = damaged_guard
 
-        report = await verify(database.superuser, application)
+        text_read = await surface(database, application)
 
-        assert ("guard.event_triggers", "missing or misconfigured") in {
-            (finding.check, finding.actual.split(": ", 1)[1]) for finding in report.findings
-        }
-        with pytest.raises(ConfigError, match=r"missing or misconfigured event triggers \['"):
-            await create_schema(database.migrator, application)
+        assert text_read == expected.format(schema=database.schema)
 
     async def test_create_schema_reports_an_unknown_guard_before_its_event_triggers(
-        self, untriggered: tuple[ScopedDatabase, StoreSchema]
+        self, damaged_guard: tuple[ScopedDatabase, StoreSchema]
     ) -> None:
-        database, application = untriggered
-        guard = application.bootstrap.names.guard
-        stray = f"CREATE FUNCTION {guard}.stray() RETURNS int LANGUAGE sql AS 'SELECT 1'"
+        database, application = damaged_guard
+        stray = (
+            f"CREATE FUNCTION loom_guard_{database.schema}.stray() RETURNS int "
+            "LANGUAGE sql AS 'SELECT 1'"
+        )
         await execute(database.superuser, stray)
 
         with pytest.raises(ConfigError, match="is not one this release of loom ships"):
