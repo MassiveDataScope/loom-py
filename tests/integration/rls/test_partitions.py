@@ -33,7 +33,7 @@ from loom.stores.sqlalchemy.rls import (
 )
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
-from loom.stores.sqlalchemy.rls.schema_guard import SchemaGuard
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -389,7 +389,7 @@ class TestForeignParent:
         self, foreign_parent: tuple[ScopedDatabase, StoreSchema]
     ) -> None:
         database, application = foreign_parent
-        guard = SchemaGuard.from_store(application, read_only=True)
+        guard = SchemaGuard.from_store(application, purpose=GuardPurpose.MIGRATIONS)
 
         async with connect_store(application.database.with_url(database.migrator)) as connection:
             with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['stray'\]"):
