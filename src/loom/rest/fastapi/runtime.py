@@ -53,7 +53,7 @@ from loom.core.use_case.constants import CrudOp
 from loom.prometheus import PrometheusExecutionObserver
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.prometheus.middleware import PrometheusMiddleware
-from loom.rest._body import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
+from loom.rest._asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
 from loom.rest.auth import (
     Authenticator,
     JwtAuthConfig,

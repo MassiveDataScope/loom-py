@@ -11,7 +11,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.prometheus.middleware import PrometheusMiddleware
-from loom.rest._body import BodySizeLimitMiddleware
+from loom.rest._asgi import BodySizeLimitMiddleware
 from loom.rest.compiler import RouteSources
 from loom.rest.cors import CorsConfig
 from loom.rest.fastapi._auto_auth import _AuthWiring

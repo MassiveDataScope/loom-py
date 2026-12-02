@@ -15,6 +15,7 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.sql.abc import SqlExecutionError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.core.stores.sql.service import SqlQueryService
+from loom.rest._asgi import BodySizeLimitMiddleware
 from loom.rest.fastapi.sql import mount_sql_endpoints
 from tests.helpers.deep_json import assert_too_deep_for_msgspec, fixed_thread_stack, nested_array
 from tests.unit.core.sql._fakes import (
@@ -56,25 +57,16 @@ def _client(executor: FakeSqlExecutor, **conn_overrides: Any) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-async def _asgi_post(
-    app: FastAPI,
-    path: str,
-    chunks: list[bytes],
-    headers: list[tuple[bytes, bytes]],
-) -> tuple[int, int]:
-    """POST raw body *chunks* to *app* over ASGI; return (status, chunks consumed)."""
+async def _asgi_post(app: Any, path: str, chunks: list[bytes]) -> int:
+    """POST raw body *chunks* to *app* over ASGI, with no ``Content-Length``; return the status."""
     messages: list[dict[str, Any]] = [
         {"type": "http.request", "body": chunk, "more_body": True} for chunk in chunks
     ]
     messages.append({"type": "http.request", "body": b"", "more_body": False})
-    consumed = 0
     sent: list[dict[str, Any]] = []
 
     async def receive() -> dict[str, Any]:
-        nonlocal consumed
-        message = messages[consumed]
-        consumed += 1
-        return message
+        return messages.pop(0)
 
     async def send(message: dict[str, Any]) -> None:
         sent.append(message)
@@ -89,13 +81,12 @@ async def _asgi_post(
         "raw_path": path.encode(),
         "query_string": b"",
         "root_path": "",
-        "headers": headers,
+        "headers": [],
         "client": ("testclient", 50000),
         "server": ("testserver", 80),
     }
     await app(scope, receive, send)
-    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
-    return status, consumed
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
 
 
 class TestSqlEndpointEnvelope:
@@ -282,54 +273,19 @@ class TestSqlEndpointBodyCap:
             b' accepted size (65600 bytes)","trace_id":null}}'
         )
 
-    def test_rejects_a_giant_body_with_413_without_invoking_the_executor(
-        self,
+    async def test_a_read_cut_by_the_application_cap_logs_no_error(
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """A body over ``max_sql_bytes`` plus the fixed overhead is rejected 413 up front."""
-        executor = FakeSqlExecutor()
-        client = _client(executor, max_sql_bytes=64)
-        response = client.post(
-            "/sql/analytics",
-            content=b"x" * (128 * 1024),
-            headers={"content-type": "application/json"},
-        )
-        detail = response.json()["detail"]
-        assert (response.status_code, detail["code"], "trace_id" in detail, executor.calls) == (
+        """The application's 413 is a client error, not an unhandled endpoint failure."""
+        app = _make_app(make_sql_config(analytics=_endpoint_connection()), {})
+        app.add_middleware(BodySizeLimitMiddleware, max_bytes=16)
+
+        status = await _asgi_post(app, "/sql/analytics", [b"x" * 10] * 3)
+
+        assert (status, [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]) == (
             413,
-            "payload_too_large",
-            True,
             [],
         )
-
-    async def test_lying_content_length_is_still_capped_by_the_stream_read(
-        self,
-    ) -> None:
-        """A small Content-Length cannot bypass the cap: the capped stream read is authoritative."""
-        executor = FakeSqlExecutor()
-        config = make_sql_config(analytics=_endpoint_connection(max_sql_bytes=64))
-        app = _make_app(config, {"analytics": executor})
-        chunks = [b"x" * (16 * 1024) for _ in range(8)]  # 128 KiB stream vs a 10-byte header
-        status, _ = await _asgi_post(
-            app,
-            "/sql/analytics",
-            chunks,
-            headers=[(b"content-type", b"application/json"), (b"content-length", b"10")],
-        )
-        assert (status, executor.calls) == (413, [])
-
-    async def test_chunked_body_without_content_length_is_capped_cutting_the_read(
-        self,
-    ) -> None:
-        """Without Content-Length (chunked) the read stops as soon as the cap is crossed."""
-        executor = FakeSqlExecutor()
-        config = make_sql_config(analytics=_endpoint_connection(max_sql_bytes=64))
-        app = _make_app(config, {"analytics": executor})
-        chunks = [b"x" * (16 * 1024) for _ in range(32)]  # 512 KiB total; cap crossed early
-        status, consumed = await _asgi_post(
-            app, "/sql/analytics", chunks, headers=[(b"content-type", b"application/json")]
-        )
-        assert (status, executor.calls) == (413, [])
-        assert consumed < len(chunks)  # the read was cut, never buffered to the end
 
 
 class TestSqlEndpointRequestBody:

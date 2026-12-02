@@ -1,10 +1,9 @@
 """Transport primitives shared by the HTTP and the A2A agent surfaces.
 
 Both surfaces put the same run behind two different wire protocols, so both
-need the same request-path rules: the body cap that is applied *while* the body
-is read, the caller check evaluated before existence, the span that closes on a
-disconnect, and the heartbeat race that keeps a silent stream alive without
-letting a timeout tear down the run it is protecting.
+need the same request-path rules: the caller check evaluated before existence,
+the span that closes on a disconnect, and the heartbeat race that keeps a silent
+stream alive without letting a timeout tear down the run it is protecting.
 
 This module owns those rules once. It is deliberately protocol-agnostic:
 :func:`with_heartbeats` relays already-encoded ``bytes``, so the HTTP surface
@@ -25,7 +24,6 @@ from contextlib import contextmanager
 from typing import Final, TypeVar
 
 import msgspec
-from starlette.requests import Request
 
 from loom.ai.abc import AgentEvent, AgentResult, AgentUsage, ErrorEvent, FinalEvent
 from loom.ai.config import AgentEndpointConfig
@@ -81,59 +79,6 @@ class TransportError(Exception):
         self.status_code = status_code
         self.code = code
         self.message = message
-
-
-def _declared_content_length(request: Request) -> int | None:
-    """Return the Content-Length header as an int, or ``None`` when unusable."""
-    header = request.headers.get("content-length")
-    if header is None:
-        return None
-    try:
-        return int(header)
-    except ValueError:
-        return None
-
-
-def _prompt_too_large(max_bytes: int) -> TransportError:
-    return TransportError(
-        413,
-        "PROMPT_TOO_LARGE",
-        f"Request body exceeds the maximum accepted size ({max_bytes} bytes)",
-    )
-
-
-async def read_body_capped(request: Request, *, max_bytes: int) -> bytes:
-    """Read the request body without ever buffering more than *max_bytes*.
-
-    The Content-Length check is only a fast path for honest clients; the capped
-    stream read is the authoritative defense — it covers chunked bodies and
-    lying headers too, aborting as soon as the cap is exceeded.
-
-    Args:
-        request: Incoming request whose body is read.
-        max_bytes: Maximum number of bytes ever buffered.
-
-    Returns:
-        The body bytes.
-
-    Raises:
-        TransportError: 413 ``PROMPT_TOO_LARGE`` when the cap is hit.
-
-    Example::
-
-        body = await read_body_capped(request, max_bytes=cap)
-    """
-    declared = _declared_content_length(request)
-    if declared is not None and declared > max_bytes:
-        raise _prompt_too_large(max_bytes)
-    received = 0
-    chunks: list[bytes] = []
-    async for chunk in request.stream():
-        received += len(chunk)
-        if received > max_bytes:
-            raise _prompt_too_large(max_bytes)
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 def require_caller(name: str, endpoint: AgentEndpointConfig | None) -> Identity:

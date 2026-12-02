@@ -34,7 +34,6 @@ from starlette.responses import Response
 from loom.ai._transport import (
     BODY_OVERHEAD_BYTES,
     TransportError,
-    read_body_capped,
     require_caller,
 )
 from loom.ai.a2a._binding import (
@@ -65,6 +64,7 @@ from loom.ai.execution import AgentHost
 from loom.ai.fastapi.response import error_response as flat_error_response
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
+from loom.rest._asgi import BodyTooLarge, RequestBodyLimit
 from loom.rest.auth.abc import Authenticator
 
 _logger = logging.getLogger(__name__)
@@ -84,12 +84,12 @@ def _make_rpc_handler(
     gave the same logical failure two shapes, since a prompt over the cap
     detected one layer later (``_extract_prompt``) already answers ``-32602``.
     """
-    body_cap = max_prompt_bytes + BODY_OVERHEAD_BYTES
+    body_limit = RequestBodyLimit(max_prompt_bytes + BODY_OVERHEAD_BYTES)
 
     async def dispatch(request: Request, identity: Identity) -> Response:
         request_id: int | str | None = None
         try:
-            body = await read_body_capped(request, max_bytes=body_cap)
+            body = await body_limit.read(request)
             envelope = decode_envelope(body)
             request_id = envelope.id
             method = require_method(envelope)
@@ -97,8 +97,8 @@ def _make_rpc_handler(
             if handler is None:
                 return error_response(request_id, method_not_found_error(method))
             return await handler(Call(agent, request_id, envelope.params, identity))
-        except TransportError as exc:
-            return error_response(request_id, invalid_params_error(exc.message))
+        except BodyTooLarge as exc:
+            return error_response(request_id, invalid_params_error(str(exc)))
         except RpcFault as exc:
             return error_response(request_id, exc.error)
         except Exception:

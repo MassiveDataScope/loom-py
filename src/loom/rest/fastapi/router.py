@@ -63,12 +63,12 @@ from loom.core.stores.repository.query import (
 from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.outcome import Created
-from loom.rest._body import MALFORMED_BODY_ERRORS, BodyTooLarge
+from loom.rest._asgi import MALFORMED_BODY_ERRORS, BodyTooLarge, EarlyErrorResponse
 from loom.rest.compiler import CompiledRoute
 from loom.rest.constants import LIMIT_DEFAULT, QueryParam
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent
-from loom.rest.fastapi._errors import internal_error_response, malformed_body_error
+from loom.rest.fastapi._errors import internal_error_response
 from loom.rest.fastapi.openapi import (
     QUERY_SPEC_PARAMETER_NAMES,
     build_query_parameters_schema,
@@ -516,7 +516,7 @@ class _ResolvedRoute:
         try:
             payload = msgspec.json.decode(body)
         except MALFORMED_BODY_ERRORS as exc:
-            raise malformed_body_error() from exc
+            raise _error_mapper.http_exception_of(EarlyErrorResponse.malformed_body()) from exc
         if not isinstance(payload, dict):
             raise BoundaryValidationError(
                 _NOT_AN_OBJECT_MESSAGE, ((BODY_FIELD, _NOT_AN_OBJECT_MESSAGE),)

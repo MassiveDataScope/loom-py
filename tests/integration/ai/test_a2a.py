@@ -59,6 +59,7 @@ from loom.core.model import loom_type
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
+from loom.rest._asgi import BodySizeLimitMiddleware
 from loom.rest.auth.abc import RequestCredentials
 from loom.rest.auth.middleware import AuthenticationMiddleware
 from tests.helpers.loggers import CapturedLog
@@ -1213,7 +1214,7 @@ class TestBodyLimit:
     async def test_refuses_the_json_rpc_body_when_it_exceeds_the_cap(
         self, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
-        """An oversized body answers ``-32602``, like the oversized prompt.
+        """An oversized body answers ``-32602`` inside JSON-RPC, like the oversized prompt.
 
         The body cap and the prompt cap are the same logical refusal caught one
         layer apart. Answering the outer one with a flat ``{"code","message"}``
@@ -1227,23 +1228,30 @@ class TestBodyLimit:
         ):
             response = await client.post(f"{_PREFIX}/{_AGENT}", content=body, headers=_auth())
 
-        assert response.status_code == 200
-        assert response.json()["error"]["code"] == -32602
-
-    async def test_the_cap_does_not_leak_as_a_flat_response_when_it_is_exceeded(
-        self, deps: StubDepsFactory, container: LoomContainer
-    ) -> None:
-        """Nothing past authentication may answer in the flat REST shape."""
-        body = b'{"jsonrpc":"2.0","id":7,"method":"message/send","padding":"' + b"x" * 200_000
-        async with _serving(deps=deps, container=container, max_prompt_bytes=1024) as (
-            _app,
-            client,
-        ):
-            response = await client.post(f"{_PREFIX}/{_AGENT}", content=body, headers=_auth())
-
         payload = response.json()
-        assert payload["jsonrpc"] == "2.0"
-        assert "code" not in payload
+        assert (response.status_code, payload["jsonrpc"], payload["error"]["code"]) == (
+            200,
+            "2.0",
+            -32602,
+        )
+
+    async def test_a_read_cut_by_the_application_cap_is_no_endpoint_failure(
+        self, deps: StubDepsFactory, container: LoomContainer, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The application's 413 is a client error, not an unhandled endpoint failure."""
+
+        async def chunked() -> AsyncIterator[bytes]:
+            for _ in range(3):
+                yield b"x" * 10
+
+        async with _serving(deps=deps, container=container) as (app, client):
+            app.add_middleware(BodySizeLimitMiddleware, max_bytes=16)
+            response = await client.post(f"{_PREFIX}/{_AGENT}", content=chunked(), headers=_auth())
+
+        assert (response.status_code, CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED)) == (
+            413,
+            [],
+        )
 
 
 class TestResponseProtocol:

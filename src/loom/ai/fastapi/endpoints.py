@@ -37,7 +37,6 @@ from loom.ai._transport import (
     always_closed,
     annotate_usage,
     project_output,
-    read_body_capped,
     require_caller,
     with_projected_output,
 )
@@ -65,8 +64,9 @@ from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.observability.span import LoomSpan
 from loom.core.tracing import get_trace_id
+from loom.rest._asgi import BodyTooLarge, RequestBodyLimit
 from loom.rest.auth.abc import Authenticator
-from loom.rest.errors import _INTERNAL_ERROR_MESSAGE, _public_message
+from loom.rest.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 
 _logger = logging.getLogger(__name__)
 
@@ -133,7 +133,7 @@ def _run_error_response(error: AgentRunError) -> Response:
     return error_response(
         status,
         str(error.code),
-        _public_message(status, str(error)),
+        HttpErrorMapper.public_message(status, str(error)),
         interaction_id=error.interaction_id,
     )
 
@@ -212,9 +212,11 @@ async def _read_request(
             its own cap; 422 when the body is not the documented shape, or
             ``state`` does not fit the artefact's declared shape.
     """
-    body = await read_body_capped(
-        request, max_bytes=max_prompt_bytes + max_state_bytes + BODY_OVERHEAD_BYTES
-    )
+    body_limit = RequestBodyLimit(max_prompt_bytes + max_state_bytes + BODY_OVERHEAD_BYTES)
+    try:
+        body = await body_limit.read(request)
+    except BodyTooLarge as exc:
+        raise TransportError(413, "PROMPT_TOO_LARGE", str(exc)) from exc
     try:
         parsed = _REQUEST_DECODER.decode(body)
     except msgspec.DecodeError as exc:
@@ -332,7 +334,7 @@ def _make_run_handler(
             return _run_error_response(exc)
         except Exception:
             _logger.exception(AiEvent.ENDPOINT_FAILED, extra={AiKey.AGENT: name})
-            return error_response(500, "INTERNAL_ERROR", _INTERNAL_ERROR_MESSAGE)
+            return error_response(500, "INTERNAL_ERROR", INTERNAL_ERROR_MESSAGE)
 
     return run_agent
 

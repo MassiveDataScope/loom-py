@@ -59,6 +59,7 @@ from loom.core.model import loom_type, msgspec_type
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
+from loom.rest._asgi import BodySizeLimitMiddleware
 from loom.rest.auth.middleware import AuthenticationMiddleware
 from tests.helpers.loggers import CapturedLog
 from tests.integration.ai.conftest import (
@@ -878,48 +879,30 @@ class TestLoaderOverHttp:
 class TestBodyCap:
     """The prompt cap is enforced while reading, never from the header (T088)."""
 
-    async def test_responds_413_when_the_body_exceeds_the_cap(
+    async def test_responds_413_prompt_too_large_when_the_body_exceeds_the_cap(
         self, deps: StubDepsFactory, container: LoomContainer, identity: Identity
     ) -> None:
-        """An oversized honest body is rejected with 413."""
+        """An oversized body is refused with 413 and the stable ``PROMPT_TOO_LARGE`` code."""
         async with _serving(
             deps=deps, container=container, identity=identity, max_prompt_bytes=32
         ) as (_app, client):
             response = await client.post(f"{_PREFIX}/{_AGENT}/run", json={"prompt": "x" * 200_000})
 
-            assert response.status_code == 413
+        assert (response.status_code, response.json()["code"]) == (413, "PROMPT_TOO_LARGE")
 
-    async def test_codes_prompt_too_large_when_the_body_exceeds_the_cap(
-        self, deps: StubDepsFactory, container: LoomContainer, identity: Identity
+    async def test_a_read_cut_by_the_application_cap_is_no_endpoint_failure(
+        self,
+        deps: StubDepsFactory,
+        container: LoomContainer,
+        identity: Identity,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The 413 body carries the stable ``PROMPT_TOO_LARGE`` code."""
-        async with _serving(
-            deps=deps, container=container, identity=identity, max_prompt_bytes=32
-        ) as (_app, client):
-            response = await client.post(f"{_PREFIX}/{_AGENT}/run", json={"prompt": "x" * 200_000})
+        """The application's 413 is a client error, not an unhandled endpoint failure."""
+        async with _serving(deps=deps, container=container, identity=identity) as (app, _client):
+            app.add_middleware(BodySizeLimitMiddleware, max_bytes=16)
+            status = await _asgi_post(app, f"{_PREFIX}/{_AGENT}/run", [b"x" * 10] * 3, [])
 
-            assert response.json()["code"] == "PROMPT_TOO_LARGE"
-
-    async def test_responds_413_when_the_content_length_lies(
-        self, deps: StubDepsFactory, container: LoomContainer, identity: Identity
-    ) -> None:
-        """A body larger than its declared length is still rejected while reading."""
-        chunk = b'{"prompt":"' + b"x" * 100_000 + b'"}'
-        async with _serving(
-            deps=deps, container=container, identity=identity, max_prompt_bytes=32
-        ) as (app, _client):
-            status = await _asgi_post(
-                app,
-                f"{_PREFIX}/{_AGENT}/run",
-                [chunk, chunk, chunk],
-                [
-                    (b"host", b"agents.test"),
-                    (b"content-type", b"application/json"),
-                    (b"content-length", b"12"),
-                ],
-            )
-
-            assert status == 413
+        assert (status, CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED)) == (413, [])
 
 
 class _StateWithDefault(msgspec.Struct, forbid_unknown_fields=True):
