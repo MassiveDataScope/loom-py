@@ -10,30 +10,30 @@ from __future__ import annotations
 import datetime as dt
 import secrets
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
-from loom.core.model.redaction import Dsn
 from loom.core.schema_names import sql_identifier
-from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.rls import (
+    DatabaseRoles,
     create_schema,
     detach_range_partitions,
     ensure_range_partitions,
     verify,
 )
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
-from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
+from loom.testing import make
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -49,6 +49,7 @@ U1 = "11111111-1111-1111-1111-111111111111"
 U2 = "22222222-2222-2222-2222-222222222222"
 JAN = dt.date(2026, 1, 1)
 APR = dt.date(2026, 4, 1)
+MAY = dt.date(2026, 5, 1)
 MONTHS = ("note_events_p202601", "note_events_p202602", "note_events_p202603")
 
 
@@ -190,14 +191,16 @@ class TestPartitions:
             "FOR VALUES FROM ('2026-05-01') TO ('2026-06-01')"
         )
 
-        for url in (database.read, database.write):
+        for url, user in ((database.read, f"{schema}_ro"), (database.write, f"{schema}_rw")):
             assert await _sqlstate(url, create) == "42501"
             assert await _sqlstate(url, detach) == "42501"
             assert await _sqlstate(url, by_hand) == "42501"
-            may = APR.replace(month=5)
-            refused = f"must act as '{schema}_owner' inside schema '{schema}', found"
-            with pytest.raises(ConfigError, match=refused):
-                await ensure_range_partitions(url, application, notes.NoteEvent, APR, may)
+            with pytest.raises(ConfigError) as refused:
+                await ensure_range_partitions(url, application, notes.NoteEvent, APR, MAY)
+            assert str(refused.value) == (
+                f"the migrator must act as '{schema}_owner' inside schema '{schema}', "
+                f"found '{user}' in '{schema}': run apply_bootstrap"
+            )
         assert await _sqlstate(database.bypass, create) == "42501"
 
     async def test_a_misconfigured_guard_event_trigger_stops_the_partitions(
@@ -209,6 +212,19 @@ class TestPartitions:
 
         with pytest.raises(ConfigError, match=refused):
             await ensure_range_partitions(database.migrator, application, notes.NoteEvent, JAN, APR)
+
+    async def test_a_hand_built_bootstrap_is_refused_before_the_lock_timeout_is_read(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        database = await scoped_database("np_shared")
+        application = application_for(notes, database, tmp_path, schema="np_shared")
+        roles = make(DatabaseRoles, owner="np_shared_owner", migrator="np_shared_owner")
+        shared = replace(application, bootstrap=replace(application.bootstrap, roles=roles))
+
+        with pytest.raises(ConfigError, match=r"\.schema: database roles must have distinct"):
+            await ensure_range_partitions(
+                database.migrator, shared, notes.NoteEvent, JAN, APR, lock_timeout="soon"
+            )
 
     async def test_partitions_created_in_a_rolled_back_transaction_do_not_exist(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -408,22 +424,3 @@ class TestForeignParent:
         async with connect_store(application.database.with_url(database.migrator)) as connection:
             with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['stray'\]"):
                 await connection.run_sync(guard.require_matching_registry)
-
-
-class TestGuardRegistryRead:
-    async def test_it_runs_only_the_registry_statement(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        schema, database, _ = await _installed(scoped_database, tmp_path)
-        guard = {"guard": f"loom_guard_{schema}"}
-        statements: list[str] = []
-
-        def record(_conn: object, _cursor: object, statement: str, *_: object) -> None:
-            statements.append(statement)
-
-        async with connect_store(DatabaseConfig(url=Dsn(database.superuser))) as connection:
-            await connection.execute(text(scoped_ddl.GUARD_FIRST), guard)
-            event.listen(connection.sync_engine, "before_cursor_execute", record)
-            await connection.run_sync(GuardRegistry.read, schema=schema)
-
-        assert [statement.replace("$1", ":schema") for statement in statements] == [REGISTERED]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import secrets
 from dataclasses import replace
 from pathlib import Path
@@ -69,28 +68,34 @@ class TestCreateSchema:
         registered = "SELECT count(*) FROM loom_guard_notes_twice.scoped_table"
         assert await scalar(database.superuser, registered) == 3
 
-    async def test_create_schema_refuses_a_login_that_is_not_the_owner(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("login", "landing", "found"),
+        [
+            ("write", "notes_land", "'notes_land_rw' in 'notes_land'"),
+            ("migrator", "public", "'notes_land_owner' in 'public'"),
+        ],
+        ids=["not-the-owner", "owner-in-another-schema"],
+    )
+    async def test_create_schema_refuses_a_migrator_not_landing_as_the_owner_in_the_schema(
+        self,
+        scoped_database: BootstrapFactory,
+        tmp_path: Path,
+        login: str,
+        landing: str,
+        found: str,
     ) -> None:
-        database = await scoped_database("notes_login")
-        application = application_for(notes, database, tmp_path, schema="notes_login")
-        refusal = (
-            "the migrator must act as 'notes_login_owner' inside schema 'notes_login', "
-            "found 'notes_login_rw' in 'notes_login': run apply_bootstrap"
+        database = await scoped_database("notes_land")
+        application = application_for(notes, database, tmp_path, schema="notes_land")
+        landing_path = f"ALTER ROLE notes_land_migrator SET search_path = {landing}"
+        await execute(database.superuser, landing_path)
+
+        with pytest.raises(ConfigError) as refused:
+            await create_schema(getattr(database, login), application)
+
+        assert str(refused.value) == (
+            "the migrator must act as 'notes_land_owner' inside schema 'notes_land', "
+            f"found {found}: run apply_bootstrap"
         )
-
-        with pytest.raises(ConfigError, match=re.escape(refusal)):
-            await create_schema(database.write, application)
-
-    async def test_create_schema_refuses_the_owner_landing_in_another_schema(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
-    ) -> None:
-        database = await scoped_database("notes_away")
-        application = application_for(notes, database, tmp_path, schema="notes_away")
-        await execute(database.superuser, "ALTER ROLE notes_away_migrator SET search_path = public")
-
-        with pytest.raises(ConfigError, match="found 'notes_away_owner' in 'public'"):
-            await create_schema(database.migrator, application)
 
     async def test_create_schema_refuses_a_hand_built_bootstrap_with_shared_roles(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -171,7 +176,7 @@ class TestCreateSchema:
         finally:
             clear_scope_sources()
 
-    async def test_verify_reports_a_misconfigured_guard_event_trigger(
+    async def test_verify_and_create_schema_name_a_misconfigured_event_trigger_alike(
         self, untriggered: tuple[ScopedDatabase, StoreSchema]
     ) -> None:
         database, application = untriggered
@@ -181,12 +186,6 @@ class TestCreateSchema:
         assert ("guard.event_triggers", "missing or misconfigured") in {
             (finding.check, finding.actual.split(": ", 1)[1]) for finding in report.findings
         }
-
-    async def test_create_schema_refuses_a_misconfigured_guard_event_trigger(
-        self, untriggered: tuple[ScopedDatabase, StoreSchema]
-    ) -> None:
-        database, application = untriggered
-
         with pytest.raises(ConfigError, match=r"missing or misconfigured event triggers \['"):
             await create_schema(database.migrator, application)
 

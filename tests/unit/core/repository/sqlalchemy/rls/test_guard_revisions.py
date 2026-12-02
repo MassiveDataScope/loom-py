@@ -92,8 +92,8 @@ class TestRevision:
 class TestRequiredFor:
     @pytest.mark.parametrize(
         ("audited", "minimum", "expected"),
-        [(True, None, 3), (False, None, None), (True, 2, 3), (False, 2, 2)],
-        ids=["audited", "not-audited", "audited-call-minimum", "not-audited-call-minimum"],
+        [(True, None, 3), (False, None, None), (True, 2, 3), (False, 2, 2), (True, 4, 4)],
+        ids=["audited", "not-audited", "audited-low", "not-audited-minimum", "audited-high"],
     )
     def test_only_an_auditing_store_raises_the_call_minimum_to_the_audit_revision(
         self, revisions: GuardRevisions, audited: bool, minimum: int | None, expected: int | None
