@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from http import HTTPStatus
 from typing import Any
@@ -17,6 +18,7 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.sql.abc import SqlExecutionError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.core.stores.sql.service import SqlQueryService
+from loom.core.tracing import set_trace_id
 from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge, ErrorField
 from loom.rest.fastapi.sql import mount_sql_endpoints
 from tests.helpers.asgi import (
@@ -211,6 +213,28 @@ class TestSqlEndpointErrorBodies:
         [record] = [r for r in caplog.records if r.levelname == "ERROR"]
         assert record.exc_info is not None
         assert str(record.exc_info[1]) == "clickhouse.internal:9000 refused"
+
+    def test_the_detail_is_built_before_a_log_handler_can_change_the_trace_id(self) -> None:
+        class _ChangesTrace(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                set_trace_id("changed-by-the-log-handler")
+
+        recorder = HttpExceptionRecorder()
+        config = make_sql_config(analytics=_endpoint_connection())
+        executor = FakeSqlExecutor(error=LoomSystemError("clickhouse.internal:9000 refused"))
+        app = _make_app(config, {"analytics": executor})
+        app.add_exception_handler(HTTPException, recorder)
+        handler = _ChangesTrace()
+        logging.getLogger("loom.rest").addHandler(handler)
+        try:
+            TestClient(app, raise_server_exceptions=False).post(
+                "/sql/analytics", json={"sql": "SELECT 1"}
+            )
+        finally:
+            logging.getLogger("loom.rest").removeHandler(handler)
+
+        [refusal] = recorder.seen
+        assert refusal.detail[ErrorField.TRACE_ID] is None
 
     @pytest.mark.parametrize(
         "error", [RuntimeError("boom"), BodyTooLarge(7)], ids=["runtime", "body-too-large"]

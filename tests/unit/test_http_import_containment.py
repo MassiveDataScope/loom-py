@@ -1,4 +1,4 @@
-"""``loom.http.asgi`` imports no web framework; the agent transport no FastAPI through it."""
+"""The neutral modules import no web framework: HTTP values, REST declarations, Celery."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _IMPORT_WITH_BLOCKED_FRAMEWORKS = """
 import importlib
 import sys
 
-module, blocked = sys.argv[1], set(sys.argv[2].split(","))
+modules, blocked = sys.argv[1].split(","), set(sys.argv[2].split(","))
 attempts = []
 
 
@@ -28,23 +28,36 @@ class Blocker:
 
 
 sys.meta_path.insert(0, Blocker())
-importlib.import_module(module)
+for module in modules:
+    importlib.import_module(module)
 print(",".join(attempts))
 """
 
 
+_CELERY_MODULES = sorted(
+    ".".join(path.relative_to(_SRC).with_suffix("").parts).removesuffix(".__init__")
+    for path in (_SRC / "loom" / "celery").rglob("*.py")
+)
+"""Every ``loom.celery`` module, named from the files so none is imported to be found."""
+
+
 class TestHttpImportContainment:
     @pytest.mark.parametrize(
-        ("module", "blocked"),
-        [("loom.http.asgi", "fastapi,starlette"), ("loom.ai._transport", "fastapi")],
-        ids=["http-asgi", "ai-transport"],
+        ("modules", "blocked"),
+        [
+            (["loom.http.asgi"], "fastapi,starlette"),
+            (["loom.ai._transport"], "fastapi"),
+            (["loom.rest", "loom.rest.errors"], "fastapi,starlette,pydantic"),
+            (_CELERY_MODULES, "fastapi,starlette,pydantic"),
+        ],
+        ids=["http-asgi", "ai-transport", "rest", "celery"],
     )
-    def test_the_module_imports_without_attempting_a_blocked_framework(
-        self, module: str, blocked: str
+    def test_the_modules_import_without_attempting_a_blocked_framework(
+        self, modules: list[str], blocked: str
     ) -> None:
         """Every attempt is recorded before it is refused, so a swallowed one still counts."""
         result = subprocess.run(
-            [sys.executable, "-c", _IMPORT_WITH_BLOCKED_FRAMEWORKS, module, blocked],
+            [sys.executable, "-c", _IMPORT_WITH_BLOCKED_FRAMEWORKS, ",".join(modules), blocked],
             capture_output=True,
             text=True,
             check=False,

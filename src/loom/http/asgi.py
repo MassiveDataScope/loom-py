@@ -12,7 +12,8 @@ agent endpoints for instance, read their body through their own limit on top.
 :class:`HttpErrorResponse` is the standard error reply: a status, its headers
 and the ``code``/``message``/``trace_id`` detail. The body cap and the
 authentication middleware send it as raw ASGI messages; the FastAPI layer turns
-it into an ``HTTPException`` through :class:`~loom.rest.errors.HttpErrorMapper`.
+it into an ``HTTPException``. :class:`~loom.rest.errors.HttpErrorMapper` makes
+one from a ``CodedError``.
 :class:`ErrorField` names the keys of every error detail of the framework.
 
 The REST and agent surfaces both read through these, so this module imports
@@ -22,11 +23,11 @@ Starlette, :mod:`loom.rest` or :mod:`loom.ai`.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from http import HTTPStatus
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol, TypeVar
 
 import msgspec
 
@@ -36,6 +37,7 @@ _Scope = dict[str, Any]
 _Receive = Callable[[], Awaitable[dict[str, Any]]]
 _Send = Callable[[dict[str, Any]], Awaitable[None]]
 _ASGIApp = Callable[[_Scope, _Receive, _Send], Awaitable[None]]
+_Exception = TypeVar("_Exception", bound=Exception)
 
 DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 """Body budget applied to every route unless the application raises it."""
@@ -95,21 +97,44 @@ class _StreamedRequest(Protocol):
 class HttpErrorResponse:
     """The standard error reply: a status, its headers and the error detail.
 
-    Its body is ``{"detail": {"code", "message", "trace_id"}}``, the shape
-    every error of the framework has, and its ``trace_id`` is the active one,
-    or ``null`` when there is none.
+    Its body is ``{"detail": {"code", "message", "trace_id", *fields}}``, the
+    shape every error of the framework has, and its ``trace_id`` is the active
+    one, or ``null`` when there is none.
 
     Args:
         status: HTTP status of the reply.
         code: Stable machine-readable code.
         message: Text safe to show the caller.
         headers: Headers sent after ``content-type`` and ``content-length``.
+        fields: Extra detail ``(key, value)`` pairs, in order, after ``trace_id``.
+
+    Raises:
+        ValueError: A field uses a reserved detail key.
     """
 
     status: HTTPStatus
     code: str
     message: str
     headers: tuple[tuple[str, str], ...] = ()
+    fields: tuple[tuple[str, Any], ...] = ()
+
+    RESERVED_KEYS: ClassVar[tuple[ErrorField, ...]] = (
+        ErrorField.CODE,
+        ErrorField.MESSAGE,
+        ErrorField.TRACE_ID,
+    )
+    """The detail keys every reply owns; a field may not take one."""
+
+    def __post_init__(self) -> None:
+        overlap = self.reserved_fields(key for key, _ in self.fields)
+        if overlap:
+            names = ", ".join(sorted(overlap))
+            raise ValueError(f"fields use reserved detail keys: {names}")
+
+    @classmethod
+    def reserved_fields(cls, keys: Iterable[str]) -> set[str]:
+        """Return the supplied keys reserved for standard error detail."""
+        return set[str](cls.RESERVED_KEYS).intersection(keys)
 
     @classmethod
     def payload_too_large(cls, max_bytes: int) -> HttpErrorResponse:
@@ -129,12 +154,26 @@ class HttpErrorResponse:
         return cls(HTTPStatus.BAD_REQUEST, "bad_request", "Request body is not valid JSON")
 
     def detail(self) -> dict[str, Any]:
-        """Return ``code``, ``message`` and the active trace id, keyed by :class:`ErrorField`."""
+        """Return ``code``, ``message``, the active trace id and the fields.
+
+        The first three are keyed by :class:`ErrorField`; each field keeps the
+        key object it was given.
+        """
+        code_key, message_key, trace_key = self.RESERVED_KEYS
         return {
-            ErrorField.CODE: self.code,
-            ErrorField.MESSAGE: self.message,
-            ErrorField.TRACE_ID: get_trace_id(),
+            code_key: self.code,
+            message_key: self.message,
+            trace_key: get_trace_id(),
+            **dict(self.fields),
         }
+
+    def to_exception(self, factory: Callable[..., _Exception]) -> _Exception:
+        """Build an exception using the factory's status_code, detail and headers keywords."""
+        return factory(
+            status_code=self.status,
+            detail=self.detail(),
+            headers=dict(self.headers) or None,
+        )
 
     async def send(self, send: _Send) -> None:
         """Write this reply as the two ASGI messages of a response.

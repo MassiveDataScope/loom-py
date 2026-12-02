@@ -68,7 +68,6 @@ from loom.rest.compiler import CompiledRoute
 from loom.rest.constants import LIMIT_DEFAULT, QueryParam
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent
-from loom.rest.fastapi._errors import internal_error_response
 from loom.rest.fastapi.openapi import (
     QUERY_SPEC_PARAMETER_NAMES,
     build_query_parameters_schema,
@@ -76,7 +75,7 @@ from loom.rest.fastapi.openapi import (
     build_success_responses,
     has_profile_parameter,
 )
-from loom.rest.fastapi.response import MsgspecJSONResponse, created_response
+from loom.rest.fastapi.response import MsgspecJSONResponse
 
 _logger = logging.getLogger(__name__)
 _error_mapper = HttpErrorMapper()
@@ -516,7 +515,7 @@ class _ResolvedRoute:
         try:
             payload = msgspec.json.decode(body)
         except MALFORMED_BODY_ERRORS as exc:
-            raise _error_mapper.http_exception_of(HttpErrorResponse.malformed_body()) from exc
+            raise HttpErrorResponse.malformed_body().to_exception(HTTPException) from exc
         if not isinstance(payload, dict):
             raise BoundaryValidationError(
                 _NOT_AN_OBJECT_MESSAGE, ((BODY_FIELD, _NOT_AN_OBJECT_MESSAGE),)
@@ -636,13 +635,13 @@ class _RouteHandler:
         except BodyTooLarge:
             raise
         except CodedError as exc:
-            raise _error_mapper.to_http(exc) from exc
+            raise _error_mapper.response_for(exc).to_exception(HTTPException) from exc
         except Exception as exc:
             refusal = (
                 exc.refusal_for(current_identity()) if isinstance(exc, _CallerRefusal) else None
             )
             if refusal is not None:
-                raise _error_mapper.to_http(refusal) from exc
+                raise _error_mapper.response_for(refusal).to_exception(HTTPException) from exc
             _logger.exception(
                 RestEvent.REQUEST_UNHANDLED,
                 extra={
@@ -650,7 +649,7 @@ class _RouteHandler:
                     LogField.HTTP_ROUTE: self._runtime.compiled_route.full_path,
                 },
             )
-            return internal_error_response()
+            return MsgspecJSONResponse.internal_error()
 
     async def _execute(self, request: Request, path_kwargs: Mapping[str, Any]) -> Response:
         runtime = self._runtime
@@ -680,7 +679,7 @@ class _RouteHandler:
                 identity=identity,
             )
         if isinstance(result, Created):
-            return created_response(result)
+            return MsgspecJSONResponse.from_created(result)
         return MsgspecJSONResponse(content=result, status_code=status_code)
 
 
