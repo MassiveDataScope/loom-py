@@ -29,7 +29,7 @@ from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.log_names import LogField
 from loom.core.observability.observability import Observability
 from loom.core.stores.event import StoresKey
-from loom.core.stores.sql.config import SqlEndpointConfig
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.rest.auth import (
     AuthenticationMiddleware,
@@ -39,6 +39,7 @@ from loom.rest.auth import (
 )
 from loom.rest.event import RestEvent, RestKey
 from loom.rest.fastapi.sql import mount_sql_endpoints
+from loom.testing import make
 from tests.helpers.loggers import CapturedLog
 from tests.unit.core.sql._fakes import (
     FakeSqlExecutor,
@@ -183,20 +184,23 @@ def _token(roles: Any, *, subject: str = "user-1") -> str:
 # ---------------------------------------------------------------------------
 
 
-def _single_role_app(executor: FakeSqlExecutor) -> FastAPI:
+def _single_role_app(
+    executor: FakeSqlExecutor, observability: Observability | None = None
+) -> FastAPI:
     """One single-role connection (empty allowlist + default_role) and a mechanism."""
-    connection = make_connection_config(
-        allowed_roles=(),
+    connection = make(
+        SqlConnectionConfig,
         default_role=ROLE_A,
-        sql_endpoint=SqlEndpointConfig(enabled=True, auth="identity"),
+        sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="identity"),
     )
-    config = make_sql_config(analytics=connection)
+    config = make(SqlConfig, connections={"analytics": connection})
     app = FastAPI()
     mount_sql_endpoints(
         app,
         service=SqlQueryService(executors={"analytics": executor}, config=config),
         config=config,
         authenticator=_RoleAuthenticator(),
+        observability=observability,
     )
     return app
 
@@ -478,24 +482,20 @@ class TestSingleRoleConnection:
     ) -> None:
         """The audit label must state the privileges the query really ran with."""
         observer = RecordingLifecycleObserver()
-        executor = FakeSqlExecutor()
-        connection = make_connection_config(
-            allowed_roles=(),
-            default_role=ROLE_A,
-            sql_endpoint=SqlEndpointConfig(enabled=True, auth="identity"),
-        )
-        config = make_sql_config(analytics=connection)
-        app = FastAPI()
-        mount_sql_endpoints(
-            app,
-            service=SqlQueryService(executors={"analytics": executor}, config=config),
-            config=config,
-            authenticator=_RoleAuthenticator(),
-            observability=Observability([observer]),
-        )
+        app = _single_role_app(FakeSqlExecutor(), Observability([observer]))
         app.add_middleware(AcmeFixedIdentityMiddleware, identity=_identity((ROLE_B,)))
 
         response = _post(TestClient(app, raise_server_exceptions=False))
 
         assert response.status_code == 200
         assert observer.events[0].meta["roles"] == ROLE_A
+
+    def test_the_span_names_a_role_requested_twice_once(self) -> None:
+        """Repeated body roles are removed before the span labels them."""
+        observer = RecordingLifecycleObserver()
+        app = _single_role_app(FakeSqlExecutor(), Observability([observer]))
+        app.add_middleware(AcmeFixedIdentityMiddleware, identity=_identity((ROLE_B,)))
+
+        _post(TestClient(app, raise_server_exceptions=False), roles=[ROLE_B, ROLE_B])
+
+        assert observer.events[0].meta["roles"] == ROLE_B

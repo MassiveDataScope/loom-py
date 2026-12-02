@@ -23,12 +23,12 @@ from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
 from loom.core.identity import Identity
-from loom.core.model.redaction import Dsn
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.core.stores.sql.service import NullSqlQueryService
 from loom.rest.auth import AuthenticationMiddleware, RequestCredentials
 from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.sql import mount_sql_endpoints
+from loom.testing import make
 from tests.unit.rest.doubles import route_paths
 
 _SECRET_PATH = str(Path(tempfile.mkdtemp()) / "hs.key")
@@ -349,7 +349,10 @@ class TestCustomAuthenticatorSatisfiesTheGate:
             custom_auth=True,
         )
         authenticator = _StubAuthenticator(provides_roles=False)
-        with pytest.raises(ConfigError, match="no authentication mechanism binds a role"):
+        with pytest.raises(
+            ConfigError,
+            match="no role is bound to the caller identity \\(the 'stub' authentication",
+        ):
             create_app(config_path, authenticator=authenticator)
 
 
@@ -363,18 +366,21 @@ class TestBinderRefusesAMultiRoleEndpointWithoutIdentity:
         "no binding" branch of role resolution is only safe because the binder
         refuses to mount a non-empty allowlist without one.
         """
-        config = SqlConfig(
+        config = make(
+            SqlConfig,
             connections={
-                "analytics": SqlConnectionConfig(
-                    backend="clickhouse",
-                    url=Dsn("clickhouse://user:pw@host:8123/default"),
+                "analytics": make(
+                    SqlConnectionConfig,
                     allowed_roles=("role_a", "role_b"),
-                    sql_endpoint=SqlEndpointConfig(enabled=True, auth="identity"),
+                    sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="identity"),
                 )
-            }
+            },
         )
         app = FastAPI()
         service = NullSqlQueryService()
 
-        with pytest.raises(ConfigError, match="no authentication mechanism binds a role"):
+        with pytest.raises(
+            ConfigError,
+            match="no role is bound to the caller identity \\(no authentication mechanism is",
+        ):
             mount_sql_endpoints(app, service=service, config=config)

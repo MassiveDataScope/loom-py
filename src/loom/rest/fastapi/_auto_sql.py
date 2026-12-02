@@ -8,7 +8,7 @@ from loom.core.config import ConfigContext, ConfigSection
 from loom.core.stores.sql import SqlConfig
 from loom.core.stores.sql.config import reject_retired_sql_keys
 from loom.rest.fastapi._auto_auth import _AuthWiring
-from loom.rest.fastapi.sql import _connection_mechanism, _role_exposure_notice, _roles_mechanism
+from loom.rest.fastapi.sql import _role_exposure_notice
 
 
 def _check_sql_section(ctx: ConfigContext, auth: _AuthWiring) -> None:
@@ -23,20 +23,17 @@ def _validate_sql_endpoint_auth(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:
     """Enforce the startup gates of every mounted identity-bound endpoint."""
     for name, connection in sql_cfg.connections.items():
         endpoint = connection.sql_endpoint
-        if not endpoint.enabled or not endpoint.is_identity_bound:
+        if not (endpoint.is_mounted and endpoint.is_identity_bound):
             continue
         subject = f"SQL connection {name!r}"
         authenticator = auth.require_authenticator(subject)
         auth.require_jwt_audience(subject)
-        connection.require_identity_binding(
-            name, mechanism_binds_roles=authenticator.provides_roles
-        )
+        connection.require_identity_binding(name, authenticator)
         auth.refuse_excluded(subject, endpoint.mount_path(name))
 
 
 def _warn_sql_endpoints(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:
     """Emit the startup warnings for enabled SQL endpoints."""
-    mechanism = _roles_mechanism(auth.authenticator)
     for name, connection in sql_cfg.connections.items():
         endpoint = connection.sql_endpoint
         if not endpoint.enabled:
@@ -47,10 +44,10 @@ def _warn_sql_endpoints(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:
                 "callers can mutate data through it. Ensure this is intentional.",
                 stacklevel=3,
             )
-        if endpoint.auth is None:
+        if not endpoint.is_mounted:
             continue
         path = endpoint.mount_path(name)
-        bound = _connection_mechanism(connection, mechanism)
+        bound = connection.bound_mechanism(auth.authenticator)
         warnings.warn(
             f"SQL endpoint mounted at {path} (connection={name!r}, "
             f"readonly={connection.readonly}, auth={endpoint.auth}, "

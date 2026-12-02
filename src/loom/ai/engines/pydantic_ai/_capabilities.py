@@ -221,13 +221,11 @@ def _sql_toolset(capability: CompiledSqlCapability, context: BuildContext) -> Ab
 
 def _oversized_statement(capability: CompiledSqlCapability, sql: str) -> ToolReturn | None:
     """Apply ``max_sql_bytes`` to the model-authored statement, as REST does."""
-    size = len(sql.encode())
-    bound = capability.config.max_sql_bytes
-    if size <= bound:
+    if capability.config.admits_statement(sql):
         return None
     return refusal(
-        f"the statement is {size} bytes, above the max_sql_bytes bound of "
-        f"{bound}; shorten the query"
+        f"the statement is {len(sql.encode())} bytes, above the max_sql_bytes bound of "
+        f"{capability.config.max_sql_bytes}; shorten the query"
     )
 
 

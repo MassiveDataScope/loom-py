@@ -14,7 +14,6 @@ from loom.core.config.errors import ConfigError
 from loom.core.stores.sql.abc.contracts import SqlExecutionOptions, SqlExecutor, SqlQueryResult
 from loom.core.stores.sql.abc.errors import UnknownConnectionError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
-from loom.core.stores.sql.roles import ConnectionRoles
 
 
 class SqlQueryService:
@@ -47,10 +46,6 @@ class SqlQueryService:
     def __init__(self, executors: Mapping[str, SqlExecutor], config: SqlConfig) -> None:
         self._executors = executors
         self._config = config
-        self._roles = {
-            name: ConnectionRoles.from_config(name, connection)
-            for name, connection in config.connections.items()
-        }
 
     async def execute(
         self,
@@ -90,7 +85,7 @@ class SqlQueryService:
         """
         conn = self._connection_config(connection)
         options = SqlExecutionOptions(
-            roles=self._roles[connection].roles_for_system(roles),
+            roles=conn.roles_for_system(connection, roles),
             readonly=conn.readonly,
             limit=conn.effective_limit(limit),
             offset=offset,

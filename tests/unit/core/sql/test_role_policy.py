@@ -10,6 +10,8 @@ from loom.core.stores.sql.abc import (
     RoleRequiredError,
     UnknownConnectionError,
 )
+from loom.core.stores.sql.config import SqlConnectionConfig
+from loom.testing import make
 from tests.unit.core.sql._fakes import FakeSqlExecutor, make_connection_config
 from tests.unit.core.sql.conftest import ServiceFactory
 
@@ -99,7 +101,9 @@ class TestSqlRolePolicy:
         self, fake_executor: FakeSqlExecutor, make_service: ServiceFactory
     ) -> None:
         """Repeated roles are removed, as on the identity-bound path."""
-        service = make_service(fake_executor, make_connection_config())
+        service = make_service(
+            fake_executor, make(SqlConnectionConfig, allowed_roles=("role_viz_sales",))
+        )
 
         await service.execute(
             "SELECT 1", connection="analytics", roles=["role_viz_sales", "role_viz_sales"]

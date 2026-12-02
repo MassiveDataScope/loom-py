@@ -39,7 +39,6 @@ from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.stores.event import StoresKey
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
-from loom.core.stores.sql.roles import ConnectionRoles
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
 from loom.rest._body import MALFORMED_BODY_ERRORS, payload_too_large_detail
@@ -87,26 +86,6 @@ def _role_exposure_notice(mechanism: str | None, allowed_role_count: int) -> str
         f"verified identity, intersected with these {allowed_role_count} allowed roles; "
         "a caller holding none of them is refused"
     )
-
-
-def _roles_mechanism(authenticator: Authenticator | None) -> str | None:
-    """Return the name of the mechanism binding roles, or ``None`` when none does."""
-    if authenticator is None or not authenticator.provides_roles:
-        return None
-    return authenticator.name
-
-
-def _connection_mechanism(connection: SqlConnectionConfig, mechanism: str | None) -> str | None:
-    """Narrow the application-wide mechanism to what *this* connection binds.
-
-    The authentication mechanism is global, ``allowed_roles`` is per connection.
-    A connection with an empty allowlist is single-role by config — every
-    caller-supplied role is rejected and ``default_role`` applies — so binding
-    its roles to the identity would intersect against nothing and deny every
-    request. Mixing a multi-role and a single-role connection in one
-    application must not break the second.
-    """
-    return mechanism if connection.allowed_roles else None
 
 
 def _encode_exotic(obj: Any) -> str:
@@ -182,7 +161,7 @@ async def _read_body_capped(request: Request, *, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-def _decode_request(body: bytes, *, max_sql_bytes: int) -> _SqlQueryRequest:
+def _decode_request(body: bytes, connection: SqlConnectionConfig) -> _SqlQueryRequest:
     """Decode and validate the request body at the input edge."""
     try:
         query = _REQUEST_DECODER.decode(body)
@@ -190,22 +169,11 @@ def _decode_request(body: bytes, *, max_sql_bytes: int) -> _SqlQueryRequest:
         raise _invalid_request(BODY_FIELD, str(exc)) from exc
     except MALFORMED_BODY_ERRORS as exc:
         raise malformed_body_error() from exc
-    if len(query.sql.encode("utf-8")) > max_sql_bytes:
-        raise _invalid_request("sql", f"SQL statement exceeds max_sql_bytes ({max_sql_bytes})")
+    if not connection.admits_statement(query.sql):
+        raise _invalid_request(
+            "sql", f"SQL statement exceeds max_sql_bytes ({connection.max_sql_bytes})"
+        )
     return query
-
-
-def _effective_roles_label(roles: tuple[str, ...], connection: SqlConnectionConfig) -> str:
-    """Label the roles the query actually runs with.
-
-    An empty resolution is not "no role": it is the documented meaning of
-    ``default_role``, applied by the service when the request carries none. The
-    audit span must say which privileges ran the query, so it names that role
-    instead of claiming there was none.
-    """
-    if roles:
-        return ",".join(roles)
-    return connection.default_role or ""
 
 
 def _make_sql_handler(
@@ -220,15 +188,14 @@ def _make_sql_handler(
     """Build the async handler serving SQL queries for one connection."""
     handler_name = f"execute_sql_{name}"
     max_body_bytes = connection.max_sql_bytes + _BODY_OVERHEAD_BYTES
-    connection_roles = ConnectionRoles.from_config(name, connection)
 
     async def _handler(request: Request) -> Response:
         try:
             body = await _read_body_capped(request, max_bytes=max_body_bytes)
-            query = _decode_request(body, max_sql_bytes=connection.max_sql_bytes)
+            query = _decode_request(body, connection)
             identity = current_identity()
-            roles = connection_roles.roles_for_identity(
-                identity, query.roles, roles_bound=roles_bound
+            roles = connection.roles_for_identity(
+                name, identity, query.roles, roles_bound=roles_bound
             )
             with observability.span(
                 Scope.USE_CASE,
@@ -238,7 +205,7 @@ def _make_sql_handler(
                 method="POST",
                 status_code=int(HTTPStatus.OK),
                 read_only=connection.readonly,
-                roles=_effective_roles_label(roles, connection),
+                roles=connection.effective_roles_label(roles),
                 mechanism=identity.mechanism,
             ):
                 result = await service.execute(
@@ -275,7 +242,7 @@ def _mount_endpoint(
     service: SqlQueryService,
     name: str,
     connection: SqlConnectionConfig,
-    mechanism: str | None,
+    authenticator: Authenticator | None,
     observability: Observability,
 ) -> None:
     """Register the POST route for *name* and emit the startup WARNING.
@@ -289,8 +256,8 @@ def _mount_endpoint(
             binds them to the caller identity.
     """
     endpoint = connection.sql_endpoint
-    bound_mechanism = _connection_mechanism(connection, mechanism)
-    connection.require_identity_binding(name, mechanism_binds_roles=bound_mechanism is not None)
+    connection.require_identity_binding(name, authenticator)
+    bound_mechanism = connection.bound_mechanism(authenticator)
     path = endpoint.mount_path(name)
     app.add_api_route(
         path,
@@ -312,15 +279,6 @@ def _mount_endpoint(
             StoresKey.CONNECTION: name,
             RestKey.ROLES_BOUND: bound_mechanism is not None,
         },
-    )
-
-
-def mounted_sql_endpoints(config: SqlConfig) -> tuple[str, ...]:
-    """Name the connections that mount an endpoint: enabled, and with an explicit ``auth``."""
-    return tuple(
-        name
-        for name, connection in config.connections.items()
-        if connection.sql_endpoint.enabled and connection.sql_endpoint.auth is not None
     )
 
 
@@ -358,13 +316,12 @@ def mount_sql_endpoints(
         mount_sql_endpoints(app, service=service, config=sql_config)
     """
     runtime = observability if observability is not None else Observability.noop()
-    mechanism = _roles_mechanism(authenticator)
-    for name in mounted_sql_endpoints(config):
+    for name in config.mounted_endpoints():
         _mount_endpoint(
             app,
             service=service,
             name=name,
             connection=config.connections[name],
-            mechanism=mechanism,
+            authenticator=authenticator,
             observability=runtime,
         )
