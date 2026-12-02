@@ -3,17 +3,31 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Annotated, Any
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Annotated, Any, ClassVar
 from urllib.parse import urlparse
 
 import msgspec
 import pytest
 from polyfactory.fields import Use
 
-from loom.core.model import BigInteger, LoomFrozenStruct
+from loom.ai.declarative import PolicySpec
+from loom.core.model import (
+    BaseModel,
+    BigInteger,
+    BusinessKey,
+    ColumnField,
+    CreatedAtField,
+    KeyHash,
+    LoomFrozenStruct,
+    ProjectionField,
+)
+from loom.core.model.enums import ServerOnUpdate
 from loom.core.model.redaction import MASK, Dsn, RedactedMap, Secret
+from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository.query import MAX_PAGE_LIMIT, MIN_PAGE_LIMIT, PageParams
+from loom.core.stores.sql.config import SqlConnectionConfig, SqlEndpointConfig
 from loom.testing import SampleFactory, make
 
 BUILDS = 200
@@ -203,3 +217,98 @@ class TestLoomValueTypeFields:
         headers = make(_WithHeaders).headers.reveal()
 
         assert (bool(headers), all(isinstance(v, str) for v in headers.values())) == (True, True)
+
+
+@dataclass(frozen=True)
+class _Retry:
+    retries: int = 3
+    tags: list[str] = field(default_factory=list)
+
+
+class _Shipment(msgspec.Struct, frozen=True):
+    carrier: str = "post"
+    stops: list[str] = msgspec.field(default_factory=list)
+    note: str | msgspec.UnsetType = msgspec.UNSET
+
+
+class _Order(BaseModel):
+    __tablename__ = "make_defaults_orders"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    region: str = ColumnField()
+    quantity: int = ColumnField(default=0)
+    created_at: datetime = CreatedAtField()
+    touched_at: datetime = ColumnField(server_onupdate=ServerOnUpdate.NOW)
+    line_count: int = ProjectionField(loader=None)
+
+
+class _Ledger(BaseModel):
+    __tablename__ = "make_defaults_ledgers"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    size: int = ColumnField(default=3)
+
+
+class _Summary(_Ledger):
+    size: ClassVar[int]
+
+
+class _Keyed(BaseModel):
+    __tablename__ = "make_defaults_keyed"
+    __business_key__ = BusinessKey("region", "number")
+    id: str = ColumnField(primary_key=True, derived=KeyHash.sha256())
+    region: str = ColumnField()
+    number: str = ColumnField()
+
+
+class TestDeclaredDefaults:
+    @pytest.mark.parametrize(
+        ("built", "attribute", "default"),
+        [
+            pytest.param(lambda: make(_Retry), "retries", 3, id="dataclass-default"),
+            pytest.param(lambda: make(_Retry), "tags", [], id="dataclass-default-factory"),
+            pytest.param(lambda: make(_Shipment), "carrier", "post", id="struct-default"),
+            pytest.param(lambda: make(_Shipment), "stops", [], id="struct-default-factory"),
+            pytest.param(lambda: make(_Shipment), "note", msgspec.UNSET, id="struct-unset"),
+            pytest.param(lambda: make(_Order), "quantity", 0, id="column-default"),
+            pytest.param(lambda: make(_Summary), "size", 3, id="classvar-over-column-default"),
+            pytest.param(
+                lambda: make(PolicySpec, retries=0), "max_usd", None, id="policy-spend-cap"
+            ),
+            pytest.param(lambda: make(PoolConfig), "size", None, id="pool-size"),
+        ],
+    )
+    def test_a_field_with_a_default_keeps_it(
+        self, built: Callable[[], Any], attribute: str, default: object
+    ) -> None:
+        assert getattr(built(), attribute) == default
+
+    def test_a_given_value_wins_over_the_default(self) -> None:
+        assert make(_Retry, retries=0).retries == 0
+
+    def test_a_mapping_for_a_defaulted_field_builds_it(self) -> None:
+        connection = make(SqlConnectionConfig, sql_endpoint={"enabled": False})
+
+        assert connection.sql_endpoint == make(SqlEndpointConfig, enabled=False)
+
+
+class TestBaseModelColumns:
+    def test_an_unset_column_nothing_fills_is_generated(self) -> None:
+        assert isinstance(make(_Order).region, str)
+
+    @pytest.mark.parametrize(
+        ("attribute", "left"),
+        [
+            pytest.param("id", None, id="autoincrement"),
+            pytest.param("created_at", msgspec.UNSET, id="server-default"),
+            pytest.param("touched_at", msgspec.UNSET, id="server-onupdate"),
+            pytest.param("line_count", msgspec.UNSET, id="projection"),
+        ],
+    )
+    def test_a_field_loom_or_the_store_fills_is_left_to_it(
+        self, attribute: str, left: object
+    ) -> None:
+        assert getattr(make(_Order), attribute) == left
+
+    def test_a_derived_key_follows_the_business_key(self) -> None:
+        european, american = (make(_Keyed, region=region, number="7") for region in ("eu", "us"))
+
+        assert european.id != american.id

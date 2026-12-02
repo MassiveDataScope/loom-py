@@ -80,8 +80,13 @@ Builder methods: `with_params`, `with_input`, `with_command`, `with_loaded`,
 
 `make(Model, **fields)` builds a valid, real instance of any dataclass or
 msgspec Struct, with no declaration. It needs the `testing` extra
-(polyfactory). Values you pass are used as given; the rest is generated
-deterministically, so the same call builds the same instance.
+(polyfactory). Values you pass are used as given; a mapping passed for a nested
+type builds that field from its values. A field you leave out keeps the
+model's declared default (`default` or `default_factory`). On a `BaseModel`, a
+column left `UNSET` is generated unless loom or the store fills it
+(autoincrement, derived key, server default, on-update value), so relations
+and projections stay `UNSET`. Every other field is generated deterministically,
+so the same call builds the same instance.
 
 ```python
 from loom.testing import make
