@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Any, Final, NotRequired, TypedDict
 from urllib.parse import quote_plus
 
 from loom.core.errors import InvalidValue
-from loom.core.job.envelope import encode_job_message
+from loom.core.identity import Delegation
+from loom.core.job.envelope import JobEnvelope
 from loom.jobs.aws import FIFO_SUFFIX
 from loom.testing.gateway import EventFormat, api_gateway_event
 
@@ -99,7 +100,13 @@ class LambdaEvent(dict[str, Any]):
         queue_arn: str | None = None,
     ) -> LambdaEvent:
         """One SQS record of the ``JobEnvelope`` ``SQSJobTransport`` sends for *job*."""
-        body = encode_job_message(job, payload=payload, params=params, identity=identity).decode()
+        body = (
+            JobEnvelope.for_job(
+                job, delegation=Delegation(identity, None), payload=payload, params=params
+            )
+            .encode()
+            .decode()
+        )
         return cls.sqs_record(body, message_id=message_id, group_id=group_id, queue_arn=queue_arn)
 
     @classmethod

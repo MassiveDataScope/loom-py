@@ -1,11 +1,12 @@
 """Run a Lambda ``jobs`` function in process, over the queue its configuration declares, in moto.
 
-Needs the ``testing-aws`` extra (moto). Usage::
+Needs the ``testing-aws`` extra (moto). In the usage below, ``redeliver`` finds
+nothing left to run once the delivery succeeded. Usage::
 
     with LambdaWorker("config.yaml", function="worker", environment="test") as worker:
         result = worker.deliver(SendEmailJob, {"to": "ada@example.com"})
         assert result == {"batchItemFailures": []}
-        assert worker.redeliver() == {"batchItemFailures": []}  # nothing is left to run
+        assert worker.redeliver() == {"batchItemFailures": []}
 """
 
 from __future__ import annotations
@@ -20,8 +21,8 @@ from typing import Any
 from loom.composition import Application, Project
 from loom.connections.aws import AwsClients
 from loom.core.config import ConfigError, ConfigSection
-from loom.core.identity import Identity
-from loom.core.job.envelope import encode_job_message
+from loom.core.identity import Delegation, Identity
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.policy import Countdown
 from loom.core.plugins.optional import import_optional
@@ -164,9 +165,17 @@ class LambdaWorker:
             SQSDispatchError: As the queue's placement refuses a FIFO message.
         """
         task_id = str(uuid.uuid4())
-        body = encode_job_message(
-            job_type, payload=payload, params=params, identity=identity, task_id=task_id
-        ).decode()
+        body = (
+            JobEnvelope.for_job(
+                job_type,
+                delegation=Delegation(identity, None),
+                payload=payload,
+                params=params,
+                task_id=task_id,
+            )
+            .encode()
+            .decode()
+        )
         message = self._queue.build_message(job_type, payload or {}, task_id, Countdown(0), body)
         self.sqs.send_message(QueueUrl=self.queue_url, **message.request())
         return self.redeliver()

@@ -8,7 +8,7 @@ import pytest
 from celery import signals  # type: ignore[import-untyped]
 from celery.worker.request import Request  # type: ignore[import-untyped]
 
-from loom.core.job.envelope import wire_job_name
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.outcome import JobAbandonment
 from tests.helpers.celery import CeleryBroker
@@ -45,7 +45,7 @@ class TestWorkerAbandonment:
         AbandonedJob.runs.clear()
         failures: list[str] = []
         settlements: list[tuple[str, ...]] = []
-        job_name = wire_job_name(AbandonedJob.__qualname__)
+        job_name = JobEnvelope.wire_name_for(AbandonedJob)
 
         def on_failure(exception: BaseException | None = None, **_: object) -> None:
             failures.append(type(exception).__name__)
