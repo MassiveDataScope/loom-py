@@ -18,7 +18,6 @@ from alembic import command, context
 from alembic.config import Config
 from alembic.util.exc import CommandError
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
@@ -94,5 +93,5 @@ def check(config: Config, schema: StoreSchema) -> None:
 
 
 async def _require_matching_registry(guard: SchemaGuard, database: DatabaseConfig) -> None:
-    async with connect_store(database, poolclass=NullPool) as connection:
+    async with connect_store(database) as connection:
         await guard.require_matching_registry(connection)

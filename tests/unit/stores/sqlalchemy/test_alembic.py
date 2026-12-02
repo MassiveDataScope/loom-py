@@ -56,6 +56,12 @@ class TestMigrationDatabase:
             store.migration_database(config())
 
 
+class TestDatabaseAt:
+    def test_a_url_the_section_does_not_fit_names_its_source(self, store: StoreSchema) -> None:
+        with pytest.raises(ConfigError, match=r"^migrator_url: connect_timeout applies"):
+            store.database_at("sqlite+aiosqlite://", source="migrator_url")
+
+
 class TestFromAlembicConfig:
     def test_the_recorded_schema_is_the_one_migrated(self, store: StoreSchema) -> None:
         config = Config()
