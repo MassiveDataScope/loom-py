@@ -29,12 +29,13 @@ from pymongo import AsyncMongoClient, MongoClient
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import PyMongoError
 
-from loom.core.model import BaseModel, get_table_name
+from loom.core.model import BaseModel, ModelDeclaration
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.registration import capabilities_of
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork
+from loom.testing import make
 from tests.unit.core.repository.contract import conftest as contract
 from tests.unit.core.repository.contract.conftest import AcmeContractOrder, BackendCase
 from tests.unit.core.repository.mongo.conftest import Article
@@ -120,7 +121,9 @@ def fresh_collection(
     """Build an empty collection of the session database for a model, named per call."""
 
     def build(model: type[BaseModel]) -> AsyncCollection[Any]:
-        return mongo_client[mongo_database.name][f"{get_table_name(model)}_{uuid4().hex}"]
+        return mongo_client[mongo_database.name][
+            f"{make(ModelDeclaration, model=model).table_name()}_{uuid4().hex}"
+        ]
 
     return build
 

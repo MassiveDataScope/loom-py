@@ -67,8 +67,3 @@ class AuditedTable:
 
 
 AuditedTables = Mapping[tuple[str | None, str], AuditedTable]
-
-
-def is_audited(model: type) -> bool:
-    """Whether *model* carries the :class:`Audited` marker."""
-    return bool(getattr(model, "__audited__", False))

@@ -11,11 +11,12 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import INET
 from sqlalchemy.schema import CreateTable
 
-from loom.core.model import BaseModel, Bytes, ColumnFieldSpec, Postgres, get_column_fields
+from loom.core.model import BaseModel, Bytes, ColumnFieldSpec, ModelDeclaration, Postgres
 from loom.core.model.types import Integer
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
+from loom.testing import make
 
 
 class Device(BaseModel):
@@ -45,7 +46,7 @@ class TestBinaryAndNetworkTypes:
         assert "address INET NOT NULL" in ddl
 
     def test_a_bytes_annotation_is_inferred_as_bytes(self) -> None:
-        assert get_column_fields(Device)["inferred"].column_type == Bytes
+        assert make(ModelDeclaration, model=Device).column_fields()["inferred"].column_type == Bytes
 
 
 @pytest.fixture

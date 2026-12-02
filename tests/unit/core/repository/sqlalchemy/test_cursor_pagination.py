@@ -10,7 +10,7 @@ from loom.core.command import Command
 from loom.core.errors import BoundaryValidationError, UnsupportedQuery
 from loom.core.errors.codes import ErrorCode
 from loom.core.model import BaseModel, ColumnFieldSpec, DateTime, String
-from loom.core.model.introspection import scalar_column_annotations
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -371,7 +371,7 @@ class TestCursorKeys:
             model=_Row,
             query=query,
             scope="",
-            columns=scalar_column_annotations(_Row),
+            columns=make(ModelDeclaration, model=_Row).scalar_column_annotations(),
             primary_key=("id",),
         )
         assert position == Cursor(backend="sqlalchemy", keys=(2, "a"), tie_breaker=6)

@@ -48,10 +48,9 @@ from loom.core.engine.execution_observer import ExecutionObserver
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.errors import InvalidValue, UnsupportedBoundaryType
 from loom.core.log_names import LogField
-from loom.core.model import get_column_fields, is_pydantic_model, loom_type, msgspec_type
+from loom.core.model import ModelDeclaration, is_pydantic_model, loom_type, msgspec_type
 from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF, definition, without_null
 from loom.core.model.inference import Annotation
-from loom.core.model.introspection import scalar_column_annotations
 from loom.core.stores.repository.cursor import cursor_carries
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
 from loom.core.use_case.field_ref import FieldRef
@@ -486,7 +485,7 @@ class _ColumnPolicy:
         """Primary-key columns, the order the route applies when the client names none."""
         if self.model is None or not self.takes_query_spec:
             return ()
-        fields = get_column_fields(self.model)
+        fields = ModelDeclaration(self.model).column_fields()
         return tuple(name for name, info in fields.items() if info.field.primary_key)
 
     def _declaration(
@@ -527,7 +526,7 @@ class _ColumnPolicy:
                 f"{self.where} {'inherits' if inherited else 'declares'} {kind} fields, but "
                 "its use case declares no model; declare it as UseCase[Model, ...]."
             )
-        columns = scalar_column_annotations(self.model)
+        columns = ModelDeclaration(self.model).scalar_column_annotations()
         if declared is ALL:
             _logger.warning(RestEvent.COLUMNS_ALL_EXPOSED, extra={LogField.HTTP_ROUTE: self.path})
             return columns
@@ -555,7 +554,7 @@ class _ColumnPolicy:
         """Refuse a cursor-capable route whose tokens would carry a hidden or uncarriable key."""
         if self.model is None:
             return
-        annotations = scalar_column_annotations(self.model)
+        annotations = ModelDeclaration(self.model).scalar_column_annotations()
         shown = _response_fields(self.response)
         for name in key:
             if not cursor_carries(annotations.get(name)):

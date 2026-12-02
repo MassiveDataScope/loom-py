@@ -17,7 +17,7 @@ from pymongo.results import DeleteResult, InsertManyResult
 from loom.core.errors import Conflict, UnsupportedQuery
 from loom.core.model import BaseModel, ColumnFieldSpec, DateTime, TimestampedModel
 from loom.core.model.enums import ServerDefault
-from loom.core.model.introspection import scalar_column_annotations
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -958,7 +958,7 @@ class TestCursorPagination:
             model=Article,
             query=query,
             scope="",
-            columns=scalar_column_annotations(Article),
+            columns=make(ModelDeclaration, model=Article).scalar_column_annotations(),
             primary_key=("slug",),
         )
         assert position == Cursor(backend="mongo", keys=(1, "b"), tie_breaker="b")

@@ -318,7 +318,7 @@ class RestockWorkflowUseCase(UseCase[Product, RestockWorkflowResponse]):
 ### 8. Declare REST interfaces
 
 ```python
-from loom.rest.autocrud import build_auto_routes
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import PaginationMode, RestInterface, RestRoute
 
 
@@ -347,7 +347,7 @@ class ProductRestInterface(RestInterface[Product]):
             status_code=202,
             summary="Run restock workflow",
         ),
-        *build_auto_routes(Product, ()),  # adds GET, POST, PATCH, DELETE automatically
+        *GeneratedCrud(Product).routes(()),  # adds GET, POST, PATCH, DELETE automatically
     )
 ```
 

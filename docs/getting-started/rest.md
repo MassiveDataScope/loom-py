@@ -320,7 +320,7 @@ class RestockWorkflowUseCase(UseCase[Product, RestockWorkflowResponse]):
 ## Declare REST interfaces
 
 ```python
-from loom.rest.autocrud import build_auto_routes
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import PaginationMode, RestInterface, RestRoute
 
 
@@ -349,7 +349,7 @@ class ProductRestInterface(RestInterface[Product]):
             status_code=202,
             summary="Run restock workflow",
         ),
-        *build_auto_routes(Product, ()),  # adds GET, POST, PATCH, DELETE automatically
+        *GeneratedCrud(Product).routes(()),  # adds GET, POST, PATCH, DELETE automatically
     )
 ```
 
@@ -658,7 +658,7 @@ Computes run in declaration order — later computes can reference fields set by
 
 ## Next steps
 
-- [Auto-CRUD guide](../rest/autocrud.md) — full options reference for `auto = True` and `build_auto_routes()`
+- [Auto-CRUD guide](../rest/autocrud.md) — full options reference for `auto = True` and `GeneratedCrud(model).routes(include)`
 - [Use-case DSL](../rest/use-case-dsl.md) — rules, computes, predicates
 - [Celery worker](../rest/celery.md) — job definitions, dispatch, callbacks, worker bootstrap
 - [Examples repo](../rest/examples.md) — full walkthrough of the `dummy-loom` companion app

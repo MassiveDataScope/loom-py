@@ -23,7 +23,7 @@ from loom.core.cache import CacheConfig, CachedRepository, GenerationalDependenc
 from loom.core.cache.decorators import cache_query, cached
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.model import BaseModel, ColumnFieldSpec, LoomStruct
-from loom.core.model.introspection import get_id_attribute
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
     FilterParams,
@@ -236,7 +236,7 @@ class CountingRepository(Repository[RowT, WidgetCreate, WidgetUpdate, Any], Gene
     def __init__(self, rows: Sequence[RowT], row_type: type[RowT]) -> None:
         self.model: type[RowT] = row_type
         self._row_type: type[RowT] = row_type
-        self.id_attribute = get_id_attribute(row_type)
+        self.id_attribute = make(ModelDeclaration, model=row_type).id_attribute()
         self.storage: dict[Any, RowT] = {self.key_of(row): row for row in rows}
         self.get_by_id_calls = 0
         self.list_paginated_calls = 0

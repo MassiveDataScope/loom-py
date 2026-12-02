@@ -19,11 +19,12 @@ from loom.core.model import (
     Field,
     Integer,
     LoomStruct,
+    ModelDeclaration,
     String,
-    get_column_fields,
 )
 from loom.core.model.types import SmallInteger, TinyInteger
 from loom.stores.sqlalchemy.schema import compile_all
+from loom.testing import make
 
 
 class Reading(BaseModel):
@@ -75,7 +76,7 @@ class TestNullableAnnotationShape:
         ],
     )
     def test_the_annotation_shape_decides_the_nullability(self, name: str, nullable: bool) -> None:
-        assert get_column_fields(Shapes)[name].field.nullable is nullable
+        assert make(ModelDeclaration, model=Shapes).column_fields()[name].field.nullable is nullable
 
 
 def _ddl(dialect: Dialect) -> str:
@@ -121,7 +122,7 @@ class TestOptionalNullColumns:
         assert "\tid BIGSERIAL NOT NULL" in _ddl(PGDialect())
 
     def test_the_resolved_field_carries_the_nullability(self) -> None:
-        fields = get_column_fields(Reading)
+        fields = make(ModelDeclaration, model=Reading).column_fields()
 
         assert {name: info.field.nullable for name, info in fields.items()} == {
             "required": False,

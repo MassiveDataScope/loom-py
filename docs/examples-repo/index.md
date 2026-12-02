@@ -515,7 +515,7 @@ class RestockWorkflowUseCase(UseCase[Product, RestockWorkflowResponse]):
 Mix auto-CRUD with explicit custom routes in a single declaration:
 
 ```python
-from loom.rest.autocrud import build_auto_routes
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import PaginationMode, RestInterface, RestRoute
 
 
@@ -544,7 +544,7 @@ class ProductRestInterface(RestInterface[Product]):
             summary="Run restock workflow",
             status_code=202,
         ),
-        *build_auto_routes(Product, ()),  # GET, GET/:id, POST, PATCH/:id, DELETE/:id
+        *GeneratedCrud(Product).routes(()),  # GET, GET/:id, POST, PATCH/:id, DELETE/:id
     )
 ```
 

@@ -17,7 +17,7 @@ from loom.core.use_case import Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.keys import use_case_key
 from loom.core.use_case.registry import UseCaseRegistry
-from loom.rest.autocrud import _get_or_create
+from loom.rest.autocrud import GeneratedCrud
 
 
 class AcmeInvokerItem(BaseModel):
@@ -124,7 +124,7 @@ class TestUseCaseInvoker:
     @pytest.mark.asyncio
     async def test_entity_facade_invokes_autocrud_create_and_update(self) -> None:
         repo = _Repo()
-        auto = _get_or_create(AcmeInvokerItem)
+        auto = GeneratedCrud(AcmeInvokerItem).use_cases()
         runtime = create_kernel(
             config=object(),
             use_cases=[auto["create"], auto["update"], auto["get"]],

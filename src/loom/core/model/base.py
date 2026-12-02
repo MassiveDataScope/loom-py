@@ -7,7 +7,7 @@ from msgspec import UNSET, UnsetType
 
 from loom.core.errors import InvalidType
 from loom.core.model.field import ColumnFieldSpec
-from loom.core.model.introspection import derived_key_of, get_projections, get_relations
+from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
 from loom.core.model.struct import LoomStruct
@@ -27,18 +27,6 @@ _KEY_FOR = "key_for"
 _COLUMN_NAMES = "__loom_column_names__"
 _COLUMN_NAMESPACE = "c"
 _DERIVES_KEY = "__derives_key__"
-
-
-def _set_derived_id(model: Any) -> None:
-    """Normalise the business-key text of *model*, then fill its derived id when it is unset."""
-    derived = derived_key_of(type(model))
-    if derived is None:
-        return
-    derived.normalize_text(model)
-    if getattr(model, derived.field) is not UNSET:
-        return
-    if derived.has_every_field(model):
-        msgspec.structs.force_setattr(model, derived.field, derived.id_for(model))
 
 
 class ColumnNames:
@@ -61,7 +49,8 @@ class ColumnNames:
                 f"{model.__name__}.{_COLUMN_NAMESPACE} cannot be a field: "
                 "it is the namespace of column names"
             )
-        loaded_on_demand = get_relations(model).keys() | get_projections(model).keys()
+        declaration = ModelDeclaration(model)
+        loaded_on_demand = declaration.relations().keys() | declaration.projections().keys()
         object.__setattr__(self, "_model", model.__name__)
         object.__setattr__(
             self,
@@ -105,19 +94,19 @@ class LoomStructMeta(_StructMeta):
         columns: dict[str, ColumnFieldSpec] = {}
         relations: dict[str, Relation] = {}
         projections: dict[str, Projection] = {}
-        annotations = cls._take_class_body_annotations(namespace)
+        annotations = LoomStructMeta._take_class_body_annotations(namespace)
         if _KEY_FOR in annotations:
             raise InvalidType(
                 f"{name}.{_KEY_FOR} cannot be a field: it is the method that derives the key"
             )
 
-        eval_ns = cls._build_eval_namespace(namespace)
+        eval_ns = LoomStructMeta._build_eval_namespace(namespace)
 
         defaults: dict[str, Any] = {}
         for attr_name, value in namespace.items():
             if isinstance(value, ColumnFieldSpec):
                 columns[attr_name] = value
-                defaults[attr_name] = value.struct_default()
+                defaults[attr_name] = value.runtime_default()
                 continue
 
             if isinstance(value, Relation):
@@ -128,14 +117,14 @@ class LoomStructMeta(_StructMeta):
                 continue
 
             defaults[attr_name] = UNSET
-            cls._mark_optional_unset(attr_name, annotations, eval_ns)
+            LoomStructMeta._mark_optional_unset(attr_name, annotations, eval_ns)
 
         derives_here = any(spec.field.derived is not None for spec in columns.values())
         derives_inherited = any(getattr(base, _DERIVES_KEY, False) for base in bases)
         own_post_init = namespace.get("__post_init__")
         if derives_here or (derives_inherited and own_post_init is not None):
-            namespace["__post_init__"] = cls._deriving_post_init(
-                own_post_init or cls._inherited_post_init(bases)
+            namespace["__post_init__"] = LoomStructMeta._deriving_post_init(
+                own_post_init or LoomStructMeta._inherited_post_init(bases)
             )
 
         namespace.update(defaults)
@@ -148,12 +137,20 @@ class LoomStructMeta(_StructMeta):
         struct_cls.__loom_column_names__ = ColumnNames(struct_cls)
         return struct_cls
 
+    @property
+    def c(cls) -> ColumnNames:
+        """The column names of this model, one attribute per column field."""
+        names: ColumnNames = getattr(cls, _COLUMN_NAMES)
+        return names
+
     @staticmethod
     def _deriving_post_init(application_post_init: Any) -> Any:
-        """Build the ``__post_init__`` that derives the id, then runs the application's own."""
+        """Build a post-init hook that fills derived fields before the application hook."""
 
         def __post_init__(self: Any) -> None:
-            _set_derived_id(self)
+            derived = ModelKeys.derived_key(type(self))
+            if derived is not None:
+                derived.fill_unset(self)
             if application_post_init is not None:
                 application_post_init(self)
 
@@ -200,9 +197,8 @@ class LoomStructMeta(_StructMeta):
         eval_ns.update(namespace)
         return eval_ns
 
-    @classmethod
+    @staticmethod
     def _mark_optional_unset(
-        cls,
         attr_name: str,
         annotations: dict[str, Any],
         eval_ns: dict[str, Any],
@@ -210,14 +206,8 @@ class LoomStructMeta(_StructMeta):
         """Widen annotation to include ``UnsetType`` for lazy-loaded fields."""
         if attr_name not in annotations:
             return
-        resolved = cls._resolve_annotation(annotations[attr_name], eval_ns)
+        resolved = LoomStructMeta._resolve_annotation(annotations[attr_name], eval_ns)
         annotations[attr_name] = resolved | UnsetType
-
-    @property
-    def c(cls) -> ColumnNames:
-        """The column names of this model, one attribute per column field."""
-        names: ColumnNames = getattr(cls, _COLUMN_NAMES)
-        return names
 
 
 class BaseModel(LoomStruct, metaclass=LoomStructMeta):  # type: ignore[metaclass]
@@ -246,7 +236,7 @@ class BaseModel(LoomStruct, metaclass=LoomStructMeta):  # type: ignore[metaclass
             BoundaryValidationError: If a business-key field is missing, has
                 no value or has no canonical form.
         """
-        derived = derived_key_of(cls)
+        derived = ModelKeys.derived_key(cls)
         if derived is None:
             raise InvalidType(f"{cls.__name__} derives no key")
         return derived.id_for(row)

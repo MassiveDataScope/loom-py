@@ -8,7 +8,7 @@ import pytest
 
 from loom.core.di.container import LoomContainer
 from loom.core.errors import InvalidType
-from loom.core.model.introspection import scalar_column_annotations
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
     Creatable,
@@ -137,7 +137,7 @@ class TestMongoRegistry:
             model=f"{Article.__module__}.Article",
             query=query,
             scope="",
-            columns=scalar_column_annotations(Article),
+            columns=make(ModelDeclaration, model=Article).scalar_column_annotations(),
             primary_key=("slug",),
         )
 

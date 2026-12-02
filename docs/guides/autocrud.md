@@ -73,10 +73,10 @@ A `?profile=with_details` query parameter is accepted on `GET` and list routes.
 
 ## Mix auto-CRUD with custom routes
 
-Use `build_auto_routes()` to inject auto-generated routes alongside explicit ones:
+Use `GeneratedCrud(model).routes(include)` to inject auto-generated routes alongside explicit ones:
 
 ```python
-from loom.rest.autocrud import build_auto_routes
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import PaginationMode, RestInterface, RestRoute
 
 from app.product.model import Product
@@ -101,11 +101,11 @@ class ProductInterface(RestInterface[Product]):
             summary="Dispatch restock email job",
             status_code=202,
         ),
-        *build_auto_routes(Product, ()),  # ← full CRUD appended
+        *GeneratedCrud(Product).routes(()),  # ← full CRUD appended
     )
 ```
 
-`build_auto_routes(model, include)` accepts an `include` tuple to restrict generated
+`GeneratedCrud(model).routes(include)` accepts an `include` tuple to restrict generated
 routes — pass `()` for all five.
 
 ## Bootstrap

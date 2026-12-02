@@ -35,13 +35,8 @@ from loom.core.errors import BoundaryValidationError, InvalidType, InvalidValue
 from loom.core.model import LoomType, is_pydantic_model, loom_type_of
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import Cardinality
-from loom.core.model.introspection import (
-    get_id_attributes,
-    get_projections,
-    get_relations,
-    list_element_type,
-    resolve_type_hints,
-)
+from loom.core.model.inference import AnnotatedClass, Annotation
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
 from loom.core.projection.loaders import resolve_model_reference
@@ -81,8 +76,8 @@ def _infer_otm_cache_dep(model: type, attr_name: str, rel: Relation) -> str | No
     """
     if rel.cardinality is not Cardinality.ONE_TO_MANY:
         return None
-    hints = resolve_type_hints(model)
-    child_type = list_element_type(hints.get(attr_name))
+    hints = AnnotatedClass(model).type_hints()
+    child_type = Annotation(hints.get(attr_name)).list_element_type()
     if child_type is None or not hasattr(child_type, "__tablename__"):
         return None
     fk_col = rel.foreign_key.rsplit(".", 1)[-1]
@@ -101,11 +96,11 @@ def _infer_projection_cache_dep(model: type, proj: Projection) -> str | None:
     loader_model = resolve_model_reference(getattr(proj.loader, "model", None))
     if loader_model is None or not hasattr(loader_model, "__tablename__"):
         return None
-    hints = resolve_type_hints(model)
-    for attr_name, rel in get_relations(model).items():
+    hints = AnnotatedClass(model).type_hints()
+    for attr_name, rel in ModelDeclaration(model).relations().items():
         if rel.cardinality is not Cardinality.ONE_TO_MANY:
             continue
-        if list_element_type(hints.get(attr_name)) is loader_model:
+        if Annotation(hints.get(attr_name)).list_element_type() is loader_model:
             fk_col = rel.foreign_key.rsplit(".", 1)[-1]
             return f"{loader_model.__tablename__}:{fk_col}"
     return None
@@ -168,10 +163,10 @@ def _resolve_primary_key(model: type) -> _PrimaryKey:
     when its annotation is not a plain class.
     """
     try:
-        attributes = get_id_attributes(model)
+        attributes = ModelDeclaration(model).id_attributes()
     except (TypeError, ValueError):
         return _FALLBACK_PRIMARY_KEY
-    hints = resolve_type_hints(model)
+    hints = AnnotatedClass(model).type_hints()
     types = tuple(hint if isinstance(hint, type) else None for hint in map(hints.get, attributes))
     return _PrimaryKey(attributes, types)
 
@@ -1121,7 +1116,7 @@ class CachedRepository(
         if model is None:
             return tuple(specs)
 
-        for attr_name, rel in get_relations(model).items():
+        for attr_name, rel in ModelDeclaration(model).relations().items():
             if rel.depends_on:
                 specs.extend(rel.depends_on)
             else:
@@ -1129,7 +1124,7 @@ class CachedRepository(
                 if inferred is not None:
                     specs.append(inferred)
 
-        for proj in get_projections(model).values():
+        for proj in ModelDeclaration(model).projections().values():
             if proj.depends_on:
                 specs.extend(proj.depends_on)
             else:

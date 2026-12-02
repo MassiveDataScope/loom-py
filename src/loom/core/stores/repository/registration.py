@@ -10,7 +10,7 @@ from loom.core.di.introspection import KeyDependency, RepoDependency
 from loom.core.di.scope import Scope
 from loom.core.errors import InvalidType
 from loom.core.model import BaseModel, LoomStruct
-from loom.core.model.introspection import generic_type_arg
+from loom.core.model.inference import Annotation
 from loom.core.stores.catalog import StoreKey, store_binding
 from loom.core.stores.repository.capabilities import (
     BulkCreatable,
@@ -104,7 +104,7 @@ def classify_key(annotation: object) -> KeyDependency | RepoDependency | None:
     alias (``Port[Order]``) is a key as written. Any other generic, such as
     ``tuple[str, ...]``, is a value, not a dependency: ``None``.
     """
-    model = generic_type_arg(annotation, RepoFor)
+    model = Annotation(annotation).generic_type_arg(RepoFor)
     if model is not None:
         return RepoDependency(model)
     origin = get_origin(annotation)
