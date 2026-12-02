@@ -7,14 +7,11 @@ query reads from ``pg_catalog``, which any role can read.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
 from sqlalchemy import text
 
-from loom.stores.sqlalchemy.rls.guard_manifest import CATALOG_CHECKS, FUNCTIONS
-
-if TYPE_CHECKING:
-    from loom.stores.sqlalchemy.scoped_ddl import SyncExecutor
+from loom.stores.sqlalchemy.rls.guard_manifest import CATALOG_CHECKS
 
 _CATALOG_SQL: Final = (
     "WITH g AS (SELECT oid FROM pg_namespace WHERE nspname = :guard) "
@@ -87,12 +84,3 @@ def catalog_lines(rows: Iterable[Any]) -> dict[str, list[str]]:
     for row in rows:
         lines[str(row.kind)].append(str(row.line))
     return lines
-
-
-def function_lines(connection: SyncExecutor, guard: str) -> list[str]:
-    """The catalogue lines of ``guard``'s functions, the ones that identify its revision.
-
-    Async callers enter through ``AsyncConnection.run_sync``.
-    """
-    rows = connection.execute(CATALOG, catalog_parameters(guard, (FUNCTIONS,)))
-    return [str(row.line) for row in rows]

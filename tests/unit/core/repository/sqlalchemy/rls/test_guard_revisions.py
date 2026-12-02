@@ -3,12 +3,9 @@ from __future__ import annotations
 import ast
 from importlib.util import resolve_name
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
-import loom.stores.sqlalchemy.rls.catalog as guard_catalog
 import loom.stores.sqlalchemy.rls.guard_manifest as manifest
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
@@ -46,16 +43,6 @@ def revisions(function_lines: dict[int, list[str]]) -> GuardRevisions:
         for number, lines in function_lines.items()
     )
     return GuardRevisions(released=released, minimum_compatible=2, audit_revision=3)
-
-
-class ScriptedExecutor:
-    """A `SyncExecutor` that answers every statement with the catalogue lines it was given."""
-
-    def __init__(self, lines: list[str]) -> None:
-        self._rows = [SimpleNamespace(line=line) for line in lines]
-
-    def execute(self, statement: Any, parameters: Any = None, /) -> Any:
-        return self._rows
 
 
 class TestReleasedRevisions:
@@ -143,33 +130,6 @@ class TestRequireFunctions:
     def test_a_guard_this_release_does_not_ship_is_refused(self, revisions: GuardRevisions) -> None:
         with pytest.raises(ConfigError, match="not one this release"):
             revisions.require_functions(["a function nobody released"], GUARD)
-
-
-class TestRequireInstalledRevision:
-    def test_a_guard_whose_catalogue_matches_a_released_revision_is_accepted(
-        self, revisions: GuardRevisions, function_lines: dict[int, list[str]]
-    ) -> None:
-        executor = ScriptedExecutor(function_lines[2])
-
-        accepted = revisions.require_functions(guard_catalog.function_lines(executor, GUARD), GUARD)
-
-        assert accepted is None
-
-    def test_a_guard_whose_catalogue_matches_no_released_revision_is_refused(
-        self, revisions: GuardRevisions
-    ) -> None:
-        executor = ScriptedExecutor(["a function nobody released"])
-
-        with pytest.raises(ConfigError, match="not one this release"):
-            revisions.require_functions(guard_catalog.function_lines(executor, GUARD), GUARD)
-
-    def test_a_guard_below_the_minimum_is_pending(
-        self, revisions: GuardRevisions, function_lines: dict[int, list[str]]
-    ) -> None:
-        executor = ScriptedExecutor(function_lines[1])
-
-        with pytest.raises(ConfigError, match="guard revision pending"):
-            revisions.require_functions(guard_catalog.function_lines(executor, GUARD), GUARD)
 
 
 class TestPending:

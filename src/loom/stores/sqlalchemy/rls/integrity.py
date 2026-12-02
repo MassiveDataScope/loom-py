@@ -23,6 +23,7 @@ from typing import Any, Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from loom.core.errors import InvalidUse
 from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.stores.sqlalchemy.rls.catalog import (
     CATALOG,
@@ -73,7 +74,6 @@ AUDIT_READABLE: Final = (
 )
 SCHEMA_KIND: Final = "schema"
 _SCHEMA_PARAM: Final = SCHEMA_KIND
-_AUDIT_LOG: Final = "audit_log"
 _AUDIT_SHAPE_CHECK: Final = "audit.shape"
 _MISSING: Final = "missing"
 OWNER_TRIGGER: Final = "loom_deny_owner_dml"
@@ -453,9 +453,9 @@ class AuditLog:
         only once the rest is clean. ``guard`` is the guard schema the
         revision check reads; the check does not run without it.
         """
+        parameters = {_SCHEMA_PARAM: self._named_schema}
         if audited and (older := await self._older_than_audit(guard)):
             return [older]
-        parameters = {_SCHEMA_PARAM: self.schema}
         shape = [str(row.line) for row in await self.connection.execute(_AUDIT_SHAPE, parameters)]
         if not shape and not audited:
             return []
@@ -465,13 +465,27 @@ class AuditLog:
         """A problem per table in ``recording`` without its enabled audit trigger."""
         if not recording:
             return []
-        rows = await self.connection.execute(_AUDIT_TRIGGERS, {_SCHEMA_PARAM: self.schema})
+        rows = await self.connection.execute(_AUDIT_TRIGGERS, {_SCHEMA_PARAM: self._named_schema})
         present = {str(row.relname) for row in rows}
         return [
             Problem("audit.trigger", name, f"{AUDIT_TRIGGER} enabled", _MISSING)
             for name in recording
             if name not in present
         ]
+
+    @property
+    def _named_schema(self) -> str:
+        """The schema the startup reads name; they never fall back to ``current_schema()``.
+
+        Raises:
+            InvalidUse: When the log was built without ``schema``.
+        """
+        if self.schema is None:
+            raise InvalidUse(
+                "the audit log's startup checks name their schema: "
+                "build it with AuditLog.on(connection, schema=...)"
+            )
+        return self.schema
 
     async def _older_than_audit(self, guard: str) -> Problem | None:
         """A problem when the installed guard predates the audit log's revision."""
@@ -489,7 +503,7 @@ class AuditLog:
     ) -> list[Problem]:
         """A problem when the connecting role can read an existing audit log."""
         if shape and (await self.connection.execute(_AUDIT_READABLE, parameters)).scalar():
-            return [Problem("audit.read", _AUDIT_LOG, "only the auditor reads", "readable")]
+            return [Problem("audit.read", AUDIT_LOG, "only the auditor reads", "readable")]
         return []
 
 
@@ -499,14 +513,14 @@ def audit_shape_problems(lines: Sequence[str]) -> list[Problem]:
     Empty when they match; the problem lists only the lines that differ.
     """
     if not lines:
-        return [Problem(_AUDIT_SHAPE_CHECK, _AUDIT_LOG, "the pinned shape", _MISSING)]
+        return [Problem(_AUDIT_SHAPE_CHECK, AUDIT_LOG, "the pinned shape", _MISSING)]
     if tuple(lines) == AUDIT_LOG_SHAPE:
         return []
     missing = _absent(AUDIT_LOG_SHAPE, lines)
     extra = _absent(lines, AUDIT_LOG_SHAPE)
     if not (missing or extra):
-        return [Problem(_AUDIT_SHAPE_CHECK, _AUDIT_LOG, "the pinned order", "reordered")]
-    return [Problem(_AUDIT_SHAPE_CHECK, _AUDIT_LOG, missing or "nothing else", extra or "none")]
+        return [Problem(_AUDIT_SHAPE_CHECK, AUDIT_LOG, "the pinned order", "reordered")]
+    return [Problem(_AUDIT_SHAPE_CHECK, AUDIT_LOG, missing or "nothing else", extra or "none")]
 
 
 def _absent(wanted: Sequence[str], held: Sequence[str]) -> str:

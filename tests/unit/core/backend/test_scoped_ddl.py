@@ -31,6 +31,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     GuardSearchPath,
     GuardTable,
     check_dialect,
+    expected_policies,
 )
 from loom.testing import make
 from tests.helpers.recording_executor import RecordingExecutor
@@ -150,6 +151,13 @@ class TestGuardProtection:
 
         with pytest.raises(ValueError, match=match):
             GuardProtection.from_scoped(scoped)
+
+
+class TestExpectedPolicies:
+    def test_the_policy_names_follow_the_privilege_names_from_a_one_shot_iterable(self) -> None:
+        names = expected_policies(privilege.value for privilege in iter([Privilege.UPDATE]))
+
+        assert names == frozenset({"loom_select", "loom_update"})
 
 
 class TestGuardTable:

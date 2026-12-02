@@ -18,8 +18,8 @@ from loom.core.config import ConfigError
 from loom.core.model.audited import AuditedTables
 from loom.core.schema_names import schema_identifier, sql_identifier
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls.catalog import function_lines
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
+from loom.stores.sqlalchemy.rls.catalog import CATALOG, catalog_lines, catalog_parameters
+from loom.stores.sqlalchemy.rls.guard_manifest import FUNCTIONS, GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import (
     AUDIT_HORIZON_MONTHS,
     AUDIT_SUPPORTED,
@@ -153,9 +153,8 @@ class SchemaGuard:
                 f"found {user!r} in {landed!r}: run apply_bootstrap"
             )
         needed = GUARD_REVISIONS.required_for(audited=bool(self.store.audited), minimum=minimum)
-        GUARD_REVISIONS.require_functions(
-            function_lines(connection, self.name), self.name, minimum=needed
-        )
+        rows = connection.execute(CATALOG, catalog_parameters(self.name, (FUNCTIONS,)))
+        GUARD_REVISIONS.require_functions(catalog_lines(rows)[FUNCTIONS], self.name, minimum=needed)
         rows = connection.execute(_MISSING_EVENT_TRIGGERS, {"guard": self.name})
         missing = sorted(str(row[0]) for row in rows)
         if missing:

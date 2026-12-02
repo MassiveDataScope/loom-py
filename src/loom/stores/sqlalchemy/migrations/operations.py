@@ -17,8 +17,8 @@ from alembic.operations import MigrateOperation, Operations
 
 from loom.core.config import ConfigError
 from loom.core.model.partition import PartitionInterval, PartitionRange, as_date
-from loom.stores.sqlalchemy.rls.catalog import function_lines
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
+from loom.stores.sqlalchemy.rls.catalog import CATALOG, catalog_lines, catalog_parameters
+from loom.stores.sqlalchemy.rls.guard_manifest import FUNCTIONS, GUARD_REVISIONS
 from loom.stores.sqlalchemy.scoped_ddl import GuardProtection, GuardSearchPath, SyncExecutor
 
 _IMPORT = "import loom.stores.sqlalchemy.migrations.operations"
@@ -71,8 +71,9 @@ class GuardOperation(MigrateOperation):
         path = GuardSearchPath(str(schema), str(guard))
         connection = operations.get_bind()
         if self.minimum_revision is not None:
+            rows = connection.execute(CATALOG, catalog_parameters(path.guard, (FUNCTIONS,)))
             GUARD_REVISIONS.require_functions(
-                function_lines(connection, path.guard), path.guard, minimum=self.minimum_revision
+                catalog_lines(rows)[FUNCTIONS], path.guard, minimum=self.minimum_revision
             )
         with path.guard_first(connection):
             self.call_guard(connection, path)

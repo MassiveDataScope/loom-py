@@ -11,10 +11,10 @@
   - `actor_settings()` (`loom.stores.sqlalchemy.rls.provider`) is gone. Its four keys, `loom.actor.subject`, `loom.actor.mechanism`, `loom.actor.on_behalf_of` and `loom.trace_id`, are in every result of the provider, `DeferredScopedSettings(...).provider(scoped)()`.
   - `check_dialect(dialect, scoped, ...)` takes the table names: `check_dialect(dialect, names, ...)`.
   - `GuardCatalog.table_problems` is an instance method of the catalogue that was read; `verify` reads the catalogue once for the guard review and the table protection.
-  - `AuditLog.on` takes the connection and an optional schema. `startup_problems(*, audited, guard)` requires the guard schema the revision check reads.
+  - `AuditLog.on` takes the connection and an optional schema. `startup_problems(*, audited, guard)` requires the guard schema the revision check reads; it and `trigger_problems` raise `InvalidUse` on a log built without `schema`, as `audit_problems` required one.
   - `build_session_manager(...)` is `SessionManager.build(...)`.
   - `register_listeners(...)` is `GuardTable.listen(...)`.
-  - `canonical_policies(privileges)` (`loom.stores.sqlalchemy.rls.integrity`) is `expected_policies(GuardProtection.privilege_names(privileges))` (`loom.stores.sqlalchemy.scoped_ddl`). It returns a `frozenset`; the old function returned a `set`.
+  - `canonical_policies(privileges)` (`loom.stores.sqlalchemy.rls.integrity`) is `expected_policies(privilege.value for privilege in privileges)` (`loom.stores.sqlalchemy.scoped_ddl`), which takes the privilege names. It returns a `frozenset`; the old function returned a `set`.
   - `PartitionRun` holds the store's `SchemaGuard`: it is `PartitionRun(guard, table, lock_timeout)`, built by `PartitionRun.from_store(store, table, lock_timeout)`. Its `store`, `bootstrap` and `path` are `run.guard.store`, `run.guard.bootstrap` and `run.guard.path`. The migrator is admitted by `SchemaGuard.admit`.
   - `startup_checks(...)` in `loom.stores.sqlalchemy.plugin` is a method of the store that plugin builds; the store's startup check reads the guard name from its own `schema.guard`. `check_time_zone_columns(dialect, metadata)` stays a function.
 
@@ -182,7 +182,7 @@
   - `DATA_TREE`, `STRUCTURAL_TREE`, `SCRIPT_LOCATION` and `config.attributes["tree"]` are gone: `alembic_config(script_location, url)` no longer infers the kind from a trailing `data`; each `env.py` declares its kind.
   - `READ_ONLY` and `GUARD_SQLSTATE` leave the runners: the `config.attributes` keys are `AlembicAttribute.STORE_SCHEMA` and `AlembicAttribute.READ_ONLY` (`loom.stores.sqlalchemy.alembic`), and `GUARD_SQLSTATE` is in `loom.stores.sqlalchemy.rls.schema_guard`.
   - `config.attributes["application"]` is now `config.attributes[AlembicAttribute.STORE_SCHEMA]`. Without it the environment loads the files named with `-x config=<path>`, repeatable and merged in the order given (`StoreSchema.from_alembic_config(config)`), else the default config directory.
-  - The guard operations' refusal now reads `guard operations run only through loom's run_alembic_env`.
+  - The guard operations' refusal now reads `guard operations run only through loom's RevisionLine.run_alembic_env`.
 
   What changes: a data `env.py` run by the `alembic` command line runs the data line; before, without `alembic_config`'s `tree` attribute, it ran the structural runner and refused every data revision. `check(config, schema)` records *schema* in the configuration, replacing any schema recorded there, so Alembic's comparison, the guard and the registry check all use the caller's schema and its `env.py` no longer reloads the configuration and rescans packages. Offline mode is refused before the configuration loads. A store with no scoped or audited table is refused before connecting. A data run under `check`'s read-only flag takes no lock, as the structure run does. Write `alembic/data/env.py` as the two lines above, and replace `migration_database(config, schema)` with `schema.migration_database(config)`.
 

@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from typing import cast
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from loom.core.errors import InvalidUse
 from loom.stores.sqlalchemy.rls.guard_manifest import AUDIT_LOG_SHAPE
 from loom.stores.sqlalchemy.rls.integrity import (
     EXPIRED_AUDIT_PARTITIONS,
     OLDEST_EXPIRED_AUDIT_PARTITION,
+    AuditLog,
     audit_shape_problems,
 )
 
@@ -58,3 +65,11 @@ class TestIntegrityAudit:
 
     def test_drop_expired_takes_the_oldest_of_the_partitions_verify_lists(self) -> None:
         assert OLDEST_EXPIRED_AUDIT_PARTITION == EXPIRED_AUDIT_PARTITIONS + " LIMIT 1"
+
+    async def test_the_startup_check_of_a_log_without_a_schema_is_refused_before_any_statement(
+        self,
+    ) -> None:
+        log = AuditLog.on(cast(AsyncConnection, object()))
+
+        with pytest.raises(InvalidUse, match=r"AuditLog\.on\(connection, schema=\.\.\.\)"):
+            await log.startup_problems(audited=False, guard="g")
