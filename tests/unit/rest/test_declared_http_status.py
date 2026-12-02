@@ -6,7 +6,7 @@ import importlib
 import logging
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from enum import StrEnum
 from http import HTTPStatus
 from pathlib import Path
@@ -137,6 +137,31 @@ class _NoneDetail(CodedError):
     def public_detail(self) -> Mapping[str, Any]:
         result: Any = None
         return result
+
+
+class _ShiftingKeys(Mapping[str, Any]):
+    """A mapping that yields ``hint`` on its first iteration and ``message`` after."""
+
+    def __init__(self) -> None:
+        self._reads = 0
+
+    def __iter__(self) -> Iterator[str]:
+        self._reads += 1
+        return iter(["hint"] if self._reads == 1 else ["message"])
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, key: str) -> str:
+        return "visible"
+
+
+class _ShiftingDetail(CodedError):
+    def __init__(self) -> None:
+        super().__init__("shifting", code=ErrorCode.CONFLICT)
+
+    def public_detail(self) -> Mapping[str, Any]:
+        return _ShiftingKeys()
 
 
 _APP_SOURCE = '''\
@@ -401,6 +426,12 @@ class TestMisdeclaredHttpStatus:
             "leaked-field-value",
             "leaked-message-host",
         )
+
+    def test_a_public_detail_is_read_once(self) -> None:
+        """The checked keys are the sent keys, even if the mapping changes between reads."""
+        response = HttpErrorMapper().response_for(_ShiftingDetail())
+
+        assert response.fields == (("hint", "visible"),)
 
     @pytest.mark.parametrize(
         "error", [_RaisingDetail(), _NoneDetail()], ids=["raises", "not-a-mapping"]

@@ -242,8 +242,9 @@ class HttpErrorMapper:
 
     @staticmethod
     def _public_detail(error: CodedError, *, typed_keys: Collection[str]) -> Mapping[str, Any]:
-        """Return the error's ``public_detail``.
+        """Return a snapshot of the error's ``public_detail``.
 
+        The mapping is read once, so its keys and values are the ones checked.
         A public field may not replace a reserved or type-specific field.
         Keys are compared as text, so enum keys match.
         """
@@ -253,12 +254,13 @@ class HttpErrorMapper:
             raise _Misdeclared(f"public_detail raised {type(exc).__name__}") from None
         if not isinstance(extra, Mapping):
             raise _Misdeclared("public_detail did not return a mapping")
-        keys = set(extra)
+        snapshot = dict(extra)
+        keys = set(snapshot)
         overlap = HttpErrorResponse.reserved_fields(keys) | keys.intersection(typed_keys)
         if overlap:
             names = ", ".join(sorted(overlap))
             raise _Misdeclared(f"public_detail overrides a field the mapper owns: {names}")
-        return extra
+        return snapshot
 
     def _headers(self, error: CodedError, status: HTTPStatus) -> tuple[tuple[str, str], ...]:
         if isinstance(error, InsufficientAuthentication):
