@@ -6,7 +6,6 @@ from typing import Any, TypeVar, cast
 
 import msgspec
 import pydantic
-from pydantic.fields import FieldInfo
 
 from loom.core.command.base import Command
 from loom.core.command.introspection import CommandFields
@@ -67,14 +66,12 @@ class PydanticCommandParser:
                 continue
 
             annotation = Annotation(sf.type).without(msgspec.UnsetType)
-            default = sf.default if sf.default is not msgspec.NODEFAULT else ...
             if name in patch_fields:
-                default = None
-            if sf.encode_name != name:
-                default = pydantic.Field(
-                    default, validation_alias=self._validation_alias(sf, annotation)
-                )
-            field_definitions[name] = (annotation, default)
+                field_definitions[name] = (annotation, None)
+            elif sf.default is msgspec.NODEFAULT:
+                field_definitions[name] = (annotation, ...)
+            else:
+                field_definitions[name] = (annotation, sf.default)
 
         model = cast(
             type[pydantic.BaseModel],
@@ -85,20 +82,6 @@ class PydanticCommandParser:
         )
         self._cache[command_cls] = model
         return model
-
-    @staticmethod
-    def _validation_alias(
-        field: msgspec.structs.FieldInfo, annotation: Any
-    ) -> pydantic.AliasChoices:
-        """Keep declared aliases in order and add the two field spellings as fallbacks."""
-        existing = FieldInfo.from_annotation(
-            Annotation(annotation).without_optional
-        ).validation_alias
-        if existing is None:
-            return pydantic.AliasChoices(field.name, field.encode_name)
-        choices = existing.choices if isinstance(existing, pydantic.AliasChoices) else [existing]
-        fallbacks = [name for name in (field.name, field.encode_name) if name not in choices]
-        return pydantic.AliasChoices(*choices, *fallbacks)
 
     def parse(
         self, command_cls: type[CommandT], raw: dict[str, Any]

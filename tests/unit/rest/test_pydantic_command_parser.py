@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
-
-import msgspec
 import pydantic
 import pytest
 
@@ -24,9 +21,6 @@ class UpdateUser(Command, frozen=True):
     tenant_id: Internal[str] = ""
 
 
-LegacyOrderId = Annotated[int, pydantic.Field(validation_alias="legacy")]
-
-
 class TestCompileSchema:
     def test_schema_has_exactly_the_public_fields(self) -> None:
         schema = PydanticCommandParser().compile_schema(CreateUser)
@@ -35,74 +29,18 @@ class TestCompileSchema:
     def test_schema_is_cached(self) -> None:
         adapter = PydanticCommandParser()
         first = adapter.compile_schema(CreateUser)
-        second = adapter.compile_schema(CreateUser)
-
-        assert first is second
+        assert adapter.compile_schema(CreateUser) is first
 
 
 class TestRegister:
     def test_register_populates_cache(self) -> None:
         adapter = PydanticCommandParser()
         adapter.register(CreateUser, UpdateUser)
-
-        assert CreateUser in adapter._cache
-        assert UpdateUser in adapter._cache
+        assert {CreateUser, UpdateUser} <= adapter._cache.keys()
 
 
 class TestParse:
-    @pytest.mark.parametrize(
-        ("annotation", "default", "payload"),
-        [
-            (LegacyOrderId, 0, {"legacy": 7}),
-            (LegacyOrderId, msgspec.NODEFAULT, {"legacy": 7}),
-            (
-                Annotated[int, pydantic.Field(validation_alias=pydantic.AliasPath("legacy", "id"))],
-                0,
-                {"legacy": {"id": 7}},
-            ),
-            (
-                Annotated[
-                    int,
-                    pydantic.Field(
-                        validation_alias=pydantic.AliasChoices(
-                            "legacy", pydantic.AliasPath("old", "id")
-                        )
-                    ),
-                ],
-                0,
-                {"old": {"id": 7}},
-            ),
-            (LegacyOrderId | msgspec.UnsetType, msgspec.UNSET, {"legacy": 7}),
-            (LegacyOrderId | None, None, {"legacy": 7}),
-            (LegacyOrderId, 0, {"legacy": 7, "order_id": 8, "orderId": 9}),
-        ],
-        ids=["defaulted", "required", "path", "choices", "unset-union", "optional", "precedence"],
-    )
-    def test_keeps_existing_validation_aliases(
-        self,
-        annotation: Any,
-        default: int | msgspec.NoDefaultType | msgspec.UnsetType | None,
-        payload: dict[str, Any],
-    ) -> None:
-        command = msgspec.defstruct(
-            "Order",
-            [("order_id", annotation, default)],
-            bases=(Command,),
-        )
-
-        assert PydanticCommandParser().parse(command, payload) == (
-            make(command, order_id=7),
-            frozenset({"order_id"}),
-        )
-
-    @pytest.mark.parametrize(
-        "order",
-        [{"order_id": 7}, {"orderId": 7}, {"order_id": 7, "orderId": 9}],
-        ids=["python", "encoded", "both"],
-    )
-    def test_keeps_inherited_internal_fields_hidden_when_parent_skips_super(
-        self, order: dict[str, int]
-    ) -> None:
+    def test_keeps_inherited_internal_fields_hidden_when_parent_skips_super(self) -> None:
         class Parent(Command):
             token: Internal[str]
 
@@ -113,7 +51,7 @@ class TestParse:
             order_id: int
 
         Parent.from_payload({})
-        parsed = PydanticCommandParser().parse(Child, {**order, "token": "client"})
+        parsed = PydanticCommandParser().parse(Child, {"order_id": 7, "token": "client"})
 
         assert parsed == (make(Child, order_id=7, token=None), frozenset({"order_id"}))
 
@@ -132,7 +70,5 @@ class TestParse:
         assert fields_set == frozenset({"email"})
 
     def test_validation_error_propagates(self) -> None:
-        adapter = PydanticCommandParser()
-
         with pytest.raises(pydantic.ValidationError):
-            adapter.parse(CreateUser, {"email": "a@b.com"})
+            PydanticCommandParser().parse(CreateUser, {"email": "a@b.com"})
