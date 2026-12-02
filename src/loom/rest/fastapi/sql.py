@@ -68,26 +68,6 @@ class _SqlQueryRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
     offset: int = 0
 
 
-def _role_exposure_notice(mechanism: str | None, allowed_role_count: int) -> str:
-    """State plainly which roles a caller of this endpoint can obtain.
-
-    ``allowed_roles`` is the ceiling of the connection; the effective roles are
-    the ones the verified identity holds inside that ceiling. Without a
-    role-binding mechanism, a mounted endpoint is necessarily single-role by
-    config (threat model in ``docs/rest/sql.md``).
-    """
-    if mechanism is None:
-        return (
-            "the allowlist is empty, so every caller-supplied role is rejected and "
-            "queries run only with 'default_role' — one shared role for every caller"
-        )
-    return (
-        f"the effective roles are the ones the {mechanism!r} mechanism binds to the "
-        f"verified identity, intersected with these {allowed_role_count} allowed roles; "
-        "a caller holding none of them is refused"
-    )
-
-
 def _encode_exotic(obj: Any) -> str:
     """Encode backend types msgspec does not handle natively.
 
@@ -185,7 +165,12 @@ def _make_sql_handler(
     roles_bound: bool,
     observability: Observability,
 ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-    """Build the async handler serving SQL queries for one connection."""
+    """Build the async handler serving SQL queries for one connection.
+
+    The roles are resolved before the span opens, so a refused request opens
+    none: through the caller's identity when *roles_bound*, else from the body
+    alone. The service checks them again as the last barrier.
+    """
     handler_name = f"execute_sql_{name}"
     max_body_bytes = connection.max_sql_bytes + _BODY_OVERHEAD_BYTES
 
@@ -194,9 +179,12 @@ def _make_sql_handler(
             body = await _read_body_capped(request, max_bytes=max_body_bytes)
             query = _decode_request(body, connection)
             identity = current_identity()
-            roles = connection.roles_for_identity(
-                name, identity, query.roles, roles_bound=roles_bound
+            requested = (
+                connection.roles_for_identity(name, identity, query.roles)
+                if roles_bound
+                else query.roles
             )
+            roles = connection.roles_for_system(name, requested)
             with observability.span(
                 Scope.USE_CASE,
                 handler_name,
@@ -205,13 +193,13 @@ def _make_sql_handler(
                 method="POST",
                 status_code=int(HTTPStatus.OK),
                 read_only=connection.readonly,
-                roles=connection.effective_roles_label(roles),
+                roles=",".join(roles),
                 mechanism=identity.mechanism,
             ):
                 result = await service.execute(
                     query.sql,
                     connection=name,
-                    roles=roles,
+                    roles=requested,
                     parameters=query.parameters,
                     limit=query.limit,
                     offset=query.offset,

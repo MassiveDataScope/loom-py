@@ -118,9 +118,7 @@ class CompiledSqlCapability(LoomFrozenStruct, frozen=True, kw_only=True):
                 bound to this connection, or none of its roles is allowlisted.
         """
         try:
-            roles = self.config.roles_for_identity(
-                self.connection, identity, None, roles_bound=True
-            )
+            roles = self.config.roles_for_identity(self.connection, identity, None)
         except (RolesNotBoundError, RoleNotAllowedError) as exc:
             raise AgentRunError(
                 AgentRunErrorCode.UNAUTHORIZED,

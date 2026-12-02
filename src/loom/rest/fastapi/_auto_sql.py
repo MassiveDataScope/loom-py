@@ -8,7 +8,6 @@ from loom.core.config import ConfigContext, ConfigSection
 from loom.core.stores.sql import SqlConfig
 from loom.core.stores.sql.config import reject_retired_sql_keys
 from loom.rest.fastapi._auto_auth import _AuthWiring
-from loom.rest.fastapi.sql import _role_exposure_notice
 
 
 def _check_sql_section(ctx: ConfigContext, auth: _AuthWiring) -> None:
@@ -21,9 +20,10 @@ def _check_sql_section(ctx: ConfigContext, auth: _AuthWiring) -> None:
 
 def _validate_sql_endpoint_auth(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:
     """Enforce the startup gates of every mounted identity-bound endpoint."""
-    for name, connection in sql_cfg.connections.items():
+    for name in sql_cfg.mounted_endpoints():
+        connection = sql_cfg.connections[name]
         endpoint = connection.sql_endpoint
-        if not (endpoint.is_mounted and endpoint.is_identity_bound):
+        if not endpoint.is_identity_bound:
             continue
         subject = f"SQL connection {name!r}"
         authenticator = auth.require_authenticator(subject)
@@ -66,3 +66,23 @@ def _roles_source_detail(auth: _AuthWiring, bound_mechanism: str | None) -> str:
     if bound_mechanism is None or jwt_cfg is None or jwt_cfg.roles_claim is None:
         return ""
     return f" (JWT roles claim: {jwt_cfg.roles_claim!r})"
+
+
+def _role_exposure_notice(mechanism: str | None, allowed_role_count: int) -> str:
+    """State plainly which roles a caller of this endpoint can obtain.
+
+    ``allowed_roles`` is the ceiling of the connection; the effective roles are
+    the ones the verified identity holds inside that ceiling. Without a
+    role-binding mechanism, a mounted endpoint is necessarily single-role by
+    config (threat model in ``docs/rest/sql.md``).
+    """
+    if mechanism is None:
+        return (
+            "the allowlist is empty, so every caller-supplied role is rejected and "
+            "queries run only with 'default_role' — one shared role for every caller"
+        )
+    return (
+        f"the effective roles are the ones the {mechanism!r} mechanism binds to the "
+        f"verified identity, intersected with these {allowed_role_count} allowed roles; "
+        "a caller holding none of them is refused"
+    )

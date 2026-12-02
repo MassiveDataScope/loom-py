@@ -41,11 +41,7 @@ from loom.rest.event import RestEvent, RestKey
 from loom.rest.fastapi.sql import mount_sql_endpoints
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.core.sql._fakes import (
-    FakeSqlExecutor,
-    make_connection_config,
-    make_sql_config,
-)
+from tests.unit.core.sql._fakes import FakeSqlExecutor
 from tests.unit.rest.doubles import RecordingLifecycleObserver
 
 ROLES_CLAIM = "loom_sql_roles"
@@ -101,11 +97,13 @@ def _app(
     runtime: Observability | None = None,
     **conn_overrides: Any,
 ) -> FastAPI:
-    connection = make_connection_config(
-        sql_endpoint=SqlEndpointConfig(enabled=True, auth="identity"),
+    connection = make(
+        SqlConnectionConfig,
+        allowed_roles=(ROLE_A, ROLE_B),
+        sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="identity"),
         **conn_overrides,
     )
-    config = make_sql_config(analytics=connection)
+    config = make(SqlConfig, connections={"analytics": connection})
     app = FastAPI()
     mount_sql_endpoints(
         app,
@@ -403,6 +401,19 @@ class TestNonJwtMechanismDerivesRoles:
         response = _header_client(executor).post(_SQL_PATH, json=_SELECT_ONE)
         assert (response.status_code, executor.calls) == (401, [])
 
+    def test_span_labels_a_role_requested_twice_once(self) -> None:
+        """Repeated body roles narrow to one, and the query runs and is labelled with it."""
+        observer = RecordingLifecycleObserver()
+        client = _client(
+            FakeSqlExecutor(),
+            identity=_identity((ROLE_A, ROLE_B)),
+            runtime=Observability([observer]),
+        )
+
+        response = _post(client, roles=[ROLE_B, ROLE_B])
+
+        assert (response.status_code, observer.events[0].meta["roles"]) == (200, ROLE_B)
+
     def test_span_labels_the_effective_roles_and_the_mechanism_never_the_subject(
         self,
     ) -> None:
@@ -490,12 +501,12 @@ class TestSingleRoleConnection:
         assert response.status_code == 200
         assert observer.events[0].meta["roles"] == ROLE_A
 
-    def test_the_span_names_a_role_requested_twice_once(self) -> None:
-        """Repeated body roles are removed before the span labels them."""
+    def test_a_request_refused_for_its_roles_opens_no_span(self) -> None:
+        """The body roles are judged before the span: a refusal is not a query that ran."""
         observer = RecordingLifecycleObserver()
         app = _single_role_app(FakeSqlExecutor(), Observability([observer]))
         app.add_middleware(AcmeFixedIdentityMiddleware, identity=_identity((ROLE_B,)))
 
-        _post(TestClient(app, raise_server_exceptions=False), roles=[ROLE_B, ROLE_B])
+        response = _post(TestClient(app, raise_server_exceptions=False), roles=[ROLE_B])
 
-        assert observer.events[0].meta["roles"] == ROLE_B
+        assert (response.status_code, observer.events) == (403, [])

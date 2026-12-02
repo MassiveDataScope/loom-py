@@ -18,7 +18,7 @@ import logging
 import re
 from collections.abc import Collection, Mapping, Sequence
 from enum import StrEnum
-from typing import Literal, NoReturn, Protocol
+from typing import Literal, NoReturn
 
 import msgspec
 
@@ -26,7 +26,7 @@ from loom.core.config import reject_retired_keys
 from loom.core.config.errors import ConfigError
 from loom.core.connections.clickhouse import ClickHouseConnection
 from loom.core.errors import InvalidValue
-from loom.core.identity import Identity
+from loom.core.identity import AuthenticationMechanism, Identity
 from loom.core.log_names import LogField
 from loom.core.logger.subject import SubjectHasher
 from loom.core.model import LoomFrozenStruct
@@ -65,20 +65,6 @@ class _Denial(StrEnum):
     NO_IDENTITY = "no_identity"
     NO_ROLE = "no_role"
     NO_ALLOWLISTED_ROLE = "no_allowlisted_role"
-
-
-class AuthenticationMechanism(Protocol):
-    """What the SQL rules read of the mechanism authenticating callers."""
-
-    @property
-    def name(self) -> str:
-        """Short label of the mechanism."""
-        ...
-
-    @property
-    def provides_roles(self) -> bool:
-        """Whether the mechanism binds roles to the verified identity."""
-        ...
 
 
 class SqlEndpointConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -261,17 +247,6 @@ class SqlConnectionConfig(ClickHouseConnection, frozen=True, kw_only=True):
             return None
         return mechanism.name
 
-    def effective_roles_label(self, roles: tuple[str, ...]) -> str:
-        """Label the roles a query runs with; no role means ``default_role``.
-
-        Returns:
-            The comma-joined *roles*, or ``default_role`` (``""`` without one)
-            when *roles* is empty.
-        """
-        if roles:
-            return ",".join(roles)
-        return self.default_role or ""
-
     def roles_for_system(self, connection: str, requested: Sequence[str] | None) -> tuple[str, ...]:
         """Roles for work with no caller: the requested ones if allowed, else the default.
 
@@ -296,12 +271,7 @@ class SqlConnectionConfig(ClickHouseConnection, frozen=True, kw_only=True):
         raise RoleRequiredError(connection)
 
     def roles_for_identity(
-        self,
-        connection: str,
-        identity: Identity,
-        requested: Sequence[str] | None,
-        *,
-        roles_bound: bool,
+        self, connection: str, identity: Identity, requested: Sequence[str] | None
     ) -> tuple[str, ...]:
         """Roles for a caller: its own allowlisted roles, narrowed to ``requested``.
 
@@ -309,10 +279,6 @@ class SqlConnectionConfig(ClickHouseConnection, frozen=True, kw_only=True):
             connection: Name of this connection, for the errors and the audit log.
             identity: Verified caller published by the authentication middleware.
             requested: Roles asked for in the body; they may only narrow.
-            roles_bound: Whether a mechanism binds this connection's roles to
-                the identity. ``False`` means the connection is single-role by
-                config: *requested* is returned without repeats, for
-                :meth:`roles_for_system` to judge.
 
         Returns:
             The effective roles for this single request, without repeats.
@@ -321,8 +287,6 @@ class SqlConnectionConfig(ClickHouseConnection, frozen=True, kw_only=True):
             RolesNotBoundError: The identity is anonymous or holds no allowlisted role.
             RoleNotAllowedError: A requested role is not one the caller holds.
         """
-        if not roles_bound:
-            return tuple(dict.fromkeys(requested or ()))
         held = self._roles_held_by(connection, identity)
         if not requested:
             return held

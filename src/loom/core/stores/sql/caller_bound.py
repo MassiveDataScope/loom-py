@@ -162,18 +162,14 @@ class CallerBoundSql:
     ) -> tuple[str, ...]:
         """Derive the caller's roles; the shared ``default_role`` is unreachable.
 
-        ``roles_bound`` is hard-coded ``True``, because binding to the identity
-        is what this collaborator is.
-
         The emptiness check that follows is defence in depth, not a reachable
-        branch: with ``roles_bound=True`` and no requested roles, the
-        resolution either returns a non-empty intersection or raises. It stays
-        because ``()`` is the one value that would be *accepted* downstream —
-        ``SqlQueryService.execute`` reads it as "no roles given" and falls back
-        to the connection's shared ``default_role``, turning a
-        refusal into a silent privilege swap.
+        branch: with no requested roles, the resolution either returns a
+        non-empty intersection or raises. It stays because ``()`` is the one
+        value that would be *accepted* downstream — ``SqlQueryService.execute``
+        reads it as "no roles given" and falls back to the connection's shared
+        ``default_role``, turning a refusal into a silent privilege swap.
         """
-        roles = config.roles_for_identity(connection, identity, None, roles_bound=True)
+        roles = config.roles_for_identity(connection, identity, None)
         if not roles:  # pragma: no cover
             raise RolesNotBoundError(connection)
         return roles

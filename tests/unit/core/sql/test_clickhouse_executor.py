@@ -12,7 +12,9 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 from loom.core.errors import RuleViolationError
 from loom.core.errors import SystemError as LoomSystemError
 from loom.core.stores.sql.abc import SqlColumn, SqlExecutionError, SqlExecutionOptions
+from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.stores.clickhouse import ClickHouseConnectionRegistry, ClickHouseSqlExecutor
+from loom.testing import make
 from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.extras import CLICKHOUSE_ISLAND
 from tests.unit.core.sql._fakes import (
@@ -113,6 +115,17 @@ class TestClickHouseExecutor:
         client = FakeClickHouseClient(rows=[(1, "a"), (2, "b")])
         result = await _executor(client).execute("SELECT 1", options=_options(limit=3))
         assert (result.row_count, result.has_more) == (2, False)
+
+    async def test_requests_the_limit_it_is_given_beyond_max_limit(self) -> None:
+        """The service bounds the limit; the executor runs the one it receives."""
+        client = FakeClickHouseClient()
+        executor = ClickHouseSqlExecutor(
+            client=client, config=make(SqlConnectionConfig, default_limit=10, max_limit=50)
+        )
+
+        await executor.execute("SELECT 1", options=make(SqlExecutionOptions, limit=100))
+
+        assert (client.queries[0].settings or {})["limit"] == 101
 
     async def test_backstop_max_result_rows_with_overflow_throw(self) -> None:
         """The backstop requests ``max_result_rows=max_limit+1`` and never truncates silently."""
