@@ -165,8 +165,8 @@ def make(model: type[T], /, **fields: Any) -> T:
     field typed as a dataclass or Struct (or an ``Optional`` of one), or a
     non-empty list of mappings for a list of them, which builds that field from
     those values; for an ``Optional`` of more than one type, polyfactory
-    chooses which member the mapping builds. A field the caller leaves out keeps the model's declared
-    default (``default`` or ``default_factory``). On a ``BaseModel``, a column
+    chooses which member the mapping builds. A field the caller leaves out
+    keeps the model's declared default (``default`` or ``default_factory``). On a ``BaseModel``, a column
     left ``UNSET`` is generated unless loom or the store fills it
     (autoincrement, derived key, server default, on-update value); polyfactory
     generates it from its type, so a column typed ``X | UnsetType`` may come out
