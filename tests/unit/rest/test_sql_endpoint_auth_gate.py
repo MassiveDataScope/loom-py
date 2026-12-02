@@ -23,12 +23,12 @@ from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
 from loom.core.identity import Identity
-from loom.core.model.redaction import Dsn
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.core.stores.sql.service import NullSqlQueryService
 from loom.rest.auth import AuthenticationMiddleware, RequestCredentials
 from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.sql import mount_sql_endpoints
+from loom.testing import make
 from tests.unit.rest.doubles import route_paths
 
 _SECRET_PATH = str(Path(tempfile.mkdtemp()) / "hs.key")
@@ -141,6 +141,15 @@ _JWT_SECTION: dict[str, Any] = {
     "algorithms": ["HS256"],
     "audience": "loom-api",
 }
+
+
+_UNBOUND_REFUSAL = (
+    "SQL connection 'analytics': 'allowed_roles' is not empty but no role is bound to the "
+    "caller identity ({reason}). Without that binding any authenticated caller could pick "
+    "any allowlisted role. Either configure a mechanism that provides roles (for JWT: "
+    "'app.rest.auth.jwt.roles_claim'), or leave 'allowed_roles' empty and pin a single "
+    "'default_role'."
+)
 
 
 class TestSqlEndpointMountsOnlyWithAnIdentityMechanism:
@@ -258,20 +267,19 @@ class TestSqlEndpointAuthWarnings:
 
 
 class TestSqlEndpointAuthStartupFailures:
-    def test_multi_role_endpoint_without_a_configured_roles_claim_fails_at_startup(
-        self,
-        tmp_path: Path,
+    def test_multi_role_endpoint_without_any_mechanism_fails_on_the_missing_authentication(
+        self, tmp_path: Path
     ) -> None:
-        """A non-empty allowlist needs a claim to bind it to, or startup aborts."""
+        """With no mechanism at all, startup refuses the missing authentication first."""
         config_path = _write_project(
             tmp_path,
             sql_section=_sql_section(
                 {"enabled": True, "auth": "identity"},
                 allowed_roles=["role_viz_reader", "role_viz_sales"],
             ),
-            jwt_section=_JWT_SECTION,
         )
-        with pytest.raises(ConfigError, match="roles_claim"):
+
+        with pytest.raises(ConfigError, match="the application configures no authentication"):
             create_app(config_path)
 
     def test_auth_jwt_without_audience_fails_at_startup(self, tmp_path: Path) -> None:
@@ -336,45 +344,79 @@ class TestCustomAuthenticatorSatisfiesTheGate:
         app = create_app(config_path, authenticator=_StubAuthenticator())
         assert "/sql/analytics" in route_paths(app)
 
-    def test_a_custom_authenticator_without_roles_fails_the_multi_role_gate(
-        self, tmp_path: Path
+
+class TestUnboundMultiRoleRefusal:
+    @pytest.mark.parametrize(
+        ("jwt_section", "authenticator", "reason"),
+        [
+            (
+                _JWT_SECTION,
+                None,
+                "the 'jwt' authentication mechanism provides none",
+            ),
+            (
+                None,
+                _StubAuthenticator(provides_roles=False),
+                "the 'stub' authentication mechanism provides none",
+            ),
+        ],
+        ids=["jwt_without_roles_claim", "custom_mechanism_without_roles"],
+    )
+    def test_create_app_refuses_with_the_one_template(
+        self,
+        tmp_path: Path,
+        jwt_section: dict[str, Any] | None,
+        authenticator: _StubAuthenticator | None,
+        reason: str,
     ) -> None:
-        """A mechanism binding no role would let any caller pick any allowlisted one."""
+        """A mechanism that binds no role cannot guard a multi-role endpoint at startup."""
         config_path = _write_project(
             tmp_path,
             sql_section=_sql_section(
                 {"enabled": True, "auth": "identity"},
                 allowed_roles=["role_viz_reader", "role_viz_sales"],
             ),
-            custom_auth=True,
+            jwt_section=jwt_section,
+            custom_auth=authenticator is not None,
         )
-        authenticator = _StubAuthenticator(provides_roles=False)
-        with pytest.raises(ConfigError, match="binds no role"):
+
+        with pytest.raises(ConfigError) as refused:
             create_app(config_path, authenticator=authenticator)
 
+        assert str(refused.value) == _UNBOUND_REFUSAL.format(reason=reason)
 
-class TestBinderRefusesAMultiRoleEndpointWithoutIdentity:
-    def test_binder_refuses_a_multi_role_endpoint_without_an_identity_binding(
-        self,
+    @pytest.mark.parametrize(
+        ("authenticator", "reason"),
+        [
+            (None, "no authentication mechanism is configured"),
+            (
+                _StubAuthenticator(provides_roles=False),
+                "the 'stub' authentication mechanism provides none",
+            ),
+        ],
+        ids=["no_mechanism", "mechanism_without_roles"],
+    )
+    def test_mount_refuses_with_the_one_template(
+        self, authenticator: _StubAuthenticator | None, reason: str
     ) -> None:
-        """The invariant holds for any composition root, not only for create_app.
-
-        The two guards run at different moments and this one is load-bearing: the
-        "no binding" branch of role resolution is only safe because the binder
-        refuses to mount a non-empty allowlist without one.
-        """
-        config = SqlConfig(
+        """Any composition root, not only create_app, meets the same refusal."""
+        config = make(
+            SqlConfig,
             connections={
-                "analytics": SqlConnectionConfig(
-                    backend="clickhouse",
-                    url=Dsn("clickhouse://user:pw@host:8123/default"),
+                "analytics": make(
+                    SqlConnectionConfig,
                     allowed_roles=("role_a", "role_b"),
-                    sql_endpoint=SqlEndpointConfig(enabled=True, auth="identity"),
+                    sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="identity"),
                 )
-            }
+            },
         )
-        app = FastAPI()
-        service = NullSqlQueryService()
 
-        with pytest.raises(ConfigError, match="binds them to the caller identity"):
-            mount_sql_endpoints(app, service=service, config=config)
+        with pytest.raises(ConfigError) as refused:
+            mount_sql_endpoints(
+                FastAPI(),
+                service=NullSqlQueryService(),
+                config=config,
+                authenticator=authenticator,
+            )
+
+        assert str(refused.value) == _UNBOUND_REFUSAL.format(reason=reason)

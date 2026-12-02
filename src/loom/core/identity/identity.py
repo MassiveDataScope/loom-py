@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Protocol
 
 from loom.core.errors import Forbidden, Unauthenticated
 
@@ -15,6 +16,25 @@ ON_BEHALF_OF_ATTRIBUTE = f"{RESERVED_ATTRIBUTE_PREFIX}on_behalf_of"
 """The person a system identity acts for; set by loom's event dispatchers and audited."""
 
 _NO_SUBJECT_MESSAGE = "Authentication required: the request carries no verified identity."
+
+
+class AuthenticationMechanism(Protocol):
+    """The mechanism that authenticates callers, as the startup gates read it."""
+
+    @property
+    def name(self) -> str:
+        """Short label of the mechanism, recorded on every identity it issues."""
+        ...
+
+    @property
+    def provides_roles(self) -> bool:
+        """Whether the mechanism binds roles to the identity.
+
+        Startup gates rely on this: an endpoint whose authorization is
+        role-based refuses to mount behind a mechanism that issues none, rather
+        than letting every authenticated caller pick their own privileges.
+        """
+        ...
 
 
 @dataclass(frozen=True, slots=True)

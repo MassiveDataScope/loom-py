@@ -20,6 +20,7 @@ from loom.core.stores.sql.abc import RolesNotBoundError, UnknownConnectionError
 from loom.core.stores.sql.caller_bound import CallerBoundSql
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import NullSqlQueryService, SqlQueryService
+from loom.testing import make
 from tests.helpers.loggers import CapturedLog, install_subject_key, user_hash
 from tests.unit.core.sql._fakes import FakeSqlExecutor, make_connection_config, make_sql_config
 
@@ -84,6 +85,18 @@ class TestCallerBoundRoles:
         assert fake_executor.calls == []
         denials = CapturedLog(caplog).named(StoresEvent.ROLE_AUTHORIZATION_DENIED)
         assert [fields[LogField.USER_HASH] for fields in denials] == [user_hash(identity.subject)]
+
+    async def test_the_denial_is_logged_by_the_sql_config_logger(
+        self, fake_executor: FakeSqlExecutor, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The record comes from the module that owns the role rules."""
+        sql = _caller_bound(fake_executor, make(SqlConnectionConfig, allowed_roles=("role_a",)))
+
+        with pytest.raises(RolesNotBoundError):
+            await sql.execute("SELECT 1", connection="analytics", identity=_identity("role_b"))
+
+        denials = [r.name for r in caplog.records if r.msg == StoresEvent.ROLE_AUTHORIZATION_DENIED]
+        assert denials == ["loom.core.stores.sql.config"]
 
     async def test_rejects_an_identity_carrying_no_role(
         self, fake_executor: FakeSqlExecutor

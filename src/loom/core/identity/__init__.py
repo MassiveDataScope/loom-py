@@ -21,6 +21,7 @@ from loom.core.identity.identity import (
     ANONYMOUS,
     ON_BEHALF_OF_ATTRIBUTE,
     RESERVED_ATTRIBUTE_PREFIX,
+    AuthenticationMechanism,
     Identity,
 )
 from loom.core.identity.issuer import IssuedToken, TokenIssuer
@@ -31,6 +32,7 @@ __all__ = [
     "DEFAULT_MAX_DELEGATION_SECONDS",
     "NO_DELEGATION",
     "Acting",
+    "AuthenticationMechanism",
     "Delegation",
     "ON_BEHALF_OF_ATTRIBUTE",
     "RESERVED_ATTRIBUTE_PREFIX",

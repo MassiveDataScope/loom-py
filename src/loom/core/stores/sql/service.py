@@ -12,11 +12,7 @@ from typing import Any
 
 from loom.core.config.errors import ConfigError
 from loom.core.stores.sql.abc.contracts import SqlExecutionOptions, SqlExecutor, SqlQueryResult
-from loom.core.stores.sql.abc.errors import (
-    RoleNotAllowedError,
-    RoleRequiredError,
-    UnknownConnectionError,
-)
+from loom.core.stores.sql.abc.errors import UnknownConnectionError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 
 
@@ -50,10 +46,6 @@ class SqlQueryService:
     def __init__(self, executors: Mapping[str, SqlExecutor], config: SqlConfig) -> None:
         self._executors = executors
         self._config = config
-        self._allowed_roles: dict[str, frozenset[str]] = {
-            name: frozenset(connection.allowed_roles)
-            for name, connection in config.connections.items()
-        }
 
     async def execute(
         self,
@@ -70,8 +62,9 @@ class SqlQueryService:
         Args:
             sql: SQL statement with native parameter placeholders.
             roles: Caller roles, each validated against the connection
-                allowlist; the query runs with the union of their privileges.
-                Empty or ``None`` falls back to the connection ``default_role``.
+                allowlist; the query runs with the union of their privileges,
+                and a role given twice runs once. Empty or ``None`` falls back
+                to the connection ``default_role``.
                 They are not checked against any caller: when the query is run
                 on behalf of one, use
                 :class:`~loom.core.stores.sql.caller_bound.CallerBoundSql`.
@@ -92,9 +85,9 @@ class SqlQueryService:
         """
         conn = self._connection_config(connection)
         options = SqlExecutionOptions(
-            roles=_resolve_roles(roles, self._allowed_roles[connection], conn, connection),
+            roles=conn.roles_for_system(connection, roles),
             readonly=conn.readonly,
-            limit=_effective_limit(limit, conn),
+            limit=conn.effective_limit(limit),
             offset=offset,
             max_execution_time=conn.max_execution_time,
         )
@@ -139,31 +132,3 @@ class NullSqlQueryService(SqlQueryService):
             "section. Add 'sql.connections.<name>' with at least 'backend' and 'url' "
             "to enable SQL execution."
         )
-
-
-def _resolve_roles(
-    roles: Sequence[str] | None,
-    allowed_roles: frozenset[str],
-    config: SqlConnectionConfig,
-    connection: str,
-) -> tuple[str, ...]:
-    """Resolve the effective roles fail-closed: allowlist, then default_role.
-
-    The allowlist is the last barrier of the whole chain: it is checked per
-    role (O(1) each) and a single rejected role refuses the request instead of
-    silently narrowing it.
-    """
-    if roles:
-        for role in roles:
-            if role not in allowed_roles:
-                raise RoleNotAllowedError(role, connection=connection)
-        return tuple(roles)
-    if config.default_role is not None:
-        return (config.default_role,)
-    raise RoleRequiredError(connection)
-
-
-def _effective_limit(limit: int | None, config: SqlConnectionConfig) -> int:
-    """Return ``min(limit or default_limit, max_limit)``."""
-    requested = limit if limit is not None else config.default_limit
-    return min(requested, config.max_limit)
