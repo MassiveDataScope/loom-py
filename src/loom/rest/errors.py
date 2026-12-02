@@ -254,7 +254,7 @@ class HttpErrorMapper:
             raise _Misdeclared(f"public_detail raised {type(exc).__name__}") from None
         if not isinstance(extra, Mapping):
             raise _Misdeclared("public_detail did not return a mapping")
-        keys = [key for key in extra]
+        keys = tuple(iter(extra))
         overlap = HttpErrorResponse.reserved_fields(keys) | set(keys).intersection(typed_keys)
         if overlap:
             names = ", ".join(sorted(overlap))
