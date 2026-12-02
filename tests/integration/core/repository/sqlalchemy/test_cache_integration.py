@@ -17,7 +17,7 @@ from loom.core.cache import (
 )
 from loom.core.cache.keys import entity_key
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import CursorCodec, PageParams, Repository
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -44,8 +44,8 @@ class DatedEvent(BaseModel):
 
     __tablename__ = "dated_events"
 
-    id: date = ColumnFieldSpec.column(primary_key=True)
-    label: str = ColumnFieldSpec.column(length=32)
+    id: date = ColumnField(primary_key=True)
+    label: str = ColumnField(length=32)
 
 
 class CreateDatedEvent(Command, frozen=True):

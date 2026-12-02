@@ -6,7 +6,7 @@ import msgspec
 import pytest
 
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from tests.unit.core.conftest import SessionManagerFactory
@@ -15,10 +15,10 @@ from tests.unit.core.conftest import SessionManagerFactory
 class _Asset(BaseModel):
     __tablename__ = "default_assets"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=32)
-    fields_present: list[str] = ColumnFieldSpec.column()
-    rank: int = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=32)
+    fields_present: list[str] = ColumnField()
+    rank: int = ColumnField()
 
 
 class _CreateAsset(Command, frozen=True):

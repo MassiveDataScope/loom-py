@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy import MetaData
 
-from loom.core.model import BaseModel, ColumnFieldSpec, RowScoped
+from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
 from loom.core.model.types import Integer, String
 from loom.stores.sqlalchemy.schema import (
     compile_all,
@@ -14,14 +14,14 @@ from loom.stores.sqlalchemy.schema import (
 
 class First(BaseModel, RowScoped):
     __tablename__ = "first"
-    key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    key: str = ScopedField(String(36), primary_key=True, scope="holder")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
 
 
 class Second(BaseModel, RowScoped):
     __tablename__ = "second"
-    region: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="region")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    region: int = ScopedField(Integer, primary_key=True, scope="region")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
 
 
 class TestApplicationMetadata:

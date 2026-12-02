@@ -10,7 +10,7 @@ from typing import Annotated, Any
 import pytest
 
 from loom.core.errors import InvalidUse
-from loom.core.model import BaseModel, BusinessKey, ColumnFieldSpec, Field
+from loom.core.model import BaseModel, BusinessKey, ColumnField, Field
 from loom.core.model.types import DateTime, Text
 from loom.core.routing import LogicalRef
 from loom.core.schema import SchemaMode
@@ -27,14 +27,14 @@ from tests.unit.etl.models import Order, Rate
 
 class Ledger(BaseModel):
     __tablename__ = "ledger"
-    ledger_id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    ledger_id: int = ColumnField(primary_key=True, autoincrement=True)
     memo: Annotated[str, Text]
 
 
 class Booking(BaseModel):
     __tablename__ = "booking"
     __business_key__ = BusinessKey("customer_id", "slot")
-    booking_id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    booking_id: int = ColumnField(primary_key=True, autoincrement=True)
     customer_id: Annotated[str, Text]
     slot: Annotated[str, Text]
     note: Annotated[str, Text]

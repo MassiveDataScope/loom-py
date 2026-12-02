@@ -6,7 +6,6 @@
   - `merge_extra(built, extra, connection, ...)` → `connection.merge_extra(built, extra, ...)`. Remove the `case_insensitive=` keyword. The shared merge compares names exactly and now rejects a `str, Enum` key whose value is a reserved name such as `"password"`. The Mongo builders still reject reserved option names regardless of case.
   - `drain_after_failure(channel)` → `channel.drain_after_failure()`.
   - `bind_channel`, `reset_channel` and `active_channel` are methods on `PostCommitChannel`. `store_channel` moved to `InvocationScope.store_channel`.
-  - `ColumnField` and `column_field` → `ColumnFieldSpec.column`; `ScopedField` → `ColumnFieldSpec.scoped`; `CreatedAtField` and `UpdatedAtField` → `ColumnFieldSpec.created_at` and `ColumnFieldSpec.updated_at`.
   - `require_text(value, field)` → `connection.require_text(field)`.
   - `build_tracer(config, service_name=...)` and `build_log_export(config, identity, service_name=..., exporter=...)` moved to `OtelExport(config, service_name=...)`. Pass `identity` and the optional `exporter` to `build_log_export`.
   - The RLS partition entry points moved to `PartitionRun.ensure_range_partitions` and `PartitionRun.detach_range_partitions`. Alembic revision calls keep their existing names.
@@ -38,11 +37,12 @@
   - `is_row_scoped` → `ModelDeclaration(model).is_row_scoped()`
   - `scope_columns` → `RowScope(model).columns()`
   - `verify_keys` → `ModelKeys.verify(model, rows)`
+- **model (fields):** Replace `loom.core.model.field.column_field` with `ColumnField`.
 - **REST:** Replace `loom.rest.autocrud.build_auto_routes(model, include)` with `GeneratedCrud(model).routes(include)`.
 
 - **model (keys):** an empty business-key part counts as no value on a model with a derived key, as `None` does: `""`, or an `Enum` whose value is `""` (one wrapping such an `Enum` included). `Model.key_for`, `ModelKeys.verify` and every repository `create` and `create_many` given a struct (the model or a command) refuse it with `BoundaryValidationError` "`<Model>: the business key field '<name>' has no value`", and a model built with it leaves its derived id unset. Two rows that left a key part empty derived the same id and merged under `ON CONFLICT`. The refusal names the first business-key field, in key order, without a value or a canonical form, so a row with an empty part before a naive `datetime` now names the empty part. A plain `dict` given to the SQLAlchemy repository's `create` or `create_many` is not checked yet. Whitespace is text and still hashed as given; `canonical_form("")` is unchanged. A model whose primary key does not derive is unchanged.
 
-- **model (keys):** a derived field is declared with `ColumnFieldSpec.column(derived=...)` only. A field whose `Annotated` metadata carries `Field(derived=...)` is refused at first use (`key_for`, `ModelKeys.verify`, `ModelKeys.derived_key`, a repository) with `InvalidValue` "`<Model>.<field>: declare a derived field with ColumnField(derived=...)`", also when the field is declared with `ColumnFieldSpec.column` too. On its own it was derived by `key_for` but left `UNSET` by the constructor; beside a `ColumnFieldSpec.column` it was ignored. `Annotated` without `derived=` is unchanged.
+- **model (keys):** a derived field is declared with `ColumnField(derived=...)` only. A field whose `Annotated` metadata carries `Field(derived=...)` is refused at first use (`key_for`, `ModelKeys.verify`, `ModelKeys.derived_key`, a repository) with `InvalidValue` "`<Model>.<field>: declare a derived field with ColumnField(derived=...)`", also when the field is declared with `ColumnField` too. On its own it was derived by `key_for` but left `UNSET` by the constructor; beside a `ColumnField` it was ignored. `Annotated` without `derived=` is unchanged.
 
 - **model (keys):** `KeyMismatch` gains `field`, the derived field that does not hold its value, as its third field: `KeyMismatch(row, expected, field)`. `ModelKeys.verify` reports one per drifted derived field of a row.
 

@@ -798,23 +798,23 @@ descending).
 
 ## Portable models
 
-The same `ColumnFieldSpec.column` model serves `sqlalchemy`, `mongo` and `dynamodb`
+The same `ColumnField` model serves `sqlalchemy`, `mongo` and `dynamodb`
 today, and the ClickHouse backend that arrives with the next backends of this
 feature, when its key is minted by loom and its timestamps by the backend:
 
 ```python
 from datetime import datetime
 
-from loom.core.model import BaseModel, ColumnFieldSpec, ServerDefault
+from loom.core.model import BaseModel, ColumnField, ServerDefault
 
 
 class Order(BaseModel):
     __tablename__ = "orders"
 
-    id: str = ColumnFieldSpec.column(primary_key=True, server_default=ServerDefault.UUID4)
-    customer: str = ColumnFieldSpec.column(length=64)
-    amount: int = ColumnFieldSpec.column()
-    created_at: datetime = ColumnFieldSpec.column(server_default=ServerDefault.NOW)
+    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
+    customer: str = ColumnField(length=64)
+    amount: int = ColumnField()
+    created_at: datetime = ColumnField(server_default=ServerDefault.NOW)
 ```
 
 Switching the store is the backend name plus its section; the model, the use
@@ -858,12 +858,12 @@ Four limits decide what does not travel:
   (`query_validation`, REST `400`). `mongo` stores `time` as ISO 8601 text
   and keeps the offset. Only two SQLAlchemy columns keep the written offset:
   - a `Time` column with time zone,
-    `ColumnFieldSpec.column(ColumnType("Time", kwargs={"timezone": True}))`, on Postgres
+    `ColumnField(ColumnType("Time", kwargs={"timezone": True}))`, on Postgres
     only (`timetz`): on any other dialect startup refuses the column with a
     `ConfigError` naming `table.column`. It takes only a `time` with an
     offset; a naive one is refused like an aware one for a plain `Time`
     column;
-  - a JSON column, `ColumnFieldSpec.column(JSON)`, which stores the ISO text.
+  - a JSON column, `ColumnField(JSON)`, which stores the ISO text.
 
   On Postgres (`timestamptz`) and `mongo`, a `datetime` field
   (`DateTime(tz=True)`) keeps the instant, read back in UTC, not the written
@@ -885,7 +885,7 @@ an unbounded `NUMERIC`:
 from decimal import Decimal
 from typing import Annotated
 
-from loom.core.model import BaseModel, ColumnFieldSpec, Numeric
+from loom.core.model import BaseModel, ColumnField, Numeric
 
 
 class Measurement(BaseModel):
@@ -893,7 +893,7 @@ class Measurement(BaseModel):
 
     value: Annotated[Decimal, Numeric(precision=12, scale=2)]
     exact: Annotated[Decimal, Numeric()]
-    id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnField(primary_key=True)
 ```
 
 ## Upgrade notes

@@ -8,14 +8,14 @@ import msgspec
 import pytest
 from sqlalchemy import MetaData
 
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.stores.sqlalchemy.schema import compile_all
 
 
 class _Badge(BaseModel):
     __tablename__ = "unset_compiled_badges"
 
-    id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnField(primary_key=True)
     label: str | msgspec.UnsetType = msgspec.UNSET
     note: str | None | msgspec.UnsetType = msgspec.UNSET
 
@@ -33,7 +33,7 @@ class TestUnsetColumns:
         class _Priced(BaseModel):
             __tablename__ = "unset_priced"
 
-            id: int = ColumnFieldSpec.column(primary_key=True)
+            id: int = ColumnField(primary_key=True)
             price: Decimal | msgspec.UnsetType = msgspec.UNSET
 
         metadata = MetaData()

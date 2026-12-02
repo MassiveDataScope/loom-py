@@ -9,7 +9,7 @@ import pytest
 
 from loom.core.command import Command
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.model import BaseModel, BusinessKey, ColumnFieldSpec, KeyHash, LoomStruct
+from loom.core.model import BaseModel, BusinessKey, ColumnField, KeyHash, LoomStruct
 from loom.core.model.enums import Cardinality, ServerDefault
 from loom.core.model.relation import RelationField
 from loom.core.use_case.constants import CrudOp
@@ -37,10 +37,10 @@ class _RichModel(BaseModel):
 
     __tablename__ = "test_rich_model_autocrud"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=100)
-    created_at: str | None = ColumnFieldSpec.column(server_default=ServerDefault.NOW)
-    customer_id: int = ColumnFieldSpec.column(foreign_key="customers.id")
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=100)
+    created_at: str | None = ColumnField(server_default=ServerDefault.NOW)
+    customer_id: int = ColumnField(foreign_key="customers.id")
     customer: list[Any] = RelationField(
         foreign_key="customer_id",
         cardinality=Cardinality.MANY_TO_ONE,
@@ -50,17 +50,17 @@ class _RichModel(BaseModel):
 class _FactoryModel(BaseModel):
     __tablename__ = "test_factory_model_autocrud"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=100)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=100)
     tags: list[str] = []
 
 
 class _CompositeModel(BaseModel):
     __tablename__ = "test_composite_model_autocrud"
 
-    account_id: int = ColumnFieldSpec.column(primary_key=True)
-    id: int = ColumnFieldSpec.column(primary_key=True)
-    name: str = ColumnFieldSpec.column(length=100)
+    account_id: int = ColumnField(primary_key=True)
+    id: int = ColumnField(primary_key=True)
+    name: str = ColumnField(length=100)
 
 
 class TestGeneratedRoutes:
@@ -213,9 +213,9 @@ class _CodedModel(BaseModel):
     __tablename__ = "test_coded_model_autocrud"
     __business_key__ = BusinessKey("portal")
 
-    id: str = ColumnFieldSpec.column(primary_key=True, derived=KeyHash.sha256())
-    code: str = ColumnFieldSpec.column(derived=KeyHash.uuid5(NAMESPACE_URL))
-    portal: str = ColumnFieldSpec.column()
+    id: str = ColumnField(primary_key=True, derived=KeyHash.sha256())
+    code: str = ColumnField(derived=KeyHash.uuid5(NAMESPACE_URL))
+    portal: str = ColumnField()
 
 
 class TestDerivedFieldsInWriteInputs:

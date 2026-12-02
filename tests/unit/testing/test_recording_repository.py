@@ -10,7 +10,7 @@ import msgspec
 import pytest
 
 from loom.core.errors import Conflict, UnsupportedQuery
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import OnConflict, PageParams, QuerySpec, RepoFor
 from loom.testing import InMemoryRepository, RecordingRepository, RepositoryCall
 
@@ -18,8 +18,8 @@ from loom.testing import InMemoryRepository, RecordingRepository, RepositoryCall
 class _Reading(BaseModel):
     __tablename__ = "recording_readings"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    value: int = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    value: int = ColumnField()
 
 
 class _NewReading(msgspec.Struct):

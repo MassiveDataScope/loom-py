@@ -10,7 +10,7 @@ import msgspec
 import pytest
 
 from loom.core.command import Command
-from loom.core.model import BaseModel, Cardinality, ColumnFieldSpec, RelationField
+from loom.core.model import BaseModel, Cardinality, ColumnField, RelationField
 from loom.core.stores.repository.record import RecordLayout
 from loom.rest.autocrud import GeneratedCrud
 
@@ -49,8 +49,8 @@ class _Tagged(msgspec.Struct, tag="tagged", tag_field="kind"):
 class _Rack(BaseModel):
     __tablename__ = "record_layout_racks"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=32)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=32)
     trays: list[dict[str, object]] = RelationField(
         foreign_key="rack_id", cardinality=Cardinality.ONE_TO_MANY
     )
@@ -59,8 +59,8 @@ class _Rack(BaseModel):
 class _Tray(BaseModel):
     __tablename__ = "record_layout_trays"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=32)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=32)
     capacity: int = 10
     marks: list[str] = []
 

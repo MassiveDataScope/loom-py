@@ -16,7 +16,7 @@ from sqlalchemy import types as sa_types
 
 from loom.core.errors import BoundaryValidationError
 from loom.core.errors.codes import ErrorCode
-from loom.core.model import JSON, BaseModel, ColumnFieldSpec, LoomStruct, String, Text
+from loom.core.model import JSON, BaseModel, ColumnField, LoomStruct, String, Text
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled, get_metadata
@@ -36,9 +36,9 @@ class _Point(LoomStruct):
 class _Station(BaseModel):
     __tablename__ = "column_row_stations"
 
-    id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnField(primary_key=True)
     mode: Annotated[_Mode, String(16)]
-    origin: _Point = ColumnFieldSpec.column(JSON)
+    origin: _Point = ColumnField(JSON)
     opens_at: time
     note: Annotated[str | msgspec.UnsetType, Text] = msgspec.UNSET
 

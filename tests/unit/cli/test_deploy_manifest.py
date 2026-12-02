@@ -29,7 +29,7 @@ runner = CliRunner()
 _API_SOURCE = """\
 from loom.core.command import Command
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
@@ -37,7 +37,7 @@ from loom.rest.model import RestInterface, RestRoute
 
 class Order(BaseModel):
     __tablename__ = "manifest_orders"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 class GetOrder(UseCase[Order, int]):

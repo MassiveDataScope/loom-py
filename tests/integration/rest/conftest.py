@@ -35,7 +35,7 @@ from __future__ import annotations
 from typing import Any
 
 from loom.core.errors import NotFound
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 
@@ -43,8 +43,8 @@ from loom.rest.model import RestInterface, RestRoute
 class Ticket(BaseModel):
     __tablename__ = "{table_prefix}_tickets"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    title: str = ColumnFieldSpec.column(length=80)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    title: str = ColumnField(length=80)
 
 
 class CreateTicketUseCase(UseCase[Ticket, Ticket]):
@@ -72,8 +72,8 @@ class TicketRestInterface(RestInterface[Ticket]):
 class Gadget(BaseModel):
     __tablename__ = "{table_prefix}_gadgets"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=60)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=60)
 '''
 
 

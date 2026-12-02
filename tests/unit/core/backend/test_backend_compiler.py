@@ -15,7 +15,7 @@ from loom.core.errors import InvalidValue
 from loom.core.model import (
     BaseModel,
     Cardinality,
-    ColumnFieldSpec,
+    ColumnField,
     OnDelete,
     ProjectionField,
     RelationField,
@@ -34,9 +34,9 @@ from loom.stores.sqlalchemy.schema import (
 
 class AcmeCompilerProduct(BaseModel):
     __tablename__ = "test_products"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=120)
-    price: float = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=120)
+    price: float = ColumnField()
 
     reviews: list[dict[str, object]] = RelationField(
         foreign_key="product_id",
@@ -49,16 +49,14 @@ class AcmeCompilerProduct(BaseModel):
 
 class _Review(BaseModel):
     __tablename__ = "test_reviews"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    product_id: int = ColumnFieldSpec.column(
-        foreign_key="test_products.id", on_delete=OnDelete.CASCADE
-    )
-    comment: str = ColumnFieldSpec.column(length=255)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    product_id: int = ColumnField(foreign_key="test_products.id", on_delete=OnDelete.CASCADE)
+    comment: str = ColumnField(length=255)
 
 
 class _ProjectionParent(BaseModel):
     __tablename__ = "test_projection_parent"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
     notes: list[dict[str, object]] = RelationField(
         foreign_key="parent_id",
         cardinality=Cardinality.ONE_TO_MANY,
@@ -74,8 +72,8 @@ class _ProjectionParent(BaseModel):
 
 class _ProjectionNote(BaseModel):
     __tablename__ = "test_projection_note"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    parent_id: int = ColumnFieldSpec.column(
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    parent_id: int = ColumnField(
         foreign_key="test_projection_parent.id", on_delete=OnDelete.CASCADE
     )
 
@@ -89,18 +87,16 @@ class _FqNote(BaseModel):
     """Child model whose FK column is 'record_id'."""
 
     __tablename__ = "fq_test_notes"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    record_id: int = ColumnFieldSpec.column(
-        foreign_key="fq_test_records.id", on_delete=OnDelete.CASCADE
-    )
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    record_id: int = ColumnField(foreign_key="fq_test_records.id", on_delete=OnDelete.CASCADE)
 
 
 class _FqRecord(BaseModel):
     """Parent model with ONE_TO_MANY relation declared via fully-qualified FK 'table.column'."""
 
     __tablename__ = "fq_test_records"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    title: str = ColumnFieldSpec.column(length=120)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    title: str = ColumnField(length=120)
     notes: list[_FqNote] = RelationField(
         foreign_key="fq_test_notes.record_id",  # fully-qualified — the bug trigger
         cardinality=Cardinality.ONE_TO_MANY,
@@ -116,21 +112,21 @@ class _FqRecord(BaseModel):
 
 class _AuditEntity(TimestampedModel):
     __tablename__ = "test_audit_entities"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=80)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=80)
 
 
 class _LegacyAuditEntity(BaseModel):
     __tablename__ = "test_legacy_audit_entities"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    updated_at: str = ColumnFieldSpec.column(server_onupdate="now", nullable=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    updated_at: str = ColumnField(server_onupdate="now", nullable=True)
 
 
 class _Shift(BaseModel):
     __tablename__ = "test_shifts"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    day: date = ColumnFieldSpec.column()
-    starts_at: time = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    day: date = ColumnField()
+    starts_at: time = ColumnField()
 
 
 @pytest.fixture(autouse=True)
@@ -147,40 +143,40 @@ class AcmeCompilerShade(Enum):
 class _ShadedItem(BaseModel):
     __tablename__ = "test_shaded_items"
     shade: AcmeCompilerShade
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 class _ModedItem(BaseModel):
     __tablename__ = "test_moded_items"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    mode: Literal["a", "b"] | None = ColumnFieldSpec.column(nullable=True, default=None)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    mode: Literal["a", "b"] | None = ColumnField(nullable=True, default=None)
 
 
 class _DeclaredShadeItem(BaseModel):
     __tablename__ = "test_declared_shade_items"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    shade: AcmeCompilerShade = ColumnFieldSpec.column(String(8))
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    shade: AcmeCompilerShade = ColumnField(String(8))
     mode: Annotated[Literal["a", "b"], String(1)] | None = None
-    kind: Annotated[Literal["a", "b"], String(1)] | None = ColumnFieldSpec.column(nullable=True)
+    kind: Annotated[Literal["a", "b"], String(1)] | None = ColumnField(nullable=True)
 
 
 class _PricedItem(BaseModel):
     __tablename__ = "test_priced_items"
     price: Decimal
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 class _MaybePricedItem(BaseModel):
     __tablename__ = "test_maybe_priced_items"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
     price: Decimal | None = None
 
 
 class _DeclaredPriceItem(BaseModel):
     __tablename__ = "test_declared_price_items"
     annotated: Annotated[Decimal, Numeric(precision=20, scale=6)]
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    field: Decimal | None = ColumnFieldSpec.column(Numeric(precision=12, scale=2), nullable=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    field: Decimal | None = ColumnField(Numeric(precision=12, scale=2), nullable=True)
     unbounded: Annotated[Decimal, Numeric()] = Decimal("0")
 
 

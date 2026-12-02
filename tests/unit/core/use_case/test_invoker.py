@@ -12,7 +12,7 @@ from loom.core.bootstrap import create_kernel
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case import Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.keys import use_case_key
@@ -23,8 +23,8 @@ from loom.rest.autocrud import GeneratedCrud
 class AcmeInvokerItem(BaseModel):
     __tablename__ = "test_invoker_item"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField()
 
 
 class _EchoInput(Command):

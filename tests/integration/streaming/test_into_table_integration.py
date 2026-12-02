@@ -40,7 +40,7 @@ from loom.core.errors import BoundaryValidationError  # noqa: E402
 from loom.core.errors.codes import ErrorCode  # noqa: E402
 from loom.core.model import (  # noqa: E402
     BaseModel,
-    ColumnFieldSpec,
+    ColumnField,
     LoomStruct,
     Text,
 )
@@ -79,7 +79,7 @@ class _OwnedRow(BaseModel):
     owner: _Owner | None = RelationField(
         foreign_key="owners.id", cardinality=Cardinality.MANY_TO_ONE
     )
-    row_id: int = ColumnFieldSpec.column(primary_key=True)
+    row_id: int = ColumnField(primary_key=True)
 
 
 class _VisitRow(LoomStruct):

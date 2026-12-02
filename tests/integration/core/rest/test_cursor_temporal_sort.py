@@ -17,16 +17,16 @@ from __future__ import annotations
 
 from datetime import date, time
 
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.rest.model import RestInterface
 
 
 class Slot(BaseModel):
     __tablename__ = "temporal_sort_slots"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    starts_at: time = ColumnFieldSpec.column()
-    held_on: date = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    starts_at: time = ColumnField()
+    held_on: date = ColumnField()
 
 
 class SlotInterface(RestInterface[Slot]):

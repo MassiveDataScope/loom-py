@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import text
 
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -19,7 +19,7 @@ from tests.unit.core.conftest import SessionManagerFactory
 class _Badge(BaseModel):
     __tablename__ = "unset_badges"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
     label: str | msgspec.UnsetType = msgspec.UNSET
     note: str | None | msgspec.UnsetType = msgspec.UNSET
 

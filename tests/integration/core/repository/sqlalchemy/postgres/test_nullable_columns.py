@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -25,8 +25,8 @@ _TABLE = "loom_it_nullable_gauges"
 class Gauge(BaseModel):
     __tablename__ = _TABLE
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    label: str = ColumnFieldSpec.column(length=32)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    label: str = ColumnField(length=32)
     level: int | None = None
 
 

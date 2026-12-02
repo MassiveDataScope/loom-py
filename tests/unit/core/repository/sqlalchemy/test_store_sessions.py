@@ -26,7 +26,7 @@ from loom.core.errors import (
     ScopeOwnershipError,
     UndeclaredStoreWrite,
 )
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository import CursorCodec, PageParams
@@ -239,8 +239,8 @@ async def _begin_transaction(manager: SessionManager) -> None:
 class _Row(BaseModel):
     __tablename__ = "store_session_rows"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=32, unique=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=32, unique=True)
 
 
 class _NewRow(Command, frozen=True):

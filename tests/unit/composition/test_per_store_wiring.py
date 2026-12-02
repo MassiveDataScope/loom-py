@@ -18,7 +18,7 @@ from loom.core.di.scope import Scope
 from loom.core.discovery.base import DiscoveryResult
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.repository import DefaultRepositoryBuilder, RepoFor, RepositoryBuildContext
 from loom.core.use_case import Input, UseCase
@@ -38,16 +38,16 @@ _LEDGER = StoreKey("ledger")
 class _Account(BaseModel):
     __tablename__ = "per_store_accounts"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=20)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=20)
 
 
 class AcmeLedgerStoreEntry(BaseModel):
     __tablename__ = "per_store_entries"
     __store__ = "ledger"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=20)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=20)
 
 
 class _Named(Command, frozen=True):
@@ -159,7 +159,7 @@ class AcmeBackendNamedAudit(BaseModel):
     __tablename__ = "per_store_audit"
     __store__ = "sqlalchemy"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 class _Entries(RestInterface[AcmeLedgerStoreEntry]):
@@ -187,8 +187,8 @@ class _AuditRow(BaseModel):
     __tablename__ = "per_store_audit_rows"
     __store__ = "audit"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=20)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=20)
 
 
 class _RecordAudit(Job[int]):

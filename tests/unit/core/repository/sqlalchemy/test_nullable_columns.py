@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -15,8 +15,8 @@ from tests.unit.core.conftest import SessionManagerFactory
 class _Gauge(BaseModel):
     __tablename__ = "nullable_gauges"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    label: str = ColumnFieldSpec.column(length=32)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    label: str = ColumnField(length=32)
     level: int | None = None
 
 

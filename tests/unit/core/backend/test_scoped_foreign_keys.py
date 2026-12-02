@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import MetaData
 
-from loom.core.model import BaseModel, ColumnFieldSpec, OnDelete, Privilege, RowScoped
+from loom.core.model import BaseModel, ColumnField, OnDelete, Privilege, RowScoped, ScopedField
 from loom.core.model.types import Integer, String, Text
 from loom.stores.sqlalchemy.schema import compile_all
 from tests.unit.core.doubles import Catalog
@@ -11,30 +11,28 @@ from tests.unit.core.doubles import Catalog
 
 class Holder(BaseModel, RowScoped):
     __tablename__ = "holders"
-    key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    body: str = ColumnFieldSpec.column(Text)
+    key: str = ScopedField(String(36), primary_key=True, scope="holder")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    body: str = ColumnField(Text)
 
 
 class AcmeScopedItem(BaseModel, RowScoped):
     __tablename__ = "items"
-    key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    holder_id: int = ColumnFieldSpec.column(
-        Integer, foreign_key="holders.id", on_delete=OnDelete.CASCADE
-    )
+    key: str = ScopedField(String(36), primary_key=True, scope="holder")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    holder_id: int = ColumnField(Integer, foreign_key="holders.id", on_delete=OnDelete.CASCADE)
 
 
 class AcmeScopedEntry(BaseModel, RowScoped):
     __tablename__ = "entries"
-    catalog_id: int = ColumnFieldSpec.scoped(
+    catalog_id: int = ScopedField(
         Integer,
         primary_key=True,
         scope="catalog",
         foreign_key="catalog.id",
         on_delete=OnDelete.RESTRICT,
     )
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
 
 
 def _fk_pairs(metadata: MetaData, table: str) -> list[tuple[list[str], list[str]]]:
@@ -74,9 +72,9 @@ class TestScopedForeignKeys:
 
         class Dangling(BaseModel, RowScoped):
             __tablename__ = "dangling"
-            key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-            holder_id: int | None = ColumnFieldSpec.column(
+            key: str = ScopedField(String(36), primary_key=True, scope="holder")
+            id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+            holder_id: int | None = ColumnField(
                 Integer, nullable=True, foreign_key="holders.id", on_delete=action
             )
 
@@ -88,14 +86,14 @@ class TestScopedForeignKeys:
     def test_c6_the_referenced_table_must_share_the_boundary_scope(self) -> None:
         class Other(BaseModel, RowScoped):
             __tablename__ = "others"
-            realm: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="realm")
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+            realm: str = ScopedField(String(36), primary_key=True, scope="realm")
+            id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
 
         class Crossing(BaseModel, RowScoped):
             __tablename__ = "crossing"
-            key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-            other_id: int = ColumnFieldSpec.column(Integer, foreign_key="others.id")
+            key: str = ScopedField(String(36), primary_key=True, scope="holder")
+            id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+            other_id: int = ColumnField(Integer, foreign_key="others.id")
 
         metadata = MetaData()
 
@@ -105,8 +103,8 @@ class TestScopedForeignKeys:
     def test_c7_a_fk_from_an_unscoped_table_to_a_scoped_table_is_rejected(self) -> None:
         class Global(BaseModel):
             __tablename__ = "globals"
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
-            holder_id: int = ColumnFieldSpec.column(Integer, foreign_key="holders.id")
+            id: int = ColumnField(Integer, primary_key=True)
+            holder_id: int = ColumnField(Integer, foreign_key="holders.id")
 
         metadata = MetaData()
 
@@ -123,14 +121,14 @@ class TestScopedForeignKeys:
     def test_c9_a_cascading_fk_to_a_global_table_is_rejected(self) -> None:
         class Cascading(BaseModel, RowScoped):
             __tablename__ = "cascading"
-            catalog_id: int = ColumnFieldSpec.scoped(
+            catalog_id: int = ScopedField(
                 Integer,
                 primary_key=True,
                 scope="catalog",
                 foreign_key="catalog.id",
                 on_delete=OnDelete.CASCADE,
             )
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+            id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
 
         metadata = MetaData()
 
@@ -141,14 +139,14 @@ class TestScopedForeignKeys:
         class Editable(BaseModel):
             __tablename__ = "editable"
             __privileges__ = {"writers": frozenset({Privilege.INSERT, Privilege.UPDATE})}
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         class Pointing(BaseModel, RowScoped):
             __tablename__ = "pointing"
-            editable_id: int = ColumnFieldSpec.scoped(
+            editable_id: int = ScopedField(
                 Integer, primary_key=True, scope="editable", foreign_key="editable.id"
             )
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+            id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
 
         metadata = MetaData()
 
@@ -159,14 +157,14 @@ class TestScopedForeignKeys:
         class Appendable(BaseModel):
             __tablename__ = "appendable"
             __privileges__ = {"writers": frozenset({Privilege.INSERT})}
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         class Pointing(BaseModel, RowScoped):
             __tablename__ = "pointing_ok"
-            appendable_id: int = ColumnFieldSpec.scoped(
+            appendable_id: int = ScopedField(
                 Integer, primary_key=True, scope="appendable", foreign_key="appendable.id"
             )
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+            id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
 
         metadata = MetaData()
         compile_all(Appendable, Pointing, metadata=metadata)
@@ -176,9 +174,9 @@ class TestScopedForeignKeys:
     def test_a_scoped_model_whose_fk_target_is_not_compiled_is_rejected(self) -> None:
         class Orphan(BaseModel, RowScoped):
             __tablename__ = "orphans"
-            key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
-            holder_id: int = ColumnFieldSpec.column(Integer, foreign_key="holders.id")
+            key: str = ScopedField(String(36), primary_key=True, scope="holder")
+            id: int = ColumnField(Integer, primary_key=True)
+            holder_id: int = ColumnField(Integer, foreign_key="holders.id")
 
         metadata = MetaData()
 
@@ -188,15 +186,15 @@ class TestScopedForeignKeys:
     def test_c6_the_referenced_key_must_match_exactly(self) -> None:
         class Wide(BaseModel, RowScoped):
             __tablename__ = "wides"
-            key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
-            version: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            key: str = ScopedField(String(36), primary_key=True, scope="holder")
+            id: int = ColumnField(Integer, primary_key=True)
+            version: int = ColumnField(Integer, primary_key=True)
 
         class Narrow(BaseModel, RowScoped):
             __tablename__ = "narrows"
-            key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
-            wide_id: int = ColumnFieldSpec.column(Integer, foreign_key="wides.id")
+            key: str = ScopedField(String(36), primary_key=True, scope="holder")
+            id: int = ColumnField(Integer, primary_key=True)
+            wide_id: int = ColumnField(Integer, foreign_key="wides.id")
 
         metadata = MetaData()
 

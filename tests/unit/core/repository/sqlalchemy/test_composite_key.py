@@ -4,7 +4,7 @@ import pytest
 
 from loom.core.command import Command
 from loom.core.errors import UnsupportedQuery
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -29,9 +29,9 @@ _CODEC = CursorCodec(signing="ephemeral")
 class _Entry(BaseModel):
     __tablename__ = "composite_entries"
 
-    account_id: int = ColumnFieldSpec.column(primary_key=True)
-    id: int = ColumnFieldSpec.column(primary_key=True)
-    rank: int = ColumnFieldSpec.column()
+    account_id: int = ColumnField(primary_key=True)
+    id: int = ColumnField(primary_key=True)
+    rank: int = ColumnField()
 
 
 class _CreateEntry(Command, frozen=True):

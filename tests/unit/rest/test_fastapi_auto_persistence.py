@@ -21,7 +21,7 @@ from loom.composition import AiWiring, AppConfig
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.discovery.base import DiscoveryResult
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores import NullStorePlugin, StoreWiring
 from loom.core.stores.catalog import MODELS_ONLY, StoreCapabilities, StoreSpec
 from loom.core.stores.event import StoresKey
@@ -54,8 +54,8 @@ _MONGO_STORE = {"backend": "mongo", "url": "mongodb://localhost:27017", "databas
 class PersistenceNoneRecord(BaseModel):
     __tablename__ = "persistence_none_records_fixture"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=50)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=50)
 
 
 def _no_models() -> DiscoveryResult:

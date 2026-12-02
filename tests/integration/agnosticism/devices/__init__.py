@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import msgspec
 
-from loom.core.model import BaseModel, Bytes, ColumnFieldSpec, Postgres, RowScoped
+from loom.core.model import BaseModel, Bytes, ColumnField, Postgres, RowScoped, ScopedField
 from loom.core.model.types import Integer, String
 
 SCHEMA = "devices"
@@ -13,10 +13,10 @@ SCOPE_BINDINGS = {"owner": "identity.subject"}
 
 class Device(BaseModel, RowScoped):
     __tablename__ = "devices"
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
-    fingerprint: bytes = ColumnFieldSpec.column(Bytes)
-    address: str = ColumnFieldSpec.column(Postgres.INET)
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+    fingerprint: bytes = ColumnField(Bytes)
+    address: str = ColumnField(Postgres.INET)
 
 
 class RegisterDevice(msgspec.Struct, kw_only=True):

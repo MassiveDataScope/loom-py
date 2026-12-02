@@ -8,7 +8,7 @@ import msgspec
 import pytest
 
 from loom.core.errors import UnsupportedQuery
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import Cursor, FilterGroup, FilterOp, FilterSpec, SortSpec
 from loom.core.stores.repository.query_compiler import QueryCompiler
 from loom.stores.mongo.query_compiler import MongoFilter, MongoQueryCompiler, MongoSort
@@ -23,17 +23,17 @@ class AcmeMongoLedger(BaseModel):
 
     __tablename__ = "ledger"
 
-    id: UUID = ColumnFieldSpec.column(primary_key=True)
-    amount: Decimal = ColumnFieldSpec.column()
-    day: date = ColumnFieldSpec.column()
-    at: time = ColumnFieldSpec.column()
-    ref: UUID = ColumnFieldSpec.column()
+    id: UUID = ColumnField(primary_key=True)
+    amount: Decimal = ColumnField()
+    day: date = ColumnField()
+    at: time = ColumnField()
+    ref: UUID = ColumnField()
 
 
 class _Pending(BaseModel):
     __tablename__ = "pending_ledger"
 
-    id: UUID = ColumnFieldSpec.column(primary_key=True)
+    id: UUID = ColumnField(primary_key=True)
     amount: Decimal | msgspec.UnsetType = msgspec.UNSET
 
 

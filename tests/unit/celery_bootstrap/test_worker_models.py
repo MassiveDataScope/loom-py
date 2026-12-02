@@ -22,7 +22,7 @@ from loom.core.discovery.base import DiscoveryResult
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository.query import CursorResult, PaginationMode, QuerySpec
 from loom.core.use_case.errors import UnservedModelError, UseCaseErrorCode
 from loom.core.use_case.invoker import ApplicationInvoker
@@ -36,8 +36,8 @@ from tests.helpers.celery import WorkerDouble, isolated_signals
 class _Order(BaseModel):
     __tablename__ = "worker_models_orders"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    label: str = ColumnFieldSpec.column(length=40)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    label: str = ColumnField(length=40)
 
 
 class _CreateOrder(Command, frozen=True):

@@ -79,22 +79,22 @@ infrastructure (DB, cache, transport) without breaking business logic.
 ### 1. Define your model
 
 ```python
-from loom.core.model import ColumnFieldSpec, OnDelete, TimestampedModel
+from loom.core.model import ColumnField, OnDelete, TimestampedModel
 
 
 class User(TimestampedModel):
     __tablename__ = "users"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    full_name: str = ColumnFieldSpec.column(length=120)
-    email: str = ColumnFieldSpec.column(length=255, unique=True, index=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    full_name: str = ColumnField(length=120)
+    email: str = ColumnField(length=255, unique=True, index=True)
 
 
 class Address(TimestampedModel):
     __tablename__ = "addresses"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    user_id: int = ColumnFieldSpec.column(foreign_key="users.id", on_delete=OnDelete.CASCADE, index=True)
-    city: str = ColumnFieldSpec.column(length=120)
-    country: str = ColumnFieldSpec.column(length=120)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    user_id: int = ColumnField(foreign_key="users.id", on_delete=OnDelete.CASCADE, index=True)
+    city: str = ColumnField(length=120)
+    country: str = ColumnField(length=120)
 ```
 
 ### 2. Write use cases

@@ -40,9 +40,9 @@ already builds for scoped models.
 ```python
 class Ticket(BaseModel, RowScoped):  # key (account_id, id)
     __tablename__ = "ticket"
-    account_id: int = ColumnFieldSpec.scoped(primary_key=True, scope="account")
-    id: int = ColumnFieldSpec.column(primary_key=True)
-    customer_id: int = ColumnFieldSpec.column(foreign_key="customer.id")
+    account_id: int = ScopedField(primary_key=True, scope="account")
+    id: int = ColumnField(primary_key=True)
+    customer_id: int = ColumnField(foreign_key="customer.id")
     customer: CustomerOut | None = RelationField(
         foreign_key="customer.id", cardinality=Cardinality.MANY_TO_ONE, profiles=("detail",)
     )

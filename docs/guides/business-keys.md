@@ -12,7 +12,7 @@ same business key gives the same id in every store and in every system that appl
 
 | Business key is... | Declare | The id is | Duplicates are stopped by |
 |---|---|---|---|
-| immutable, and writers may not know the id | `BusinessKey` + `ColumnFieldSpec.column(derived=KeyHash...)` | a pure function of the key | the primary key |
+| immutable, and writers may not know the id | `BusinessKey` + `ColumnField(derived=KeyHash...)` | a pure function of the key | the primary key |
 | mutable, or the id must stay stable when it changes | `BusinessKey` + a random id | whatever you supply | a `UNIQUE` constraint (SQL stores) |
 
 Derive only when the business key can never change: the id is the key's hash, so changing a
@@ -22,7 +22,7 @@ derives its id. If the key can change, keep a random id and let the `UNIQUE` con
 ```python
 import uuid
 
-from loom.core.model import BaseModel, BusinessKey, ColumnFieldSpec, KeyHash, ModelKeys
+from loom.core.model import BaseModel, BusinessKey, ColumnField, KeyHash, ModelKeys
 
 LISTINGS_NS = uuid.UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
 
@@ -31,20 +31,20 @@ class Listing(BaseModel):
     __tablename__ = "listings"
     __business_key__ = BusinessKey("portal", "external_id")
 
-    id: str = ColumnFieldSpec.column(primary_key=True, derived=KeyHash.uuid5(LISTINGS_NS))
-    portal: str = ColumnFieldSpec.column()
-    external_id: str = ColumnFieldSpec.column()
+    id: str = ColumnField(primary_key=True, derived=KeyHash.uuid5(LISTINGS_NS))
+    portal: str = ColumnField()
+    external_id: str = ColumnField()
 ```
 
 `KeyHash.uuid5(namespace)` and `KeyHash.sha256()` are the only formulas; the namespace is part
 of the formula, so keep it constant forever. The model refuses at startup an unknown field, a
 nullable field, an empty key, a field whose type has no canonical form, a derived field that is
 not `str`, a derived field beside a primary key that does not derive, and a field named
-`key_for`. A derived field is declared with `ColumnFieldSpec.column(derived=...)`; `derived=` inside
+`key_for`. A derived field is declared with `ColumnField(derived=...)`; `derived=` inside
 `Annotated` is refused at first use.
 
 A field other than the primary key may derive too, from the same business key, with its own
-formula: `code: str = ColumnFieldSpec.column(derived=KeyHash.sha256())` beside a derived id. The model and
+formula: `code: str = ColumnField(derived=KeyHash.sha256())` beside a derived id. The model and
 the repository fill it as they fill the id, an update may not write it, and `ModelKeys.verify` reports
 it when it drifted. Give it a formula other than the id's, or it only repeats the id.
 
@@ -80,7 +80,7 @@ even with an equal value.
 Identity must be known at creation: every business-key field has a value before the row is
 written. A field the store sets after the insert cannot feed the key, so startup refuses a
 business-key field of a derived model that has `server_default`, `server_onupdate` or
-`autoincrement` (`ColumnFieldSpec.created_at()` and `ColumnFieldSpec.updated_at()` included). Keep two times apart:
+`autoincrement` (`CreatedAtField()` and `UpdatedAtField()` included). Keep two times apart:
 `created_at` is audit, set by loom or the store after the fact; `observed_at` is business time,
 set by the application, and may be part of a business key.
 
@@ -141,5 +141,5 @@ result.
 ## Separate timestamps
 
 `TimestampedModel` declares `created_at` and `updated_at`. A model that needs only one declares
-it with `ColumnFieldSpec.created_at()` or `ColumnFieldSpec.updated_at()`. The SQL stores set them in the database; Mongo
+it with `CreatedAtField()` or `UpdatedAtField()`. The SQL stores set them in the database; Mongo
 and DynamoDB set them in the repository.

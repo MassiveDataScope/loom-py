@@ -80,98 +80,96 @@ class ColumnFieldSpec:
             return None
         return msgspec.UNSET
 
-    @classmethod
-    def column(
-        cls,
-        column_type: ColumnType | None = None,
-        *,
-        primary_key: bool = False,
-        unique: bool = False,
-        index: bool = False,
-        nullable: bool | None = None,
-        autoincrement: bool = False,
-        server_default: ServerDefault | None = None,
-        server_onupdate: ServerOnUpdate | str | None = None,
-        foreign_key: str | None = None,
-        on_delete: OnDelete | None = None,
-        default: Any = msgspec.UNSET,
-        length: int | None = None,
-        db_type: ColumnType | None = None,
-        derived: KeyHash | None = None,
-    ) -> Any:
-        """Declare column metadata without using explicit ``Annotated`` syntax.
 
-        ``derived`` marks a field the model and the repository fill from the
-        model's ``__business_key__`` with that formula: the single primary-key
-        field and, beside a derived primary key, any other ``str`` field.
-        """
-        selected_type = db_type or column_type
-        return cast(
-            Any,
-            cls(
-                column_type=selected_type,
-                field=Field(
-                    primary_key=primary_key,
-                    unique=unique,
-                    index=index,
-                    nullable=nullable,
-                    autoincrement=autoincrement,
-                    server_default=server_default,
-                    server_onupdate=server_onupdate,
-                    foreign_key=foreign_key,
-                    on_delete=on_delete,
-                    default=default,
-                    length=length,
-                    derived=derived,
-                ),
+def ColumnField(
+    column_type: ColumnType | None = None,
+    *,
+    primary_key: bool = False,
+    unique: bool = False,
+    index: bool = False,
+    nullable: bool | None = None,
+    autoincrement: bool = False,
+    server_default: ServerDefault | None = None,
+    server_onupdate: ServerOnUpdate | str | None = None,
+    foreign_key: str | None = None,
+    on_delete: OnDelete | None = None,
+    default: Any = msgspec.UNSET,
+    length: int | None = None,
+    db_type: ColumnType | None = None,
+    derived: KeyHash | None = None,
+) -> Any:
+    """Declare column metadata without using explicit ``Annotated`` syntax.
+
+    ``derived`` marks a field the model and the repository fill from the
+    model's ``__business_key__`` with that formula: the single primary-key
+    field and, beside a derived primary key, any other ``str`` field.
+    """
+    selected_type = db_type or column_type
+    return cast(
+        Any,
+        ColumnFieldSpec(
+            column_type=selected_type,
+            field=Field(
+                primary_key=primary_key,
+                unique=unique,
+                index=index,
+                nullable=nullable,
+                autoincrement=autoincrement,
+                server_default=server_default,
+                server_onupdate=server_onupdate,
+                foreign_key=foreign_key,
+                on_delete=on_delete,
+                default=default,
+                length=length,
+                derived=derived,
             ),
-        )
+        ),
+    )
 
-    @classmethod
-    def created_at(cls) -> Any:
-        """Declare the column the store stamps with the time of the row's insertion."""
-        return cls.column(server_default=ServerDefault.NOW)
 
-    @classmethod
-    def updated_at(cls) -> Any:
-        """Declare the column the store stamps on insertion and every update."""
-        return cls.column(server_default=ServerDefault.NOW, server_onupdate=ServerOnUpdate.NOW)
+def CreatedAtField() -> Any:
+    """Declare the column the store stamps with the time of the row's insertion."""
+    return ColumnField(server_default=ServerDefault.NOW)
 
-    @classmethod
-    def scoped(
-        cls,
-        column_type: ColumnType | None = None,
-        *,
-        scope: str,
-        on: Reach = "both",
-        elevable: bool = False,
-        primary_key: bool = False,
-        nullable: bool | None = None,
-        foreign_key: str | None = None,
-        on_delete: OnDelete | None = None,
-        length: int | None = None,
-        db_type: ColumnType | None = None,
-    ) -> Any:
-        """Declare the column that scopes the rows of a ``RowScoped`` model.
 
-        ``scope`` names the session value the column is compared with; ``on`` limits
-        the comparison to reads or writes, and ``elevable`` lets an authorized
-        execution lift a write-only scope within the table's boundary.
-        """
-        selected_type = db_type or column_type
-        return cast(
-            Any,
-            cls(
-                column_type=selected_type,
-                field=Field(
-                    primary_key=primary_key,
-                    nullable=nullable,
-                    foreign_key=foreign_key,
-                    on_delete=on_delete,
-                    length=length,
-                    scope=scope,
-                    on=on,
-                    elevable=elevable,
-                ),
+def UpdatedAtField() -> Any:
+    """Declare the column the store stamps with the time of the row's insertion and every update."""
+    return ColumnField(server_default=ServerDefault.NOW, server_onupdate=ServerOnUpdate.NOW)
+
+
+def ScopedField(
+    column_type: ColumnType | None = None,
+    *,
+    scope: str,
+    on: Reach = "both",
+    elevable: bool = False,
+    primary_key: bool = False,
+    nullable: bool | None = None,
+    foreign_key: str | None = None,
+    on_delete: OnDelete | None = None,
+    length: int | None = None,
+    db_type: ColumnType | None = None,
+) -> Any:
+    """Declare the column that scopes the rows of a ``RowScoped`` model.
+
+    ``scope`` names the session value the column is compared with; ``on`` limits
+    the comparison to reads or writes, and ``elevable`` lets an authorized
+    execution lift a write-only scope within the table's boundary.
+    """
+    selected_type = db_type or column_type
+    return cast(
+        Any,
+        ColumnFieldSpec(
+            column_type=selected_type,
+            field=Field(
+                primary_key=primary_key,
+                nullable=nullable,
+                foreign_key=foreign_key,
+                on_delete=on_delete,
+                length=length,
+                scope=scope,
+                on=on,
+                elevable=elevable,
             ),
-        )
+        ),
+    )

@@ -205,46 +205,46 @@ Postgres, no bootstrap.
 ### Marking a model
 
 Mix {class}`~loom.core.model.RowScoped` into the model and name a scope on each scoping
-column with `ColumnFieldSpec.scoped(..., scope=..., on=..., elevable=...)`; other columns keep
-`ColumnFieldSpec.column`:
+column with `ScopedField(..., scope=..., on=..., elevable=...)`; other columns keep
+`ColumnField`:
 
 ```python
 import datetime as dt
 
-from loom.core.model import BaseModel, ColumnFieldSpec, OnDelete, Privilege, RowScoped
+from loom.core.model import BaseModel, ColumnField, OnDelete, Privilege, RowScoped, ScopedField
 from loom.core.model.types import BigInteger, DateTime, Integer, Text
 
 
 class Account(BaseModel):
     __tablename__ = "accounts"
     __privileges__ = {"readers": frozenset({Privilege.SELECT})}
-    id: int = ColumnFieldSpec.column(BigInteger, primary_key=True)
-    label: str = ColumnFieldSpec.column(Text)
+    id: int = ColumnField(BigInteger, primary_key=True)
+    label: str = ColumnField(Text)
 
 
 class Entry(BaseModel, RowScoped):
     __tablename__ = "entries"
     __unique__ = (("account_id", "reference"),)
     __indexes__ = (("account_id", "booked_on"),)
-    account_id: int = ColumnFieldSpec.scoped(
+    account_id: int = ScopedField(
         BigInteger,
         primary_key=True,
         scope="account",
         foreign_key="accounts.id",
         on_delete=OnDelete.RESTRICT,
     )
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    clerk: str = ColumnFieldSpec.scoped(Text, scope="clerk", on="write", elevable=True)
-    reference: str = ColumnFieldSpec.column(Text)
-    booked_on: dt.datetime = ColumnFieldSpec.column(DateTime())
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    clerk: str = ScopedField(Text, scope="clerk", on="write", elevable=True)
+    reference: str = ColumnField(Text)
+    booked_on: dt.datetime = ColumnField(DateTime())
 
 
 class EntryLine(BaseModel, RowScoped):
     __tablename__ = "entry_lines"
-    account_id: int = ColumnFieldSpec.scoped(BigInteger, primary_key=True, scope="account")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    entry_id: int = ColumnFieldSpec.column(Integer, foreign_key="entries.id", on_delete=OnDelete.CASCADE)
-    text: str = ColumnFieldSpec.column(Text)
+    account_id: int = ScopedField(BigInteger, primary_key=True, scope="account")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    entry_id: int = ColumnField(Integer, foreign_key="entries.id", on_delete=OnDelete.CASCADE)
+    text: str = ColumnField(Text)
 ```
 
 `account_id` is the **boundary scope** of both scoped tables: it reaches reads and
@@ -269,8 +269,8 @@ scoped table admits every row privilege by default; a read-only one narrows
 class Reading(BaseModel, RowScoped):
     __tablename__ = "readings"
     __scope_privileges__ = frozenset({Privilege.SELECT})
-    account_id: int = ColumnFieldSpec.scoped(BigInteger, primary_key=True, scope="account")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
+    account_id: int = ScopedField(BigInteger, primary_key=True, scope="account")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
 ```
 
 A surrogate integer inside a composite primary key needs `autoincrement=True`: without
@@ -323,19 +323,19 @@ class Seat(BaseModel, RowScoped):
     __tablename__ = "seats"
     __checks__ = {"status_code": "status_code IN ('active', 'removed')"}
     __partial_unique__ = {"owner": (("tenant_id", "roster_id"), "is_owner")}
-    tenant_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="tenant")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    roster_id: int = ColumnFieldSpec.column(Integer, foreign_key="rosters.id")
-    status_code: str = ColumnFieldSpec.column(Text)
-    is_owner: bool = ColumnFieldSpec.column(Boolean)
+    tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    roster_id: int = ColumnField(Integer, foreign_key="rosters.id")
+    status_code: str = ColumnField(Text)
+    is_owner: bool = ColumnField(Boolean)
 
 
 class Order(BaseModel):
     __tablename__ = "orders"
     __partial_indexes__ = {"open": (("customer_id",), "closed_at IS NULL")}
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    customer_id: int = ColumnFieldSpec.column(Integer)
-    closed_at: dt.datetime | None = ColumnFieldSpec.column(DateTime(), nullable=True)
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    customer_id: int = ColumnField(Integer)
+    closed_at: dt.datetime | None = ColumnField(DateTime(), nullable=True)
 ```
 
 `Order` gets `CREATE INDEX ix_orders_open ON orders (customer_id) WHERE closed_at IS NULL`,
@@ -1180,9 +1180,9 @@ class NoteEvent(BaseModel, RowScoped):
     __tablename__ = "note_events"
     __scope_privileges__ = frozenset({Privilege.SELECT})
     __partition_by__ = ("RANGE", "at")
-    owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
-    at: dt.datetime = ColumnFieldSpec.column(DateTime(), primary_key=True)
-    kind: str = ColumnFieldSpec.column(Text)
+    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+    at: dt.datetime = ColumnField(DateTime(), primary_key=True)
+    kind: str = ColumnField(Text)
 ```
 
 The table compiles with `postgresql_partition_by="RANGE (at)"`: `create_schema` and an
@@ -1455,7 +1455,7 @@ trigger the guard installs, so a write that skips loom is recorded too.
 ### Marking a model
 
 ```python
-from loom.core.model import Audited, BaseModel, ColumnFieldSpec, RowScoped
+from loom.core.model import Audited, BaseModel, ColumnField, RowScoped
 
 
 class Invoice(BaseModel, RowScoped, Audited):

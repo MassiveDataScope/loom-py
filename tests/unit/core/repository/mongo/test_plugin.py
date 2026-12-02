@@ -16,7 +16,7 @@ import loom.connections.mongo.client as mongo_island
 import loom.stores.mongo.plugin as backend_module
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
-from loom.core.model import BaseModel, ColumnFieldSpec, KeyHash
+from loom.core.model import BaseModel, ColumnField, KeyHash
 from loom.core.stores import StoreWiring, resolve_store_plugin
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.profile import SERVER_PROFILE, WORKER_PROFILE, RuntimeProfile
@@ -58,7 +58,7 @@ class AcmeMongoDerived(BaseModel):
 
     __tablename__ = "derived"
 
-    id: str = ColumnFieldSpec.column(primary_key=True, derived=KeyHash.sha256())
+    id: str = ColumnField(primary_key=True, derived=KeyHash.sha256())
 
 
 class AcmeMongoTicket(BaseModel):
@@ -66,8 +66,8 @@ class AcmeMongoTicket(BaseModel):
 
     __tablename__ = "tickets"
 
-    id: int = ColumnFieldSpec.column(primary_key=True)
-    subject: str = ColumnFieldSpec.column(length=32)
+    id: int = ColumnField(primary_key=True)
+    subject: str = ColumnField(length=32)
 
 
 def _ctx(section: dict[str, Any] | None, cursors: dict[str, Any] | None = None) -> ConfigContext:

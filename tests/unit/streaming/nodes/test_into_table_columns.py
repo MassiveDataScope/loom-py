@@ -18,7 +18,7 @@ from sqlalchemy.dialects import postgresql
 from loom.core.async_bridge import AsyncBridge
 from loom.core.errors import BoundaryValidationError
 from loom.core.errors.codes import ErrorCode
-from loom.core.model import BaseModel, ColumnFieldSpec, LoomStruct, Numeric, String, Text
+from loom.core.model import BaseModel, ColumnField, LoomStruct, Numeric, String, Text
 from loom.core.model.enums import Cardinality
 from loom.core.model.relation import RelationField
 from loom.stores.sqlalchemy.schema import compile_model
@@ -55,8 +55,8 @@ class _Reading(BaseModel):
     shade: _Shade
     grade: _Grade
     note: Annotated[str, Text]
-    code: str = ColumnFieldSpec.column(String(12))
-    id: int = ColumnFieldSpec.column(primary_key=True)
+    code: str = ColumnField(String(12))
+    id: int = ColumnField(primary_key=True)
 
 
 class _PlainReading(msgspec.Struct):
@@ -113,7 +113,7 @@ class _Asset(BaseModel):
     owner: _Owner | None = RelationField(
         foreign_key="owners.id", cardinality=Cardinality.MANY_TO_ONE
     )
-    id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnField(primary_key=True)
 
 
 class _RecordingSession:

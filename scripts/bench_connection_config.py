@@ -42,8 +42,8 @@ from loom.core.use_case.use_case import UseCase
 class BenchItem(BaseModel):
     __tablename__ = "bench_items"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=40)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=40)
 
 
 class GetBenchItem(UseCase[BenchItem, BenchItem | None]):

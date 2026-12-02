@@ -13,9 +13,11 @@ from msgspec import UnsetType
 from loom.core.model import (
     BaseModel,
     Cardinality,
-    ColumnFieldSpec,
+    ColumnField,
+    CreatedAtField,
     ProjectionField,
     RelationField,
+    UpdatedAtField,
 )
 from loom.core.projection.loaders import CountLoader
 from loom.testing.in_memory import InMemoryRepository
@@ -28,8 +30,8 @@ from loom.testing.in_memory import InMemoryRepository
 class Widget(BaseModel):
     __tablename__ = "in_memory_widgets"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=64)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=64)
 
 
 class CreateWidgetCmd(msgspec.Struct):
@@ -49,8 +51,8 @@ class _Review(msgspec.Struct):
 class _Product(BaseModel):
     __tablename__ = "in_memory_products"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=120)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=120)
     reviews: list[_Review] = RelationField(
         foreign_key="product_id",
         cardinality=Cardinality.ONE_TO_MANY,
@@ -66,17 +68,17 @@ class _Product(BaseModel):
 class _Attempt(BaseModel):
     __tablename__ = "in_memory_attempts"
 
-    run_id: str = ColumnFieldSpec.column(primary_key=True, length=32)
-    key: str = ColumnFieldSpec.column(primary_key=True, length=32)
-    attempt: int = ColumnFieldSpec.column(primary_key=True)
-    outcome: str = ColumnFieldSpec.column(length=16)
+    run_id: str = ColumnField(primary_key=True, length=32)
+    key: str = ColumnField(primary_key=True, length=32)
+    attempt: int = ColumnField(primary_key=True)
+    outcome: str = ColumnField(length=16)
 
 
 class _Ticket(BaseModel):
     __tablename__ = "in_memory_tickets"
 
-    number: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    title: str = ColumnFieldSpec.column(length=64)
+    number: int = ColumnField(primary_key=True, autoincrement=True)
+    title: str = ColumnField(length=64)
 
 
 class _CreateTicketCmd(msgspec.Struct):
@@ -336,10 +338,10 @@ class TestProjectionProfiles:
 class _Stamped(BaseModel):
     __tablename__ = "in_memory_stamped"
 
-    key: str = ColumnFieldSpec.column(primary_key=True, length=16)
-    note: str = ColumnFieldSpec.column(length=16)
-    created_at: datetime | UnsetType = ColumnFieldSpec.created_at()
-    updated_at: datetime | UnsetType = ColumnFieldSpec.updated_at()
+    key: str = ColumnField(primary_key=True, length=16)
+    note: str = ColumnField(length=16)
+    created_at: datetime | UnsetType = CreatedAtField()
+    updated_at: datetime | UnsetType = UpdatedAtField()
 
 
 class _NoteCmd(msgspec.Struct):

@@ -9,7 +9,7 @@ import pytest
 from loom.core.command import Command
 from loom.core.errors import BoundaryValidationError, UnsupportedQuery
 from loom.core.errors.codes import ErrorCode
-from loom.core.model import BaseModel, ColumnFieldSpec, DateTime, String
+from loom.core.model import BaseModel, ColumnField, DateTime, String
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository import (
     Cursor,
@@ -29,9 +29,9 @@ from tests.unit.core.conftest import SessionManagerFactory
 class _Row(BaseModel):
     __tablename__ = "cursor_rows"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    rank: int = ColumnFieldSpec.column()
-    label: str = ColumnFieldSpec.column(length=16)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    rank: int = ColumnField()
+    label: str = ColumnField(length=16)
 
 
 class _CreateRow(Command, frozen=True):
@@ -42,8 +42,8 @@ class _CreateRow(Command, frozen=True):
 class _Reading(BaseModel):
     __tablename__ = "cursor_naive_readings"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    taken_at: datetime = ColumnFieldSpec.column(DateTime(tz=False))
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    taken_at: datetime = ColumnField(DateTime(tz=False))
 
 
 class _CreateReading(Command, frozen=True):
@@ -59,8 +59,8 @@ class _Shade(Enum):
 class _Swatch(BaseModel):
     __tablename__ = "cursor_swatches"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    shade: _Shade = ColumnFieldSpec.column(String(8))
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    shade: _Shade = ColumnField(String(8))
 
 
 class _CreateSwatch(Command, frozen=True):
@@ -70,10 +70,10 @@ class _CreateSwatch(Command, frozen=True):
 class _Rated(BaseModel):
     __tablename__ = "cursor_rated_rows"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    score: int | None = ColumnFieldSpec.column(nullable=True, default=None)
-    payload: bytes = ColumnFieldSpec.column()
-    tags: list[str] = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    score: int | None = ColumnField(nullable=True, default=None)
+    payload: bytes = ColumnField()
+    tags: list[str] = ColumnField()
 
 
 _CODEC = CursorCodec(signing="ephemeral")
@@ -234,15 +234,15 @@ class TestSortFieldsACursorCannotCarry:
 class _Shift(BaseModel):
     __tablename__ = "cursor_shifts"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    starts_at: time = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    starts_at: time = ColumnField()
 
 
 class _Ticket(BaseModel):
     __tablename__ = "cursor_uuid_tickets"
 
-    id: UUID = ColumnFieldSpec.column(primary_key=True)
-    rank: int = ColumnFieldSpec.column()
+    id: UUID = ColumnField(primary_key=True)
+    rank: int = ColumnField()
 
 
 class _CreateTicket(Command, frozen=True):

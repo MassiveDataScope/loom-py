@@ -11,7 +11,7 @@ import pytest
 from loom.core.config import ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
     BulkCreatable,
@@ -44,8 +44,8 @@ from loom.testing.overrides import Override
 class AcmeRegistrationWidget(BaseModel):
     __tablename__ = "registration_widgets_fixture"
 
-    id: int = ColumnFieldSpec.column(primary_key=True)
-    name: str = ColumnFieldSpec.column(length=50)
+    id: int = ColumnField(primary_key=True)
+    name: str = ColumnField(length=50)
 
 
 class _BulkWidgetRepository(

@@ -5,7 +5,7 @@ from collections.abc import Callable
 import pytest
 
 from loom.core.errors import InvalidType, InvalidValue
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField, ScopedField
 from loom.core.model.introspection import (
     ModelConstraints,
     ModelDeclaration,
@@ -24,15 +24,15 @@ class AcmeDeclaredEntry(BaseModel, RowScoped):
     __tablename__ = "entries"
     __unique__ = (("holder", "reference"),)
     __indexes__ = (("holder", "booked_on"),)
-    holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    reference: str = ColumnFieldSpec.column(Text)
-    booked_on: str = ColumnFieldSpec.column(Text)
+    holder: int = ScopedField(Integer, primary_key=True, scope="holder")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    reference: str = ColumnField(Text)
+    booked_on: str = ColumnField(Text)
 
 
 class Bare(BaseModel):
     __tablename__ = "bare"
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    id: int = ColumnField(Integer, primary_key=True)
 
 
 class TestDeclaredKeys:
@@ -50,8 +50,8 @@ class TestDeclaredKeys:
         class Loose(BaseModel, RowScoped):
             __tablename__ = "loose"
             __unique__ = (("reference",),)
-            holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
-            reference: str = ColumnFieldSpec.column(Text)
+            holder: int = ScopedField(Integer, primary_key=True, scope="holder")
+            reference: str = ColumnField(Text)
 
         with pytest.raises(ValueError, match=r"C5.*Loose.*reference"):
             make(RowScope, model=Loose).columns()
@@ -60,8 +60,8 @@ class TestDeclaredKeys:
         class Typo(BaseModel, RowScoped):
             __tablename__ = "typo"
             __unique__ = (("holder", "refrence"),)
-            holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
-            reference: str = ColumnFieldSpec.column(Text)
+            holder: int = ScopedField(Integer, primary_key=True, scope="holder")
+            reference: str = ColumnField(Text)
 
         with pytest.raises(ValueError, match=r"Typo.*refrence"):
             make(ModelConstraints, model=Typo).unique()
@@ -76,7 +76,7 @@ class TestDeclaredKeys:
         class ScopedWithGrants(BaseModel, RowScoped):
             __tablename__ = "scoped_with_grants"
             __privileges__ = {"readers": frozenset({Privilege.SELECT})}
-            holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
+            holder: int = ScopedField(Integer, primary_key=True, scope="holder")
 
         with pytest.raises(ValueError, match=r"ScopedWithGrants.*__privileges__"):
             make(ModelDeclaration, model=ScopedWithGrants).privileges()
@@ -85,7 +85,7 @@ class TestDeclaredKeys:
         class BadGroup(BaseModel):
             __tablename__ = "bad_group"
             __privileges__ = {"admins": frozenset({Privilege.SELECT})}
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         with pytest.raises(ValueError, match=r"BadGroup.*admins"):
             make(ModelDeclaration, model=BadGroup).privileges()
@@ -94,7 +94,7 @@ class TestDeclaredKeys:
         class Truncating(BaseModel):
             __tablename__ = "truncating"
             __privileges__ = {"writers": frozenset({"TRUNCATE"})}
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         with pytest.raises(ValueError, match=r"Truncating.*TRUNCATE"):
             make(ModelDeclaration, model=Truncating).privileges()
@@ -104,10 +104,10 @@ class AcmeDeclaredSeat(BaseModel, RowScoped):
     __tablename__ = "seats"
     __checks__ = {"status_code": "status_code IN ('active', 'removed')"}
     __partial_unique__ = {"owner": (("holder",), "is_owner")}
-    holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    status_code: str = ColumnFieldSpec.column(Text)
-    is_owner: bool = ColumnFieldSpec.column(Boolean)
+    holder: int = ScopedField(Integer, primary_key=True, scope="holder")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    status_code: str = ColumnField(Text)
+    is_owner: bool = ColumnField(Boolean)
 
 
 PartialReader = Callable[[ModelConstraints], tuple[PartialIndex, ...]]
@@ -133,7 +133,7 @@ class TestDeclaredChecks:
         class Odd(BaseModel):
             __tablename__ = "odd"
             __checks__ = {rule: "id > 0"}
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         with pytest.raises(ValueError, match=r"Odd: __checks__ rule"):
             make(ModelConstraints, model=Odd).checks()
@@ -147,7 +147,7 @@ class TestDeclaredChecks:
         class Blank(BaseModel):
             __tablename__ = "blank"
             __checks__ = {"positive": expression}
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         with pytest.raises(error, match=r"Blank: __checks__ rule 'positive'"):
             make(ModelConstraints, model=Blank).checks()
@@ -157,7 +157,7 @@ class TestDeclaredChecks:
         class Listed(BaseModel):
             __tablename__ = "listed"
             __checks__ = declared
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         with pytest.raises(InvalidType, match=r"Listed: __checks__ must be a mapping"):
             make(ModelConstraints, model=Listed).checks()
@@ -166,7 +166,7 @@ class TestDeclaredChecks:
         class Numbered(BaseModel):
             __tablename__ = "numbered"
             __checks__ = {1: "id > 0"}
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         with pytest.raises(InvalidType, match=r"Numbered: __checks__ rule 1 must be a string"):
             make(ModelConstraints, model=Numbered).checks()
@@ -230,9 +230,9 @@ class TestDeclaredPartialIndexes:
         class LooseOwner(BaseModel, RowScoped):
             __tablename__ = "loose_owner"
             __partial_unique__ = {"owner": (("roster",), "is_owner")}
-            holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
-            roster: int = ColumnFieldSpec.column(Integer)
-            is_owner: bool = ColumnFieldSpec.column(Boolean)
+            holder: int = ScopedField(Integer, primary_key=True, scope="holder")
+            roster: int = ColumnField(Integer)
+            is_owner: bool = ColumnField(Boolean)
 
         with pytest.raises(
             ValueError, match=r"C5: LooseOwner partial unique owner \(roster\) lacks the boundary"

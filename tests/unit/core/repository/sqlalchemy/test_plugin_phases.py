@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.pool import QueuePool
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.model import BaseModel, ColumnFieldSpec, RowScoped
+from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
 from loom.core.model.types import Integer
 from loom.core.stores.plugin import StoreWiring
 from loom.core.stores.profile import SERVER_PROFILE
@@ -20,13 +20,13 @@ from tests.helpers.persistence import build_backend
 
 class Plain(BaseModel):
     __tablename__ = "phase_items"
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    id: int = ColumnField(Integer, primary_key=True)
 
 
 class Scoped(BaseModel, RowScoped):
     __tablename__ = "phase_scoped"
-    holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    holder: int = ScopedField(Integer, primary_key=True, scope="holder")
+    id: int = ColumnField(Integer, primary_key=True)
 
 
 def _queued(

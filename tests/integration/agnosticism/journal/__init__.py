@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from loom.core.model import Audited, BaseModel, ColumnFieldSpec, Privilege, RowScoped
+from loom.core.model import Audited, BaseModel, ColumnField, Privilege, RowScoped, ScopedField
 from loom.core.model.types import DateTime, String, Text
 
 SCHEMA = "journal"
@@ -19,9 +19,9 @@ class Entry(BaseModel, RowScoped, Audited):
     __tablename__ = "entries"
     __scope_privileges__ = frozenset({Privilege.SELECT, Privilege.INSERT})
     __partition_by__ = ("RANGE", "at")
-    tenant: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="tenant")
-    at: dt.datetime = ColumnFieldSpec.column(DateTime(), primary_key=True)
-    body: str = ColumnFieldSpec.column(Text)
+    tenant: str = ScopedField(String(36), primary_key=True, scope="tenant")
+    at: dt.datetime = ColumnField(DateTime(), primary_key=True)
+    body: str = ColumnField(Text)
 
 
 MODELS = (Entry,)

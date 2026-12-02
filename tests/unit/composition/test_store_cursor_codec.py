@@ -14,7 +14,7 @@ from loom.composition import AppConfig, Recipe
 from loom.composition.phases import build_stores
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.discovery.base import DiscoveryResult
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores import SERVER_PROFILE, StorePluginContext
 from loom.core.stores.none import NullStorePlugin
 from loom.core.stores.repository import CursorCodec
@@ -27,7 +27,7 @@ _SQLITE = {"default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:mem
 class AcmeCursorNote(BaseModel):
     __tablename__ = "cursor_codec_notes"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 def _build(raw: dict[str, Any], *, connection_only: bool = False) -> None:

@@ -11,7 +11,7 @@ from loom.core.di.graph import DependencyGraphError
 from loom.core.di.scope import Scope
 from loom.core.execution import ExecutionScope, Kind
 from loom.core.identity import ANONYMOUS, Identity
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.repository.registration import classify_key
 from tests.unit.core.di.graph import acme
@@ -21,7 +21,7 @@ from tests.unit.core.di.graph.acme import AcmeCaller, AcmeInput
 class AcmeCompilerOrder(BaseModel):
     __tablename__ = "di_compiler_acme_orders"
 
-    id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnField(primary_key=True)
 
 
 class AcmeSettings:

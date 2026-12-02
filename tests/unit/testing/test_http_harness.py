@@ -16,7 +16,7 @@ from loom.core.command.base import Command
 from loom.core.errors import Conflict, NotFound
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import Readable
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
@@ -34,8 +34,8 @@ from tests.helpers.jobs import JobActivity
 class Product(BaseModel):
     __tablename__ = "harness_products"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=64)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=64)
 
 
 class CreateProductCmd(Command, frozen=True):
@@ -73,8 +73,8 @@ class ProductInterface(RestInterface[Product]):
 class Tag(BaseModel):
     __tablename__ = "harness_tags"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    label: str = ColumnFieldSpec.column(length=64)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    label: str = ColumnField(length=64)
 
 
 class GetTagUseCase(UseCase[Tag, Tag | None]):
@@ -353,8 +353,8 @@ class TestDisableRoutesForwarding:
 class AcmeItem(BaseModel):
     __tablename__ = "harness_acme_items"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=64)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=64)
 
 
 class AcmeItemLookup(Readable[AcmeItem], Protocol):

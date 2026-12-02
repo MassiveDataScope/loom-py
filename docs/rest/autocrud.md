@@ -6,18 +6,18 @@ Two lines declare a complete CRUD surface — no boilerplate use cases needed.
 ## Minimal example
 
 ```python
-from loom.core.model import ColumnFieldSpec, TimestampedModel
+from loom.core.model import ColumnField, TimestampedModel
 from loom.rest.model import PaginationMode, RestInterface
 
 
 class Product(TimestampedModel):
     __tablename__ = "products"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    sku: str = ColumnFieldSpec.column(length=64, unique=True, index=True)
-    name: str = ColumnFieldSpec.column(length=150)
-    price_cents: int = ColumnFieldSpec.column()
-    stock: int = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    sku: str = ColumnField(length=64, unique=True, index=True)
+    name: str = ColumnField(length=150)
+    price_cents: int = ColumnField()
+    stock: int = ColumnField()
 
 
 class ProductInterface(RestInterface[Product]):
@@ -104,7 +104,7 @@ Only scalar columns of the use case's own model qualify; a related model's
 column, a JSON, array or text-search column, and a field reference rooted at
 another model fail compilation. An enum mixed with a scalar type, such as a
 `StrEnum` or `IntEnum`, is a scalar column of that type; a plain `Enum` or a
-`Literal` needs a declared column type (e.g. `ColumnFieldSpec.column(String(16))`), and
+`Literal` needs a declared column type (e.g. `ColumnField(String(16))`), and
 a SQLAlchemy model refuses one without it. `ALL` (from `loom.rest`)
 declares every scalar column, those the response does not show included, and
 logs a warning naming the route at startup.
@@ -114,7 +114,7 @@ and takes ISO 8601 text. The inferred `Time` column has no time zone and
 holds no UTC offset, so a `time` with an offset answers
 `400 query_validation` as a filter value and `422 boundary_validation` in a
 create or update body. A `Time` column with time zone
-(`ColumnFieldSpec.column(ColumnType("Time", kwargs={"timezone": True}))`) keeps the
+(`ColumnField(ColumnType("Time", kwargs={"timezone": True}))`) keeps the
 written offset on Postgres (`timetz`; startup refuses it on any other
 dialect) and takes only a `time` with an offset, answering the same `400` or
 `422` for a naive one; a JSON column keeps the offset as ISO text. On

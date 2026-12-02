@@ -27,7 +27,7 @@ from loom.celery.runtime import CeleryRuntime
 from loom.composition import AppConfig
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.model.types import Integer
 from loom.stores.sqlalchemy.schema import compile_all, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -43,7 +43,7 @@ class _Unserved(BaseModel):
     """Compiled by someone else in the process; not a model of this worker."""
 
     __tablename__ = _TABLE
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    id: int = ColumnField(Integer, primary_key=True)
 
 
 @pytest.fixture(autouse=True)

@@ -6,18 +6,18 @@ Two lines declare a complete CRUD surface — no boilerplate use cases needed.
 ## Minimal example
 
 ```python
-from loom.core.model import ColumnFieldSpec, TimestampedModel
+from loom.core.model import ColumnField, TimestampedModel
 from loom.rest.model import PaginationMode, RestInterface
 
 
 class Product(TimestampedModel):
     __tablename__ = "products"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    sku: str = ColumnFieldSpec.column(length=64, unique=True, index=True)
-    name: str = ColumnFieldSpec.column(length=150)
-    price_cents: int = ColumnFieldSpec.column()
-    stock: int = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    sku: str = ColumnField(length=64, unique=True, index=True)
+    name: str = ColumnField(length=150)
+    price_cents: int = ColumnField()
+    stock: int = ColumnField()
 
 
 class ProductInterface(RestInterface[Product]):

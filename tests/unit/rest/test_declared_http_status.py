@@ -152,7 +152,7 @@ from http import HTTPStatus
 from typing import Any
 
 from loom.core.errors import CodedError
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 
@@ -160,8 +160,8 @@ from loom.rest.model import RestInterface, RestRoute
 class Record(BaseModel):
     __tablename__ = "declared_http_records"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=50)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=50)
 
 
 class QueryCode(StrEnum):
@@ -222,7 +222,7 @@ from enum import StrEnum
 from typing import Any
 
 from loom.core.errors import CodedError
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 
@@ -230,8 +230,8 @@ from loom.rest.model import RestInterface, RestRoute
 class Record(BaseModel):
     __tablename__ = "misdeclared_http_records"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=50)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=50)
 
 
 class QueryCode(StrEnum):

@@ -10,7 +10,7 @@ import pytest
 
 from loom.core.command import Command
 from loom.core.errors import BoundaryValidationError
-from loom.core.model import ColumnFieldSpec, KeyHash
+from loom.core.model import ColumnField, KeyHash
 from loom.core.stores.repository import Creatable, Readable, Updatable
 
 from .conftest import AcmeContractListing, BackendCase, CreateListing, require
@@ -23,7 +23,7 @@ _NORTH = CreateListing(portal="north", external_id="7")
 class AcmeContractCodedListing(AcmeContractListing):
     __tablename__ = "contract_coded_listings"
 
-    listing_key: str = ColumnFieldSpec.column(derived=KeyHash.sha256(), length=64)
+    listing_key: str = ColumnField(derived=KeyHash.sha256(), length=64)
 
 
 class UpdateListingKey(Command, frozen=True):

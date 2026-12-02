@@ -1,6 +1,6 @@
 """Core inference of the column type of every annotated field, settled once.
 
-A field declares its column type with ``Annotated`` or ``ColumnFieldSpec.column``; otherwise
+A field declares its column type with ``Annotated`` or ``ColumnField``; otherwise
 it is inferred from the annotation, and a field with no type loom can infer comes
 back undeclared with its reason. JSON fields carry the shape of what they store.
 """
@@ -146,7 +146,7 @@ class FieldSource:
     def declaration(self, declared: ColumnFieldSpec | None = None) -> FieldDeclaration:
         """The column type and ``Field`` this field declares, before any inference.
 
-        A ``ColumnFieldSpec.column`` supplies the ``Field``, and its column type wins over the
+        A ``ColumnField`` supplies the ``Field``, and its column type wins over the
         one in ``Annotated``; without one, ``Annotated`` supplies both.
         ``derives_in_annotation`` tells whether any ``Field`` in ``Annotated``
         declares ``derived=``, whichever ``Field`` wins.
@@ -502,7 +502,7 @@ class AnnotatedClass:
         ``typing.get_type_hints``.
 
         Args:
-            declared: ``ColumnFieldSpec.column`` declarations by field name.
+            declared: ``ColumnField`` declarations by field name.
             exclude: Field names that are not columns, such as relations.
         """
         declared = declared or {}

@@ -8,7 +8,7 @@ from sqlalchemy import MetaData, Table, create_engine
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
-from loom.core.model import BaseModel, ColumnFieldSpec, Privilege, RowScoped
+from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
 from loom.core.model.partition import PartitionRange
 from loom.core.model.scoped import ScopeColumn, ScopedTable
 from loom.core.model.types import Integer, String, Text
@@ -40,9 +40,9 @@ from tests.helpers.recording_executor import RecordingExecutor
 
 class AcmeScopedNote(BaseModel, RowScoped):
     __tablename__ = "notes"
-    key: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="holder")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    editor: str = ColumnFieldSpec.scoped(Text, scope="editor", on="write", elevable=True)
+    key: str = ScopedField(String(36), primary_key=True, scope="holder")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    editor: str = ScopedField(Text, scope="editor", on="write", elevable=True)
 
 
 class Kind(BaseModel):
@@ -51,8 +51,8 @@ class Kind(BaseModel):
         "readers": frozenset({Privilege.SELECT}),
         "writers": frozenset({Privilege.INSERT}),
     }
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(Text)
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    name: str = ColumnField(Text)
 
 
 def _metadata(schema: str = "s1") -> MetaData:
@@ -280,8 +280,8 @@ class TestListenerRegistration:
 
 class AcmeDdlLedger(BaseModel, RowScoped):
     __tablename__ = "ledger"
-    holder: int = ColumnFieldSpec.scoped(Integer, primary_key=True, scope="holder")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    holder: int = ScopedField(Integer, primary_key=True, scope="holder")
+    id: int = ColumnField(Integer, primary_key=True)
 
 
 class TestScopedListeners:

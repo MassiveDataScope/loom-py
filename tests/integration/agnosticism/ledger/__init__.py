@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from loom.core.model import BaseModel, ColumnFieldSpec, OnDelete, Privilege, RowScoped
+from loom.core.model import BaseModel, ColumnField, OnDelete, Privilege, RowScoped, ScopedField
 from loom.core.model.types import BigInteger, DateTime, Integer, Numeric, Text
 
 SCHEMA = "ledger"
@@ -20,25 +20,25 @@ SCOPE_BINDINGS = {"account": "identity.account"}
 class Account(BaseModel):
     __tablename__ = "accounts"
     __privileges__ = {"readers": frozenset({Privilege.SELECT})}
-    id: int = ColumnFieldSpec.column(BigInteger, primary_key=True)
-    label: str = ColumnFieldSpec.column(Text)
+    id: int = ColumnField(BigInteger, primary_key=True)
+    label: str = ColumnField(Text)
 
 
 class Entry(BaseModel, RowScoped):
     __tablename__ = "entries"
     __unique__ = (("account_id", "reference"),)
     __indexes__ = (("account_id", "booked_on"),)
-    account_id: int = ColumnFieldSpec.scoped(
+    account_id: int = ScopedField(
         BigInteger,
         primary_key=True,
         scope="account",
         foreign_key="accounts.id",
         on_delete=OnDelete.RESTRICT,
     )
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    reference: str = ColumnFieldSpec.column(Text)
-    booked_on: dt.datetime = ColumnFieldSpec.column(DateTime())
-    amount: float = ColumnFieldSpec.column(Numeric(precision=10, scale=2))
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    reference: str = ColumnField(Text)
+    booked_on: dt.datetime = ColumnField(DateTime())
+    amount: float = ColumnField(Numeric(precision=10, scale=2))
 
 
 MODELS = (Account, Entry)

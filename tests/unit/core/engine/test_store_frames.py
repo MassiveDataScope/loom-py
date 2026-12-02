@@ -23,7 +23,7 @@ from loom.core.di.scope import Scope
 from loom.core.engine.compiler import CompilationError, UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import UndeclaredStoreWrite
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.repository.registration import classify_key
@@ -45,16 +45,16 @@ AUDIT = StoreKey("audit")
 class _Order(BaseModel):
     __tablename__ = "frame_orders"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    ref: str = ColumnFieldSpec.column(length=16)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    ref: str = ColumnField(length=16)
 
 
 class _AuditEntry(BaseModel):
     __tablename__ = "frame_audit_entries"
     __store__ = "audit"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    note: str = ColumnFieldSpec.column(length=16)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    note: str = ColumnField(length=16)
 
 
 class _NewOrder(Command, frozen=True):

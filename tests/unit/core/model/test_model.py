@@ -9,7 +9,7 @@ from msgspec import UnsetType
 from loom.core.model import (
     BaseModel,
     Cardinality,
-    ColumnFieldSpec,
+    ColumnField,
     ModelDeclaration,
     OnDelete,
     ProjectionField,
@@ -20,10 +20,10 @@ from loom.testing import make
 
 class AcmeModelProduct(BaseModel):
     __tablename__ = "products"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=120)
-    price: float = ColumnFieldSpec.column()
-    active: bool = ColumnFieldSpec.column(default=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=120)
+    price: float = ColumnField()
+    active: bool = ColumnField(default=True)
 
     reviews: list[dict[str, object]] = RelationField(
         foreign_key="product_id",
@@ -43,8 +43,8 @@ class AcmeModelProduct(BaseModel):
 
 class _Line(BaseModel):
     __tablename__ = "lines"
-    order_id: int = ColumnFieldSpec.column(primary_key=True)
-    line_no: int = ColumnFieldSpec.column(primary_key=True)
+    order_id: int = ColumnField(primary_key=True)
+    line_no: int = ColumnField(primary_key=True)
 
 
 class TestModelMetadata:

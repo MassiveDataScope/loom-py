@@ -33,7 +33,7 @@ from loom.core.job.context import (
     add_pending_publish,
     clear_pending_dispatches,
 )
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.uow.abc import UnitOfWork
@@ -62,23 +62,23 @@ FAILURES: dict[StoreKey, BaseException] = {}
 class _Order(BaseModel):
     __tablename__ = "owned_orders"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    ref: str = ColumnFieldSpec.column(length=16)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    ref: str = ColumnField(length=16)
 
 
 class _Entry(BaseModel):
     __tablename__ = "owned_entries"
     __store__ = "audit"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    ref: str = ColumnFieldSpec.column(length=16)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    ref: str = ColumnField(length=16)
 
 
 class _Event(BaseModel):
     __tablename__ = "owned_events"
     __store__ = "events"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 class _New(Command, frozen=True):

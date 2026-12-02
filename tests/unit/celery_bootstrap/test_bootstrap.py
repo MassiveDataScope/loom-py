@@ -20,7 +20,7 @@ from loom.core.discovery.base import DiscoveryResult
 from loom.core.discovery.worker import DiscoveryEvent, DuplicateJobName
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.registry import UseCaseRegistry
 
 # ---------------------------------------------------------------------------
@@ -41,8 +41,8 @@ class _SyncJob(Job[int]):
 class _DiscoveredModel(BaseModel):
     __tablename__ = "discovered_model_bootstrap_test"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=120)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=120)
 
 
 def _make_config(extra: dict[str, Any] | None = None) -> ConfigContext:
@@ -140,15 +140,15 @@ class TestBootstrapWorkerTaskRegistration:
             (package / "__init__.py").write_text(
                 "from loom.core.job.callback import JobCallback\n"
                 "from loom.core.job.job import Job\n"
-                "from loom.core.model import BaseModel, ColumnFieldSpec\n"
+                "from loom.core.model import BaseModel, ColumnField\n"
                 "class _SyncJob(Job[int]):\n"
                 "    def execute(self, value: int = 0) -> int: return value * 2\n"
                 "class _FixtureCallback(JobCallback):\n"
                 "    def on_success(self, job_id, result, **context): pass\n"
                 "class _DiscoveredModel(BaseModel):\n"
                 "    __tablename__ = 'discovered_model_bootstrap_test'\n"
-                "    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)\n"
-                "    name: str = ColumnFieldSpec.column(length=120)\n"
+                "    id: int = ColumnField(primary_key=True, autoincrement=True)\n"
+                "    name: str = ColumnField(length=120)\n"
             )
 
         config_path = tmp_path / "worker.yaml"

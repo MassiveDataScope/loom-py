@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnFieldSpec, OnDelete
+from loom.core.model import BaseModel, ColumnField, OnDelete
 
 
 class CreateProductCategoryLink(Command, frozen=True):
@@ -12,8 +12,6 @@ class CreateProductCategoryLink(Command, frozen=True):
 class ProductCategoryLink(BaseModel):
     __tablename__ = "product_category_links"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    product_id: int = ColumnFieldSpec.column(foreign_key="products.id", on_delete=OnDelete.CASCADE)
-    category_id: int = ColumnFieldSpec.column(
-        foreign_key="categories.id", on_delete=OnDelete.CASCADE
-    )
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    product_id: int = ColumnField(foreign_key="products.id", on_delete=OnDelete.CASCADE)
+    category_id: int = ColumnField(foreign_key="categories.id", on_delete=OnDelete.CASCADE)

@@ -29,7 +29,7 @@ from typing import Any
 from loom.core.command import Command
 from loom.core.errors import ForeignSessionError, NotFound
 from loom.core.identity import current_identity
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.auth import AuthenticationUnavailable
@@ -41,8 +41,8 @@ SEEN: list[tuple[asyncio.AbstractEventLoop, object]] = []
 class Item(BaseModel):
     __tablename__ = "contract_items"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=50)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=50)
 
 
 class NewItem(Command, frozen=True):

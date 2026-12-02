@@ -8,7 +8,7 @@ from pathlib import Path
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
 _APP_MODELS = """
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.model.types import Integer
 
 
@@ -18,7 +18,7 @@ class Plain:
 
 class Kind(BaseModel):
     __tablename__ = "kinds"
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    id: int = ColumnField(Integer, primary_key=True)
 """
 
 _WITHOUT_FASTAPI = """

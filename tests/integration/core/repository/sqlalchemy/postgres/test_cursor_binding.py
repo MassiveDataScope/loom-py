@@ -20,7 +20,7 @@ from loom.core.cache import (
 )
 from loom.core.command import Command
 from loom.core.errors import UnsupportedQuery
-from loom.core.model import BaseModel, ColumnFieldSpec, DateTime
+from loom.core.model import BaseModel, ColumnField, DateTime
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import (
     CursorCodec,
@@ -47,8 +47,8 @@ _QUERY = make(
 class Reading(BaseModel):
     __tablename__ = "loom_it_cursor_readings"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    taken_at: datetime = ColumnFieldSpec.column(DateTime(tz=False))
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    taken_at: datetime = ColumnField(DateTime(tz=False))
 
 
 class CreateReading(Command, frozen=True):

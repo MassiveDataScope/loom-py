@@ -7,7 +7,7 @@ from sqlalchemy import MetaData
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
-from loom.core.model import BaseModel, ColumnFieldSpec, Privilege, RowScoped
+from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
 from loom.core.model.types import DateTime, Integer, String, Text
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 
@@ -16,15 +16,15 @@ class Event(BaseModel, RowScoped):
     __tablename__ = "events"
     __scope_privileges__ = frozenset({Privilege.SELECT})
     __partition_by__ = ("RANGE", "at")
-    owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
-    at: dt.datetime = ColumnFieldSpec.column(DateTime(), primary_key=True)
-    kind: str = ColumnFieldSpec.column(Text)
+    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+    at: dt.datetime = ColumnField(DateTime(), primary_key=True)
+    kind: str = ColumnField(Text)
 
 
 class AcmePartitionItem(BaseModel, RowScoped):
     __tablename__ = "items"
-    owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+    id: int = ColumnField(Integer, primary_key=True)
 
 
 def _metadata(*models: type) -> MetaData:
@@ -53,8 +53,8 @@ class TestPartitionedTables:
         class Wrong(BaseModel, RowScoped):
             __tablename__ = "wrong"
             __partition_by__ = ("HASH", "at")
-            owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
-            at: dt.datetime = ColumnFieldSpec.column(DateTime(), primary_key=True)
+            owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+            at: dt.datetime = ColumnField(DateTime(), primary_key=True)
 
         with pytest.raises(ValueError, match="only RANGE partitioning"):
             _metadata(Wrong)
@@ -70,9 +70,9 @@ class TestPartitionedTables:
 
         class EventNote(BaseModel, RowScoped):
             __tablename__ = "event_notes"
-            owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
-            event_kind: str = ColumnFieldSpec.column(Text, foreign_key="events.kind")
+            owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+            id: int = ColumnField(Integer, primary_key=True)
+            event_kind: str = ColumnField(Text, foreign_key="events.kind")
 
         with pytest.raises(ValueError, match=r"C6: EventNote\.event_kind needs a key"):
             _metadata(Event, EventNote)
@@ -80,9 +80,9 @@ class TestPartitionedTables:
     def test_a_foreign_key_to_a_partitioned_table_on_its_partition_column_compiles(self) -> None:
         class EventMark(BaseModel, RowScoped):
             __tablename__ = "event_marks"
-            owner_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="owner")
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
-            event_at: dt.datetime = ColumnFieldSpec.column(DateTime(), foreign_key="events.at")
+            owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+            id: int = ColumnField(Integer, primary_key=True)
+            event_at: dt.datetime = ColumnField(DateTime(), foreign_key="events.at")
 
         table = _metadata(Event, EventMark).tables["event_marks"]
 

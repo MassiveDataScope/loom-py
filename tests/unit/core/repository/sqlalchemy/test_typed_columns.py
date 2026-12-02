@@ -14,7 +14,7 @@ from sqlalchemy import and_, bindparam, func, select, text
 
 from loom.core.command import Command
 from loom.core.errors import BoundaryValidationError, UnknownKey
-from loom.core.model import JSON, BaseModel, ColumnFieldSpec, ColumnType, LoomStruct, String
+from loom.core.model import JSON, BaseModel, ColumnField, ColumnType, LoomStruct, String
 from loom.core.model.enums import Cardinality
 from loom.core.model.relation import RelationField
 from loom.core.stores.repository import CursorCodec
@@ -41,9 +41,9 @@ _CODEC = CursorCodec(signing="ephemeral")
 class _Doc(BaseModel):
     __tablename__ = "typed_docs"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    stamped_at: datetime = ColumnFieldSpec.column()
-    meta: dict[str, Any] = ColumnFieldSpec.column(JSON)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    stamped_at: datetime = ColumnField()
+    meta: dict[str, Any] = ColumnField(JSON)
 
 
 class _CreateDoc(Command, frozen=True):
@@ -64,9 +64,9 @@ class _Level(IntEnum):
 class _Case(BaseModel):
     __tablename__ = "typed_cases"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    state: _State = ColumnFieldSpec.column(length=16)
-    level: _Level = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    state: _State = ColumnField(length=16)
+    level: _Level = ColumnField()
 
 
 class _CreateCase(Command, frozen=True):
@@ -82,8 +82,8 @@ class _Shade(Enum):
 class _Swatch(BaseModel):
     __tablename__ = "typed_swatches"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    shade: _Shade = ColumnFieldSpec.column(String(16))
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    shade: _Shade = ColumnField(String(16))
 
 
 class _CreateSwatch(Command, frozen=True):
@@ -93,9 +93,9 @@ class _CreateSwatch(Command, frozen=True):
 class _Mark(BaseModel):
     __tablename__ = "typed_marks"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    shade: _Shade = ColumnFieldSpec.column(JSON)
-    noted_at: datetime = ColumnFieldSpec.column(JSON)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    shade: _Shade = ColumnField(JSON)
+    noted_at: datetime = ColumnField(JSON)
 
 
 class _CreateMark(Command, frozen=True):
@@ -106,10 +106,10 @@ class _CreateMark(Command, frozen=True):
 class _Slot(BaseModel):
     __tablename__ = "typed_slots"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    opens_at: time = ColumnFieldSpec.column()
-    noted_at: time = ColumnFieldSpec.column(JSON)
-    closes_at: time = ColumnFieldSpec.column(ColumnType("Time", kwargs=(("timezone", True),)))
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    opens_at: time = ColumnField()
+    noted_at: time = ColumnField(JSON)
+    closes_at: time = ColumnField(ColumnType("Time", kwargs=(("timezone", True),)))
 
 
 class _CreateSlot(Command, frozen=True):
@@ -121,8 +121,8 @@ class _CreateSlot(Command, frozen=True):
 class _Badge(BaseModel):
     __tablename__ = "typed_badges"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    ref: UUID = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    ref: UUID = ColumnField()
 
 
 class _CreateBadge(Command, frozen=True):
@@ -132,7 +132,7 @@ class _CreateBadge(Command, frozen=True):
 class _Pass(BaseModel):
     __tablename__ = "typed_passes"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
     ref: UUID
 
 
@@ -148,15 +148,15 @@ class _CustomerOut(LoomStruct, rename="camel"):
 class _Customer(BaseModel):
     __tablename__ = "typed_customers"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    full_name: str = ColumnFieldSpec.column(length=64)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    full_name: str = ColumnField(length=64)
 
 
 class _Ticket(BaseModel):
     __tablename__ = "typed_tickets"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    customer_id: int = ColumnFieldSpec.column(foreign_key="typed_customers.id")
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    customer_id: int = ColumnField(foreign_key="typed_customers.id")
     customer: _CustomerOut | None = RelationField(
         foreign_key="typed_customers.id", cardinality=Cardinality.MANY_TO_ONE
     )
@@ -171,9 +171,9 @@ class _Ticket(BaseModel):
 class _Tag(BaseModel):
     __tablename__ = "typed_tags"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    ticket_id: int = ColumnFieldSpec.column(foreign_key="typed_tickets.id")
-    label_text: str = ColumnFieldSpec.column(length=32)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    ticket_id: int = ColumnField(foreign_key="typed_tickets.id")
+    label_text: str = ColumnField(length=32)
 
 
 class _CreateCustomer(Command, frozen=True):

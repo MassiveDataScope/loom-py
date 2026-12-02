@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 
@@ -40,8 +40,8 @@ from loom.rest.model import RestInterface, RestRoute
 class AiGateRecord(BaseModel):
     __tablename__ = "aigate_records_fixture"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=50)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=50)
 
 
 class AiGatePingUseCase(UseCase[AiGateRecord, str]):

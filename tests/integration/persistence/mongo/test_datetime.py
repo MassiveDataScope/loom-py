@@ -13,7 +13,7 @@ import msgspec
 import pytest
 from pymongo import AsyncMongoClient
 
-from loom.core.model import BaseModel, ColumnFieldSpec, ServerDefault
+from loom.core.model import BaseModel, ColumnField, ServerDefault
 from loom.core.stores.repository import CursorCodec
 from loom.stores.mongo.repository import MongoRepository
 from tests.unit.core.repository.contract.conftest import SEED
@@ -26,9 +26,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.mongo]
 class Event(BaseModel):
     __tablename__ = "events"
 
-    id: str = ColumnFieldSpec.column(primary_key=True, server_default=ServerDefault.UUID4)
-    at: datetime = ColumnFieldSpec.column()
-    created_at: datetime | None = ColumnFieldSpec.column(
+    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
+    at: datetime = ColumnField()
+    created_at: datetime | None = ColumnField(
         server_default=ServerDefault.NOW, nullable=True, default=None
     )
 

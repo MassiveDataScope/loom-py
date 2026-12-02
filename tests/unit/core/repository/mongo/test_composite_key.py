@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.config import ConfigError
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import CursorCodec
 from loom.stores.mongo.repository import MongoRepository
 
@@ -14,8 +14,8 @@ from ._fake import FakeCollection
 
 class AcmeMongoLine(BaseModel):
     __tablename__ = "lines"
-    order_id: str = ColumnFieldSpec.column(primary_key=True)
-    id: str = ColumnFieldSpec.column(primary_key=True)
+    order_id: str = ColumnField(primary_key=True)
+    id: str = ColumnField(primary_key=True)
 
 
 class TestMongoCompositeKey:

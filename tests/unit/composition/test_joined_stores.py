@@ -14,7 +14,7 @@ import pytest
 from loom.composition import AppConfig, Application
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import RepoFor
 from loom.core.use_case import Joined, UseCase
 from loom.core.use_case.errors import (
@@ -30,14 +30,14 @@ pytestmark = pytest.mark.timeout(30)
 class AcmeJoinedInvoice(BaseModel):
     __tablename__ = "joined_stores_invoices"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 class AcmeJoinedAuditEntry(BaseModel):
     __tablename__ = "joined_stores_audit_entries"
     __store__ = "audit"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 class _Audited(UseCase[AcmeJoinedInvoice, None]):

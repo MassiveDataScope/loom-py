@@ -214,7 +214,7 @@ class BaseModel(LoomStruct, metaclass=LoomStructMeta):  # type: ignore[metaclass
     """Base for all loom domain models.
 
     Subclasses must declare ``__tablename__`` and provide typed attributes.
-    Column metadata is optional via ``ColumnFieldSpec.column(...)``. ``__store__`` names
+    Column metadata is optional via ``ColumnField(...)``. ``__store__`` names
     the store holding the model, ``default`` when left out
     (:func:`loom.core.stores.catalog.store_of`).
     """

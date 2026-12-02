@@ -19,15 +19,15 @@ Swagger UI is available at `http://localhost:8000/docs`.
 ### Simple model (`User`)
 
 ```python
-from loom.core.model import ColumnFieldSpec, TimestampedModel
+from loom.core.model import ColumnField, TimestampedModel
 
 
 class User(TimestampedModel):
     __tablename__ = "users"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    full_name: str = ColumnFieldSpec.column(length=120)
-    email: str = ColumnFieldSpec.column(length=255, unique=True, index=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    full_name: str = ColumnField(length=120)
+    email: str = ColumnField(length=255, unique=True, index=True)
 ```
 
 `TimestampedModel` adds `created_at` / `updated_at` columns automatically.
@@ -35,19 +35,19 @@ class User(TimestampedModel):
 ### Model with a foreign key and cascade delete (`Address`)
 
 ```python
-from loom.core.model import BaseModel, ColumnFieldSpec, OnDelete
+from loom.core.model import BaseModel, ColumnField, OnDelete
 
 
 class Address(BaseModel):
     __tablename__ = "addresses"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    user_id: int = ColumnFieldSpec.column(foreign_key="users.id", on_delete=OnDelete.CASCADE, index=True)
-    label: str = ColumnFieldSpec.column(length=80)
-    street: str = ColumnFieldSpec.column(length=255)
-    city: str = ColumnFieldSpec.column(length=120)
-    country: str = ColumnFieldSpec.column(length=120)
-    zip_code: str = ColumnFieldSpec.column(length=20)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    user_id: int = ColumnField(foreign_key="users.id", on_delete=OnDelete.CASCADE, index=True)
+    label: str = ColumnField(length=80)
+    street: str = ColumnField(length=255)
+    city: str = ColumnField(length=120)
+    country: str = ColumnField(length=120)
+    zip_code: str = ColumnField(length=20)
 ```
 
 `OnDelete.CASCADE` propagates deletions to child rows at the DB level.
@@ -58,12 +58,12 @@ class Address(BaseModel):
 class Product(TimestampedModel):
     __tablename__ = "products"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    sku: str = ColumnFieldSpec.column(length=64, unique=True, index=True)
-    name: str = ColumnFieldSpec.column(length=150)
-    category: str = ColumnFieldSpec.column(length=120, index=True)
-    price_cents: int = ColumnFieldSpec.column()
-    stock: int = ColumnFieldSpec.column()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    sku: str = ColumnField(length=64, unique=True, index=True)
+    name: str = ColumnField(length=150)
+    category: str = ColumnField(length=120, index=True)
+    price_cents: int = ColumnField()
+    stock: int = ColumnField()
 ```
 
 ---

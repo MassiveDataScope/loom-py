@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.model import BaseModel, ColumnFieldSpec, Integer
+from loom.core.model import BaseModel, ColumnField, Integer
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     StoreCatalog,
@@ -41,7 +41,7 @@ class TestSharedSettings:
         class AcmeSettingsRecord(BaseModel):
             __tablename__ = "acme_settings_records"
             __store__ = "settings"
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         with pytest.raises(ConfigError, match=r"'settings' is reserved"):
             store_of(AcmeSettingsRecord)

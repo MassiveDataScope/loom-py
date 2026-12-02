@@ -8,7 +8,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import AddConstraint, CreateIndex
 
 from loom.core.config import ConfigError
-from loom.core.model import BaseModel, ColumnFieldSpec, OnDelete, PartialKind, RowScoped
+from loom.core.model import BaseModel, ColumnField, OnDelete, PartialKind, RowScoped, ScopedField
 from loom.core.model.types import Boolean, Integer, String, Text
 from loom.stores.sqlalchemy.schema import compile_all, configured_naming_convention
 from tests.unit.core.doubles import partial_index_model
@@ -25,9 +25,9 @@ CONVENTION = {
 class Roster(BaseModel, RowScoped):
     __tablename__ = "rosters"
     __unique__ = (("tenant_id", "code"),)
-    tenant_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="tenant")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    code: str = ColumnFieldSpec.column(Text)
+    tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    code: str = ColumnField(Text)
 
 
 class AcmeConstraintSeat(BaseModel, RowScoped):
@@ -36,13 +36,11 @@ class AcmeConstraintSeat(BaseModel, RowScoped):
     __partial_unique__ = {"owner": (("tenant_id", "roster_id"), "is_owner")}
     __partial_indexes__ = {"active": (("tenant_id", "roster_id"), "status_code = 'active'")}
     __indexes__ = (("tenant_id", "status_code"),)
-    tenant_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="tenant")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    roster_id: int = ColumnFieldSpec.column(
-        Integer, foreign_key="rosters.id", on_delete=OnDelete.CASCADE
-    )
-    status_code: str = ColumnFieldSpec.column(Text)
-    is_owner: bool = ColumnFieldSpec.column(Boolean)
+    tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    roster_id: int = ColumnField(Integer, foreign_key="rosters.id", on_delete=OnDelete.CASCADE)
+    status_code: str = ColumnField(Text)
+    is_owner: bool = ColumnField(Boolean)
 
 
 def _compiled(convention: dict[str, str] | None = None) -> MetaData:
@@ -101,10 +99,10 @@ class TestDeclaredConstraints:
         class LooseSeat(BaseModel, RowScoped):
             __tablename__ = "loose_seats"
             __partial_unique__ = {"owner": (("roster_id",), "is_owner")}
-            tenant_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="tenant")
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-            roster_id: int = ColumnFieldSpec.column(Integer)
-            is_owner: bool = ColumnFieldSpec.column(Boolean)
+            tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
+            id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+            roster_id: int = ColumnField(Integer)
+            is_owner: bool = ColumnField(Boolean)
 
         metadata = MetaData()
         with pytest.raises(ValueError, match=r"C5: LooseSeat partial unique owner"):
@@ -114,8 +112,8 @@ class TestDeclaredConstraints:
         class OpenSeat(BaseModel, RowScoped):
             __tablename__ = "open_seats"
             __partial_indexes__ = {"open": (("roster_id",), "roster_id > 0")}
-            tenant_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="tenant")
-            roster_id: int = ColumnFieldSpec.column(Integer)
+            tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
+            roster_id: int = ColumnField(Integer)
 
         metadata = MetaData()
 
@@ -181,7 +179,7 @@ class TestDeclaredConstraints:
         class Verbose(BaseModel):
             __tablename__ = "verbose"
             __checks__ = {rule: "id > 0"}
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         compile_all(Verbose, metadata=MetaData())
         metadata = MetaData(naming_convention=CONVENTION)
@@ -202,8 +200,8 @@ class TestDeclaredConstraints:
         class Indexed(BaseModel):
             __tablename__ = "t" * 50
             __indexes__ = (("long_column",),)
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
-            long_column: int = ColumnFieldSpec.column(Integer)
+            id: int = ColumnField(Integer, primary_key=True)
+            long_column: int = ColumnField(Integer)
 
         metadata = MetaData()
         with pytest.raises(ValueError, match=r"Indexed: __indexes__ \(long_column\).*63 bytes"):
@@ -212,14 +210,10 @@ class TestDeclaredConstraints:
 
 class Shift(BaseModel, RowScoped):
     __tablename__ = "shifts"
-    tenant_id: str = ColumnFieldSpec.scoped(String(36), primary_key=True, scope="tenant")
-    id: int = ColumnFieldSpec.column(Integer, primary_key=True, autoincrement=True)
-    roster_id: int = ColumnFieldSpec.column(
-        Integer, foreign_key="rosters.id", on_delete=OnDelete.CASCADE
-    )
-    cover_id: int = ColumnFieldSpec.column(
-        Integer, foreign_key="rosters.id", on_delete=OnDelete.CASCADE
-    )
+    tenant_id: str = ScopedField(String(36), primary_key=True, scope="tenant")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    roster_id: int = ColumnField(Integer, foreign_key="rosters.id", on_delete=OnDelete.CASCADE)
+    cover_id: int = ColumnField(Integer, foreign_key="rosters.id", on_delete=OnDelete.CASCADE)
 
 
 class TestConstraintNameCollisions:
@@ -249,7 +243,7 @@ class TestConstraintNameCollisions:
             __tablename__ = "clash"
             __checks__ = {"uq_clash_rule": "id > 0"}
             __partial_unique__ = {"rule": (("id",), "id > 0")}
-            id: int = ColumnFieldSpec.column(Integer, primary_key=True)
+            id: int = ColumnField(Integer, primary_key=True)
 
         metadata = MetaData()
         with pytest.raises(ValueError, match=r"Clash: table clash has two constraints or indexes"):

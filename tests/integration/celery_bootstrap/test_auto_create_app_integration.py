@@ -15,7 +15,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.job import JobService
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import CursorCodec
 from loom.core.use_case import Input
 from loom.core.use_case.factory import UseCaseFactory
@@ -39,8 +39,8 @@ from tests.helpers.persistence import open_session_manager_at
 class _Record(BaseModel):
     __tablename__ = "records_celery_integration"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    name: str = ColumnFieldSpec.column(length=120)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=120)
 
 
 class _CreateRecordCommand(Command, frozen=True):

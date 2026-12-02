@@ -22,7 +22,7 @@ from loom.core.execution import (
 )
 from loom.core.identity import Identity, current_caller, current_identity
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.repository.registration import classify_key
@@ -331,7 +331,7 @@ class AcmeAuditEntry(BaseModel):
     __tablename__ = "executor_scope_audit_entries"
     __store__ = "audit"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 class AcmeAudited(Run):

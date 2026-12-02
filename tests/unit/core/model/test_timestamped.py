@@ -9,9 +9,11 @@ import pytest
 
 from loom.core.model import (
     BaseModel,
-    ColumnFieldSpec,
+    ColumnField,
+    CreatedAtField,
     ModelDeclaration,
     TimestampedModel,
+    UpdatedAtField,
 )
 from loom.core.model.enums import ServerDefault, ServerOnUpdate
 from loom.testing import make
@@ -19,7 +21,7 @@ from loom.testing import make
 
 class Order(TimestampedModel):
     __tablename__ = "orders"
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
     total: float = 0.0
 
 
@@ -59,15 +61,15 @@ class TestTimestampedModel:
 class AcmeEvent(BaseModel):
     __tablename__ = "acme_events"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    created_at: datetime | None = ColumnFieldSpec.created_at()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    created_at: datetime | None = CreatedAtField()
 
 
 class AcmeDraft(BaseModel):
     __tablename__ = "acme_drafts"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
-    updated_at: datetime | None = ColumnFieldSpec.updated_at()
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    updated_at: datetime | None = UpdatedAtField()
 
 
 class TestSeparableTimestamps:

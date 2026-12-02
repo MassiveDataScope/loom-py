@@ -17,7 +17,7 @@ class RowScoped:
     """Mark a model as row-scoped; adds no column.
 
     The product names the scope on one of the model's columns with
-    ``ColumnFieldSpec.scoped(scope=...)``. A read-only scoped table narrows
+    ``ColumnField(scope=...)``. A read-only scoped table narrows
     ``__scope_privileges__`` to ``{Privilege.SELECT}``.
     """
 

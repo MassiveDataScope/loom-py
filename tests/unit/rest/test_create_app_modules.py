@@ -48,7 +48,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from tests.unit.rest.test_create_app_modules import Clock
@@ -57,7 +57,7 @@ from tests.unit.rest.test_create_app_modules import Clock
 class ClockRecord(BaseModel):
     __tablename__ = "clock_records_fixture"
 
-    id: int = ColumnFieldSpec.column(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
 class NowUseCase(UseCase[ClockRecord, str]):

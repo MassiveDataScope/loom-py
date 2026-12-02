@@ -11,7 +11,7 @@ from loom.composition import AppConfig, Application
 from loom.core.command import Command
 from loom.core.config import ConfigContext
 from loom.core.job.job import Job
-from loom.core.model import BaseModel, ColumnFieldSpec
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import OnConflict, RepositoryCatalog
 from loom.core.use_case import Input
 from tests.helpers.composition import Serving, composition_project
@@ -22,21 +22,21 @@ pytestmark = pytest.mark.timeout(30)
 class AcmeDefaultInvoice(BaseModel):
     __tablename__ = "catalog_flow_invoices"
 
-    id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnField(primary_key=True)
 
 
 class AcmeLedgerOrder(BaseModel):
     __tablename__ = "catalog_flow_orders"
     __store__ = "ledger"
 
-    id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnField(primary_key=True)
 
 
 class AcmeLedgerRefund(BaseModel):
     __tablename__ = "catalog_flow_refunds"
     __store__ = "ledger"
 
-    id: int = ColumnFieldSpec.column(primary_key=True)
+    id: int = ColumnField(primary_key=True)
 
 
 class AcmeRows(Command, frozen=True):
