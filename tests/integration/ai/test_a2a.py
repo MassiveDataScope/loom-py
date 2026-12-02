@@ -40,7 +40,7 @@ from loom.ai.abc import (
     ToolCallEvent,
     ToolResultEvent,
 )
-from loom.ai.compiler._plan import AgentPlan
+from loom.ai.compiler import AgentPlan
 from loom.ai.config import A2AConfig, AgentEndpointConfig
 from loom.ai.errors import (
     AgentCompilationError,

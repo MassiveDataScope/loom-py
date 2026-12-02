@@ -28,7 +28,7 @@ from loom.core.identity import Delegation
 from loom.core.job.config import JobSettings
 from loom.core.job.context import clear_pending_dispatches
 from loom.core.job.delivery import JobDelivery
-from loom.core.job.envelope import TASK_JOB_PREFIX, decode_job_envelope
+from loom.core.job.envelope import TASK_JOB_PREFIX, JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.outcome import (
     Abandoned,
@@ -409,7 +409,7 @@ class SQSWire:
         queue_of = {url: name for name, url in SQS_QUEUE_URLS.items()}
         sent: list[DispatchedJob] = []
         for request in self._client.requests:
-            envelope = decode_job_envelope(request["MessageBody"])
+            envelope = JobEnvelope.from_json(request["MessageBody"])
             sent.append(
                 DispatchedJob(
                     job_type=DISPATCH_JOBS[envelope.job_name],

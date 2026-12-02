@@ -19,10 +19,10 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.celery.bootstrap import bootstrap_worker
-from loom.celery.constants import TASK_JOB_PREFIX
 from loom.core.environment import Environment
 from loom.core.identity import Identity
 from loom.core.identity.wire import Delegation
+from loom.core.job.envelope import JobEnvelope
 from loom.serverless.aws.lambda_.functions import S3Trigger, TriggerIdentity
 from loom.serverless.aws.lambda_.handler import _identity
 from loom.stores.sqlalchemy.rls import create_schema
@@ -53,7 +53,7 @@ def _config(tmp_path: Path) -> str:
 
 def _run(config: str, identity: dict[str, Any] | None) -> None:
     result = bootstrap_worker(config, environment=Environment.TEST)
-    task = result.celery_app.tasks[f"{TASK_JOB_PREFIX}.{AddMemoJob.__qualname__}"]
+    task = result.celery_app.tasks[JobEnvelope.wire_name_for(AddMemoJob)]
     worker_init.send(sender=WorkerDouble())
     try:
         task.apply(kwargs={"identity": identity}).get()

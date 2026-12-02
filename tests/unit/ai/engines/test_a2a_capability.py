@@ -26,7 +26,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from loom.ai.abc import AgentEngine
-from loom.ai.compiler._plan import AgentPlan, CompiledA2ACapability
+from loom.ai.compiler import AgentPlan, CompiledA2ACapability
 from loom.ai.config import AiConfig
 from loom.ai.declarative import PolicySpec
 from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin, _a2a, _capabilities

@@ -7,9 +7,8 @@ from typing import Any
 import pytest
 
 from loom.ai.abc import AgentHandle, McpHandle
-from loom.ai.execution import AgentHost
+from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
-from loom.ai.execution._lifecycle import UseCaseMcpGrant
 from loom.core.di import LoomContainer
 from loom.core.use_case import Agent, Mcp
 from tests.integration.ai.conftest import (

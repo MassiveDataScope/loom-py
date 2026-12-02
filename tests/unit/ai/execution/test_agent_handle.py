@@ -27,7 +27,7 @@ from loom.ai.abc import (
     HealthStatus,
     StateShape,
 )
-from loom.ai.compiler._plan import CompiledOutputHook
+from loom.ai.compiler import CompiledOutputHook
 from loom.ai.config import AiConfig
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost

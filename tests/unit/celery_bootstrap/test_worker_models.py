@@ -17,10 +17,10 @@ import yaml
 from celery.signals import worker_init, worker_shutdown
 
 from loom.celery.bootstrap import bootstrap_worker
-from loom.celery.constants import TASK_JOB_PREFIX
 from loom.core.command import Command
 from loom.core.discovery.base import DiscoveryResult
 from loom.core.discovery.scanner import PackageScanner
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository.query import CursorResult, PaginationMode, QuerySpec
@@ -148,7 +148,7 @@ class TestWorkerModels:
 
     def test_a_declared_model_serves_cursor_pagination_to_a_job(self, tmp_path: Path) -> None:
         result = bootstrap_worker(_config(tmp_path, discover=True), environment="test")
-        task = result.celery_app.tasks[f"{TASK_JOB_PREFIX}.{_PageThroughOrdersJob.__qualname__}"]
+        task = result.celery_app.tasks[JobEnvelope.wire_name_for(_PageThroughOrdersJob)]
 
         worker_init.send(sender=WorkerDouble())
         try:

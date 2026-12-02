@@ -9,8 +9,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 
-from loom.ai.execution import AgentHost
-from loom.ai.execution._lifecycle import UseCaseMcpGrant
+from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.ai.fastapi.endpoints import mount_agent_endpoints
 from loom.core.di import LoomContainer
 from loom.core.observability.observability import Observability

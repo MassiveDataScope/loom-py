@@ -22,7 +22,7 @@ from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.execution import ExecutionScope
 from loom.core.identity import ANONYMOUS, Delegation, Identity, captured_delegation
 from loom.core.job.context import flush_pending_dispatches
-from loom.core.job.envelope import JobEnvelope, job_context
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobEvent
 from loom.core.job.handle import JobHandle
 from loom.core.job.run import EnvelopeInvocation
@@ -183,7 +183,7 @@ class TestJobContext:
 
     def test_a_caller_with_no_deadline_gets_a_delegation_of_the_window(self, window: float) -> None:
         before = time.time()
-        with job_context(None, Delegation(ALICE, None).encoded()):
+        with make(JobEnvelope, identity=Delegation(ALICE, None).encoded()).act_as_caller():
             caller, deadline = captured_delegation()
 
         assert caller == ALICE
@@ -191,7 +191,7 @@ class TestJobContext:
 
     def test_resumes_the_deadline_the_envelope_carries(self) -> None:
         later = time.time() + 30
-        with job_context(None, Delegation(ALICE, later).encoded()):
+        with make(JobEnvelope, identity=Delegation(ALICE, later).encoded()).act_as_caller():
             assert captured_delegation() == Delegation(ALICE, later)
 
 

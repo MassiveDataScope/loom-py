@@ -2,6 +2,8 @@
 
 ## 💥 Breaking
 
+- **jobs:** the job envelope owns its JSON wire form. Removed from `loom.core.job.envelope`, with no alias: `wire_job_name(qualname)` is `JobEnvelope.wire_name_for(job_type)`; `encode_job_message(job_type, payload=, params=, identity=, trace_id=, task_id=)` is `JobEnvelope.for_job(job_type, delegation=, payload=, params=, trace_id=, task_id=).encode()` (pass `Delegation(identity, None)` for a bare identity); `decode_job_envelope(body)` is `JobEnvelope.from_json(body)`, which also takes bytes; `job_context(trace_id, identity)` is `envelope.act_as_caller()`, and `resumed_delegation` now yields the caller. `loom.celery.constants.TASK_JOB_PREFIX` is gone: import it from `loom.core.job.envelope`. `JobEnvelope` is a `LoomFrozenStruct`. The Celery worker still rebuilds the envelope from its task kwargs in `loom.celery.runner`. Same wire bytes and field names.
+
 - **sql:** the SQL connection rules and role resolution have one owner, `SqlConnectionConfig` (`loom.core.stores.sql.config`). Removed with no alias:
   - `resolve_query_roles(identity, *, connection, roles_bound, allowed_roles, requested_roles)` (`loom.core.stores.sql`) is `SqlConnectionConfig.roles_for_identity(connection, identity, requested)` for a caller whose roles a mechanism binds; work with no binding takes `roles_for_system(connection, requested)`. There is no `roles_bound` switch.
   - `roles_need_identity_binding(allowed_roles, *, mechanism_binds_roles)` is `SqlConnectionConfig.needs_identity_binding(*, mechanism_binds_roles)`; `require_identity_binding(connection, mechanism)` raises the refusal, given the authentication mechanism or `None`.

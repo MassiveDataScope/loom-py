@@ -24,7 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 import pytest
 
-from loom.ai.compiler._plan import AgentPlan, CompiledA2ACapability
+from loom.ai.compiler import AgentPlan, CompiledA2ACapability
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost

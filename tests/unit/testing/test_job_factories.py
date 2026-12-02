@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from loom.core.job.delivery import JobDelivery
-from loom.core.job.envelope import JobEnvelope, wire_job_name
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.outcome import Abandoned, Failed, Postponed, Succeeded
 from loom.core.job.policy import Backoff, Countdown, RetryPolicy
 from loom.testing import NoopJob, SampleFactory, make
@@ -35,7 +35,7 @@ class TestRegisteredFactories:
     def test_a_delivery_nests_an_envelope_naming_its_job(self) -> None:
         delivery = make(JobDelivery)
 
-        assert delivery.envelope.job == wire_job_name(NoopJob.__qualname__)
+        assert delivery.envelope.job == JobEnvelope.wire_name_for(NoopJob)
 
     def test_a_given_field_wins_over_the_factory(self) -> None:
         assert make(JobEnvelope, task_id="given").task_id == "given"

@@ -26,12 +26,13 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
-from loom.ai.declarative import agent_spec_json_schema, agent_spec_schema_path
-from loom.ai.declarative._v1 import (
+from loom.ai.declarative import (
     DEPS_TYPE_PATTERN,
     INSTRUCTION_NAME_PATTERN,
-    RETRIES_DESCRIPTION,
+    agent_spec_json_schema,
+    agent_spec_schema_path,
 )
+from loom.ai.declarative._v1 import RETRIES_DESCRIPTION
 
 _CONTRACT_PATH: Path = agent_spec_schema_path(1)
 

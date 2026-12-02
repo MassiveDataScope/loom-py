@@ -277,7 +277,7 @@ class SQSJobTransport:
             raise SQSDispatchError("SQS queues have no priority", code=SQSErrorCode.PRIORITY)
         target = self._queues.named(dispatch.queue)
         envelope = dispatch.envelope
-        body = msgspec.json.encode(envelope)
+        body = envelope.encode()
         if any(refused in body for refused in _REFUSED_CHARACTERS):
             raise SQSDispatchError(
                 f"{dispatch.job_type.__qualname__} message holds a character SQS refuses",

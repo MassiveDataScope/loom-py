@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from loom.ai.compiler import CompiledMcpCapability
-from loom.ai.compiler._plan import CompiledUsecaseCapability
+from loom.ai.compiler import CompiledMcpCapability, CompiledUsecaseCapability
 from loom.ai.engines.pydantic_ai._capabilities import build_toolsets
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.engines.pydantic_ai._schemas import reject_unusable_names

@@ -23,7 +23,7 @@ from loom.ai.abc import (
     ToolCallEvent,
     ToolResultEvent,
 )
-from loom.ai.compiler._plan import AgentPlan, CompiledOutputHook
+from loom.ai.compiler import AgentPlan, CompiledOutputHook
 from loom.ai.errors import (
     HOOK_FAILED_MESSAGE,
     AgentCompilationError,

@@ -19,7 +19,7 @@ import msgspec
 import pytest
 
 from loom.ai.abc import ToolsetContext
-from loom.ai.compiler._plan import (
+from loom.ai.compiler import (
     AgentPlan,
     CompiledA2ACapability,
     CompiledCapability,
