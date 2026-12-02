@@ -59,9 +59,9 @@ from loom.core.model import loom_type, msgspec_type
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
-from loom.rest._asgi import BodySizeLimitMiddleware, BodyTooLarge
+from loom.rest._asgi import BodyTooLarge
 from loom.rest.auth.middleware import AuthenticationMiddleware
-from tests.helpers.asgi import RaisingReceive
+from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
 from tests.helpers.loggers import CapturedLog
 from tests.integration.ai.conftest import (
     DEFAULT_OUTPUT,
@@ -883,24 +883,15 @@ class TestBodyCap:
 
         assert (response.status_code, response.json()["code"]) == (413, "PROMPT_TOO_LARGE")
 
-    async def test_a_read_cut_by_the_application_cap_is_no_endpoint_failure(
-        self,
-        deps: StubDepsFactory,
-        container: LoomContainer,
-        identity: Identity,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """The application's 413 is a client error, not an unhandled endpoint failure."""
-        async with _serving(deps=deps, container=container, identity=identity) as (app, _client):
-            app.add_middleware(BodySizeLimitMiddleware, max_bytes=16)
-            status = await _asgi_post(app, f"{_PREFIX}/{_AGENT}/run", [b"x" * 10] * 3, [])
-
-        assert (status, CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED)) == (413, [])
-
+    @pytest.mark.parametrize(
+        ("wrapper", "options"),
+        [(RaisingReceive, {"error": BodyTooLarge(7)}), (AnotherRequestsRefusal, {})],
+        ids=["raised-by-the-transport", "another-requests-refusal"],
+    )
     @pytest.mark.parametrize(
         ("route", "expected"), [("run", (500, 1)), ("stream", (500, 0))], ids=["run", "stream"]
     )
-    async def test_a_body_refusal_no_limit_made_is_an_unexpected_failure(
+    async def test_a_body_refusal_its_own_limit_did_not_make_is_an_unexpected_failure(
         self,
         deps: StubDepsFactory,
         container: LoomContainer,
@@ -908,10 +899,12 @@ class TestBodyCap:
         caplog: pytest.LogCaptureFixture,
         route: str,
         expected: tuple[int, int],
+        wrapper: type,
+        options: dict[str, Any],
     ) -> None:
-        """A ``BodyTooLarge`` the transport raised, not a limit, is no ``413``."""
+        """A ``BodyTooLarge`` the agent's own limit did not make is no ``413``."""
         async with _serving(deps=deps, container=container, identity=identity) as (app, _client):
-            app.add_middleware(RaisingReceive, error=BodyTooLarge(7))
+            app.add_middleware(wrapper, **options)
             transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
             async with httpx.AsyncClient(transport=transport, base_url="http://agents.test") as raw:
                 response = await raw.post(f"{_PREFIX}/{_AGENT}/{route}", content=b"{}")

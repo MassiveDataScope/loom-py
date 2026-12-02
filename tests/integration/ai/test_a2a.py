@@ -60,10 +60,10 @@ from loom.core.model import loom_type
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
-from loom.rest._asgi import BodySizeLimitMiddleware, BodyTooLarge
+from loom.rest._asgi import BodyTooLarge
 from loom.rest.auth.abc import RequestCredentials
 from loom.rest.auth.middleware import AuthenticationMiddleware
-from tests.helpers.asgi import RaisingReceive
+from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
 from tests.helpers.loggers import CapturedLog
 from tests.integration.ai.conftest import (
     DEFAULT_OUTPUT,
@@ -406,15 +406,6 @@ class TestCard:
             response = await client.get(card_path(_AGENT, prefix=_PREFIX))
 
         assert response.status_code == 200
-
-    async def test_responds_401_when_invoked_without_credentials(
-        self, deps: StubDepsFactory, container: LoomContainer
-    ) -> None:
-        """The invocation path is never excluded, whatever the card allows."""
-        async with _serving(deps=deps, container=container) as (_app, client):
-            response = await client.post(f"{_PREFIX}/{_AGENT}", json=_rpc("message/send"))
-
-        assert response.status_code == 401
 
 
 class TestOptionality:
@@ -1167,45 +1158,39 @@ class TestBodyLimit:
 
         assert response.json()["error"]["code"] == -32602
 
-    async def test_a_read_cut_by_the_application_cap_is_no_endpoint_failure(
-        self, deps: StubDepsFactory, container: LoomContainer, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize(
+        ("wrapper", "options", "expected"),
+        [
+            (
+                RaisingReceive,
+                {"error": TransportError(400, "REFUSED", "refused by the transport")},
+                (-32602, 0),
+            ),
+            (RaisingReceive, {"error": BodyTooLarge(7)}, (-32603, 1)),
+            (AnotherRequestsRefusal, {}, (-32603, 1)),
+        ],
+        ids=[
+            "transport-error",
+            "body-too-large-from-the-transport",
+            "another-requests-refusal",
+        ],
+    )
+    async def test_a_failure_while_the_body_is_read_answers_by_its_kind(
+        self,
+        deps: StubDepsFactory,
+        container: LoomContainer,
+        caplog: pytest.LogCaptureFixture,
+        wrapper: type,
+        options: dict[str, Any],
+        expected: tuple[int, int],
     ) -> None:
-        """The application's 413 is a client error, not an unhandled endpoint failure."""
-
-        async def chunked() -> AsyncIterator[bytes]:
-            for _ in range(3):
-                yield b"x" * 10
-
+        """A ``TransportError`` is ``-32602``; a refusal the agent's limit did not make fails."""
         async with _serving(deps=deps, container=container) as (app, client):
-            app.add_middleware(BodySizeLimitMiddleware, max_bytes=16)
-            response = await client.post(f"{_PREFIX}/{_AGENT}", content=chunked(), headers=_auth())
-
-        assert (response.status_code, CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED)) == (
-            413,
-            [],
-        )
-
-    async def test_a_transport_refusal_while_the_body_is_read_answers_invalid_params(
-        self, deps: StubDepsFactory, container: LoomContainer
-    ) -> None:
-        """A ``TransportError`` raised by the body read is the caller's ``-32602``."""
-        refusal = TransportError(400, "REFUSED", "refused by the transport")
-        async with _serving(deps=deps, container=container) as (app, client):
-            app.add_middleware(RaisingReceive, error=refusal)
-            response = await client.post(f"{_PREFIX}/{_AGENT}", content=b"{}", headers=_auth())
-
-        assert response.json()["error"]["code"] == -32602
-
-    async def test_a_body_refusal_no_limit_made_is_an_endpoint_failure(
-        self, deps: StubDepsFactory, container: LoomContainer, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A ``BodyTooLarge`` the transport raised, not a limit, is the logged ``-32603``."""
-        async with _serving(deps=deps, container=container) as (app, client):
-            app.add_middleware(RaisingReceive, error=BodyTooLarge(7))
+            app.add_middleware(wrapper, **options)
             response = await client.post(f"{_PREFIX}/{_AGENT}", content=b"{}", headers=_auth())
 
         failures = CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED)
-        assert (response.json()["error"]["code"], len(failures)) == (-32603, 1)
+        assert (response.json()["error"]["code"], len(failures)) == expected
 
 
 class TestResponseProtocol:

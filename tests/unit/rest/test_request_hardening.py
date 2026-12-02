@@ -313,21 +313,20 @@ class TestRequestBodySize:
 
 
 class TestRequestBodyLimit:
-    async def test_a_short_body_declared_over_the_limit_is_refused_unread(self) -> None:
-        """The declared size alone is enough to refuse, before any byte is read."""
-        request, unread = _streamed([b"x"], "9")
+    @pytest.mark.parametrize(
+        ("chunks", "content_length", "unread_after"),
+        [([b"x"], "9", 2), ([b"xxxx"] * 5, "1", 3)],
+        ids=["declared-before-read", "counted-at-the-crossing-chunk"],
+    )
+    async def test_a_body_over_the_limit_is_refused_without_reading_past_it(
+        self, chunks: list[bytes], content_length: str, unread_after: int
+    ) -> None:
+        """An oversized declaration refuses unread; a lying one is cut at the crossing chunk."""
+        request, unread = _streamed(chunks, content_length)
 
         body = await make(RequestBodyLimit, max_bytes=8).read(request)
 
-        assert (body, len(unread)) == (None, 2)
-
-    async def test_a_lying_header_buys_no_more_than_the_chunk_that_crosses(self) -> None:
-        """The counted read refuses at the crossing chunk and buffers nothing past it."""
-        request, unread = _streamed([b"xxxx"] * 5, "1")
-
-        body = await make(RequestBodyLimit, max_bytes=8).read(request)
-
-        assert (body, len(unread)) == (None, 3)
+        assert (body, len(unread)) == (None, unread_after)
 
     async def test_a_body_at_the_limit_is_returned_whole_despite_an_unusable_header(
         self,

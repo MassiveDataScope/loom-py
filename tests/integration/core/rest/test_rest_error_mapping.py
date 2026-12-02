@@ -57,6 +57,8 @@ class TestValidationErrors:
         assert isinstance(detail["violations"], list)
         fields = [v["field"] for v in detail["violations"]]
         assert "name" in fields
+        first = detail["violations"][0]
+        assert (type(first["field"]), type(first["message"])) == (str, str)
 
     def test_negative_price_returns_422_with_violations(self, client_with_empty_repo) -> None:  # type: ignore[no-untyped-def]
         resp = client_with_empty_repo.post("/products/", json={"name": "Widget", "price": -5.0})
@@ -71,13 +73,6 @@ class TestValidationErrors:
 
         assert resp.status_code == 422
         assert len(_error_detail(resp)["violations"]) >= 2
-
-    def test_violation_shape_has_field_and_message(self, client_with_empty_repo) -> None:  # type: ignore[no-untyped-def]
-        resp = client_with_empty_repo.post("/products/", json={"name": "   ", "price": 10.0})
-
-        violation = _error_detail(resp)["violations"][0]
-        assert isinstance(violation["field"], str)
-        assert isinstance(violation["message"], str)
 
     def test_patch_empty_payload_returns_422(self, client_with_empty_repo) -> None:  # type: ignore[no-untyped-def]
         resp = client_with_empty_repo.patch("/products/99", json={})
@@ -214,16 +209,6 @@ class TestNotFoundErrors:
         assert detail["code"] == "not_found"
         assert detail["entity"] == "Product"
         assert detail["id"] == 99
-
-    def test_not_found_body_has_message(self) -> None:
-        harness = HttpTestHarness()
-        harness.inject_repo(Product, InMemoryProductRepository())
-        harness.force_error(Product, "get_by_id", NotFound("Product", id=1))
-        client = harness.build_app(interfaces=[ProductRestInterface])
-
-        resp = client.get("/products/1")
-
-        detail = _error_detail(resp)
         assert "Product" in detail["message"]
 
 

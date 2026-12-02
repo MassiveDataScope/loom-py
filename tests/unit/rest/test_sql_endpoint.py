@@ -21,7 +21,12 @@ from loom.rest._asgi import BodySizeLimitMiddleware, BodyTooLarge
 from loom.rest.constants import ErrorField
 from loom.rest.event import RestEvent
 from loom.rest.fastapi.sql import mount_sql_endpoints
-from tests.helpers.asgi import HttpExceptionRecorder, RaisingReceive
+from tests.helpers.asgi import (
+    AnotherRequestsRefusal,
+    HttpExceptionRecorder,
+    RaisingReceive,
+    failing_http_exception_handler,
+)
 from tests.helpers.deep_json import assert_too_deep_for_msgspec, fixed_thread_stack, nested_array
 from tests.unit.core.sql._fakes import (
     FakeSqlExecutor,
@@ -250,45 +255,50 @@ class TestSqlEndpointBodyCap:
             [],
         )
 
-    async def test_a_read_cut_by_the_application_cap_logs_no_error(
-        self, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize(
+        ("wrapper", "options", "status"),
+        [
+            (BodySizeLimitMiddleware, {"max_bytes": 16}, 413),
+            (RaisingReceive, {"error": BodyTooLarge(7)}, 500),
+            (AnotherRequestsRefusal, {}, 500),
+        ],
+        ids=["application-cap", "raised-by-the-transport", "another-requests-refusal"],
+    )
+    async def test_a_refusal_its_own_limit_did_not_make_is_an_unhandled_failure(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        wrapper: type,
+        options: dict[str, Any],
+        status: int,
     ) -> None:
-        """The application's 413 is a client error, not an unhandled endpoint failure."""
+        """Only the endpoint's limit makes its 413; the wrapper answers any other refusal."""
 
         async def chunked() -> AsyncIterator[bytes]:
             for _ in range(3):
                 yield b"x" * 10
 
         app = _make_app(make_sql_config(analytics=_endpoint_connection()), {})
-        app.add_middleware(BodySizeLimitMiddleware, max_bytes=16)
-        transport = httpx.ASGITransport(app=app)
+        app.add_exception_handler(HTTPException, failing_http_exception_handler)
+        app.add_middleware(wrapper, **options)
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             response = await client.post("/sql/analytics", content=chunked())
 
         errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
-        assert (response.status_code, errors) == (413, [])
+        assert (response.status_code, errors) == (status, [RestEvent.SQL_ENDPOINT_UNHANDLED])
 
-    async def test_a_refusal_no_limit_made_is_an_unhandled_failure(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A ``BodyTooLarge`` the transport raised, not a limit, is the logged generic 500."""
-        app = _make_app(make_sql_config(analytics=_endpoint_connection()), {})
-        app.add_middleware(RaisingReceive, error=BodyTooLarge(7))
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            response = await client.post("/sql/analytics", content=b"{}")
-
-        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
-        assert (response.status_code, errors) == (500, [RestEvent.SQL_ENDPOINT_UNHANDLED])
-
-    def test_the_413_reaches_a_custom_handler_with_no_cause(self) -> None:
-        """The endpoint's own 413 is raised on its own, as no other error's consequence."""
+    def test_the_413_reaches_a_custom_handler_uncaused_and_keyed_by_error_field(self) -> None:
+        """The endpoint's own 413 is raised on its own, its detail keyed like a mapped error."""
         recorder = HttpExceptionRecorder()
         app = _make_app(make_sql_config(analytics=_endpoint_connection(max_sql_bytes=64)), {})
         app.add_exception_handler(HTTPException, recorder)
         TestClient(app).post("/sql/analytics", content=b"x" * (128 * 1024))
         [refusal] = recorder.seen
-        assert (refusal.__cause__, refusal.__context__) == (None, None)
+        assert ([type(key) for key in refusal.detail], refusal.__cause__, refusal.__context__) == (
+            [ErrorField] * 3,
+            None,
+            None,
+        )
 
 
 class TestSqlEndpointRequestBody:
@@ -316,15 +326,12 @@ class TestSqlEndpointRequestBody:
         assert (detail["code"], detail["message"]) == ("bad_request", _MALFORMED_BODY_MESSAGE)
         assert "echo-marker" not in response.text
 
-    @pytest.mark.parametrize(
-        "body", [b"{not json", b"x" * (128 * 1024)], ids=["malformed", "too-large"]
-    )
-    def test_a_refusal_reaches_a_custom_handler_keyed_by_error_field(self, body: bytes) -> None:
-        """The endpoint's own refusals key their detail like a mapped error."""
+    def test_the_400_reaches_a_custom_handler_keyed_by_error_field(self) -> None:
+        """The endpoint's malformed-body refusal keys its detail like a mapped error."""
         recorder = HttpExceptionRecorder()
-        app = _make_app(make_sql_config(analytics=_endpoint_connection(max_sql_bytes=64)), {})
+        app = _make_app(make_sql_config(analytics=_endpoint_connection()), {})
         app.add_exception_handler(HTTPException, recorder)
-        TestClient(app).post("/sql/analytics", content=body)
+        TestClient(app).post("/sql/analytics", content=b"{not json")
         [refusal] = recorder.seen
         assert [type(key) for key in refusal.detail] == [ErrorField] * 3
 

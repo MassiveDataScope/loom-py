@@ -127,19 +127,16 @@ class BodyTooLarge(Exception):
 
     :class:`BodySizeLimitMiddleware` raises it from the ``receive`` channel
     and answers the ``413`` itself, whatever the application answers.
-    :meth:`RequestBodyLimit.read` takes a refusal a limit made as a refused
-    body; one raised by other code, a custom ``receive`` for instance, is
-    none of the limit's business and propagates.
+    :meth:`RequestBodyLimit.read` lets it propagate: an endpoint reading under
+    the application's limit fails as on any unexpected error, and the
+    middleware still answers the ``413``.
 
     Args:
         max_bytes: Limit that was exceeded.
-        limit: The limit that refused the body, or ``None`` when other code
-            raised this.
     """
 
-    def __init__(self, max_bytes: int, *, limit: RequestBodyLimit | None = None) -> None:
+    def __init__(self, max_bytes: int) -> None:
         self.max_bytes = max_bytes
-        self.limit = limit
         super().__init__(HttpErrorResponse.payload_too_large(max_bytes).message)
 
 
@@ -176,29 +173,22 @@ class RequestBodyLimit:
             return False
 
     async def read(self, request: _StreamedRequest) -> bytes | None:
-        """Return the whole body of *request*, or ``None`` when a limit refused it.
+        """Return the whole body of *request*, or ``None`` when it is over this limit.
 
         The read stops as soon as the declared or the received size is over
-        this limit, so it never buffers more than the limit. A body the
-        application's limit cut while it was read is refused too.
-
-        Raises:
-            BodyTooLarge: One that no limit made, from the request's stream.
+        the limit, so it never buffers more than the limit. Whatever the
+        request's stream raises, a ``BodyTooLarge`` from the application's
+        limit included, propagates.
         """
         if self.is_exceeded_by_content_length(request.headers.get(_CONTENT_LENGTH)):
             return None
         received = 0
         parts: list[bytes] = []
-        try:
-            async for chunk in request.stream():
-                received += len(chunk)
-                if self.is_exceeded_by(received):
-                    return None
-                parts.append(chunk)
-        except BodyTooLarge as refusal:
-            if refusal.limit is None:
-                raise
-            return None
+        async for chunk in request.stream():
+            received += len(chunk)
+            if self.is_exceeded_by(received):
+                return None
+            parts.append(chunk)
         return b"".join(parts)
 
 
@@ -284,7 +274,7 @@ class _CappedRequest:
         self._received += len(message.get("body", b""))
         if self._limit.is_exceeded_by(self._received):
             self._exceeded = True
-            raise BodyTooLarge(self._limit.max_bytes, limit=self._limit)
+            raise BodyTooLarge(self._limit.max_bytes)
         return message
 
     async def send(self, message: dict[str, Any]) -> None:
