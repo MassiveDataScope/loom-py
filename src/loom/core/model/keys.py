@@ -162,10 +162,19 @@ class BusinessKey:
 
 @dataclass(frozen=True, slots=True)
 class KeyMismatch:
-    """A row whose id is not the one its business key derives."""
+    """A row whose derived *field* does not hold the value its business key derives."""
 
     row: Mapping[str, Any]
     expected: str
+    field: str
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedField:
+    """A field a business key fills, and the formula that fills it."""
+
+    name: str
+    key_hash: KeyHash
 
 
 def _as_tuple(getter: Callable[[Any], Any], count: int) -> Callable[[Any], tuple[Any, ...]]:
@@ -179,18 +188,23 @@ def _as_tuple(getter: Callable[[Any], Any], count: int) -> Callable[[Any], tuple
 class DerivedKey:
     """The primary-key field of a model and the formula that fills it from its business key.
 
-    The getters that read the business-key fields are built once, here, so a
-    call reads, canonicalises and hashes.
+    ``companions`` are the other fields the same business key fills, each with
+    its own formula. The getters that read the business-key fields are built
+    once, here, so a call reads, canonicalises and hashes.
     """
 
     model: str
     field: str
     business_key: BusinessKey
     key_hash: KeyHash
+    companions: tuple[DerivedField, ...] = ()
     _from_attributes: Callable[[Any], tuple[Any, ...]] = dataclass_field(
         init=False, repr=False, compare=False
     )
     _from_items: Callable[[Any], tuple[Any, ...]] = dataclass_field(
+        init=False, repr=False, compare=False
+    )
+    _derived_fields: tuple[DerivedField, ...] = dataclass_field(
         init=False, repr=False, compare=False
     )
 
@@ -198,6 +212,8 @@ class DerivedKey:
         names = self.business_key.fields
         object.__setattr__(self, "_from_attributes", _as_tuple(attrgetter(*names), len(names)))
         object.__setattr__(self, "_from_items", _as_tuple(itemgetter(*names), len(names)))
+        derived_fields = (DerivedField(self.field, self.key_hash), *self.companions)
+        object.__setattr__(self, "_derived_fields", derived_fields)
 
     def id_for(self, row: object) -> str:
         """Return the id *row* derives, reading only the business-key fields from it.
@@ -209,12 +225,24 @@ class DerivedKey:
             BoundaryValidationError: If a business-key field is missing, has
                 no value or has no canonical form.
         """
-        values = self._read(row)
-        canonical = [
-            self._canonical(name, value)
-            for name, value in zip(self.business_key.fields, values, strict=True)
+        return self.key_hash.digest(self._canonical_values(row))
+
+    def fill_unset(self, model: msgspec.Struct) -> None:
+        """Store *model*'s business-key text in NFC, then fill each derived field left unset.
+
+        The derived fields stay unset while a business-key field has no value.
+        """
+        self.normalize_text(model)
+        unset = [
+            derived
+            for derived in self._derived_fields
+            if getattr(model, derived.name) is msgspec.UNSET
         ]
-        return self.key_hash.digest(canonical)
+        if not unset or not self.has_every_field(model):
+            return
+        canonical = self._canonical_values(model)
+        for derived in unset:
+            msgspec.structs.force_setattr(model, derived.name, derived.key_hash.digest(canonical))
 
     def normalize_text(self, model: msgspec.Struct) -> None:
         """Store the NFC form of each ``str`` business-key field of *model*, in place.
@@ -234,27 +262,39 @@ class DerivedKey:
             values = self._read(row)
         except BoundaryValidationError:
             return False
-        return all(value is not None and value is not msgspec.UNSET for value in values)
+        return not any(self._has_no_value(value) for value in values)
 
     def complete(self, values: dict[str, Any]) -> dict[str, Any]:
-        """Return *values* with the derived id in the key field.
+        """Return *values* with each derived field filled from the business key.
 
         Raises:
-            BoundaryValidationError: If *values* carries an id other than the
-                derived one, or a business-key field is missing. It names the
-                field and the business key, never the ids.
+            BoundaryValidationError: If *values* carries a derived value other
+                than the one its formula gives, or a business-key field is
+                missing or has no value. It names the field and the business
+                key, never the values.
         """
         values = self._with_normalized_text(values)
-        derived = self.id_for(values)
-        supplied = values.get(self.field)
-        if supplied is not None and supplied is not msgspec.UNSET and str(supplied) != derived:
-            fields = ", ".join(self.business_key.fields)
-            raise BoundaryValidationError(
-                f"{self.model}.{self.field} is derived from ({fields}) with "
-                f"{self.key_hash.label}; the id given does not match the derived one",
-                ((self.field, "does not match the derived id"),),
-            )
-        return {**values, self.field: derived}
+        canonical = self._canonical_values(values)
+        filled: dict[str, str] = {}
+        for derived in self._derived_fields:
+            filled[derived.name] = derived.key_hash.digest(canonical)
+            supplied = values.get(derived.name)
+            if (
+                supplied is not None
+                and supplied is not msgspec.UNSET
+                and str(supplied) != filled[derived.name]
+            ):
+                self._refuse_mismatch(derived)
+        return {**values, **filled}
+
+    def _refuse_mismatch(self, derived: DerivedField) -> None:
+        given = "id" if derived.name == self.field else "value"
+        fields = ", ".join(self.business_key.fields)
+        raise BoundaryValidationError(
+            f"{self.model}.{derived.name} is derived from ({fields}) with "
+            f"{derived.key_hash.label}; the {given} given does not match the derived one",
+            ((derived.name, f"does not match the derived {given}"),),
+        )
 
     def _with_normalized_text(self, values: dict[str, Any]) -> dict[str, Any]:
         normalized = {
@@ -265,26 +305,38 @@ class DerivedKey:
         return {**values, **normalized}
 
     def refuse_change(self, written: Iterable[str]) -> None:
-        """Refuse an update that writes a business-key field, which would orphan the id.
+        """Refuse an update that writes a business-key field or a field derived from it.
+
+        Either would leave a derived field that no longer matches its business key.
 
         Raises:
             BoundaryValidationError: Naming the model and the fields.
         """
-        changed = tuple(name for name in written if name in self.business_key.fields)
+        companions = {derived.name for derived in self.companions}
+        changed = tuple(
+            name for name in written if name in self.business_key.fields or name in companions
+        )
         if changed:
             raise BoundaryValidationError(
                 f"{self.model}.{self.field} is derived from its business key, so "
                 f"({', '.join(changed)}) cannot be updated; create a new row instead",
-                tuple((name, "is part of the derived key") for name in changed),
+                tuple(
+                    (name, "is derived from the business key")
+                    if name in companions
+                    else (name, "is part of the derived key")
+                    for name in changed
+                ),
             )
 
     def verify(self, rows: Iterable[Mapping[str, Any]]) -> tuple[KeyMismatch, ...]:
-        """Report the rows whose id is not the one their business key derives."""
+        """Report each derived field of *rows* that does not hold what its business key derives."""
         mismatches = []
         for row in rows:
-            expected = self.id_for(row)
-            if str(row.get(self.field)) != expected:
-                mismatches.append(KeyMismatch(row, expected))
+            canonical = self._canonical_values(row)
+            for derived in self._derived_fields:
+                expected = derived.key_hash.digest(canonical)
+                if str(row.get(derived.name)) != expected:
+                    mismatches.append(KeyMismatch(row, expected, derived.name))
         return tuple(mismatches)
 
     def _read(self, row: object) -> tuple[Any, ...]:
@@ -298,8 +350,29 @@ class DerivedKey:
                 ((missing, "is required"),),
             ) from None
 
-    def _canonical(self, name: str, value: object) -> str:
+    def _canonical_values(self, row: object) -> list[str]:
+        values = self._read(row)
+        return [
+            self._canonical(name, value)
+            for name, value in zip(self.business_key.fields, values, strict=True)
+        ]
+
+    @staticmethod
+    def _has_no_value(value: object) -> bool:
+        """Whether a business-key *value* has no value: ``None``, ``UNSET`` or empty text.
+
+        Empty text is ``""``, or an ``Enum`` whose value is ``""`` at any depth:
+        its canonical form is empty, so rows that left the part empty would
+        share one id. Whitespace is text.
+        """
         if value is None or value is msgspec.UNSET:
+            return True
+        while isinstance(value, Enum):
+            value = value.value
+        return isinstance(value, str) and value == ""
+
+    def _canonical(self, name: str, value: object) -> str:
+        if self._has_no_value(value):
             raise BoundaryValidationError(
                 f"{self.model}: the business key field {name!r} has no value",
                 ((name, "is required"),),

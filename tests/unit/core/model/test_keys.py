@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 import msgspec
@@ -18,6 +18,7 @@ from loom.core.model import (
     BusinessKey,
     ColumnField,
     CreatedAtField,
+    Field,
     KeyHash,
     LoomStructMeta,
     UpdatedAtField,
@@ -33,6 +34,8 @@ from tests.helpers.keys import derived_id
 NAMESPACE = UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
 UUID5 = KeyHash.uuid5(NAMESPACE)
 SHA256 = KeyHash.sha256()
+_LISTING_ID = "7df2ac38-4698-5d74-832d-8bc4805bd1eb"
+_LISTING_CODE = "16115b82fc2a2f6ee6f6430b366a56dd49fc435605a7070f919b4e646e8b703a"
 
 
 class AcmeTier(StrEnum):
@@ -43,6 +46,14 @@ class AcmeRank(IntEnum):
     FIRST = 1
 
 
+class AcmeBlank(Enum):
+    EMPTY = ""
+
+
+class AcmeWrappedBlank(Enum):
+    INNER = AcmeBlank.EMPTY
+
+
 class AcmeListing(BaseModel):
     __tablename__ = "acme_listings"
     __business_key__ = BusinessKey("portal", "external_id")
@@ -51,6 +62,24 @@ class AcmeListing(BaseModel):
     portal: str = ColumnField()
     external_id: str = ColumnField()
     title: str | None = None
+
+
+class AcmeCoded(AcmeListing):
+    __tablename__ = "acme_coded"
+
+    code: str = ColumnField(derived=SHA256)
+
+
+class AcmeAliased(BaseModel):
+    __tablename__ = "acme_aliased"
+    __business_key__ = BusinessKey("portal", "external_id")
+
+    id: LateId = msgspec.UNSET
+    portal: str
+    external_id: str
+
+
+LateId = Annotated[str, Field(primary_key=True, derived=UUID5)]
 
 
 class _ListingCommand(msgspec.Struct):
@@ -182,11 +211,30 @@ class TestKeyFor:
         ):
             AcmeListing.key_for({"portal": "p"})
 
-    def test_a_field_without_a_value_is_refused_naming_model_and_field(self) -> None:
+    @pytest.mark.parametrize(
+        "empty",
+        [None, "", AcmeBlank.EMPTY, AcmeWrappedBlank.INNER],
+        ids=["none", "empty-text", "empty-enum", "enum-wrapping-an-empty-enum"],
+    )
+    def test_a_field_without_a_value_is_refused_naming_model_and_field(self, empty: object) -> None:
         with pytest.raises(
             BoundaryValidationError, match="AcmeListing: .*'external_id' has no value"
         ):
-            AcmeListing.key_for({"portal": "p", "external_id": None})
+            AcmeListing.key_for({"portal": "p", "external_id": empty})
+
+    @pytest.mark.parametrize(
+        ("values", "message"),
+        [
+            ({"label": "", "at": datetime(2026, 1, 1)}, "'label' has no value"),
+            ({"at": datetime(2026, 1, 1), "label": ""}, "'at'.*naive datetime"),
+        ],
+        ids=["empty-text-first", "naive-datetime-first"],
+    )
+    def test_the_first_field_in_key_order_without_a_usable_value_is_named(
+        self, values: dict[str, object], message: str
+    ) -> None:
+        with pytest.raises(BoundaryValidationError, match=message):
+            derived_id(UUID5, **values)
 
     def test_a_naive_datetime_is_refused_naming_the_field(self) -> None:
         with pytest.raises(BoundaryValidationError, match="'at'.*naive datetime"):
@@ -359,16 +407,41 @@ class TestDerivedDeclaration:
         with pytest.raises(ValueError, match="cannot be part of its own business key"):
             derived_key_of(model)
 
-    def test_two_derived_fields_are_refused(self) -> None:
+    def test_two_derived_fields_beside_a_primary_key_that_does_not_derive_are_refused(
+        self,
+    ) -> None:
         model = _model(
-            __annotations__={"id": str, "other": str, "portal": str},
-            id=ColumnField(primary_key=True, derived=SHA256),
+            __annotations__={"id": str, "code": str, "other": str, "portal": str},
+            id=ColumnField(primary_key=True),
+            code=ColumnField(derived=SHA256),
             other=ColumnField(derived=SHA256),
             portal=ColumnField(),
             __business_key__=BusinessKey("portal"),
         )
 
         with pytest.raises(ValueError, match="only one field derives"):
+            derived_key_of(model)
+
+    @pytest.mark.parametrize(
+        ("annotation", "key", "error", "message"),
+        [
+            (int, ("portal",), InvalidType, "'code' must be annotated str"),
+            (str, ("portal", "code"), ValueError, "'code' cannot be part of its own business key"),
+        ],
+        ids=["not-text", "inside-its-own-key"],
+    )
+    def test_a_field_derived_beside_the_id_follows_the_rules_of_the_id(
+        self, annotation: type, key: tuple[str, ...], error: type[Exception], message: str
+    ) -> None:
+        model = _model(
+            __annotations__={"id": str, "code": annotation, "portal": str},
+            id=ColumnField(primary_key=True, derived=UUID5),
+            code=ColumnField(derived=SHA256),
+            portal=ColumnField(),
+            __business_key__=BusinessKey(*key),
+        )
+
+        with pytest.raises(error, match=message):
             derived_key_of(model)
 
 
@@ -404,6 +477,21 @@ class TestDerivedKey:
             (("id", "does not match the derived id"),),
         )
 
+    def test_a_supplied_value_for_a_field_derived_beside_the_id_that_does_not_match_is_refused(
+        self,
+    ) -> None:
+        derived = derived_key_of(AcmeCoded)
+        assert derived is not None
+
+        with pytest.raises(BoundaryValidationError) as raised:
+            derived.complete({"portal": "north", "external_id": "7", "code": "other"})
+
+        assert (raised.value.message, raised.value.violations) == (
+            "AcmeCoded.code is derived from (portal, external_id) with sha256; "
+            "the value given does not match the derived one",
+            (("code", "does not match the derived value"),),
+        )
+
     def test_updating_a_business_key_field_is_refused(self) -> None:
         derived = derived_key_of(AcmeListing)
         assert derived is not None
@@ -430,6 +518,18 @@ class TestVerifyKeys:
         mismatches = verify_keys(AcmeListing, [good, bad])
 
         assert [(m.row, m.expected) for m in mismatches] == [(bad, good["id"])]
+
+    def test_it_reports_each_drifted_derived_field_of_a_row_by_name(self) -> None:
+        key = {"portal": "north", "external_id": "7"}
+        good = {**key, "id": _LISTING_ID, "code": _LISTING_CODE}
+        drifted = {**key, "id": "stale", "code": "stale"}
+
+        mismatches = verify_keys(AcmeCoded, [good, drifted])
+
+        assert [(m.row, m.field, m.expected) for m in mismatches] == [
+            (drifted, "id", _LISTING_ID),
+            (drifted, "code", _LISTING_CODE),
+        ]
 
     def test_a_model_that_derives_no_key_has_nothing_to_verify(self) -> None:
         with pytest.raises(InvalidType, match="derives no key"):
@@ -472,10 +572,33 @@ class TestModelDerivesItsId:
 
         assert listing.id == "f90f18f3-4e23-5dcc-b138-8fa5956aecbe"
 
-    def test_a_model_missing_a_business_key_field_leaves_the_id_unset(self) -> None:
-        listing = AcmeListing(portal="idealista")
+    def test_a_model_with_every_business_key_field_computes_each_derived_field(self) -> None:
+        coded = AcmeCoded(portal="north", external_id="7")
 
-        assert listing.id is msgspec.UNSET
+        assert (coded.id, coded.code) == (_LISTING_ID, _LISTING_CODE)
+
+    def test_an_id_declared_through_an_alias_bound_later_is_the_one_key_for_derives(
+        self,
+    ) -> None:
+        aliased = AcmeAliased(portal="north", external_id="7")
+
+        assert (aliased.id, AcmeAliased.key_for(aliased)) == (_LISTING_ID, _LISTING_ID)
+
+    @pytest.mark.parametrize(
+        ("model", "values"),
+        [
+            (AcmeListing, {"portal": "north"}),
+            (AcmeListing, {"portal": "north", "external_id": ""}),
+            (AcmeObserved, {"sensor": "", "observed_at": datetime(2026, 1, 1)}),
+        ],
+        ids=["field-left-out", "empty-text", "empty-text-beside-a-naive-datetime"],
+    )
+    def test_a_model_missing_a_business_key_value_leaves_the_id_unset(
+        self, model: type[Any], values: dict[str, object]
+    ) -> None:
+        built = model(**values)
+
+        assert built.id is msgspec.UNSET
 
     def test_a_supplied_id_is_not_recomputed(self) -> None:
         listing = AcmeListing(id="stored", portal="idealista", external_id="123")

@@ -7,7 +7,12 @@ from msgspec import UNSET, UnsetType
 
 from loom.core.errors import InvalidType
 from loom.core.model.field import ColumnFieldSpec
-from loom.core.model.introspection import derived_key_of, get_projections, get_relations
+from loom.core.model.introspection import (
+    declares_derived_field,
+    derived_key_of,
+    get_projections,
+    get_relations,
+)
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
 from loom.core.model.struct import LoomStruct
@@ -27,18 +32,27 @@ _KEY_FOR = "key_for"
 _COLUMN_NAMES = "__loom_column_names__"
 _COLUMN_NAMESPACE = "c"
 _DERIVES_KEY = "__derives_key__"
+_MAY_DERIVE_KEY = "__may_derive_key__"
 
 
 def _set_derived_id(model: Any) -> None:
-    """Normalise the business-key text of *model*, then fill its derived id when it is unset."""
-    derived = derived_key_of(type(model))
-    if derived is None:
-        return
-    derived.normalize_text(model)
-    if getattr(model, derived.field) is not UNSET:
-        return
-    if derived.has_every_field(model):
-        msgspec.structs.force_setattr(model, derived.field, derived.id_for(model))
+    """Normalise the business-key text of *model*, then fill each derived field left unset.
+
+    A model that declares ``derived=`` with ``ColumnField`` resolves its key
+    as before. One that only may derive, its primary key not declared with
+    ``ColumnField``, asks its column fields first and fills nothing while an
+    annotation names something not defined yet.
+    """
+    model_type = type(model)
+    if not getattr(model_type, _DERIVES_KEY, False):
+        try:
+            if not declares_derived_field(model_type):
+                return
+        except NameError:
+            return
+    derived = derived_key_of(model_type)
+    if derived is not None:
+        derived.fill_unset(model)
 
 
 def _deriving_post_init(application_post_init: Any) -> Any:
@@ -50,6 +64,28 @@ def _deriving_post_init(application_post_init: Any) -> Any:
             application_post_init(self)
 
     return __post_init__
+
+
+def _may_derive_at_first_use(
+    namespace: dict[str, Any], bases: tuple[type, ...], columns: dict[str, ColumnFieldSpec]
+) -> bool:
+    """Whether a class with a business key may derive through a field no ``ColumnField`` declares.
+
+    Without a ``ColumnField`` primary key, the key field's ``Annotated`` metadata,
+    perhaps behind an alias bound later, decides; it is read at first use.
+    """
+    has_business_key = "__business_key__" in namespace or any(
+        hasattr(base, "__business_key__") for base in bases
+    )
+    inherited = (
+        spec
+        for base in bases
+        for klass in base.__mro__
+        for spec in vars(klass).get("__loom_columns__", {}).values()
+    )
+    return has_business_key and not any(
+        spec.field.primary_key for spec in (*columns.values(), *inherited)
+    )
 
 
 def _inherited_post_init(bases: tuple[type, ...]) -> Any:
@@ -203,8 +239,11 @@ class LoomStructMeta(_StructMeta):
 
         derives_here = any(spec.field.derived is not None for spec in columns.values())
         derives_inherited = any(getattr(base, _DERIVES_KEY, False) for base in bases)
+        may_derive_here = not derives_here and _may_derive_at_first_use(namespace, bases, columns)
+        may_derive_inherited = any(getattr(base, _MAY_DERIVE_KEY, False) for base in bases)
         own_post_init = namespace.get("__post_init__")
-        if derives_here or (derives_inherited and own_post_init is not None):
+        builds_key = derives_inherited or may_derive_inherited
+        if derives_here or may_derive_here or (builds_key and own_post_init is not None):
             namespace["__post_init__"] = _deriving_post_init(
                 own_post_init or _inherited_post_init(bases)
             )
@@ -216,6 +255,7 @@ class LoomStructMeta(_StructMeta):
         struct_cls.__loom_relations__ = relations
         struct_cls.__loom_projections__ = projections
         setattr(struct_cls, _DERIVES_KEY, derives_here or derives_inherited)
+        setattr(struct_cls, _MAY_DERIVE_KEY, may_derive_here or may_derive_inherited)
         struct_cls.__loom_column_names__ = ColumnNames(struct_cls)
         return struct_cls
 

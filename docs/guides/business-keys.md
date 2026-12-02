@@ -39,13 +39,23 @@ class Listing(BaseModel):
 `KeyHash.uuid5(namespace)` and `KeyHash.sha256()` are the only formulas; the namespace is part
 of the formula, so keep it constant forever. The model refuses at startup an unknown field, a
 nullable field, an empty key, a field whose type has no canonical form, a derived field that is
-not the single `str` primary key, and a field named `key_for`.
+not `str`, a derived field beside a primary key that does not derive, and a field named
+`key_for`.
+
+A field other than the primary key may derive too, from the same business key, with its own
+formula: `code: str = ColumnField(derived=KeyHash.sha256())` beside a derived id. The model and
+the repository fill it as they fill the id, an update may not write it, and `verify_keys` reports
+it when it drifted. Give it a formula other than the id's, or it only repeats the id.
 
 ## Who computes the id
 
 **The model.** A model that derives its id computes it when it is built (constructor, `msgspec`
 decode or convert, `make()`), if the id is unset and the model holds every business-key field.
-If a field is missing the id stays unset. A supplied id is never recomputed, so a row read from
+If a field is missing, or is empty text (`""`, or an `Enum` whose value is `""`), the id stays
+unset: two rows with an empty key part would otherwise share an id. Whitespace is text and is
+hashed as given. `key_for` and every repository create refuse such a row, naming the first
+business-key field, in key order, that has no value or no canonical form. A supplied id is never
+recomputed, so a row read from
 the database carries its stored id and pays no hashing. The id field is declared `str`: a reader
 always sees a `str`, because rows come from the store with their id; only a model built before
 its key is complete holds `msgspec.UNSET`. An `__post_init__` of your own keeps working without
@@ -113,8 +123,8 @@ them when it is built, so `José` written in either form is one row with one sto
 
 Writes that bypass the repository (ETL `IntoTable`, streaming, raw SQL) do not derive keys yet.
 Compute the id with `Model.key_for(row)` before writing, and check data with
-`verify_keys(Listing, rows)`, which returns the rows whose id does not match, with the id they
-should have.
+`verify_keys(Listing, rows)`, which returns one `KeyMismatch(row, expected, field)` per derived
+field that does not match, with the value it should have.
 
 ## Changing a business key
 

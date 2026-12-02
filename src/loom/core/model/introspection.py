@@ -20,6 +20,7 @@ from loom.core.model.inference import (
 )
 from loom.core.model.keys import (
     BusinessKey,
+    DerivedField,
     DerivedKey,
     KeyMismatch,
     is_canonical_type,
@@ -450,17 +451,20 @@ def business_key_of(cls: type) -> BusinessKey | None:
 def derived_key_of(cls: type) -> DerivedKey | None:
     """The primary key a model derives from its business key, or ``None`` when it derives none.
 
-    Checks the declared business key too, as :func:`business_key_of` does, and
-    builds the key's readers once per model.
+    ``derived=`` goes on the single primary-key field and, with the same
+    business key, on any other ``str`` field. Checks the declared business key
+    too, as :func:`business_key_of` does, and builds the key's readers once
+    per model.
 
     Raises:
         InvalidType: If ``derived=`` is not on a ``str`` field.
         InvalidValue: If ``derived=`` is not on the single primary-key
             field, the model declares no ``__business_key__``, or the key
-            contains the derived field.
+            contains a derived field.
         ConfigError: If a key field is set by the store after the insert.
     """
-    derived = {name: info for name, info in get_column_fields(cls).items() if info.field.derived}
+    columns = get_column_fields(cls)
+    derived = {name: info for name, info in columns.items() if info.field.derived}
     if not derived:
         business_key_of(cls)
         return None
@@ -469,18 +473,42 @@ def derived_key_of(cls: type) -> DerivedKey | None:
         _refuse_server_set_fields(cls, declared)
     key = business_key_of(cls)
     prefix = f"{cls.__name__}: derived key"
-    if len(derived) > 1:
+    primary = tuple(name for name, info in columns.items() if info.field.primary_key)
+    if len(derived) > 1 and (len(primary) != 1 or primary[0] not in derived):
         raise InvalidValue(f"{prefix} is declared on {', '.join(derived)}; only one field derives")
-    ((name, info),) = derived.items()
+    name = primary[0] if len(derived) > 1 else next(iter(derived))
     if get_id_attributes(cls) != (name,):
         raise InvalidValue(f"{prefix} {name!r} must be the model's single primary-key field")
-    if info.python_type is not str:
-        raise InvalidType(f"{prefix} {name!r} must be annotated str")
+    ordered = (name, *(other for other in derived if other != name))
+    not_text = next((field for field in ordered if derived[field].python_type is not str), None)
+    if not_text is not None:
+        raise InvalidType(f"{prefix} {not_text!r} must be annotated str")
     if key is None:
         raise InvalidValue(f"{prefix} {name!r} needs a __business_key__ to derive from")
-    if name in key.fields:
-        raise InvalidValue(f"{prefix} {name!r} cannot be part of its own business key")
-    return DerivedKey(cls.__name__, name, key, cast(Any, info.field.derived))
+    in_key = next((field for field in ordered if field in key.fields), None)
+    if in_key is not None:
+        raise InvalidValue(f"{prefix} {in_key!r} cannot be part of its own business key")
+    return DerivedKey(
+        cls.__name__,
+        name,
+        key,
+        cast(Any, derived[name].field.derived),
+        companions=tuple(
+            DerivedField(field, cast(Any, derived[field].field.derived)) for field in ordered[1:]
+        ),
+    )
+
+
+@stored_on_class("__loom_declares_derived_field__")
+def declares_derived_field(cls: type) -> bool:
+    """Whether a field of *cls* declares ``derived=``, through ``ColumnField`` or ``Annotated``.
+
+    Reads the same column fields as :func:`derived_key_of`, once per model.
+
+    Raises:
+        NameError: While an annotation names something not defined yet.
+    """
+    return any(info.field.derived for info in get_column_fields(cls).values())
 
 
 def _refuse_server_set_fields(cls: type, key: BusinessKey) -> None:

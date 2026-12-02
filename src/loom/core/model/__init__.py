@@ -40,7 +40,7 @@ from loom.core.model.introspection import (
     scope_columns,
     verify_keys,
 )
-from loom.core.model.keys import BusinessKey, DerivedKey, KeyHash, KeyMismatch
+from loom.core.model.keys import BusinessKey, DerivedField, DerivedKey, KeyHash, KeyMismatch
 from loom.core.model.partition import PartitionRange, RangePartition, range_partitions
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.projection import (
@@ -80,6 +80,7 @@ __all__ = [
     "BusinessKey",
     "CreatedAtField",
     "UpdatedAtField",
+    "DerivedField",
     "DerivedKey",
     "KeyHash",
     "KeyMismatch",
