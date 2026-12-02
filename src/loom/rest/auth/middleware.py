@@ -19,7 +19,7 @@ from typing import Any
 from loom.core.errors.codes import ErrorCode
 from loom.core.identity import reset_identity, set_identity
 from loom.core.log_names import LogField
-from loom.rest._asgi import HttpErrorResponse
+from loom.http.asgi import HttpErrorResponse
 from loom.rest.auth.abc import AuthenticationUnavailable, Authenticator, RequestCredentials
 from loom.rest.auth.config import JwtAuthConfig
 from loom.rest.auth.jwt import JwtAuthenticator

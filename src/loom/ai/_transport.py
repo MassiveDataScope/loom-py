@@ -13,7 +13,7 @@ exist, what they are named, how many an agent event projects to — stays with
 the transport that defines it.
 
 Nothing here renders a response: the two surfaces encode their own bodies. The
-body cap is :class:`~loom.rest._asgi.RequestBodyLimit`, which each surface reads
+body cap is :class:`~loom.http.asgi.RequestBodyLimit`, which each surface reads
 through and answers as :meth:`TransportError.prompt_too_large`.
 """
 
@@ -32,7 +32,7 @@ from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.core.identity import Identity, current_identity
 from loom.core.model import LoomType
 from loom.core.observability.span import LoomSpan
-from loom.rest._asgi import HttpErrorResponse
+from loom.http.asgi import HttpErrorResponse
 
 _WireResultT = TypeVar("_WireResultT", AgentResult, FinalEvent)
 

@@ -9,7 +9,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
-from loom.rest._asgi import BodySizeLimitMiddleware, BodyTooLarge
+from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge
 
 _ASGIApp = Callable[[Any, Any, Any], Awaitable[None]]
 

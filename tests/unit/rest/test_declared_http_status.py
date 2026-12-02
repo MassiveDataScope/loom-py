@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 import re
 import sys
@@ -28,7 +29,7 @@ from loom.core.errors import (
 )
 from loom.core.errors.codes import ErrorCode
 from loom.core.tracing import get_trace_id
-from loom.rest.constants import ErrorField
+from loom.http.asgi import ErrorField
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent, RestKey
 from loom.rest.fastapi.runtime import FastAPIRuntime
@@ -319,6 +320,11 @@ class TestDeclaredPublicErrorBody:
         detail = _detail(HttpErrorMapper().to_http(NotFound("User", id=1)))
 
         assert {type(key) for key in detail} == {ErrorField}
+
+    @pytest.mark.parametrize("module", ["loom.rest.errors", "loom.rest.constants"])
+    def test_error_field_is_gone_from_its_former_homes(self, module: str) -> None:
+        """``ErrorField`` lives in ``loom.http.asgi`` alone; no REST module re-exports it."""
+        assert not hasattr(importlib.import_module(module), "ErrorField")
 
     def test_a_query_failure_answers_502_with_exactly_its_public_fields(
         self,

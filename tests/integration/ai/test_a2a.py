@@ -60,7 +60,7 @@ from loom.core.model import loom_type
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
-from loom.rest._asgi import BodyTooLarge
+from loom.http.asgi import BodyTooLarge
 from loom.rest.auth.abc import RequestCredentials
 from loom.rest.auth.middleware import AuthenticationMiddleware
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive

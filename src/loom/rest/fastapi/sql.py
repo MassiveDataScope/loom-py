@@ -41,7 +41,7 @@ from loom.core.stores.event import StoresKey
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
-from loom.rest._asgi import (
+from loom.http.asgi import (
     MALFORMED_BODY_ERRORS,
     HttpErrorResponse,
     RequestBodyLimit,

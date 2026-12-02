@@ -1,4 +1,4 @@
-"""Pure ASGI request guards: the body size limit and the standard error reply.
+"""Pure ASGI request guards: the body size limit, the standard error reply and its keys.
 
 Neither uvicorn nor Starlette caps the size of a request body: an endpoint that
 calls ``await request.body()`` will happily buffer whatever the client keeps
@@ -13,20 +13,24 @@ agent endpoints for instance, read their body through their own limit on top.
 and the ``code``/``message``/``trace_id`` detail. The body cap and the
 authentication middleware send it as raw ASGI messages; the FastAPI layer turns
 it into an ``HTTPException`` through :class:`~loom.rest.errors.HttpErrorMapper`.
-Nothing here imports FastAPI or Starlette.
+:class:`ErrorField` names the keys of every error detail of the framework.
+
+The REST and agent surfaces both read through these, so this module imports
+only the standard library, ``msgspec`` and :mod:`loom.core`: never FastAPI,
+Starlette, :mod:`loom.rest` or :mod:`loom.ai`.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from http import HTTPStatus
 from typing import Any, Protocol
 
 import msgspec
 
 from loom.core.tracing import get_trace_id
-from loom.rest.constants import ErrorField
 
 _Scope = dict[str, Any]
 _Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -47,6 +51,35 @@ _REQUEST_MESSAGE = "http.request"
 _CONTENT_LENGTH = "content-length"
 _RAW_CONTENT_LENGTH = _CONTENT_LENGTH.encode("ascii")
 _CLOSE_CONNECTION = (("connection", "close"),)
+
+
+class ErrorField(StrEnum):
+    """Keys used in all HTTP error response bodies.
+
+    Using ``StrEnum`` guarantees JSON serialisation produces plain strings
+    while keeping references typo-proof and IDE-navigable.
+
+    Example response body::
+
+        {
+            "code": "not_found",
+            "message": "User with id=42 not found",
+            "entity": "User",
+            "id": 42,
+            "trace_id": "abc-123"
+        }
+    """
+
+    CODE = "code"
+    MESSAGE = "message"
+    TRACE_ID = "trace_id"
+    ENTITY = "entity"
+    ID = "id"
+    VIOLATIONS = "violations"
+    FIELD = "field"
+    COMMITTED = "committed"
+    REASON = "reason"
+    MISSING = "missing"
 
 
 class _StreamedRequest(Protocol):
@@ -216,9 +249,6 @@ class BodySizeLimitMiddleware:
     def __init__(self, app: _ASGIApp, *, max_bytes: int = DEFAULT_MAX_BODY_BYTES) -> None:
         self._app = app
         self._limit = RequestBodyLimit(max_bytes)
-        self._refusal = replace(
-            HttpErrorResponse.payload_too_large(max_bytes), headers=_CLOSE_CONNECTION
-        )
 
     async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
         """Cap the body of one HTTP request, or pass the scope through."""
@@ -230,11 +260,11 @@ class BodySizeLimitMiddleware:
         content_length = next(
             (value for name, value in headers if name.lower() == _RAW_CONTENT_LENGTH), None
         )
+        capped = _CappedRequest(receive, send, self._limit)
         if self._limit.is_exceeded_by_content_length(content_length):
-            await self._refusal.send(send)
+            await capped.answer_if_unanswered()
             return
 
-        capped = _CappedRequest(receive, send, self._limit, self._refusal)
         try:
             await self._app(scope, capped.receive, capped.send)
         except BodyTooLarge:
@@ -248,20 +278,14 @@ class _CappedRequest:
     failures in their own error — FastAPI turns any of them into a ``400`` —
     so the refusal would reach the caller mislabelled.  Once the limit is
     crossed, whatever the application decides to answer is dropped in favour of
-    the ``413``.
+    the ``413``. The ``413`` is built only when it is sent, so a limit too
+    large to print costs nothing until a body crosses it.
     """
 
-    def __init__(
-        self,
-        receive: _Receive,
-        send: _Send,
-        limit: RequestBodyLimit,
-        refusal: HttpErrorResponse,
-    ) -> None:
+    def __init__(self, receive: _Receive, send: _Send, limit: RequestBodyLimit) -> None:
         self._receive = receive
         self._send = send
         self._limit = limit
-        self._refusal = refusal
         self._received = 0
         self._exceeded = False
         self._answered = False
@@ -290,4 +314,5 @@ class _CappedRequest:
         if self._answered:
             return
         self._answered = True
-        await self._refusal.send(self._send)
+        refusal = HttpErrorResponse.payload_too_large(self._limit.max_bytes)
+        await replace(refusal, headers=_CLOSE_CONNECTION).send(self._send)

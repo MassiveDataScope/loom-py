@@ -21,8 +21,8 @@ from loom.core.errors import (
     RuleViolationsError,
 )
 from loom.core.errors.codes import ErrorCode
-from loom.rest import constants
-from loom.rest._asgi import HttpErrorResponse
+from loom.http import asgi
+from loom.http.asgi import HttpErrorResponse
 from loom.rest.constants import BEARER_CHALLENGE, RETRY_AFTER_HEADER, WWW_AUTHENTICATE_HEADER
 from loom.rest.event import RestEvent, RestKey
 
@@ -124,25 +124,25 @@ class HttpErrorMapper:
         (
             NotFound,
             lambda error: {
-                constants.ErrorField.ENTITY: error.entity,
-                constants.ErrorField.ID: error.id,
+                asgi.ErrorField.ENTITY: error.entity,
+                asgi.ErrorField.ID: error.id,
             },
         ),
         (
             Forbidden,
             lambda error: {
-                **({constants.ErrorField.REASON: error.reason} if error.reason is not None else {}),
-                **({constants.ErrorField.MISSING: list(error.missing)} if error.missing else {}),
+                **({asgi.ErrorField.REASON: error.reason} if error.reason is not None else {}),
+                **({asgi.ErrorField.MISSING: list(error.missing)} if error.missing else {}),
             },
         ),
-        (RuleViolationError, lambda error: {constants.ErrorField.FIELD: error.field}),
+        (RuleViolationError, lambda error: {asgi.ErrorField.FIELD: error.field}),
         (
             RuleViolationsError,
             lambda error: {
-                constants.ErrorField.VIOLATIONS: [
+                asgi.ErrorField.VIOLATIONS: [
                     {
-                        constants.ErrorField.FIELD: violation.field,
-                        constants.ErrorField.MESSAGE: violation.message,
+                        asgi.ErrorField.FIELD: violation.field,
+                        asgi.ErrorField.MESSAGE: violation.message,
                     }
                     for violation in error.violations
                 ]
@@ -151,13 +151,13 @@ class HttpErrorMapper:
         (
             BoundaryValidationError,
             lambda error: {
-                constants.ErrorField.VIOLATIONS: [
-                    {constants.ErrorField.FIELD: field, constants.ErrorField.MESSAGE: message}
+                asgi.ErrorField.VIOLATIONS: [
+                    {asgi.ErrorField.FIELD: field, asgi.ErrorField.MESSAGE: message}
                     for field, message in error.violations
                 ]
             },
         ),
-        (PostCommitError, lambda error: {constants.ErrorField.COMMITTED: error.committed}),
+        (PostCommitError, lambda error: {asgi.ErrorField.COMMITTED: error.committed}),
     )
 
     def to_http(self, error: CodedError) -> HTTPException:
@@ -169,7 +169,7 @@ class HttpErrorMapper:
         Returns:
             ``HTTPException`` with the appropriate status code and a
             structured detail body keyed by
-            :class:`~loom.rest.constants.ErrorField`.  A ``401``
+            :class:`~loom.rest.asgi.ErrorField`.  A ``401``
             also carries the ``WWW-Authenticate`` challenge required by
             RFC 9110 §11.6.1, and a :class:`~loom.core.errors.RateLimited`
             the ``Retry-After`` delay of RFC 9110 §10.2.3. A misdeclared

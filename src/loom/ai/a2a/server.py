@@ -4,7 +4,7 @@ Serves the A2A protocol on top of
 :class:`~loom.ai.execution.AgentHost`, reusing the pure projections of
 :mod:`loom.ai.a2a.card` and :mod:`loom.ai.a2a.events`. Nothing here re-derives
 the card or the event mapping: this module is transport only. The body cap is
-:class:`~loom.rest._asgi.RequestBodyLimit`, and the rules every agent transport
+:class:`~loom.http.asgi.RequestBodyLimit`, and the rules every agent transport
 shares — the caller check, the span that survives a disconnect and the heartbeat
 race — come from :mod:`loom.ai._transport` rather than from the HTTP surface's
 private names.
@@ -65,7 +65,7 @@ from loom.ai.execution import AgentHost
 from loom.ai.fastapi.response import error_response as flat_error_response
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
-from loom.rest._asgi import RequestBodyLimit
+from loom.http.asgi import RequestBodyLimit
 from loom.rest.auth.abc import Authenticator
 
 _logger = logging.getLogger(__name__)

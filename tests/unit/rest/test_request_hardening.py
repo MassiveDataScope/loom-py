@@ -30,7 +30,7 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
-from loom.rest._asgi import (
+from loom.http.asgi import (
     DEFAULT_MAX_BODY_BYTES,
     BodySizeLimitMiddleware,
     HttpErrorResponse,
@@ -291,8 +291,14 @@ class TestRequestBodySize:
             (8, [(b"content-length", b"\x1c9")]),
             (8, [(b"content-length", "\uff19".encode())]),
             (-1, []),
+            (1 << 16000, []),
         ],
-        ids=["control-char-before-digit", "fullwidth-digit", "negative-cap-without-a-read"],
+        ids=[
+            "control-char-before-digit",
+            "fullwidth-digit",
+            "negative-cap-without-a-read",
+            "cap-too-long-to-print",
+        ],
     )
     async def test_the_route_answers_when_no_read_crossed_the_limit(
         self, max_bytes: int, headers: list[tuple[bytes, bytes]]
@@ -314,27 +320,27 @@ class TestRequestBodySize:
 
 class TestRequestBodyLimit:
     @pytest.mark.parametrize(
-        ("chunks", "content_length", "unread_after"),
-        [([b"x"], "9", 2), ([b"xxxx"] * 5, "1", 3)],
-        ids=["declared-before-read", "counted-at-the-crossing-chunk"],
+        ("chunks", "content_length", "expected"),
+        [
+            ([b"x"], "9", (None, 2)),
+            ([b"xxxx"] * 5, "1", (None, 3)),
+            ([b"xxxx", b"xxxx"], "abc", (b"x" * 8, 0)),
+        ],
+        ids=[
+            "declared-before-read",
+            "counted-at-the-crossing-chunk",
+            "at-the-limit-unusable-header",
+        ],
     )
-    async def test_a_body_over_the_limit_is_refused_without_reading_past_it(
-        self, chunks: list[bytes], content_length: str, unread_after: int
+    async def test_the_read_stops_where_the_limit_decides(
+        self, chunks: list[bytes], content_length: str, expected: tuple[bytes | None, int]
     ) -> None:
-        """An oversized declaration refuses unread; a lying one is cut at the crossing chunk."""
+        """Refused unread when declared over, cut at the crossing chunk, whole at the limit."""
         request, unread = _streamed(chunks, content_length)
 
         body = await make(RequestBodyLimit, max_bytes=8).read(request)
 
-        assert (body, len(unread)) == (None, unread_after)
-
-    async def test_a_body_at_the_limit_is_returned_whole_despite_an_unusable_header(
-        self,
-    ) -> None:
-        """An unusable header leaves the counted read to decide."""
-        request, _ = _streamed([b"xxxx", b"xxxx"], "abc")
-
-        assert await make(RequestBodyLimit, max_bytes=8).read(request) == b"x" * 8
+        assert (body, len(unread)) == expected
 
 
 class TestQueryBounds:

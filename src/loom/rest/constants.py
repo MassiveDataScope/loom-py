@@ -1,4 +1,4 @@
-"""REST-layer constants: query parameter names, profile defaults, headers and error body keys."""
+"""REST-layer constants: query parameter names, profile defaults and headers."""
 
 from __future__ import annotations
 
@@ -44,32 +44,3 @@ LOCATION_HEADER = "Location"
 
 BEARER_CHALLENGE: Mapping[str, str] = MappingProxyType({WWW_AUTHENTICATE_HEADER: "Bearer"})
 """The plain challenge of every 401 except a step-up refusal."""
-
-
-class ErrorField(StrEnum):
-    """Keys used in all HTTP error response bodies.
-
-    Using ``StrEnum`` guarantees JSON serialisation produces plain strings
-    while keeping references typo-proof and IDE-navigable.
-
-    Example response body::
-
-        {
-            "code": "not_found",
-            "message": "User with id=42 not found",
-            "entity": "User",
-            "id": 42,
-            "trace_id": "abc-123"
-        }
-    """
-
-    CODE = "code"
-    MESSAGE = "message"
-    TRACE_ID = "trace_id"
-    ENTITY = "entity"
-    ID = "id"
-    VIOLATIONS = "violations"
-    FIELD = "field"
-    COMMITTED = "committed"
-    REASON = "reason"
-    MISSING = "missing"

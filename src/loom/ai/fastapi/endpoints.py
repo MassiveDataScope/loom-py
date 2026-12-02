@@ -15,7 +15,7 @@ Two request-path rules:
   fast path for honest clients, never the cap.
 
 The caller check comes from :mod:`loom.ai._transport` and the cap from
-:class:`~loom.rest._asgi.RequestBodyLimit`, both shared with the A2A surface:
+:class:`~loom.http.asgi.RequestBodyLimit`, both shared with the A2A surface:
 they are properties of an agent transport, not of this wire protocol.
 """
 
@@ -65,7 +65,7 @@ from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.observability.span import LoomSpan
 from loom.core.tracing import get_trace_id
-from loom.rest._asgi import RequestBodyLimit
+from loom.http.asgi import RequestBodyLimit
 from loom.rest.auth.abc import Authenticator
 from loom.rest.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 
