@@ -34,13 +34,11 @@ print(",".join(attempts))
 """
 
 
-def _celery_modules() -> list[str]:
-    """Name every ``loom.celery`` module from the files, so none is imported to be found."""
-    root = _SRC / "loom" / "celery"
-    return sorted(
-        ".".join(path.relative_to(_SRC).with_suffix("").parts).removesuffix(".__init__")
-        for path in root.rglob("*.py")
-    )
+_CELERY_MODULES = sorted(
+    ".".join(path.relative_to(_SRC).with_suffix("").parts).removesuffix(".__init__")
+    for path in (_SRC / "loom" / "celery").rglob("*.py")
+)
+"""Every ``loom.celery`` module, named from the files so none is imported to be found."""
 
 
 class TestHttpImportContainment:
@@ -50,7 +48,7 @@ class TestHttpImportContainment:
             (["loom.http.asgi"], "fastapi,starlette"),
             (["loom.ai._transport"], "fastapi"),
             (["loom.rest", "loom.rest.errors"], "fastapi,starlette,pydantic"),
-            (_celery_modules(), "fastapi,starlette,pydantic"),
+            (_CELERY_MODULES, "fastapi,starlette,pydantic"),
         ],
         ids=["http-asgi", "ai-transport", "rest", "celery"],
     )
