@@ -18,9 +18,15 @@ from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpe
 from loom.core.use_case import Created, Query
 from loom.core.use_case.field_ref import F
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import InterfaceCompilationError, RestInterfaceCompiler, RouteSources
+from loom.rest.compiler import (
+    InterfaceCompilationError,
+    RestInterfaceCompiler,
+    RouteKey,
+    RouteSources,
+)
 from loom.rest.event import RestEvent
 from loom.rest.model import ALL, PaginationMode, RestApiDefaults, RestInterface, RestRoute
+from loom.testing import make
 from tests.unit.rest.doubles import CreateUserUseCase, ListUsersUseCase
 
 
@@ -65,6 +71,52 @@ class TestRouteSources:
     def test_fields_are_stored_as_tuples(self) -> None:
         sources = RouteSources(disabled=[("GET", "/a")])
         assert isinstance(sources.disabled, tuple)
+
+    def test_published_keys_match_mounted_keys_in_order(
+        self, rest_compiler: RestInterfaceCompiler
+    ) -> None:
+        class Orders(RestInterface[str]):
+            prefix = "/orders/"
+            routes = (
+                make(RestRoute, use_case=GetUserUseCase, method="post", path="/recent"),
+                make(RestRoute, use_case=GetUserUseCase, method="get", path=""),
+                make(RestRoute, use_case=GetUserUseCase, method="get", path="/drafts"),
+            )
+
+        class Reports(RestInterface[str]):
+            prefix = "/reports"
+            routes = (
+                make(RestRoute, use_case=GetUserUseCase, method="GET", path="/private"),
+                make(RestRoute, use_case=GetUserUseCase, method="GET", path=""),
+            )
+
+        class Home(RestInterface[str]):
+            prefix = "/"
+            routes = (make(RestRoute, use_case=GetUserUseCase, method="get", path=""),)
+
+        sources = make(
+            RouteSources,
+            python=[Orders],
+            unserved=[Reports],
+            config=[Home],
+            disabled=[("get", "/orders/drafts"), ("get", "/reports/private")],
+        )
+
+        mounted = rest_compiler.compile_sources(sources)
+        published = sources.published_keys()
+
+        assert all(isinstance(key, RouteKey) for key in published)
+        assert (
+            published
+            == [route.key for route in mounted]
+            == [("POST", "/orders/recent"), ("GET", "/orders"), ("GET", "/")]
+        )
+
+    def test_published_key_uses_root_for_empty_prefix_and_path(self) -> None:
+        class Home(RestInterface[str]):
+            routes = (make(RestRoute, use_case=GetUserUseCase, method="GET", path=""),)
+
+        assert make(RouteSources, python=[Home]).published_keys() == [("GET", "/")]
 
 
 class TestCompile:
@@ -432,6 +484,130 @@ class TestReadOnly:
 class TestCompileSources:
     """``compile_sources`` — Python-then-config merge, collision, disablement."""
 
+    @pytest.mark.parametrize(
+        ("first_origin", "second_origin", "first_label", "second_label", "advice"),
+        [
+            (
+                "python",
+                "python",
+                "a Python interface",
+                "a Python interface",
+                "remove the duplicate declaration.",
+            ),
+            (
+                "config",
+                "config",
+                "an app.rest.interfaces entry",
+                "an app.rest.interfaces entry",
+                "remove the duplicate declaration.",
+            ),
+            (
+                "python",
+                "config",
+                "a Python interface",
+                "an app.rest.interfaces entry",
+                "disable the Python route and redeclare it in app.rest.interfaces to "
+                "change it per environment instead.",
+            ),
+        ],
+        ids=["python", "config", "mixed"],
+    )
+    def test_collision_message(
+        self,
+        rest_compiler: RestInterfaceCompiler,
+        first_origin: str,
+        second_origin: str,
+        first_label: str,
+        second_label: str,
+        advice: str,
+    ) -> None:
+        class Orders(RestInterface[str]):
+            prefix = "/orders"
+            routes = (make(RestRoute, use_case=GetUserUseCase, method="POST", path=""),)
+
+        class Duplicate(RestInterface[str]):
+            prefix = "/orders"
+            routes = (make(RestRoute, use_case=CreateUserUseCase, method="post", path=""),)
+
+        declared: dict[str, list[type[RestInterface[str]]]] = {"python": [], "config": []}
+        declared[first_origin].append(Orders)
+        declared[second_origin].append(Duplicate)
+        sources = make(RouteSources, **declared)
+
+        with pytest.raises(InterfaceCompilationError) as error:
+            rest_compiler.compile_sources(sources)
+
+        assert str(error.value) == (
+            f"route (POST, '/orders') is declared twice: {first_label} ({Orders.__qualname__}) "
+            f"and {second_label} ({Duplicate.__qualname__}). "
+            f"A route may be declared by only one origin; {advice}"
+        )
+
+    @pytest.mark.parametrize(
+        ("declared", "missing", "named", "candidates"),
+        [
+            (
+                [],
+                [("get", "/orders/missing"), ("DELETE", "/orders/absent")],
+                "(DELETE, '/orders/absent'), (GET, '/orders/missing')",
+                "no Python-declared route is eligible for disablement.",
+            ),
+            (
+                [("post", ""), ("get", "/00")],
+                [("get", "/orders/missing")],
+                "(GET, '/orders/missing')",
+                "eligible routes are: (GET, '/orders/00'), (POST, '/orders').",
+            ),
+            (
+                [("get", f"/{number:02}") for number in reversed(range(25))],
+                [("get", "/orders/missing")],
+                "(GET, '/orders/missing')",
+                "eligible routes are: "
+                "(GET, '/orders/00'), (GET, '/orders/01'), (GET, '/orders/02'), "
+                "(GET, '/orders/03'), (GET, '/orders/04'), (GET, '/orders/05'), "
+                "(GET, '/orders/06'), (GET, '/orders/07'), (GET, '/orders/08'), "
+                "(GET, '/orders/09'), (GET, '/orders/10'), (GET, '/orders/11'), "
+                "(GET, '/orders/12'), (GET, '/orders/13'), (GET, '/orders/14'), "
+                "(GET, '/orders/15'), (GET, '/orders/16'), (GET, '/orders/17'), "
+                "(GET, '/orders/18'), (GET, '/orders/19'), and 5 more.",
+            ),
+        ],
+        ids=["none", "mixed-methods", "capped"],
+    )
+    def test_unmatched_disabled_message(
+        self,
+        rest_compiler: RestInterfaceCompiler,
+        declared: list[tuple[str, str]],
+        missing: list[tuple[str, str]],
+        named: str,
+        candidates: str,
+    ) -> None:
+        class Orders(RestInterface[str]):
+            prefix = "/orders"
+            routes = tuple(
+                make(RestRoute, use_case=GetUserUseCase, method=method, path=path)
+                for method, path in declared
+            )
+
+        sources = make(
+            RouteSources,
+            python=[Orders, Orders] if declared else [],
+            disabled=missing,
+        )
+
+        with pytest.raises(InterfaceCompilationError) as error:
+            rest_compiler.compile_sources(sources)
+
+        assert str(error.value) == (
+            f"app.rest.disable_routes names {named}, "
+            "which matches no route declared by a Python interface. This only covers routes "
+            "declared in code (Python RestInterface subclasses) — a config-declared route is "
+            "removed by deleting it from app.rest.interfaces, and a route mounted outside "
+            "compile_sources (e.g. the health check) is never a target. Name the full path, "
+            "prefix included, of a Python-declared route that would otherwise be published — "
+            f"check for a typo or a route already removed. {candidates}"
+        )
+
     def test_python_interfaces_compile_before_config_ones(
         self, rest_compiler: RestInterfaceCompiler
     ) -> None:
@@ -445,48 +621,6 @@ class TestCompileSources:
 
         result = rest_compiler.compile_sources(RouteSources(python=[PyIFace], config=[ConfigIFace]))
         assert [r.full_path for r in result] == ["/users/", "/customers/{user_id}"]
-
-    def test_collision_between_origins_names_both(
-        self, rest_compiler: RestInterfaceCompiler
-    ) -> None:
-        class PyIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=CreateUserUseCase, method="POST", path="/"),)
-
-        class ConfigIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=GetUserUseCase, method="POST", path="/"),)
-
-        sources = RouteSources(python=[PyIFace], config=[ConfigIFace])
-        with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile_sources(sources)
-        message = str(excinfo.value)
-        assert "Python interface" in message
-        assert "app.rest.interfaces entry" in message
-        assert "PyIFace" in message
-        assert "ConfigIFace" in message
-
-    def test_collision_between_two_python_interfaces_also_aborts(
-        self, rest_compiler: RestInterfaceCompiler
-    ) -> None:
-        """Shared collision tracking also catches two same-origin interfaces.
-
-        Not asked for directly, but a byproduct of tracking every route in
-        one dict regardless of origin: two Python interfaces mounting the
-        same (method, path) used to shadow silently at the FastAPI layer.
-        """
-
-        class FirstIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=CreateUserUseCase, method="POST", path="/"),)
-
-        class SecondIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=GetUserUseCase, method="POST", path="/"),)
-
-        sources = RouteSources(python=[FirstIFace, SecondIFace])
-        with pytest.raises(InterfaceCompilationError, match="declared twice"):
-            rest_compiler.compile_sources(sources)
 
     def test_disable_routes_removes_the_named_route(
         self, rest_compiler: RestInterfaceCompiler
@@ -502,74 +636,6 @@ class TestCompileSources:
             RouteSources(python=[PyIFace], disabled=[("GET", "/users/{user_id}")])
         )
         assert [r.full_path for r in result] == ["/users/"]
-
-    def test_disable_routes_matching_nothing_raises(
-        self, rest_compiler: RestInterfaceCompiler
-    ) -> None:
-        class PyIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=CreateUserUseCase, method="POST", path="/"),)
-
-        sources = RouteSources(python=[PyIFace], disabled=[("GET", "/users/missing")])
-        with pytest.raises(
-            InterfaceCompilationError, match="matches no route declared by a Python interface"
-        ):
-            rest_compiler.compile_sources(sources)
-
-    def test_disable_routes_matching_nothing_names_the_eligible_candidates(
-        self, rest_compiler: RestInterfaceCompiler
-    ) -> None:
-        """H2: the fail-closed error must name what could have been disabled."""
-
-        class PyIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (
-                RestRoute(use_case=CreateUserUseCase, method="POST", path="/"),
-                RestRoute(use_case=GetUserUseCase, method="GET", path="/{user_id}"),
-            )
-
-        sources = RouteSources(python=[PyIFace], disabled=[("GET", "/users/missing")])
-        with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile_sources(sources)
-        message = str(excinfo.value)
-        assert "(POST, '/users/')" in message
-        assert "(GET, '/users/{user_id}')" in message
-
-    def test_disable_routes_matching_nothing_lists_every_unmatched_entry(
-        self, rest_compiler: RestInterfaceCompiler
-    ) -> None:
-        """L9: two bad entries must both be named, not just the first."""
-
-        class PyIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=CreateUserUseCase, method="POST", path="/"),)
-
-        sources = RouteSources(
-            python=[PyIFace],
-            disabled=[("GET", "/users/missing"), ("DELETE", "/users/also-missing")],
-        )
-        with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile_sources(sources)
-        message = str(excinfo.value)
-        assert "(DELETE, '/users/also-missing')" in message
-        assert "(GET, '/users/missing')" in message
-
-    def test_disable_routes_matching_nothing_caps_the_candidate_list(
-        self, rest_compiler: RestInterfaceCompiler
-    ) -> None:
-        """H2: a huge route set does not blow up the error message."""
-
-        class PyIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = tuple(
-                RestRoute(use_case=GetUserUseCase, method="GET", path=f"/{i}") for i in range(25)
-            )
-
-        sources = RouteSources(python=[PyIFace], disabled=[("GET", "/users/missing")])
-        with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile_sources(sources)
-        message = str(excinfo.value)
-        assert "and 5 more" in message
 
     def test_disabling_a_config_route_names_no_eligible_candidates(
         self, rest_compiler: RestInterfaceCompiler
@@ -626,64 +692,6 @@ class TestCompileSources:
             InterfaceCompilationError, match="matches no route declared by a Python interface"
         ):
             rest_compiler.compile_sources(sources)
-
-    def test_same_origin_collision_advice_has_no_python_disable_instruction(
-        self, rest_compiler: RestInterfaceCompiler
-    ) -> None:
-        """H2: two Python interfaces colliding get generic advice, not disable-and-redeclare."""
-
-        class FirstIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=CreateUserUseCase, method="POST", path="/"),)
-
-        class SecondIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=GetUserUseCase, method="POST", path="/"),)
-
-        sources = RouteSources(python=[FirstIFace, SecondIFace])
-        with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile_sources(sources)
-        message = str(excinfo.value)
-        assert "disable the Python route" not in message
-        assert "remove the duplicate declaration" in message
-
-    def test_config_vs_config_collision_advice_has_no_python_disable_instruction(
-        self, rest_compiler: RestInterfaceCompiler
-    ) -> None:
-        """H2: two config interfaces collide — generic advice, no Python route here."""
-
-        class FirstConfigIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=CreateUserUseCase, method="POST", path="/"),)
-
-        class SecondConfigIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=GetUserUseCase, method="POST", path="/"),)
-
-        sources = RouteSources(config=[FirstConfigIFace, SecondConfigIFace])
-        with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile_sources(sources)
-        message = str(excinfo.value)
-        assert "disable the Python route" not in message
-        assert "remove the duplicate declaration" in message
-
-    def test_python_vs_config_collision_keeps_the_disable_and_redeclare_advice(
-        self, rest_compiler: RestInterfaceCompiler
-    ) -> None:
-        """H2: the mixed-origin case keeps the specific advice — a Python route exists."""
-
-        class PyIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=CreateUserUseCase, method="POST", path="/"),)
-
-        class ConfigIFace(RestInterface[str]):
-            prefix = "/users"
-            routes = (RestRoute(use_case=GetUserUseCase, method="POST", path="/"),)
-
-        sources = RouteSources(python=[PyIFace], config=[ConfigIFace])
-        with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile_sources(sources)
-        assert "disable the Python route" in str(excinfo.value)
 
 
 def _prepare(

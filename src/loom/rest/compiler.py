@@ -69,6 +69,21 @@ from loom.rest.model import (
 _logger = logging.getLogger(__name__)
 
 
+class RouteKey(NamedTuple):
+    """The uppercase HTTP method and absolute path of a published route."""
+
+    method: str
+    full_path: str
+
+    @classmethod
+    def from_route(cls, interface: type[RestInterface[Any]], route: RestRoute) -> RouteKey:
+        """Build the key from a route declaration and its interface prefix."""
+        method = route.method.upper()
+        prefix = interface.prefix.rstrip("/")
+        path = f"{prefix}{route.path}" if route.path else prefix or "/"
+        return cls(method, path)
+
+
 class _RouteOrigin(Enum):
     """Which pillar declared a route — the label a collision error names.
 
@@ -92,125 +107,27 @@ class _SeenRoute(NamedTuple):
     origin: _RouteOrigin
     label: str
 
-
-def _collision_message(
-    key: tuple[str, str],
-    existing: _SeenRoute,
-    new_origin: _RouteOrigin,
-    new_label: str,
-) -> str:
-    """Build a collision error, advising to disable-and-redeclare only when it applies.
-
-    Disabling a Python route and redeclaring it in ``app.rest.interfaces``
-    only resolves a collision that involves a Python-declared route on one
-    side. A same-origin collision (two Python interfaces, or two YAML
-    entries) needs the duplicate removed instead — there is no second
-    origin to redeclare into.
-    """
-    header = f"route ({key[0]}, {key[1]!r}) is declared twice: {existing.label} and {new_label}."
-    if existing.origin == new_origin:
-        advice = " A route may be declared by only one origin; remove the duplicate declaration."
-    else:
-        advice = (
-            " A route may be declared by only one origin; disable the "
-            "Python route and redeclare it in app.rest.interfaces to "
-            "change it per environment instead."
+    def collision_message(self, key: RouteKey, duplicate: _SeenRoute) -> str:
+        """Describe a route collision and the resolution for its origins."""
+        header = (
+            f"route ({key.method}, {key.full_path!r}) is declared twice: "
+            f"{self.label} and {duplicate.label}."
         )
-    return header + advice
+        if self.origin == duplicate.origin:
+            advice = (
+                " A route may be declared by only one origin; remove the duplicate declaration."
+            )
+        else:
+            advice = (
+                " A route may be declared by only one origin; disable the "
+                "Python route and redeclare it in app.rest.interfaces to "
+                "change it per environment instead."
+            )
+        return header + advice
 
 
 _MAX_LISTED_CANDIDATES = 20
 _Route = TypeVar("_Route")
-
-
-def _format_candidates(keys: Iterable[tuple[str, str]]) -> str:
-    """Render the ``(method, full_path)`` *keys*, capped.
-
-    *keys* are those of the Python-declared routes actually eligible for
-    disablement — what an operator fixing a typo needs to see, since the
-    entry that failed to match named none of them.
-    """
-    candidates = sorted(set(keys))
-    if not candidates:
-        return "no Python-declared route is eligible for disablement."
-    shown = candidates[:_MAX_LISTED_CANDIDATES]
-    rendered = ", ".join(f"({method}, {path!r})" for method, path in shown)
-    omitted = len(candidates) - len(shown)
-    suffix = f", and {omitted} more" if omitted else ""
-    return f"eligible routes are: {rendered}{suffix}."
-
-
-def full_path(interface: type[RestInterface[Any]], route: RestRoute) -> str:
-    """The path *route* of *interface* is published under, prefix included."""
-    prefix = interface.prefix.rstrip("/")
-    return f"{prefix}{route.path}" if route.path else prefix or "/"
-
-
-def _compiled_key(route: CompiledRoute) -> tuple[str, str]:
-    return route.route.method.upper(), route.full_path
-
-
-def published_routes(sources: RouteSources) -> list[tuple[str, str]]:
-    """The ``(METHOD, full_path)`` of each route :meth:`RestInterfaceCompiler.compile_sources`
-    mounts from *sources*, compiling none.
-
-    Raises:
-        InterfaceCompilationError: If a ``disabled`` entry matches no
-            Python-declared route.
-    """
-
-    python = [
-        (interface, (route.method.upper(), full_path(interface, route)))
-        for interface in (*sources.python, *sources.unserved)
-        for route in interface.routes
-    ]
-    kept = _apply_disablement(python, sources.disabled, lambda entry: entry[1])
-    unserved = set(sources.unserved)
-    config = [(r.method.upper(), full_path(i, r)) for i in sources.config for r in i.routes]
-    return [key for interface, key in kept if interface not in unserved] + config
-
-
-def _apply_disablement(
-    routes: list[_Route],
-    disabled: Sequence[tuple[str, str]],
-    key: Callable[[_Route], tuple[str, str]],
-) -> list[_Route]:
-    """Drop every Python-declared route named by *disabled*, each known by its *key*.
-
-    Only Python-declared routes are eligible: a route declared in
-    ``app.rest.interfaces`` is removed by deleting it from the config
-    instead, so there is nothing for this mechanism to do there.
-
-    Raises:
-        InterfaceCompilationError: If an entry matches no Python-declared
-            route.
-    """
-    if not disabled:
-        return routes
-    targets = {(method.upper(), path) for method, path in disabled}
-    matched: set[tuple[str, str]] = set()
-    kept: list[_Route] = []
-    for route in routes:
-        if key(route) in targets:
-            matched.add(key(route))
-            continue
-        kept.append(route)
-    unmatched = targets - matched
-    if unmatched:
-        rendered = ", ".join(f"({method}, {path!r})" for method, path in sorted(unmatched))
-        raise InterfaceCompilationError(
-            f"app.rest.disable_routes names {rendered}, which "
-            "matches no route declared by a Python interface. This only "
-            "covers routes declared in code (Python RestInterface "
-            "subclasses) — a config-declared route is removed by deleting "
-            "it from app.rest.interfaces, and a route mounted outside "
-            "compile_sources (e.g. the health check) is never a target. "
-            "Name the full path, prefix included, of a Python-declared "
-            "route that would otherwise be published — check for a typo "
-            "or a route already removed. "
-            f"{_format_candidates(map(key, routes))}"
-        )
-    return kept
 
 
 @dataclass(frozen=True)
@@ -247,6 +164,73 @@ class RouteSources:
         object.__setattr__(self, "config", tuple(self.config))
         object.__setattr__(self, "disabled", tuple(self.disabled))
         object.__setattr__(self, "unserved", tuple(self.unserved))
+
+    def published_keys(self) -> list[RouteKey]:
+        """List the keys that compile_sources mounts, in order, without compiling.
+
+        Raises:
+            InterfaceCompilationError: If a disabled entry matches no Python-declared route.
+        """
+        python = [
+            (interface, RouteKey.from_route(interface, route))
+            for interface in (*self.python, *self.unserved)
+            for route in interface.routes
+        ]
+        kept = self.without_disabled(python, lambda entry: entry[1])
+        unserved = set(self.unserved)
+        config = [
+            RouteKey.from_route(interface, route)
+            for interface in self.config
+            for route in interface.routes
+        ]
+        return [key for interface, key in kept if interface not in unserved] + config
+
+    def without_disabled(
+        self, routes: list[_Route], key: Callable[[_Route], RouteKey]
+    ) -> list[_Route]:
+        """Drop Python-declared routes named by disabled, preserving order.
+
+        Raises:
+            InterfaceCompilationError: If a disabled entry matches no supplied route.
+        """
+        if not self.disabled:
+            return routes
+        targets = {RouteKey(method.upper(), path) for method, path in self.disabled}
+        matched: set[RouteKey] = set()
+        kept: list[_Route] = []
+        for route in routes:
+            if key(route) in targets:
+                matched.add(key(route))
+                continue
+            kept.append(route)
+        unmatched = targets - matched
+        if unmatched:
+            rendered = ", ".join(f"({method}, {path!r})" for method, path in sorted(unmatched))
+            raise InterfaceCompilationError(
+                f"app.rest.disable_routes names {rendered}, which "
+                "matches no route declared by a Python interface. This only "
+                "covers routes declared in code (Python RestInterface "
+                "subclasses) — a config-declared route is removed by deleting "
+                "it from app.rest.interfaces, and a route mounted outside "
+                "compile_sources (e.g. the health check) is never a target. "
+                "Name the full path, prefix included, of a Python-declared "
+                "route that would otherwise be published — check for a typo "
+                "or a route already removed. "
+                f"{self._disabling_candidates_message(map(key, routes))}"
+            )
+        return kept
+
+    @staticmethod
+    def _disabling_candidates_message(keys: Iterable[RouteKey]) -> str:
+        """Render the sorted, unique route keys eligible for disablement, capped."""
+        candidates = sorted(set(keys))
+        if not candidates:
+            return "no Python-declared route is eligible for disablement."
+        shown = candidates[:_MAX_LISTED_CANDIDATES]
+        rendered = ", ".join(f"({method}, {path!r})" for method, path in shown)
+        omitted = len(candidates) - len(shown)
+        suffix = f", and {omitted} more" if omitted else ""
+        return f"eligible routes are: {rendered}{suffix}."
 
 
 class InterfaceCompilationError(Exception):
@@ -411,6 +395,11 @@ class CompiledRoute:
     sort_fields: tuple[str, ...] = ()
     result_type: Any = Any
     created_type: Any = None
+
+    @property
+    def key(self) -> RouteKey:
+        """Return the uppercase method and mounted path."""
+        return RouteKey(self.route.method.upper(), self.full_path)
 
 
 @dataclass(frozen=True)
@@ -694,12 +683,12 @@ class RestInterfaceCompiler:
             InterfaceCompilationError: On a same- or cross-origin collision,
                 or a ``disabled`` entry matching no Python-declared route.
         """
-        seen: dict[tuple[str, str], _SeenRoute] = {}
+        seen: dict[RouteKey, _SeenRoute] = {}
 
         unserved = self._compile_many(sources.unserved)
         dropped = {id(route) for route in unserved}
-        kept = _apply_disablement(
-            [*self._compile_many(sources.python), *unserved], sources.disabled, _compiled_key
+        kept = sources.without_disabled(
+            [*self._compile_many(sources.python), *unserved], lambda route: route.key
         )
         python_routes = [route for route in kept if id(route) not in dropped]
         self._track_routes(python_routes, _RouteOrigin.PYTHON, seen)
@@ -720,7 +709,7 @@ class RestInterfaceCompiler:
         self,
         routes: Sequence[CompiledRoute],
         origin: _RouteOrigin,
-        seen: dict[tuple[str, str], _SeenRoute],
+        seen: dict[RouteKey, _SeenRoute],
     ) -> None:
         """Record each route's key against *seen*, raising on a collision.
 
@@ -730,13 +719,11 @@ class RestInterfaceCompiler:
         finds nothing occupying it.
         """
         for route in routes:
-            key = _compiled_key(route)
-            new_label = f"{origin.value} ({route.interface_name})"
+            key = route.key
+            incoming = _SeenRoute(origin, f"{origin.value} ({route.interface_name})")
             if key in seen:
-                raise InterfaceCompilationError(
-                    _collision_message(key, seen[key], origin, new_label)
-                )
-            seen[key] = _SeenRoute(origin, new_label)
+                raise InterfaceCompilationError(seen[key].collision_message(key, incoming))
+            seen[key] = incoming
 
     def _compile_fresh(self, interface: type[RestInterface[Any]]) -> list[CompiledRoute]:
         iface_name = interface.__qualname__
@@ -758,8 +745,8 @@ class RestInterfaceCompiler:
                 )
             seen[key] = route
 
-            path = full_path(interface, route)
-            where = f"{iface_name}: route ({route.method.upper()}, {route.path!r})"
+            mounted = RouteKey.from_route(interface, route)
+            where = f"{iface_name}: route ({mounted.method}, {route.path!r})"
             takes_query_spec = any(
                 Annotation(pb.annotation).admits(QuerySpec) for pb in plan.param_bindings
             )
@@ -767,7 +754,7 @@ class RestInterfaceCompiler:
             pagination_override = self._resolve_allow_pagination_override(route, interface)
             columns = _ColumnPolicy(
                 where=where,
-                path=path,
+                path=mounted.full_path,
                 model=route.use_case.main_repo_model(),
                 takes_query_spec=takes_query_spec,
                 response=result_type,
@@ -778,13 +765,13 @@ class RestInterfaceCompiler:
                 CompiledRoute(
                     interface_name=iface_name,
                     route=route,
-                    full_path=path,
+                    full_path=mounted.full_path,
                     effective_pagination_mode=pagination,
                     effective_profile_default=self._resolve_profile_default(route, interface),
                     effective_allowed_profiles=self._resolve_allowed_profiles(route, interface),
                     effective_expose_profile=self._resolve_expose_profile(route, interface),
                     effective_allow_pagination_override=pagination_override,
-                    read_only=route.method.upper() == "GET",
+                    read_only=mounted.method == "GET",
                     interface_tags=interface.tags,
                     execute_param_types=self._resolve_execute_param_types(route.use_case),
                     effective_requires_roles=self._resolve_requires_roles(route, interface),
