@@ -6,6 +6,9 @@
   **Migration:** replace every use of `DiscoveryResult` with `AppComponents`, including imports,
   annotations and constructors; its fields, `with_changes` and `project.discovered` do not change.
 
+- **discovery:** when distinct classes compare equal through a metaclass, which of them the package
+  scan keeps, and in which group, may change.
+
 - **stores (sqlalchemy):** one rule for the scope sources, on `DeferredScopedSettings`, on both schema load and startup. A store with scoped tables and no `schema.scopes` is ``<path>.schema.scopes is required when a model is RowScoped: run `loom schema init <schema>` to write the derived names``, the schema-load message. A declared scope with no binding is `<path>.schema.scopes is missing a source for: <scopes>`, every missing scope, sorted.
 
   Removed, with no alias:

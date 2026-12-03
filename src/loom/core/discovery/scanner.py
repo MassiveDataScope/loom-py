@@ -4,19 +4,17 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import inspect
 import os
 import pkgutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from types import ModuleType
-from typing import TypeVar
+from typing import Any
 
 from loom.core.config import ConfigError
 from loom.core.config.entry_points import EntryPointGroup
-from loom.core.discovery._utils import collect_from_modules
 from loom.core.discovery.base import AppComponents
-
-ClassT = TypeVar("ClassT", bound=type)
 
 
 class PackageScanner:
@@ -69,17 +67,20 @@ class PackageScanner:
             ConfigError: When an entry cannot be imported, a directory inside a
                 package holds modules but no ``__init__.py``.
         """
-        found = collect_from_modules(self._modules())
-        models = self._ordered(found.models)
-        return AppComponents(
-            models=models,
-            use_cases=self._ordered(found.use_cases),
-            jobs=self._ordered(found.jobs),
-            installers=self._ordered(found.installers),
-            callbacks=self._ordered(found.callbacks),
-            classes=self._ordered(found.classes),
-            agent_specs=tuple(agents),
+        return AppComponents.from_classes(
+            self._concrete_classes(self._modules()), agent_specs=agents
         )
+
+    @staticmethod
+    def _concrete_classes(modules: Iterable[ModuleType]) -> list[type[Any]]:
+        """Return the concrete classes *modules* define, by module and qualified name."""
+        found = (
+            cls
+            for module in modules
+            for _, cls in inspect.getmembers(module, inspect.isclass)
+            if cls.__module__ == module.__name__ and not inspect.isabstract(cls)
+        )
+        return sorted(found, key=lambda cls: (cls.__module__, cls.__qualname__))
 
     def _modules(self) -> list[ModuleType]:
         modules: dict[str, ModuleType] = {}
@@ -111,10 +112,6 @@ class PackageScanner:
     @staticmethod
     def _holds_loose_modules(files: Sequence[str]) -> bool:
         return "__init__.py" not in files and any(name.endswith(".py") for name in files)
-
-    @staticmethod
-    def _ordered(classes: Sequence[ClassT]) -> tuple[ClassT, ...]:
-        return tuple(sorted(classes, key=lambda cls: (cls.__module__, cls.__qualname__)))
 
     def _import(self, module_name: str) -> ModuleType:
         try:
