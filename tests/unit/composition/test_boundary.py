@@ -54,7 +54,7 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 
 from loom.composition import Project, Recipe
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.stores.profile import WORKER_PROFILE
 
 
@@ -62,7 +62,7 @@ class Bare:
     def recipe(self, project):
         return Recipe(
             profile=WORKER_PROFILE,
-            discovered=DiscoveryResult(models=(), use_cases=()),
+            discovered=AppComponents(models=(), use_cases=()),
         )
 
     def mount(self, application):

@@ -7,7 +7,7 @@ from typing import Any
 
 from loom.core.bootstrap import Kernel
 from loom.core.config import ConfigContext
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.environment import Environment
 from loom.core.stores.uow.abc import UnitOfWorkFactory
 from loom.rest.discovery import interfaces_in
@@ -48,7 +48,7 @@ def build_bootstrap(
 ) -> tuple[
     Kernel,
     UnitOfWorkFactory | None,
-    DiscoveryResult,
+    AppComponents,
     tuple[type[RestInterface[Any]], ...],
 ]:
     """Compose as ``create_app`` does; return the kernel, unit-of-work factory and discovery.

@@ -18,7 +18,7 @@ from celery.signals import worker_init, worker_shutdown
 
 from loom.celery.bootstrap import bootstrap_worker
 from loom.core.command import Command
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
@@ -84,12 +84,12 @@ _isolated_signals = isolated_signals(worker_init, worker_shutdown)
 
 @pytest.fixture(autouse=True)
 def _reset_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    discovered = DiscoveryResult(
+    discovered = AppComponents(
         models=(_Order,),
         use_cases=(_CountOrders, _PageThroughOrders),
         jobs=(_LoadOrderJob, _PageThroughOrdersJob),
     )
-    empty = DiscoveryResult(models=(), use_cases=())
+    empty = AppComponents(models=(), use_cases=())
     monkeypatch.setattr(
         PackageScanner,
         "discover",

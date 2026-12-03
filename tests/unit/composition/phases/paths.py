@@ -20,7 +20,7 @@ from loom.composition.recipe import Runtime
 from loom.core.bootstrap import create_kernel
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.environment import Environment
 from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.composition import composition_project
@@ -163,7 +163,7 @@ def _composed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> LoomContainer:
-    discovered = DiscoveryResult(
+    discovered = AppComponents(
         models=composition.models,
         use_cases=composition.use_cases,
         jobs=composition.jobs,

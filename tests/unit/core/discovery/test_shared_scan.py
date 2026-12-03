@@ -11,7 +11,7 @@ from loom.composition import Application
 from loom.composition.checked import CheckedProject
 from loom.composition.project import Project
 from loom.core.config import ConfigError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.job.job import Job
 from loom.core.stores.repository import RepositoryCatalog
@@ -71,7 +71,7 @@ def scans(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     calls: list[int] = []
     scan = PackageScanner.discover
 
-    def counted(self: PackageScanner, **kwargs: Any) -> DiscoveryResult:
+    def counted(self: PackageScanner, **kwargs: Any) -> AppComponents:
         calls.append(1)
         return scan(self, **kwargs)
 

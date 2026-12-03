@@ -12,7 +12,7 @@ from loom.composition import AppConfig, Project, Recipe, phases
 from loom.composition.errors import CompositionErrorCode, ReservedBindingError
 from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.resources import ResourceKind
@@ -106,7 +106,7 @@ class TestOneAwsClientsOwner:
         aws = RecordingAwsClients()
         recipe = Recipe(
             profile=SERVER_PROFILE,
-            discovered=DiscoveryResult(models=(AcmeOwnerNote,), use_cases=()),
+            discovered=AppComponents(models=(AcmeOwnerNote,), use_cases=()),
             aws=aws,
         )
 

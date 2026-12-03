@@ -20,7 +20,7 @@ import loom.stores.sqlalchemy.plugin as sqlalchemy_backend_module
 from loom.composition import AiWiring, AppConfig
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores import NullStorePlugin, StoreWiring
 from loom.core.stores.catalog import MODELS_ONLY, StoreCapabilities, StoreSpec
@@ -43,7 +43,7 @@ from tests.unit.rest._fixture_app import UUID4_ID_FIELD, write_project
 
 
 def _interfaces(*classes: type) -> tuple[type[RestInterface[Any]], ...]:
-    """Return interface classes typed for ``DiscoveryResult`` (``RestInterface`` is invariant)."""
+    """Return interface classes typed for ``AppComponents`` (``RestInterface`` is invariant)."""
     return tuple(cast(type[RestInterface[Any]], klass) for klass in classes)
 
 
@@ -58,12 +58,12 @@ class PersistenceNoneRecord(BaseModel):
     name: str = ColumnField(length=50)
 
 
-def _no_models() -> DiscoveryResult:
-    return DiscoveryResult(models=(), use_cases=())
+def _no_models() -> AppComponents:
+    return AppComponents(models=(), use_cases=())
 
 
-def _agents_only() -> DiscoveryResult:
-    return DiscoveryResult(models=(), use_cases=(), agent_specs=("agents/*.yaml",))
+def _agents_only() -> AppComponents:
+    return AppComponents(models=(), use_cases=(), agent_specs=("agents/*.yaml",))
 
 
 @pytest.fixture
@@ -333,7 +333,7 @@ class TestBuildBootstrapModelRules:
 
         monkeypatch.setattr(
             "loom.composition.project.PackageScanner.discover",
-            lambda self, agents=None: DiscoveryResult(
+            lambda self, agents=None: AppComponents(
                 models=(), use_cases=(), classes=(OrphanOnAnyBackend,), agent_specs=()
             ),
         )
@@ -363,7 +363,7 @@ class TestBuildBootstrapModelRules:
 
         monkeypatch.setattr(
             "loom.composition.project.PackageScanner.discover",
-            lambda self, agents=None: DiscoveryResult(
+            lambda self, agents=None: AppComponents(
                 models=(),
                 use_cases=(),
                 classes=(HandWrittenInterface,),

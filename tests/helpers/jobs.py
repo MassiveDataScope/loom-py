@@ -12,7 +12,7 @@ from loom.celery.service import CeleryJobTransport
 from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.execution_observer import ExecutionObserver
@@ -72,7 +72,7 @@ class JobsAdapter:
     def recipe(self, project: Project) -> Recipe:
         return Recipe(
             profile=WORKER_PROFILE,
-            discovered=DiscoveryResult(models=(), use_cases=cast(Any, self._jobs), jobs=self._jobs),
+            discovered=AppComponents(models=(), use_cases=cast(Any, self._jobs), jobs=self._jobs),
             connection_only=True,
         )
 

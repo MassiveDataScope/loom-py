@@ -15,7 +15,7 @@ from loom.core.command import Command
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
@@ -171,7 +171,7 @@ _SQLITE_LEDGER = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:memory:"
 
 
 def _rest_project(stores: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Project:
-    discovered = DiscoveryResult(models=(AcmeLedgerStoreEntry,), use_cases=(), classes=(_Entries,))
+    discovered = AppComponents(models=(AcmeLedgerStoreEntry,), use_cases=(), classes=(_Entries,))
     monkeypatch.setattr(
         "loom.composition.project.PackageScanner.discover", lambda self, agents=None: discovered
     )

@@ -14,7 +14,7 @@ from typing import TypeVar
 from loom.core.config import ConfigError
 from loom.core.config.entry_points import EntryPointGroup
 from loom.core.discovery._utils import collect_from_modules
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 
 ClassT = TypeVar("ClassT", bound=type)
 
@@ -56,7 +56,7 @@ class PackageScanner:
             if not group.is_optional and not importlib.metadata.entry_points(group=group.name)
         ]
 
-    def discover(self, *, agents: Sequence[str] = ()) -> DiscoveryResult:
+    def discover(self, *, agents: Sequence[str] = ()) -> AppComponents:
         """Return the classes of the configured modules and packages, subpackages included.
 
         Args:
@@ -71,7 +71,7 @@ class PackageScanner:
         """
         found = collect_from_modules(self._modules())
         models = self._ordered(found.models)
-        return DiscoveryResult(
+        return AppComponents(
             models=models,
             use_cases=self._ordered(found.use_cases),
             jobs=self._ordered(found.jobs),

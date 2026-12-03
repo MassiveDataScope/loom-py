@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from loom.composition.project import Project
     from loom.core.config import ConfigContext
     from loom.core.di.container import LoomContainer
-    from loom.core.discovery.base import DiscoveryResult
+    from loom.core.discovery.base import AppComponents
     from loom.core.engine.execution_observer import ExecutionObserver
     from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
 
@@ -81,7 +81,7 @@ class Recipe:
     """
 
     profile: RuntimeProfile
-    discovered: DiscoveryResult
+    discovered: AppComponents
     default_store_plugin: str = NONE_BACKEND
     check_scope: CheckScope = UNSCOPED
     agents: bool = False

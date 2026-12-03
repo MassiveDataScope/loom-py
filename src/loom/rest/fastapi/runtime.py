@@ -34,7 +34,7 @@ from loom.core.config import (
 from loom.core.config.errors import ConfigError
 from loom.core.config.loader import convert_section
 from loom.core.discovery._utils import infer_model_from_use_case
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.introspection import (
     INTROSPECTION_STATE_ATTR,
@@ -120,9 +120,9 @@ class _RestConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
 
 
 def _fold_config_interfaces(
-    discovered: DiscoveryResult,
+    discovered: AppComponents,
     config_interfaces: tuple[type[RestInterface[Any]], ...],
-) -> DiscoveryResult:
+) -> AppComponents:
     """Extend discovery with interfaces declared in ``app.rest.interfaces``.
 
     Folded in right after discovery so every later step — CRUD gating, model
@@ -156,7 +156,7 @@ def _fold_config_interfaces(
 
 
 def _unknown_route_use_cases(
-    discovered: DiscoveryResult, interfaces: tuple[type[RestInterface[Any]], ...]
+    discovered: AppComponents, interfaces: tuple[type[RestInterface[Any]], ...]
 ) -> tuple[type[Any], ...]:
     """The use cases the routes of *interfaces* reference that *discovered* does not hold."""
     known = set(discovered.use_cases)
@@ -164,7 +164,7 @@ def _unknown_route_use_cases(
 
 
 def _reject_autocrud_without_model(
-    discovered: DiscoveryResult, interfaces: tuple[type[RestInterface[Any]], ...]
+    discovered: AppComponents, interfaces: tuple[type[RestInterface[Any]], ...]
 ) -> None:
     """Reject generated CRUD routes over a model discovery never found.
 
@@ -190,10 +190,10 @@ def _reject_autocrud_without_model(
 
 
 def _gate_autocrud_capabilities(
-    discovered: DiscoveryResult,
+    discovered: AppComponents,
     interfaces: tuple[type[RestInterface[Any]], ...],
     project: Project,
-) -> DiscoveryResult:
+) -> AppComponents:
     """Mount only the CRUD operations the serving repository class declares.
 
     The repository is the explicit ``repository_for`` class when there is one,
@@ -204,7 +204,7 @@ def _gate_autocrud_capabilities(
     refused.
 
     Returns:
-        The discovery result without the use cases of the routes that were
+        The application components without the use cases of the routes that were
         pruned, so the kernel neither compiles nor registers them.
 
     Raises:
@@ -285,7 +285,7 @@ def _reject_unsupported_include(
         )
 
 
-def _discover_components(project: Project) -> DiscoveryResult:
+def _discover_components(project: Project) -> AppComponents:
     """Run discovery, add its interfaces' use cases, and refuse a result with nothing to serve.
 
     Use cases, REST interfaces and ``app.agents`` are each optional on their
@@ -540,7 +540,7 @@ def _interfaces_by_name(
 def served_routes(
     project: Project,
     select_interfaces: InterfaceSelector | None = None,
-) -> tuple[DiscoveryResult, RouteSources]:
+) -> tuple[AppComponents, RouteSources]:
     """Validate REST config, discover routes, and narrow to *select_interfaces*.
 
     Reads no authentication, so it resolves no secret.

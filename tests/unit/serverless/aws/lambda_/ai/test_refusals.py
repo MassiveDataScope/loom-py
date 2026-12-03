@@ -20,7 +20,7 @@ from loom.ai import registry
 from loom.ai.execution import AgentHost
 from loom.composition import AppConfig, Project, create_app
 from loom.core.config import ConfigContext
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.job.job import Job
 from loom.rest.fastapi import FastAPIRuntime
@@ -106,7 +106,7 @@ def jobs_manifest(probe: ProbeFixture, monkeypatch: pytest.MonkeyPatch, tmp_path
     monkeypatch.setattr(
         PackageScanner,
         "discover",
-        lambda self, **kwargs: DiscoveryResult(
+        lambda self, **kwargs: AppComponents(
             models=(), use_cases=(), jobs=(probe[0],), agent_specs=(_AGENTS_GLOB,)
         ),
     )

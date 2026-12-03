@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface
 
 
-def interfaces_in(discovered: DiscoveryResult) -> tuple[type[RestInterface[Any]], ...]:
+def interfaces_in(discovered: AppComponents) -> tuple[type[RestInterface[Any]], ...]:
     """The ``RestInterface`` subclasses the scan found, in scan order."""
     return tuple(
         cls

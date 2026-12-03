@@ -23,7 +23,7 @@ from loom.ai.abc import AgentHandle, McpToolCallResult, McpToolInfo
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.composition import Application, Project, Recipe
 from loom.core.config import ConfigContext
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.use_case import Agent
 from loom.core.use_case.use_case import UseCase
@@ -94,7 +94,7 @@ class AcmeAgentEntryPoint:
         del project
         return Recipe(
             profile=SERVER_PROFILE,
-            discovered=DiscoveryResult(
+            discovered=AppComponents(
                 models=(),
                 use_cases=(self._use_case,),
                 jobs=(),

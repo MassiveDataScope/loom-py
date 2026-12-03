@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from loom.celery.event import CeleryEvent
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.discovery.worker import WorkerComponents, resolve_worker_components
 from loom.core.engine.compilable import Compilable
 from loom.core.job.job import Job
@@ -27,7 +27,7 @@ def _autocrud_use_cases_from_models(
 
 
 def _resolve_compilables_and_jobs(
-    discovered: DiscoveryResult,
+    discovered: AppComponents,
     explicit_jobs: Sequence[type[Job[Any]]],
     explicit_use_cases: Sequence[type[Compilable]],
 ) -> WorkerComponents:

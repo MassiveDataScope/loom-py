@@ -15,7 +15,7 @@ import pytest
 from loom.composition import AppConfig, Application, CompositionStateError, Project
 from loom.core.checks import CheckScope
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.discovery.worker import DuplicateJobName
 from loom.core.errors import PostCommitError
@@ -641,7 +641,7 @@ print([name for name in loaded if name in sys.modules])
         monkeypatch.setattr(
             PackageScanner,
             "discover",
-            lambda self, **kwargs: DiscoveryResult(models=(DiscoveredModel,), use_cases=()),
+            lambda self, **kwargs: AppComponents(models=(DiscoveredModel,), use_cases=()),
         )
         configured = _manifest_project(project, "acme_jobs")
         LambdaRuntime(jobs=[probe[0]]).recipe(configured)
