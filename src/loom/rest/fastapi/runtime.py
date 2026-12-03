@@ -145,7 +145,7 @@ def _fold_config_interfaces(
     models = list(discovered.models)
     known_models = set(models)
     for use_case in new_use_cases:
-        model, _ = use_case.describe_main_repo()
+        model = use_case.main_repo_model()
         if model is not None and issubclass(model, BaseModel) and model not in known_models:
             models.append(model)
             known_models.add(model)

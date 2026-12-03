@@ -59,6 +59,16 @@ class FindTicketAgain(FindTicket):
     """Inherits the model of its parent."""
 
 
+class _SkipsInitSubclass:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Leave the model of the subclass unresolved."""
+
+
+class FindTicketUnresolved(_SkipsInitSubclass, UseCase[Ticket, Ticket | None]):
+    async def execute(self, **kwargs: Any) -> Ticket | None:
+        return None
+
+
 class CheckDraft(UseCase[TicketDraft, bool]):
     async def execute(self, **kwargs: Any) -> bool:
         return True
@@ -73,8 +83,8 @@ class TestModelsOfConfigInterfaces:
         ("use_cases", "models"),
         [
             pytest.param([FindTicket], (Ticket,), id="model"),
-            pytest.param([FindTicketAgain], (Ticket,), id="inherited-model"),
-            pytest.param([FindTicket, FindTicketAgain], (Ticket,), id="shared-model"),
+            pytest.param([FindTicket, FindTicketAgain], (Ticket,), id="inherited-model-once"),
+            pytest.param([FindTicketUnresolved], (), id="unresolved-model"),
             pytest.param([PingUseCase], (), id="any"),
             pytest.param([CheckDraft], (), id="struct-that-is-not-a-model"),
         ],

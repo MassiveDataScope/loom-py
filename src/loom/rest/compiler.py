@@ -768,7 +768,7 @@ class RestInterfaceCompiler:
             columns = _ColumnPolicy(
                 where=where,
                 path=path,
-                model=route.use_case.describe_main_repo()[0],
+                model=route.use_case.main_repo_model(),
                 takes_query_spec=takes_query_spec,
                 response=result_type,
                 cursor_pages=pagination is PaginationMode.CURSOR or pagination_override,
