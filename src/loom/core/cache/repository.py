@@ -262,6 +262,7 @@ class _WrappedRepository:
             InvalidType: If a cached read declares a return type no codec can
                 be built from.
         """
+        model = getattr(self.repository, "model", None)
         codecs: dict[str, ResultCodec] = {}
         declared: set[str] = set()
         for klass in type(self.repository).__mro__:
@@ -270,21 +271,24 @@ class _WrappedRepository:
                     continue
                 declared.add(name)
                 if _is_cached_read(attr):
-                    codecs[name] = self._codec_of(name, attr)
+                    codecs[name] = self._codec_of(name, attr, model)
         return codecs
 
-    def _codec_of(self, method_name: str, method: Callable[..., Any]) -> ResultCodec:
+    def _codec_of(
+        self, method_name: str, method: Callable[..., Any], model: object | None
+    ) -> ResultCodec:
         """Return the codec the return annotation of a cached read declares.
 
         Args:
             method_name: Name of the cached read.
             method: The cached read, taken from the class dictionary.
+            model: Model of the wrapped repository.
 
         Raises:
             InvalidType: If the annotation is missing, unresolvable, or outside
                 the supported grammar.
         """
-        codec = build_result_codec(method, model=getattr(self.repository, "model", None))
+        codec = build_result_codec(method, model=model)
         if codec is None:
             owner_name = type(self.repository).__qualname__
             raise InvalidType(

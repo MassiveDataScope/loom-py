@@ -1276,6 +1276,59 @@ class TestDelegationPrecondition:
         assert not any(hasattr(Repository, name) for name in _OPTIONAL_OVERRIDES)
 
 
+class _CountedModelReads(_FakeRepository):
+    """Repository that counts the reads of its model."""
+
+    reads = 0
+
+    @property
+    def model(self) -> type:
+        self.reads += 1
+        return _EntityModel
+
+    @cache_query()
+    async def first(self) -> _EntityOut | None:
+        return None
+
+    @cache_query()
+    async def second(self) -> _EntityOut | None:
+        return None
+
+
+class _OneCachedRead(_CountedModelReads):
+    """The same repository with one of its reads left out of the cache."""
+
+    async def second(self) -> _EntityOut | None:
+        return None
+
+
+class TestModelReads:
+    def test_building_codecs_reads_the_model_once_whatever_the_reads(
+        self, cache_config: CacheConfig
+    ) -> None:
+        several, single = _CountedModelReads(), _OneCachedRead()
+
+        _wrap(several, cache_config)
+        _wrap(single, cache_config)
+
+        assert several.reads == single.reads
+
+    def test_an_incomplete_repository_is_refused_by_a_wrapper_subclass_too(
+        self, cache_config: CacheConfig
+    ) -> None:
+        class _Wrapper(CachedRepository[Any, Any, Any, Any]):
+            pass
+
+        cache = _MemoryCacheStore()
+        with pytest.raises(InvalidType, match="does not implement"):
+            _Wrapper(
+                cast(Any, _ReadOnlyRepository()),
+                config=cache_config,
+                cache=cache,
+                dependency_resolver=GenerationalDependencyResolver(cache),
+            )
+
+
 class TestWrappingRefusalOrder:
     @pytest.mark.parametrize(
         ("invalid_inputs", "error", "message"),
