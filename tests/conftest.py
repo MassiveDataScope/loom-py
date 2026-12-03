@@ -81,10 +81,7 @@ def check_store(session_manager_at: SessionManagerAt) -> CheckStoreAt:
     from loom.testing import make
 
     def open_store(
-        *,
-        schema: SchemaConfig | None = None,
-        session_settings: Any = None,
-        url: str | None = None,
+        *, schema: SchemaConfig | None = None, session_settings: Any = None, url: str | None = None
     ) -> _Store:
         if url is None:
             url = (
@@ -98,7 +95,6 @@ def check_store(session_manager_at: SessionManagerAt) -> CheckStoreAt:
             path="stores.default",
             schema=schema or SchemaConfig(),
             session_manager=session_manager_at(url, session_settings=session_settings),
-            settings=None,
         )
 
     return open_store

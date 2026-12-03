@@ -122,10 +122,8 @@ class TestScopeSources:
     def test_an_unregistered_request_source_is_a_configuration_error(
         self, scope_provider: ScopeProvider
     ) -> None:
-        application = _application()
-
         with pytest.raises(ConfigError, match=r"request\.editor"):
-            scope_provider(application)
+            scope_provider()
 
     @pytest.mark.parametrize("binding", ["env.spare", "request.spare"])
     def test_a_binding_no_model_declares_is_validated_too(
