@@ -9,9 +9,13 @@ import pytest
 from loom.celery.runtime import CeleryRuntime
 from loom.composition import Project, Recipe
 from loom.core.config import ConfigError
+from loom.core.di.installer import Installer
 from loom.core.discovery import AppComponents
 from loom.core.discovery.scanner import PackageScanner
+from loom.core.job import Job, JobCallback
+from loom.core.model import BaseModel
 from loom.core.stores import SERVER_PROFILE
+from loom.core.use_case.use_case import UseCase
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from tests.helpers.package_writer import PackageWriter
@@ -22,6 +26,41 @@ _MODEL = (
     "    __tablename__ = '{table}'\n"
     "    id: int\n"
 )
+
+
+class _EqualToAny(type):
+    def __eq__(cls, other: object) -> bool:
+        return isinstance(other, _EqualToAny)
+
+    def __hash__(cls) -> int:
+        return 0
+
+
+class TestFromClasses:
+    @pytest.mark.parametrize(
+        ("first", "second", "field"),
+        [
+            pytest.param(BaseModel, JobCallback, "models", id="model-callback"),
+            pytest.param(UseCase, Job, "use_cases", id="use-case-job"),
+            pytest.param(Job, Installer, "jobs", id="job-installer"),
+            pytest.param(Installer, JobCallback, "installers", id="installer-callback"),
+        ],
+    )
+    def test_a_class_of_two_kinds_belongs_to_the_first(
+        self, first: type[Any], second: type[Any], field: str
+    ) -> None:
+        both = type("Both", (second, first), {"__tablename__": "both"})
+
+        components = AppComponents.from_classes([both], agent_specs=["agents/*.yaml"])
+
+        empty = AppComponents(models=(), use_cases=(), agent_specs=("agents/*.yaml",))
+        assert components == empty.with_changes(**{field: (both,), "classes": (both,)})
+
+    def test_a_class_equal_to_one_of_another_kind_is_kept(self) -> None:
+        plain = _EqualToAny("Plain", (), {})
+        callback = _EqualToAny("Callback", (JobCallback,), {})
+
+        assert AppComponents.from_classes([plain, callback]).callbacks == (callback,)
 
 
 class TestPackageScan:
@@ -87,33 +126,13 @@ class TestPackageScan:
         assert [installer.__name__ for installer in result.installers] == ["ConcreteInstaller"]
 
     def test_an_alias_repeats_the_class_in_classes_only(self, write_package: PackageWriter) -> None:
-        write_package(
-            "acme_alias",
-            {"models.py": _MODEL.format(name="Product", table="products") + "Alias = Product\n"},
-        )
+        models = [_MODEL.format(name=name, table=name.lower()) for name in ("Order", "Product")]
+        write_package("acme_alias", {"models.py": "".join(models) + "Alias = Product\n"})
 
         result = PackageScanner(["acme_alias"]).discover()
 
-        assert [model.__name__ for model in result.models] == ["Product"]
-        assert [cls.__name__ for cls in result.classes] == ["Product", "Product"]
-
-    def test_a_class_of_two_kinds_belongs_to_the_first(self, write_package: PackageWriter) -> None:
-        write_package(
-            "acme_two_kinds",
-            {
-                "both.py": (
-                    "from loom.core.di.installer import Installer\n"
-                    "from loom.core.job import JobCallback\n"
-                    "class Both(JobCallback, Installer):\n"
-                    "    def install(self, container): pass\n"
-                ),
-            },
-        )
-
-        result = PackageScanner(["acme_two_kinds"]).discover()
-
-        assert [installer.__name__ for installer in result.installers] == ["Both"]
-        assert result.callbacks == ()
+        assert [model.__name__ for model in result.models] == ["Order", "Product"]
+        assert [cls.__name__ for cls in result.classes] == ["Order", "Product", "Product"]
 
     def test_classes_of_one_qualified_name_keep_the_module_member_order(
         self, write_package: PackageWriter

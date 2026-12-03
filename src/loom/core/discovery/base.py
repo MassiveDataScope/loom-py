@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields
 from typing import Any, Final
 
 from loom.core.di.installer import Installer
@@ -27,8 +27,7 @@ class AppComponents:
         jobs: Discovered jobs.
         installers: Discovered installers.
         callbacks: Discovered job callbacks.
-        classes: Every concrete class the scanned modules define, once per name
-            that binds it.
+        classes: Every concrete class the components were grouped from.
     """
 
     models: tuple[type[BaseModel], ...]
@@ -56,9 +55,9 @@ class AppComponents:
             The components, with *classes* unchanged in ``classes``.
         """
         found = tuple(classes)
-        groups: defaultdict[type[Any] | None, list[type[Any]]] = defaultdict(list)
-        for candidate in dict.fromkeys(found):
-            groups[cls._kind_of(candidate)].append(candidate)
+        groups: defaultdict[type[Any] | None, dict[type[Any], None]] = defaultdict(dict)
+        for candidate in found:
+            groups[cls._kind_of(candidate)].setdefault(candidate)
         return cls(
             models=tuple(groups[BaseModel]),
             use_cases=tuple(groups[UseCase]),
@@ -84,4 +83,5 @@ class AppComponents:
         Returns:
             The copy; every field not named keeps its value.
         """
-        return replace(self, **changes)
+        current = {field.name: getattr(self, field.name) for field in fields(self)}
+        return AppComponents(**(current | changes))
