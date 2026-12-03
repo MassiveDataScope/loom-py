@@ -20,9 +20,8 @@ from loom.core.cache import (
 )
 from loom.core.cache.event import CacheEvent
 from loom.core.cache.keys import entity_key
-from loom.core.cache.repository import _DELEGATED_METHODS
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.errors import InvalidType, PostCommitError
+from loom.core.errors import InvalidType, InvalidValue, PostCommitError
 from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
 from loom.core.stores.repository import FilterParams, OnConflict, PageParams, PageResult, Repository
 from loom.core.stores.repository.mutation import MutationEvent
@@ -350,6 +349,21 @@ class _AutoProductRepo(_FakeRepository):
     model = _AutoProduct
 
 
+class _ProductWithMatchingRelations(_AutoProduct):
+    """Product whose projection can infer a dependency from two relations."""
+
+    reviews: list[_AutoReview] = RelationField(
+        foreign_key="auto_reviews.product_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+        depends_on=("review_summary:product_id",),
+    )
+    alternate_reviews: list[_AutoReview] = RelationField(
+        foreign_key="alternate_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+        depends_on=("alternate_summary:product_id",),
+    )
+
+
 class _FqAutoChild(BaseModel):
     """Child model with fully-qualified FK string on the parent relation."""
 
@@ -574,6 +588,23 @@ class TestCachedRepository:
 
 
 class TestDependencySpecs:
+    def test_specs_keep_first_occurrence_in_repository_relation_projection_order(
+        self, cache_config: CacheConfig
+    ) -> None:
+        """Collect repository and model specs in order without duplicates."""
+        repository = _AutoProductRepo()
+        repository.model = _ProductWithMatchingRelations
+        repository.depends_on = ("products:id", "review_summary:product_id", "products:id")
+
+        wrapped, _ = _wrap(repository, cache_config)
+
+        assert [(spec.entity, spec.fk_field) for spec in wrapped._depends_on] == [
+            ("products", "id"),
+            ("review_summary", "product_id"),
+            ("alternate_summary", "product_id"),
+            ("auto_reviews", "product_id"),
+        ]
+
     def test_collects_depends_on_from_repository_relation_and_projection(
         self, cache_config: CacheConfig
     ) -> None:
@@ -1172,6 +1203,18 @@ class _ReadOnlyRepository:
         return None
 
 
+class _InvalidReadRepository(_FakeRepository):
+    """Repository with an unsupported cached return annotation."""
+
+    @cache_query()
+    async def summary(self) -> dict[str, int]:
+        return {}
+
+
+class _InvalidWrapperInput(_InvalidReadRepository):
+    """Subclass used to exercise the wrapped class name in a refusal."""
+
+
 _OPTIONAL_OVERRIDES = frozenset(
     {"on_transaction_committed", "cache_scope", "has_caller_scoped_session"}
 )
@@ -1180,6 +1223,18 @@ _OPTIONAL_OVERRIDES = frozenset(
 
 class TestDelegationPrecondition:
     """The wrapper refuses what it cannot delegate to, and knows what that is."""
+
+    @staticmethod
+    def _required_methods(cache_config: CacheConfig) -> tuple[str, ...]:
+        """Read every required method from the refusal of an empty repository."""
+        repository = cast(Any, _ReadOnlyRepository())
+        repository.get_by_id = None
+
+        with pytest.raises(InvalidType) as refusal:
+            _wrap(repository, cache_config)
+
+        missing = str(refusal.value).split("it does not implement ", 1)[1].split(". ", 1)[0]
+        return tuple(missing.split(", "))
 
     def test_refuses_a_repository_missing_delegated_methods(
         self, cache_config: CacheConfig
@@ -1199,8 +1254,14 @@ class TestDelegationPrecondition:
         message = str(info.value)
         assert "create" in message
         assert "list_paginated" in message
+        assert message == (
+            "_ReadOnlyRepository cannot be wrapped in CachedRepository: "
+            "it does not implement get_by, exists_by, count, list_paginated, list_with_query, "
+            "create, update, delete. A @cached repository must implement the full Repository "
+            "protocol."
+        )
 
-    def test_the_derived_set_covers_every_public_override(self) -> None:
+    def test_the_derived_set_covers_every_public_override(self, cache_config: CacheConfig) -> None:
         """Drift guard: a new public override must join the set or the allow-list."""
         overridden = {
             name
@@ -1208,8 +1269,71 @@ class TestDelegationPrecondition:
             if not name.startswith("_") and inspect.isfunction(attr)
         }
 
-        assert overridden - _OPTIONAL_OVERRIDES == set(_DELEGATED_METHODS)
+        assert overridden - _OPTIONAL_OVERRIDES == set(self._required_methods(cache_config))
 
-    def test_the_derived_set_is_the_repository_surface(self) -> None:
-        assert all(hasattr(Repository, name) for name in _DELEGATED_METHODS)
+    def test_the_derived_set_is_the_repository_surface(self, cache_config: CacheConfig) -> None:
+        assert all(hasattr(Repository, name) for name in self._required_methods(cache_config))
         assert not any(hasattr(Repository, name) for name in _OPTIONAL_OVERRIDES)
+
+
+class TestWrappingRefusalOrder:
+    @pytest.mark.parametrize(
+        ("invalid_inputs", "error", "message"),
+        [
+            (
+                ("methods", "scope", "model", "dependencies"),
+                InvalidType,
+                "_InvalidWrapperInput cannot be wrapped in CachedRepository: "
+                "it does not implement count. A @cached repository must implement "
+                "the full Repository protocol.",
+            ),
+            (
+                ("scope", "model", "dependencies"),
+                InvalidType,
+                "_InvalidWrapperInput cannot be wrapped in CachedRepository: "
+                "its sessions carry session settings but it does not implement cache_scope(), "
+                "so its cache entries could not be kept apart by scope.",
+            ),
+            (
+                ("model", "dependencies"),
+                InvalidType,
+                "_InvalidWrapperInput cannot be wrapped in CachedRepository: "
+                "it has no model, so the store its invalidations depend on is unknown",
+            ),
+            (
+                ("dependencies",),
+                InvalidValue,
+                "A dependency spec must look like '<entity>:<fk_field>'",
+            ),
+            (
+                (),
+                InvalidType,
+                "_InvalidWrapperInput cannot be wrapped in CachedRepository: "
+                "_InvalidWrapperInput.summary is decorated with @cache_query but its return "
+                "annotation is missing, unresolvable, or outside the supported grammar. "
+                "Annotate its return type with a struct, a scalar, or a list, tuple or optional "
+                "of those.",
+            ),
+        ],
+        ids=["full-repository", "reported-scope", "missing-model", "dependency-spec", "codec"],
+    )
+    def test_reports_the_first_invalid_input(
+        self,
+        cache_config: CacheConfig,
+        invalid_inputs: tuple[str, ...],
+        error: type[Exception],
+        message: str,
+    ) -> None:
+        """Report the earliest refusal when several inputs are invalid."""
+        repository = _InvalidWrapperInput()
+        vars(repository).update(
+            model=None if "model" in invalid_inputs else _EntityModel,
+            depends_on=("invalid",) if "dependencies" in invalid_inputs else (),
+            count=None if "methods" in invalid_inputs else repository.count,
+        )
+        vars(repository.session_manager)["has_session_settings"] = "scope" in invalid_inputs
+
+        with pytest.raises(error) as refusal:
+            _wrap(repository, cache_config)
+
+        assert str(refusal.value) == message
