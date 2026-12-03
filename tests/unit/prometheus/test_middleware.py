@@ -2,22 +2,37 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
+from starlette.responses import PlainTextResponse
 
 from loom.prometheus import PrometheusMiddleware
 
 _UNMATCHED_PATH_TEMPLATE = "__unmatched__"
+RecordedSamples = Callable[[str], list[tuple[dict[str, str], float]]]
 
 
 class TestPrometheusMiddlewareHTTP:
     @pytest.fixture
     def registry(self) -> CollectorRegistry:
         return CollectorRegistry()
+
+    @pytest.fixture
+    def recorded(self, registry: CollectorRegistry) -> RecordedSamples:
+        def samples(name: str) -> list[tuple[dict[str, str], float]]:
+            return [
+                (sample.labels, sample.value)
+                for metric in registry.collect()
+                for sample in metric.samples
+                if sample.name == name
+            ]
+
+        return samples
 
     @pytest.fixture
     def client(self, registry: CollectorRegistry) -> TestClient:
@@ -46,7 +61,7 @@ class TestPrometheusMiddlewareHTTP:
     def test_series_carry_the_route_template_and_the_response_status(
         self,
         client: TestClient,
-        registry: CollectorRegistry,
+        recorded: RecordedSamples,
         method: str,
         path: str,
         path_template: str,
@@ -55,22 +70,28 @@ class TestPrometheusMiddlewareHTTP:
         client.request(method, path)
 
         labels = {"method": method, "path_template": path_template}
-        assert registry.get_sample_value(
-            "http_requests_total", {**labels, "status_code": status_code}
-        ) == pytest.approx(1.0)
-        assert registry.get_sample_value(
-            "http_request_duration_seconds_count", labels
-        ) == pytest.approx(1.0)
+        assert recorded("http_requests_total") == [({**labels, "status_code": status_code}, 1.0)]
+        assert recorded("http_request_duration_seconds_count") == [(labels, 1.0)]
 
-    def test_duration_carries_the_route_template_when_the_handler_raises(
-        self, client: TestClient, registry: CollectorRegistry
+    def test_series_carry_the_route_template_when_the_handler_raises(
+        self, client: TestClient, recorded: RecordedSamples
     ) -> None:
         client.get("/products/42/failure")
 
-        assert registry.get_sample_value(
-            "http_request_duration_seconds_count",
-            {"method": "GET", "path_template": "/products/{product_id}/failure"},
-        ) == pytest.approx(1.0)
+        labels = {"method": "GET", "path_template": "/products/{product_id}/failure"}
+        ((counted, requests),) = recorded("http_requests_total")
+        assert (counted | labels, requests) == (counted, 1.0)
+        assert recorded("http_request_duration_seconds_count") == [(labels, 1.0)]
+
+    def test_a_response_sent_before_routing_is_unmatched(
+        self, registry: CollectorRegistry, recorded: RecordedSamples
+    ) -> None:
+        rejecting = PrometheusMiddleware(PlainTextResponse(status_code=401), registry=registry)
+
+        TestClient(rejecting).get("/products/42")
+
+        labels = {"method": "GET", "path_template": _UNMATCHED_PATH_TEMPLATE}
+        assert recorded("http_requests_total") == [({**labels, "status_code": "401"}, 1.0)]
 
 
 class TestPrometheusMiddlewareNonHTTP:

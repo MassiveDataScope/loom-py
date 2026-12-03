@@ -64,8 +64,9 @@ class PrometheusMiddleware:
 
     ``path_template`` uses the route template (e.g. ``/products/{id}``)
     rather than the actual URL (e.g. ``/products/42``) to prevent
-    cardinality explosion.  A request that reaches no route,
-    unmatched or rejected before routing, is labelled ``__unmatched__``.
+    cardinality explosion.  A request whose router exposes no
+    template is labelled ``__unmatched__``: no route matched, it was answered
+    before routing, or a plain Starlette route served it.
     The prefix of a mounted application or of ``include_router(prefix=...)``
     may be missing from the template.
 

@@ -27,23 +27,23 @@ from loom.rest.middleware import TraceIdMiddleware
 from tests.unit.rest._fixture_app import write_project
 
 
-def _declaration(cors: CorsConfig | None = None) -> RestDeclaration:
-    return RestDeclaration(
-        name="demo",
-        rest=_RestConfig(cors=cors),
-        auth=_AuthWiring(authenticator=None, exclude_paths=(), jwt_config=None),
-        metrics_cfg=PrometheusObservabilityConfig(enabled=True, config=None),
-        routes=RouteSources(),
-    )
-
-
 class TestRequestObservabilityStack:
+    @staticmethod
+    def _declaration(cors: CorsConfig | None = None) -> RestDeclaration:
+        return RestDeclaration(
+            name="demo",
+            rest=_RestConfig(cors=cors),
+            auth=_AuthWiring(authenticator=None, exclude_paths=(), jwt_config=None),
+            metrics_cfg=PrometheusObservabilityConfig(enabled=True, config=None),
+            routes=RouteSources(),
+        )
+
     def test_the_request_stack_always_mounts_the_trace_middleware(
         self,
     ) -> None:
         app = FastAPI()
 
-        mount_request_stack(app, _declaration())
+        mount_request_stack(app, self._declaration())
 
         assert TraceIdMiddleware in [m.cls for m in app.user_middleware]
 
@@ -51,7 +51,7 @@ class TestRequestObservabilityStack:
         self,
     ) -> None:
         app = FastAPI()
-        declared = _declaration(CorsConfig(allow_origins=("https://app.example",)))
+        declared = self._declaration(CorsConfig(allow_origins=("https://app.example",)))
 
         mount_request_stack(
             app,
