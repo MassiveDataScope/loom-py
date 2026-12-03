@@ -86,6 +86,58 @@ class TestPackageScan:
         assert [model.__name__ for model in result.models] == ["Product"]
         assert [installer.__name__ for installer in result.installers] == ["ConcreteInstaller"]
 
+    def test_an_alias_repeats_the_class_in_classes_only(self, write_package: PackageWriter) -> None:
+        write_package(
+            "acme_alias",
+            {"models.py": _MODEL.format(name="Product", table="products") + "Alias = Product\n"},
+        )
+
+        result = PackageScanner(["acme_alias"]).discover()
+
+        assert [model.__name__ for model in result.models] == ["Product"]
+        assert [cls.__name__ for cls in result.classes] == ["Product", "Product"]
+
+    def test_a_class_of_two_kinds_belongs_to_the_first(self, write_package: PackageWriter) -> None:
+        write_package(
+            "acme_two_kinds",
+            {
+                "both.py": (
+                    "from loom.core.di.installer import Installer\n"
+                    "from loom.core.job import JobCallback\n"
+                    "class Both(JobCallback, Installer):\n"
+                    "    def install(self, container): pass\n"
+                ),
+            },
+        )
+
+        result = PackageScanner(["acme_two_kinds"]).discover()
+
+        assert [installer.__name__ for installer in result.installers] == ["Both"]
+        assert result.callbacks == ()
+
+    def test_classes_of_one_qualified_name_keep_the_module_member_order(
+        self, write_package: PackageWriter
+    ) -> None:
+        write_package(
+            "acme_homonyms",
+            {
+                "models.py": (
+                    "from loom.core.job import JobCallback\n"
+                    "def build(tag):\n"
+                    "    class Built(JobCallback):\n"
+                    "        pass\n"
+                    "    Built.tag = tag\n"
+                    "    return Built\n"
+                    "Zulu = build('zulu')\n"
+                    "Alpha = build('alpha')\n"
+                ),
+            },
+        )
+
+        result = PackageScanner(["acme_homonyms"]).discover()
+
+        assert [vars(callback)["tag"] for callback in result.callbacks] == ["alpha", "zulu"]
+
     def test_a_module_that_fails_to_import_is_named(self, write_package: PackageWriter) -> None:
         write_package("acme_broken", {"broken.py": "raise RuntimeError('boom')\n"})
 
