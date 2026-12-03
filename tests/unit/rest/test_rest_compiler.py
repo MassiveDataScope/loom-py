@@ -86,7 +86,7 @@ class TestRouteSources:
         class Reports(RestInterface[str]):
             prefix = "/reports"
             routes = (
-                make(RestRoute, use_case=GetUserUseCase, method="GET", path="/private"),
+                make(RestRoute, use_case=UncompiledUseCase, method="GET", path="/private"),
                 make(RestRoute, use_case=GetUserUseCase, method="GET", path=""),
             )
 
@@ -96,7 +96,7 @@ class TestRouteSources:
 
         sources = make(
             RouteSources,
-            python=[Orders],
+            python=[Orders, Reports],
             unserved=[Reports],
             config=[Home],
             disabled=[("get", "/orders/drafts"), ("get", "/reports/private")],
@@ -117,6 +117,23 @@ class TestRouteSources:
             routes = (make(RestRoute, use_case=GetUserUseCase, method="GET", path=""),)
 
         assert make(RouteSources, python=[Home]).published_keys() == [("GET", "/")]
+
+    def test_an_unserved_interface_only_names_the_routes_to_disable(self) -> None:
+        class Orders(RestInterface[str]):
+            prefix = "/orders"
+
+        class Notices(RestInterface[str]):
+            prefix = "/notices"
+            routes = (make(RestRoute, use_case=UncompiledUseCase, method="GET", path=""),)
+
+        sources = make(
+            RouteSources,
+            python=[Orders, Notices],
+            unserved=[Notices],
+            disabled=[("get", "/notices")],
+        )
+
+        assert (sources.python, sources.disabled_keys()) == ((Orders,), {("GET", "/notices")})
 
 
 class TestCompile:
@@ -544,21 +561,31 @@ class TestCompileSources:
         )
 
     @pytest.mark.parametrize(
-        ("declared", "missing", "named", "candidates"),
+        ("origin", "declared", "missing", "named", "candidates"),
         [
             (
+                "python",
                 [],
                 [("get", "/orders/missing"), ("DELETE", "/orders/absent")],
                 "(DELETE, '/orders/absent'), (GET, '/orders/missing')",
                 "no Python-declared route is eligible for disablement.",
             ),
             (
+                "python",
                 [("post", ""), ("get", "/00")],
                 [("get", "/orders/missing")],
                 "(GET, '/orders/missing')",
                 "eligible routes are: (GET, '/orders/00'), (POST, '/orders').",
             ),
             (
+                "unserved",
+                [("get", "")],
+                [("get", "/orders/missing")],
+                "(GET, '/orders/missing')",
+                "eligible routes are: (GET, '/orders').",
+            ),
+            (
+                "python",
                 [("get", f"/{number:02}") for number in reversed(range(25))],
                 [("get", "/orders/missing")],
                 "(GET, '/orders/missing')",
@@ -572,11 +599,12 @@ class TestCompileSources:
                 "(GET, '/orders/18'), (GET, '/orders/19'), and 5 more.",
             ),
         ],
-        ids=["none", "mixed-methods", "capped"],
+        ids=["none", "mixed-methods", "unserved-typo", "capped"],
     )
     def test_unmatched_disabled_message(
         self,
         rest_compiler: RestInterfaceCompiler,
+        origin: str,
         declared: list[tuple[str, str]],
         missing: list[tuple[str, str]],
         named: str,
@@ -591,8 +619,8 @@ class TestCompileSources:
 
         sources = make(
             RouteSources,
-            python=[Orders, Orders] if declared else [],
             disabled=missing,
+            **{origin: [Orders, Orders] if declared else []},
         )
 
         with pytest.raises(InterfaceCompilationError) as error:
@@ -607,6 +635,18 @@ class TestCompileSources:
             "prefix included, of a Python-declared route that would otherwise be published — "
             f"check for a typo or a route already removed. {candidates}"
         )
+
+    def test_a_python_compile_error_precedes_an_unmatched_disable(
+        self, rest_compiler: RestInterfaceCompiler
+    ) -> None:
+        class Orders(RestInterface[str]):
+            prefix = "/orders"
+            routes = (make(RestRoute, use_case=UncompiledUseCase, method="GET", path=""),)
+
+        sources = make(RouteSources, python=[Orders], disabled=[("GET", "/missing")])
+
+        with pytest.raises(InterfaceCompilationError, match="which has not been compiled"):
+            rest_compiler.compile_sources(sources)
 
     def test_python_interfaces_compile_before_config_ones(
         self, rest_compiler: RestInterfaceCompiler

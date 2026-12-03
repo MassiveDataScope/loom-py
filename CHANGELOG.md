@@ -266,7 +266,17 @@
 
 - **discovery:** a group of `app.entry_points` can be declared optional: each item is a string (required, as before) or `{group: <name>, optional: true}`. An empty optional group gives no `loom.discovery.W001`, so silencing it no longer hides a typo in another group; an empty required group still warns, and an optional group with installed entry points is scanned. The item is decoded once into `EntryPointGroup` (`loom.core.config.entry_points`), which `AppConfig.entry_points`, `PackageScanner(entry_points=...)`, the W001 check and `loom check` share; a key other than `group` and `optional` is a `ConfigError` naming it. `PackageScanner` takes `EntryPointGroup` items instead of strings.
 
+## Changed
+
+- **rest:** a Lambda function no longer reports REST compilation errors at startup for an
+  interface it does not serve. The function serving that interface reports its compilation errors;
+  an interface no function serves is not compiled. `RouteSources.python` leaves out the interfaces
+  also given in `unserved`.
+
 ## 🐛 Fixes
+
+- **rest:** a Lambda function serving generated CRUD routes on DynamoDB can start when another
+  function serves a sibling interface over the same model, including a hand-declared generated list route.
 
 - **prometheus:** `http_requests_total` and `http_request_duration_seconds` carry the path the matched
   route declares, instead of `path_template="__unmatched__"` on every series; a request that reaches no

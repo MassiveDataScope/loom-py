@@ -157,6 +157,15 @@ def _auth_through_secret(function: str) -> Edit:
 
 
 class TestNamedFunctions:
+    def test_a_dynamodb_function_serves_records_with_a_sibling_interface(
+        self, dynamodb_sibling_project: str, serve: Callable[..., Any]
+    ) -> None:
+        call = lambda_client(serve(dynamodb_sibling_project))
+
+        reply = call("GET", "/records/12")
+
+        assert (reply.status, reply.json()) == (200, {"id": 12, "name": "Sample"})
+
     def test_an_http_function_serves_only_its_interfaces(
         self, project: Callable[..., str], serve: Callable[..., Any]
     ) -> None:

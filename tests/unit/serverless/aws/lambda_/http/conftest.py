@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.composition import create_app
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
+from tests.helpers.aws import REGION, build_moto_client
 from tests.helpers.composition import application_openings
+from tests.helpers.dynamodb import MotoTable
 from tests.unit.serverless.aws.lambda_.http._clients import (
     Client,
     LambdaProject,
@@ -89,3 +93,62 @@ def open_lambda(contract_project: Callable[..., str]) -> Iterator[Callable[..., 
 def lambda_project(open_lambda: Callable[..., LambdaProject]) -> LambdaProject:
     """The contract project on a Lambda handler of its own, closed after the test."""
     return open_lambda()
+
+
+@pytest.fixture(
+    params=[
+        "auto = True",
+        'routes = (make(RestRoute, use_case=GeneratedCrud(Record).use_cases()["list"], '
+        'method="GET", path="/"),)',
+    ],
+    ids=["auto-sibling", "manual-list-sibling"],
+)
+def dynamodb_sibling_project(
+    tmp_path: Path, mocked_aws: None, request: pytest.FixtureRequest
+) -> str:
+    """Write a DynamoDB app with two functions serving interfaces over one model."""
+    table = MotoTable.create(build_moto_client("dynamodb"), "records")
+    table.client.put_item(TableName=table.name, Item={"id": {"N": "12"}, "name": {"S": "Sample"}})
+    module = f"lambda_records_{tmp_path.name}"
+    package = tmp_path / module
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        f"""from loom.core.model import BaseModel, ColumnField
+from loom.rest.autocrud import GeneratedCrud
+from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
+
+
+class Record(BaseModel):
+    __tablename__ = {table.name!r}
+    id: int = ColumnField(primary_key=True)
+    name: str = ColumnField(length=50)
+
+
+class Records(RestInterface[Record]):
+    prefix = "/records"
+    auto = True
+
+
+class Others(RestInterface[Record]):
+    prefix = "/others"
+    {request.param}
+""",
+        encoding="utf-8",
+    )
+    config = {
+        "app": {"name": "records", "entry": "records", "code_path": ".", "packages": [module]},
+        "stores": {
+            "default": {"backend": "dynamodb", "region": REGION, "table": table.name},
+            "settings": {"cursors": {"signing": "ephemeral"}},
+        },
+        "lambda": {
+            "functions": {
+                name: {"trigger": {"source": "http", "interfaces": [interface]}}
+                for name, interface in (("records", "Records"), ("others", "Others"))
+            }
+        },
+    }
+    path = tmp_path / "app.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    return str(path)
