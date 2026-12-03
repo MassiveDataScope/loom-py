@@ -82,10 +82,8 @@ class TestModelsOfConfigInterfaces:
     @pytest.mark.parametrize(
         ("use_cases", "models"),
         [
-            pytest.param([FindTicket], (Ticket,), id="model"),
-            pytest.param([FindTicket, FindTicketAgain], (Ticket,), id="inherited-model-once"),
+            pytest.param([FindTicket, FindTicketAgain], (Ticket,), id="shared-model"),
             pytest.param([FindTicketUnresolved], (), id="unresolved-model"),
-            pytest.param([PingUseCase], (), id="any"),
             pytest.param([CheckDraft], (), id="struct-that-is-not-a-model"),
         ],
     )

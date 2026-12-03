@@ -105,8 +105,8 @@ class UseCase(ABC, Generic[ModelT, ResultT, RepoT]):
         """Return the model of the main repository.
 
         Returns:
-            The model declared in ``UseCase[Model, Result]``, or ``None`` when it
-            declares none.
+            The model resolved when the class was defined, or ``None`` when none
+            was resolved.
         """
         return cls.__loom_main_model__
 
