@@ -14,7 +14,7 @@ enforces (preemptive or after the fact).
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from decimal import Decimal
@@ -98,7 +98,7 @@ class PricedModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
-    ) -> AsyncIterator[StreamedResponse]:
+    ) -> AsyncGenerator[StreamedResponse]:
         """Yield the wrapped model's stream, its usage priced at :attr:`price` once it closes."""
         async with super().request_stream(
             messages, model_settings, model_request_parameters, run_context

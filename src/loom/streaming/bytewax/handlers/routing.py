@@ -240,7 +240,7 @@ def _apply_expand_routes(
     def do_expand(msg: Any) -> Any:
         message = _require_message(msg)
         expanded: Any = node.expander.expand(message.payload)
-        return Message(payload=cast(Any, expanded), meta=message.meta)
+        return Message(payload=expanded, meta=message.meta)
 
     expanded_stream = bw_map(
         _step_id(f"expand_routes_{idx}_expand", ctx),

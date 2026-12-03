@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Awaitable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Generator, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from typing import (
     TYPE_CHECKING,
@@ -210,7 +210,7 @@ def _observe_node(
     node_type: str,
     trace_id: str | None = None,
     correlation_id: str | None = None,
-) -> Iterator[None]:
+) -> Generator[None]:
     """Open the ``NODE`` span of one record-shaped node execution.
 
     The span is opened on the runtime rather than emitted as a bare pair of
@@ -488,7 +488,7 @@ def _register_broadcast_fanout(item: Any, tracker: CommitCompletionPort, route_c
 def _batch_dependencies(
     manager: ResourceLifecycle,
     worker_resources: Mapping[str, object],
-) -> Iterator[dict[str, object]]:
+) -> Generator[dict[str, object]]:
     """Open and close one batch-scoped dependency set."""
     batch_resources = manager.open_batch()
     try:

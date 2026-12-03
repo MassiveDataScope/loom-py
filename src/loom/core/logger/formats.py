@@ -166,7 +166,7 @@ class RecordFields:
         derived.update(extras)
         passed = extras.get(LogField.TRACE_ID)
         derived.update(TraceIds.current(passed if isinstance(passed, str) else None).fields())
-        if record.exc_info is not None and record.exc_info[1] is not None:
+        if record.exc_info and record.exc_info[1] is not None:
             derived.update(ErrorSummary.of(record.exc_info[1]).fields(LogField.EXCEPTION_TYPE))
         return {str(key): render_value(value) for key, value in derived.items()}
 
@@ -212,7 +212,7 @@ class RecordFields:
         record = self._record
         exc_info = record.exc_info
         parts = []
-        if exc_info is not None and exc_info[1] is not None and record.levelno >= logging.ERROR:
+        if exc_info and exc_info[1] is not None and record.levelno >= logging.ERROR:
             record.exc_text = record.exc_text or _STACK_FORMATTER.formatException(exc_info)
             parts.append(record.exc_text)
         if record.stack_info:

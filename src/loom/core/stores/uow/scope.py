@@ -30,7 +30,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import itertools
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncGenerator, Generator, Iterable
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -362,7 +362,7 @@ class InvocationScope:
         return list(self.store_channels.values()) if settles else []
 
     @asynccontextmanager
-    async def frame(self, frame: Frame) -> AsyncIterator[None]:
+    async def frame(self, frame: Frame) -> AsyncGenerator[None]:
         """Push ``frame`` for one execution and enlist the stores it names that are not yet.
 
         Args:
@@ -477,7 +477,7 @@ def refuse_write_under_read_only(what: str) -> None:
 
 
 @contextmanager
-def unscoped() -> Iterator[None]:
+def unscoped() -> Generator[None]:
     """Publish no scope for the block: what runs in it uses a session per call."""
     token = _scope.set(None)
     try:
@@ -507,7 +507,7 @@ def refuse_inside_open_scope(unit_of_work: object) -> None:
 @asynccontextmanager
 async def invocation(
     coordinator: Coordinator, *, read_only: bool = False
-) -> AsyncIterator[InvocationScope]:
+) -> AsyncGenerator[InvocationScope]:
     """Open an invocation scope owned by the current task, as its ambient identity, and publish it.
 
     On exit the coordinator ends the participants the caller has not ended,

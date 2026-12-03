@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
@@ -220,7 +220,7 @@ class StructureLine(RevisionLine):
     @contextmanager
     def _configure_options(
         self, guard: SchemaGuard, session: MigrationSession
-    ) -> Iterator[Mapping[str, Any]]:
+    ) -> Generator[Mapping[str, Any]]:
         with self.guarded_run(guard, session):
             yield {
                 "target_metadata": self.store.metadata,
@@ -232,7 +232,7 @@ class StructureLine(RevisionLine):
             }
 
     @contextmanager
-    def guarded_run(self, guard: SchemaGuard, session: MigrationSession) -> Iterator[None]:
+    def guarded_run(self, guard: SchemaGuard, session: MigrationSession) -> Generator[None]:
         """Prepare the version tables, run the block, then reconcile the audited tables.
 
         The closing reconciliation, closed by the guard's assertion, runs in a
@@ -297,7 +297,7 @@ class DataLine(RevisionLine):
     @contextmanager
     def _configure_options(
         self, guard: SchemaGuard, session: MigrationSession
-    ) -> Iterator[Mapping[str, Any]]:
+    ) -> Generator[Mapping[str, Any]]:
         self._require_structure_head(session.connection, guard.schema)
         yield {}
 

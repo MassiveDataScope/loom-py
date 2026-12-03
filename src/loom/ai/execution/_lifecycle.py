@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from types import MappingProxyType, TracebackType
@@ -831,7 +831,7 @@ class AgentHost:
         conversation_id: str | None,
         output_type: type[Any] | None = None,
         state: object | None = None,
-    ) -> AsyncIterator[AsyncIterator[AgentEvent]]:
+    ) -> AsyncGenerator[AsyncIterator[AgentEvent]]:
         slot = self._require_slot(name)
         _check_conversation_id(conversation_id)
         resolved_state = _resolve_state(name, slot.plan.state, state)
@@ -863,7 +863,7 @@ class AgentHost:
                         await supervised.aclose()
 
     @asynccontextmanager
-    async def _chain_bound(self, name: str) -> AsyncIterator[None]:
+    async def _chain_bound(self, name: str) -> AsyncGenerator[None]:
         """Enter *name* on the call chain for the body, and always leave it after."""
         prior_chain = enter_agent_call(name, max_depth=self._config.max_agent_depth)
         try:
@@ -872,7 +872,7 @@ class AgentHost:
             exit_agent_call(prior_chain)
 
     @asynccontextmanager
-    async def _admitted(self, name: str) -> AsyncIterator[None]:
+    async def _admitted(self, name: str) -> AsyncGenerator[None]:
         """Take a run slot for the body, and always release it after."""
         await self._admit(name)
         try:
@@ -1003,7 +1003,7 @@ class AgentHost:
         """
 
         @asynccontextmanager
-        async def _guard() -> AsyncIterator[None]:
+        async def _guard() -> AsyncGenerator[None]:
             require_authenticated(f"agent {name!r}")
             async with self._chain_bound(name), self._admitted(name):
                 yield

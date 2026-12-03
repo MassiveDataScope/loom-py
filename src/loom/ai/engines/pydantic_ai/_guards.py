@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Final, TypeVar
@@ -144,7 +144,7 @@ def _span(context: BuildContext, kind: str, tool: str) -> AbstractContextManager
 
 
 @asynccontextmanager
-async def capability_call(context: BuildContext, kind: str, tool: str) -> AsyncIterator[None]:
+async def capability_call(context: BuildContext, kind: str, tool: str) -> AsyncGenerator[None]:
     """Bound one capability call by the plan's tool timeout, inside its span."""
     with _span(context, kind, tool):
         try:

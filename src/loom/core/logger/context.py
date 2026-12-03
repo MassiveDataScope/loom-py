@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
@@ -17,7 +17,7 @@ def current_log_fields() -> Mapping[str, object]:
 
 
 @contextmanager
-def log_context(fields: Mapping[str, object] = _NO_FIELDS, /, **named: object) -> Iterator[None]:
+def log_context(fields: Mapping[str, object] = _NO_FIELDS, /, **named: object) -> Generator[None]:
     """Add *fields* to every log record emitted inside the block.
 
     The records of the application and of its libraries carry them once

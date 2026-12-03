@@ -402,7 +402,9 @@ class TestDeclaredDefaults:
         assert built() == expected
 
     def test_a_default_factory_value_is_new_on_every_call(self) -> None:
-        assert make(_Tagged).id != make(_Tagged).id
+        first, second = make(_Tagged), make(_Tagged)
+
+        assert first.id != second.id
 
     def test_a_kept_default_draws_nothing_from_the_seed(self) -> None:
         regions = (make(_Ledger).region, make(_Unledgered).region)

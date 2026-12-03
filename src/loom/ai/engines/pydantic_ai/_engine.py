@@ -510,7 +510,7 @@ class PydanticAIEngine:
         *,
         output_type: type[Any] | None,
         state: object | None,
-    ) -> AsyncIterator[AsyncIterator[AgentEvent]]:
+    ) -> AsyncGenerator[AsyncIterator[AgentEvent]]:
         events = self._events(prompt, identity, conversation, output_type, state)
         try:
             yield events

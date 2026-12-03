@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Final
@@ -62,7 +62,7 @@ class PrefectLogBridgeHandler(APILogHandler):
 
 
 @contextmanager
-def log_bridge(flow_run_id: uuid.UUID | None) -> Iterator[None]:
+def log_bridge(flow_run_id: uuid.UUID | None) -> Generator[None]:
     """Send loom's records to the Prefect logs of *flow_run_id* while the block runs.
 
     The handler is on the ``loom`` logger, so no other library's record is sent.

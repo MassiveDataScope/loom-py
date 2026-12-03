@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -66,7 +66,7 @@ def create_store_engine(config: DatabaseConfig, **engine_kwargs: Any) -> AsyncEn
 
 
 @asynccontextmanager
-async def connect_store(config: DatabaseConfig) -> AsyncIterator[AsyncConnection]:
+async def connect_store(config: DatabaseConfig) -> AsyncGenerator[AsyncConnection]:
     """Open one connection to a store section through an engine of its own, disposed on exit.
 
     The engine is :func:`create_store_engine` of *config* with a ``NullPool``: the

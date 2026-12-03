@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from types import TracebackType
@@ -26,7 +26,7 @@ from loom.core.stores.uow.scope import (
 @asynccontextmanager
 async def single_store(
     key: StoreKey, unit_of_work: UnitOfWork, *, post_commit: PostCommitChannel | None = None
-) -> AsyncIterator[InvocationScope]:
+) -> AsyncGenerator[InvocationScope]:
     """Run ``unit_of_work`` as the only participant of an invocation of its own.
 
     What ``async with uow:`` and ``@transactional`` do outside a scope: the

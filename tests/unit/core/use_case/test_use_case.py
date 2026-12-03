@@ -43,6 +43,24 @@ class _WithPipelineUseCase(UseCase[Any, None]):
         pass
 
 
+class _Draft(LoomStruct):
+    title: str
+
+
+class _CheckDraft(UseCase[_Draft, bool]):
+    async def execute(self, **kwargs: Any) -> bool:
+        return True
+
+
+class _CheckDraftAgain(_CheckDraft):
+    """Inherits the model of its parent."""
+
+
+class _CheckStoredDraft(UseCase[_Draft, bool, RepoFor[_Draft]]):
+    async def execute(self, **kwargs: Any) -> bool:
+        return True
+
+
 # ---------------------------------------------------------------------------
 # Abstract contract
 # ---------------------------------------------------------------------------
@@ -93,24 +111,6 @@ class TestUseCaseClassVars:
 # ---------------------------------------------------------------------------
 # execute is async and callable
 # ---------------------------------------------------------------------------
-
-
-class _Draft(LoomStruct):
-    title: str
-
-
-class _CheckDraft(UseCase[_Draft, bool]):
-    async def execute(self, **kwargs: Any) -> bool:
-        return True
-
-
-class _CheckDraftAgain(_CheckDraft):
-    """Inherits the model of its parent."""
-
-
-class _CheckStoredDraft(UseCase[_Draft, bool, RepoFor[_Draft]]):
-    async def execute(self, **kwargs: Any) -> bool:
-        return True
 
 
 class TestMainRepoModel:

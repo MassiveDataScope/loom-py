@@ -16,7 +16,7 @@ Usage::
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from typing import Any, cast
 
@@ -82,7 +82,7 @@ class LambdaTestClient(httpx.Client):
         super().__init__(transport=transport, base_url="http://testserver")
 
     @contextmanager
-    def overriding(self, *overrides: Override) -> Iterator[LambdaTestClient]:
+    def overriding(self, *overrides: Override) -> Generator[LambdaTestClient]:
         """Apply substitutions to the composed application until the block exits.
 
         Args:

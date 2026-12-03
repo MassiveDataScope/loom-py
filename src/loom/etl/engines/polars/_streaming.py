@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
@@ -39,7 +39,7 @@ def spool_lazy_to_arrow_reader(
     frame: pl.LazyFrame,
     *,
     spool_dir: str | os.PathLike[str] | None = None,
-) -> Iterator[StreamingSpool]:
+) -> Generator[StreamingSpool]:
     """Sink *frame* to an IPC file and yield an Arrow ``RecordBatchReader``.
 
     The spool file lives in a temporary directory removed on context exit

@@ -10,7 +10,7 @@ class fact of the plugin, known before ``build``.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
@@ -35,7 +35,7 @@ def no_model_preparation(models: Sequence[type[BaseModel]]) -> None:
 
 
 @asynccontextmanager
-async def no_lifespan() -> AsyncIterator[None]:
+async def no_lifespan() -> AsyncGenerator[None]:
     """Hold no startup resource: the default lifespan of a plugin without one."""
     yield
 

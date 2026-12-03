@@ -11,7 +11,7 @@ and :meth:`KernelRecipe.install` are its steps.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -178,7 +178,7 @@ def seeded_container(
     modules: Sequence[Callable[[LoomContainer], None]],
     reserved: Collection[BindingKey] = (),
     error: Callable[[Callable[..., object], BindingKey], BootstrapError] = _kernel_key_bound,
-) -> Iterator[LoomContainer]:
+) -> Generator[LoomContainer]:
     """*container* with each of *seeds* bound under its key, then filled by *modules*.
 
     The seeds are bound at ``APPLICATION`` scope before any module runs, so a

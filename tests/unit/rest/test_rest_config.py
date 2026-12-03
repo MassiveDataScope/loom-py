@@ -27,6 +27,7 @@ from loom.rest.model import ALL, RestInterface, RestRoute
 from tests.helpers.composition import composition_project
 
 _MODULE = __name__
+_AGENTS_SO_THE_SCAN_IS_NOT_EMPTY = "agents/*.yaml"
 
 # Fields RestRoute/RestRouteConfig declare besides the three required ones
 # (use_case, method, path) — used by TestFieldDefaultsMatchThePythonRoute to
@@ -87,7 +88,7 @@ class TestModelsOfConfigInterfaces:
             pytest.param([CheckDraft], (), id="struct-that-is-not-a-model"),
         ],
     )
-    def test_the_models_of_the_use_cases_are_composed(
+    def test_the_use_cases_and_their_models_are_composed(
         self, use_cases: list[type[UseCase[Any, Any]]], models: tuple[type[BaseModel], ...]
     ) -> None:
         routes = [
@@ -95,12 +96,15 @@ class TestModelsOfConfigInterfaces:
             for index, use_case in enumerate(use_cases)
         ]
         interfaces = {"tickets": {"prefix": "/tickets", "routes": routes}}
-        app = {"name": "demo", "agents": ["agents/*.yaml"], "rest": {"interfaces": interfaces}}
+        app = {
+            "name": "demo",
+            "agents": [_AGENTS_SO_THE_SCAN_IS_NOT_EMPTY],
+            "rest": {"interfaces": interfaces},
+        }
 
         components, _ = served_routes(composition_project(ConfigContext.from_dict({"app": app})))
 
-        assert components.models == models
-        assert components.use_cases == tuple(use_cases)
+        assert (components.models, components.use_cases) == (models, tuple(use_cases))
 
 
 class TestBuildInterfacesFromConfig:

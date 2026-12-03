@@ -6,7 +6,7 @@ declares share this one lifecycle.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -122,7 +122,7 @@ def closing(
     """Return a :attr:`Resource.manager` for something that only needs closing."""
 
     @asynccontextmanager
-    async def manager() -> AsyncIterator[None]:
+    async def manager() -> AsyncGenerator[None]:
         try:
             yield
         finally:

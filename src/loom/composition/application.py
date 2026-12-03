@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -104,7 +104,7 @@ class Application:
                 await resource.check()
 
     @asynccontextmanager
-    async def running(self, *, check: bool = True) -> AsyncIterator[Application]:
+    async def running(self, *, check: bool = True) -> AsyncGenerator[Application]:
         """Open the resources, yield the application, and close them in reverse.
 
         An :class:`~contextlib.AsyncExitStack` closes them, so each one is told

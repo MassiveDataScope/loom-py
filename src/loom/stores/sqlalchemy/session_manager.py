@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
@@ -192,7 +192,7 @@ class SessionManager:
         return cast("AsyncSession | None", current_handle(self.store, self, write=write))
 
     @asynccontextmanager
-    async def operation_session(self, *, write: bool) -> AsyncIterator[AsyncSession]:
+    async def operation_session(self, *, write: bool) -> AsyncGenerator[AsyncSession]:
         """Yield the session one operation of this store runs in, as a repository's does.
 
         When the store is enlisted in the invocation, the invocation's session
@@ -249,7 +249,7 @@ class SessionManager:
                 raise
 
     @asynccontextmanager
-    async def session(self) -> AsyncIterator[AsyncSession]:
+    async def session(self) -> AsyncGenerator[AsyncSession]:
         """Yield a scoped async session that is automatically closed on exit.
 
         Outside the invocation's transaction: a session begun while the
@@ -278,7 +278,7 @@ class SessionManager:
             await self.close()
 
     @asynccontextmanager
-    async def lifespan(self) -> AsyncIterator[None]:
+    async def lifespan(self) -> AsyncGenerator[None]:
         """Open nothing up front and release the engine on the way out.
 
         Schema checks belong to the store's startup. The compiled models stay:
