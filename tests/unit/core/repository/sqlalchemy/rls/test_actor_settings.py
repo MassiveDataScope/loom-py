@@ -13,14 +13,14 @@ from loom.stores.sqlalchemy.rls.provider import (
     ACTOR_ON_BEHALF_OF,
     ACTOR_SUBJECT,
     TRACE_ID,
-    scoped_session_settings,
+    DeferredScopedSettings,
 )
 
 _ACTOR_KEYS = (ACTOR_SUBJECT, ACTOR_MECHANISM, ACTOR_ON_BEHALF_OF, TRACE_ID)
 
 
 def _provider(product=None):
-    return scoped_session_settings({}, ScopedTables(), product, path="stores.default")
+    return DeferredScopedSettings({}, path="stores.default").provider(ScopedTables(), product)
 
 
 class TestActorSettings:

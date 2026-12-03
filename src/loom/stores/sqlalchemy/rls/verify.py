@@ -41,11 +41,7 @@ from loom.stores.sqlalchemy.rls.audit_verify import (
 from loom.stores.sqlalchemy.rls.config import BYPASS_VERSION_PRIVILEGES, BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Acl, Finding
 from loom.stores.sqlalchemy.rls.findings import diff as _diff
-from loom.stores.sqlalchemy.rls.integrity import (
-    Problem,
-    guard_problems,
-    table_problems,
-)
+from loom.stores.sqlalchemy.rls.integrity import GuardCatalog, Problem
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.scoped_ddl import GuardSearchPath
 
@@ -124,13 +120,15 @@ async def verify(url: str, schema: StoreSchema) -> Report:
     database = schema.database_at(url, source="url")
     async with connect_store(database) as connection:
         await connection.run_sync(path.put_guard_first)
-        findings = await _guard_integrity(connection, bootstrap)
+        row = (await connection.execute(_GUARD_CONFIG)).one_or_none()
+        catalog = await GuardCatalog.read(connection, bootstrap.names.guard)
+        findings = _guard_integrity(row, catalog, bootstrap)
         audit = await audit_state(connection, bootstrap.schema, bootstrap.names.guard)
         findings += audit_findings(audit, schema.recording_audit_tables)
         if audit.relations or schema.audited:
             findings += await audit_shape_findings(connection, bootstrap.schema)
         findings += await _registry(connection, schema.scoped, bootstrap)
-        findings += await _protection(connection, schema.scoped, bootstrap)
+        findings += await _protection(connection, catalog, schema.scoped, bootstrap)
         findings += await _assertion(connection, path)
         await connection.run_sync(path.put_guard_first)
         acl, sequences = await _acl(connection, bootstrap.schema)
@@ -153,14 +151,9 @@ def _finding(problem: Problem, table: str | None = None) -> Finding:
     )
 
 
-async def _guard_integrity(
-    connection: AsyncConnection, bootstrap: BootstrapConfig
-) -> list[Finding]:
-    row = (await connection.execute(_GUARD_CONFIG)).one_or_none()
+def _guard_integrity(row: Any, catalog: GuardCatalog, bootstrap: BootstrapConfig) -> list[Finding]:
     installer = None if row is None else str(row.installer)
-    problems = await guard_problems(
-        connection, bootstrap.names.guard, bootstrap.roles.owner, installer
-    )
+    problems = catalog.problems(owner=bootstrap.roles.owner, installer=installer)
     return [_finding(problem) for problem in problems] + _config_findings(row, bootstrap)
 
 
@@ -207,7 +200,7 @@ async def _registry(
     partitioned scoped table of the model, and must carry its parent's scopes
     and privileges.
     """
-    registry = await GuardRegistry.read(connection, schema=bootstrap.schema)
+    registry = await connection.run_sync(GuardRegistry.read, schema=bootstrap.schema)
     drift = registry.drift(scoped)
     findings = [
         Finding(table.name, "partition.registration", f"scopes of {table.parent}", "different")
@@ -223,10 +216,11 @@ async def _registry(
 
 async def _protection(
     connection: AsyncConnection,
+    catalog: GuardCatalog,
     scoped: ScopedTables,
     bootstrap: BootstrapConfig,
 ) -> list[Finding]:
-    problems = await table_problems(connection, bootstrap.names.guard, bootstrap.schema, scoped)
+    problems = await catalog.table_problems(connection, schema=bootstrap.schema, scoped=scoped)
     return [_finding(problem, problem.subject) for problem in problems]
 
 

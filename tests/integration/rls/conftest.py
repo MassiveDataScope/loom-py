@@ -12,16 +12,17 @@ import asyncio
 import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
-from dataclasses import dataclass, field
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 import yaml
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import text
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
@@ -33,10 +34,11 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
-from loom.stores.sqlalchemy.rls import create_schema, register_scope_source
+from loom.stores.sqlalchemy.rls import DatabaseRoles, register_scope_source
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
-from tests.integration.agnosticism import rosters
+from loom.testing import make
+from tests.integration.agnosticism import notes, rosters
 
 URI_ENV_VAR = "LOOM_PG_IT_URI"
 URI_ENV_VAR_B = "LOOM_PG_IT_URI_B"
@@ -349,7 +351,7 @@ def create_store(
         database = await servers[server](schema)
         store = store_of(product.MODELS[0])
         application = application_for(product, database, tmp_path, schema=schema, store=store)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         return database
 
     return create
@@ -423,9 +425,9 @@ def downgrade() -> None:
 '''
 
 
-_DATA_ENV = """from loom.stores.sqlalchemy.migrations import RevisionKind, run_alembic_env
+_DATA_ENV = """from loom.stores.sqlalchemy.migrations import RevisionKind, RevisionLine
 
-run_alembic_env(kind=RevisionKind.DATA)
+RevisionLine.run_alembic_env(kind=RevisionKind.DATA)
 """
 
 
@@ -477,3 +479,124 @@ def rosters_upgraded(
     database = asyncio.run(bootstrap("rosters_auto"))
     tmp_path = tmp_path_factory.mktemp("rosters_auto")
     return database, asyncio.run(upgraded_trees(database, rosters, tmp_path, schema="rosters_auto"))
+
+
+_LABELS = (
+    ("SELECT current_user, current_schema()", "landing"),
+    ("'functions' AS kind", "revision"),
+    ("pg_event_trigger", "event_triggers"),
+    ("pg_advisory_unlock", "unlock"),
+    ("pg_advisory_lock", "lock"),
+    ("statement_timeout", "timeouts"),
+    ("set_config('lock_timeout'", "lock_timeout"),
+    ("pg_catalog, pg_temp", "guard_first"),
+    ("pg_catalog.pg_class.relname", "table_check"),
+    ("prepare_version_tables", "prepare"),
+    ("assert_scoped_schema", "assert"),
+)
+
+
+@pytest.fixture
+def loom_statements() -> Iterator[list[str]]:
+    """Every statement, commit and rollback any engine runs meanwhile; unlabelled ones as other."""
+    log: list[str] = []
+
+    def executed(_conn: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
+        log.append(next((label for fragment, label in _LABELS if fragment in statement), "other"))
+
+    listeners = {
+        "before_cursor_execute": executed,
+        "commit": lambda _conn: log.append("commit"),
+        "rollback": lambda _conn: log.append("rollback"),
+    }
+    for name, listener in listeners.items():
+        event.listen(Engine, name, listener)
+    yield log
+    for name, listener in listeners.items():
+        event.remove(Engine, name, listener)
+
+
+NoopRevision = Callable[[ScopedDatabase, StoreSchema], Awaitable[Config]]
+
+
+@pytest.fixture
+def noop_revision(tmp_path: Path) -> NoopRevision:
+    """Write one empty structural revision for a store and return its migrator's config."""
+
+    async def written(database: ScopedDatabase, application: StoreSchema) -> Config:
+        trees = Trees(tmp_path, application)
+        config = trees.config(trees.structural, database.migrator)
+        await asyncio.to_thread(command.revision, config, "noop")
+        return config
+
+    return written
+
+
+@pytest.fixture
+async def damaged_guard(
+    scoped_database: BootstrapFactory, tmp_path: Path
+) -> tuple[ScopedDatabase, StoreSchema]:
+    """A created ``notes`` schema whose guard has both event triggers disabled."""
+    schema = f"dg{secrets.token_hex(3)}"
+    database = await scoped_database(schema)
+    application = application_for(notes, database, tmp_path, schema=schema)
+    await application.create_tables(database.migrator)
+    await execute(
+        database.superuser,
+        f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE",
+        f"ALTER EVENT TRIGGER loom_guard_{schema}_drop DISABLE",
+    )
+    return database, application
+
+
+SHARED_ROLES = make(DatabaseRoles, owner="notes_shared_owner", migrator="notes_shared_owner")
+
+
+class HandBuilt(Protocol):
+    """Build a store over the ``notes`` database whose bootstrap takes the given settings."""
+
+    def __call__(
+        self,
+        *,
+        roles: DatabaseRoles = ...,
+        audit_retention_months: int | None = ...,
+        scram_iterations: int = ...,
+    ) -> tuple[ScopedDatabase, StoreSchema]: ...
+
+
+@pytest.fixture
+async def hand_built(scoped_database: BootstrapFactory, tmp_path: Path) -> HandBuilt:
+    """A bootstrapped ``notes`` database and a hand-built store over it with bootstrap *changes*."""
+    database = await scoped_database("notes_shared")
+    application = application_for(notes, database, tmp_path, schema="notes_shared")
+    bootstrap = application.bootstrap
+    assert bootstrap is not None
+
+    def built(**changes: Any) -> tuple[ScopedDatabase, StoreSchema]:
+        return database, replace(application, bootstrap=replace(bootstrap, **changes))
+
+    return built
+
+
+StreamedResults = Callable[[], AbstractContextManager[None]]
+
+
+@pytest.fixture
+def streamed_results() -> StreamedResults:
+    """Open a block in which every engine connection streams its results (``stream_results``).
+
+    A block, not the whole test: async setup and cleanup cannot run streamed.
+    """
+
+    def streamed(connection: Connection) -> None:
+        connection.execution_options(stream_results=True)
+
+    @contextmanager
+    def block() -> Iterator[None]:
+        event.listen(Engine, "engine_connect", streamed)
+        try:
+            yield
+        finally:
+            event.remove(Engine, "engine_connect", streamed)
+
+    return block

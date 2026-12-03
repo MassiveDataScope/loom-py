@@ -25,7 +25,6 @@ from loom.core.identity.wire import Delegation
 from loom.core.job.envelope import JobEnvelope
 from loom.serverless.aws.lambda_.functions import S3Trigger, TriggerIdentity
 from loom.serverless.aws.lambda_.handler import _identity
-from loom.stores.sqlalchemy.rls import create_schema
 from tests.helpers.celery import WorkerDouble, isolated_signals
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.apps.audit_jobs import AddMemoJob
@@ -66,8 +65,8 @@ class TestAuditJobs:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database(SCHEMA)
-        await create_schema(
-            database.migrator, application_for(bookkeeping, database, tmp_path, schema=SCHEMA)
+        await application_for(bookkeeping, database, tmp_path, schema=SCHEMA).create_tables(
+            database.migrator
         )
         config = _config(tmp_path)
         trigger = S3Trigger(job="AddMemoJob", identity=TriggerIdentity(subject="svc:importer"))

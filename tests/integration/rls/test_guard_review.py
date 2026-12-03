@@ -14,8 +14,6 @@ import asyncpg
 import pytest
 from sqlalchemy import Engine, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.core.model.redaction import Dsn
@@ -27,13 +25,12 @@ from loom.stores.sqlalchemy.rls import (
     DatabaseRoles,
     DatabaseUser,
     apply_bootstrap,
-    create_schema,
-    integrity,
     verify,
 )
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.scoped_ddl import SESSION_LOCK, SESSION_UNLOCK
+from tests.helpers.persistence import CheckStoreAt
 from tests.integration.agnosticism import bookkeeping, notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -130,23 +127,19 @@ async def _installed(
     schema = _name()
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     return database, application
 
 
 async def _startup_checks(
-    url: str, schema: StoreSchema, revisions: GuardRevisions = GUARD_REVISIONS
+    check_store: CheckStoreAt,
+    url: str,
+    schema: StoreSchema,
+    revisions: GuardRevisions = GUARD_REVISIONS,
 ) -> set[str]:
-    bootstrap = schema.bootstrap
-    assert bootstrap is not None
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            problems = await integrity.startup_problems(
-                connection, bootstrap.names.guard, schema.scoped, revisions=revisions
-            )
-    finally:
-        await engine.dispose()
+    store = check_store(schema=schema.database.schema, url=url)
+    async with store.session_manager.engine.connect() as connection:
+        problems = await store.startup_problems(connection, schema.scoped, revisions=revisions)
     return {problem.check for problem in problems}
 
 
@@ -230,7 +223,7 @@ class TestGuardReview:
         assert outcome == "LG002"
 
     async def test_n2_verify_and_startup_report_a_deregistered_table_with_a_hand_policy(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
         schema, guard, admin = database.schema, f"loom_guard_{database.schema}", database.superuser
@@ -247,7 +240,7 @@ class TestGuardReview:
         )
         try:
             verified = await _verify_checks(admin, application)
-            started = await _startup_checks(database.write, application)
+            started = await _startup_checks(check_store, database.write, application)
         finally:
             await _drop_event_triggers(admin, schema)
 
@@ -355,7 +348,7 @@ class TestGuardReview:
         await _drop_event_triggers(module_database_uri, schema)
 
     async def test_arch8_startup_refuses_an_owner_trigger_outside_the_guard(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
         schema, guard, admin = database.schema, f"loom_guard_{database.schema}", database.superuser
@@ -373,7 +366,7 @@ class TestGuardReview:
             f"ALTER EVENT TRIGGER {guard}_ddl ENABLE ALWAYS",
         )
         try:
-            started = await _startup_checks(database.write, application)
+            started = await _startup_checks(check_store, database.write, application)
         finally:
             await _drop_event_triggers(admin, schema)
 
@@ -387,17 +380,17 @@ class TestGuardReview:
         application = application_for(bookkeeping, database, tmp_path, schema=schema)
 
         with pytest.raises(ConfigError, match="guard revision pending"):
-            await create_schema(database.migrator, application)
+            await application.create_tables(database.migrator)
 
     async def test_arch1_startup_reports_a_guard_below_the_minimum_revision(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
         newer_release = replace(
             GUARD_REVISIONS, minimum_compatible=GUARD_REVISIONS.latest.number + 1
         )
 
-        started = await _startup_checks(database.write, application, newer_release)
+        started = await _startup_checks(check_store, database.write, application, newer_release)
 
         assert "guard.revision" in started
 

@@ -272,6 +272,23 @@ class SessionManager:
         await self._engine.dispose()
         _log.info(SqlalchemyEvent.SESSION_MANAGER_CLOSED)
 
+    async def release_queued(self) -> None:
+        """Dispose a queued pool, so a prefork parent forks with no connection."""
+        if isinstance(self.engine.sync_engine.pool, QueuePool):
+            await self.close()
+
+    @asynccontextmanager
+    async def lifespan(self) -> AsyncIterator[None]:
+        """Open nothing up front and release the engine on the way out.
+
+        Schema checks belong to the store's startup. The compiled models stay:
+        they belong to the store's metadata.
+        """
+        try:
+            yield
+        finally:
+            await self.close()
+
     @property
     def engine(self) -> AsyncEngine:
         """The underlying async SQLAlchemy engine."""
@@ -282,65 +299,68 @@ class SessionManager:
         """The configured async session factory bound to the engine."""
         return self._session_factory
 
+    @classmethod
+    def build(
+        cls,
+        config: DatabaseConfig,
+        profile: RuntimeProfile,
+        *,
+        pool_metrics: PoolMetricsSink | None = None,
+        database: StoreKey,
+        **manager_kwargs: Any,
+    ) -> SessionManager:
+        """Build the session manager of a relational store section for one entry point.
+
+        The single constructor every runtime entry point uses: each pool key the
+        section declares wins, the rest come from *profile*. A dialect whose
+        default pool holds no queue (in-memory SQLite) takes neither size, overflow
+        nor timeout, so a profile never breaks a test or a local run.
+
+        Args:
+            config: The decoded store section.
+            profile: Defaults of the entry point building the engine.
+            pool_metrics: Receiver of pool measurements; ``None`` keeps the
+                dialect's pool class untouched.
+            database: Key of the store: labels the pool measurements and names
+                the store in errors.
+            **manager_kwargs: Further :class:`SessionManager` options
+                (``session_settings``, ``inject_trace_id``, engine keywords).
+
+        Returns:
+            A session manager whose engine has not opened any connection yet.
+        """
+        pool = config.pool.resolve(profile)
+        pool_class = manager_kwargs.get("poolclass") or _default_pool_class(str(config.url))
+        queued = issubclass(pool_class, QueuePool)
+        if not queued:
+            _log.debug(SqlalchemyEvent.POOL_SIZING_OMITTED)
+        instrumented = pool_metrics is not None and queued
+        if instrumented:
+            manager_kwargs["poolclass"] = instrumented_pool_class(
+                pool_class, cast(PoolMetricsSink, pool_metrics), database
+            )
+        manager = cls(
+            config,
+            pool_pre_ping=pool.pre_ping,
+            pool_size=pool.size if queued else None,
+            max_overflow=pool.max_overflow if queued else None,
+            pool_timeout=pool.timeout_s if queued else None,
+            pool_recycle=pool.recycle_s,
+            store=database,
+            **manager_kwargs,
+        )
+        if instrumented:
+            cast(PoolMetricsSink, pool_metrics).register_engine(
+                manager.engine.sync_engine, database
+            )
+        return manager
+
 
 def bare_url(url: URL) -> str:
     """Render ``url`` as driver, host, port and database only: no credentials, no query."""
     return URL.create(
         url.drivername, host=url.host, port=url.port, database=url.database
     ).render_as_string()
-
-
-def build_session_manager(
-    config: DatabaseConfig,
-    profile: RuntimeProfile,
-    *,
-    pool_metrics: PoolMetricsSink | None = None,
-    database: StoreKey,
-    **manager_kwargs: Any,
-) -> SessionManager:
-    """Build the session manager of a relational store section for one entry point.
-
-    The single constructor every runtime entry point uses: each pool key the
-    section declares wins, the rest come from *profile*. A dialect whose
-    default pool holds no queue (in-memory SQLite) takes neither size, overflow
-    nor timeout, so a profile never breaks a test or a local run.
-
-    Args:
-        config: The decoded store section.
-        profile: Defaults of the entry point building the engine.
-        pool_metrics: Receiver of pool measurements; ``None`` keeps the
-            dialect's pool class untouched.
-        database: Key of the store: labels the pool measurements and names
-            the store in errors.
-        **manager_kwargs: Further :class:`SessionManager` options
-            (``session_settings``, ``inject_trace_id``, engine keywords).
-
-    Returns:
-        A session manager whose engine has not opened any connection yet.
-    """
-    pool = config.pool.resolve(profile)
-    pool_class = manager_kwargs.get("poolclass") or _default_pool_class(str(config.url))
-    queued = issubclass(pool_class, QueuePool)
-    if not queued:
-        _log.debug(SqlalchemyEvent.POOL_SIZING_OMITTED)
-    instrumented = pool_metrics is not None and queued
-    if instrumented:
-        manager_kwargs["poolclass"] = instrumented_pool_class(
-            pool_class, cast(PoolMetricsSink, pool_metrics), database
-        )
-    manager = SessionManager(
-        config,
-        pool_pre_ping=pool.pre_ping,
-        pool_size=pool.size if queued else None,
-        max_overflow=pool.max_overflow if queued else None,
-        pool_timeout=pool.timeout_s if queued else None,
-        pool_recycle=pool.recycle_s,
-        store=database,
-        **manager_kwargs,
-    )
-    if instrumented:
-        cast(PoolMetricsSink, pool_metrics).register_engine(manager.engine.sync_engine, database)
-    return manager
 
 
 def _default_pool_class(url: str) -> type[Pool]:

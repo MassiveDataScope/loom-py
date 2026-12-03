@@ -34,6 +34,22 @@ def clear_scope_sources() -> None:
     _sources.clear()
 
 
+def require_binding_shape(scope: str, binding: str, *, path: str) -> tuple[str, str]:
+    """The kind and name of a binding shaped ``identity.<attribute>`` or ``request.<name>``.
+
+    Raises:
+        ConfigError: When ``binding`` has another shape, naming the scope.
+    """
+    match = _BINDING.fullmatch(binding)
+    if match is None:
+        raise ConfigError(
+            f"{path}.schema.scopes.{scope} {binding!r} must be identity.<attribute> "
+            "or request.<name>"
+        )
+    kind, name = match.groups()
+    return kind, name
+
+
 def bind_sources(scope_sources: Mapping[str, str], *, path: str) -> dict[str, ScopeSource]:
     """Return what gives each scope its value; called once, when the application is composed.
 
@@ -53,13 +69,7 @@ def bind_sources(scope_sources: Mapping[str, str], *, path: str) -> dict[str, Sc
 
 
 def _source(scope: str, binding: str, *, path: str) -> ScopeSource:
-    match = _BINDING.fullmatch(binding)
-    if match is None:
-        raise ConfigError(
-            f"{path}.schema.scopes.{scope} {binding!r} must be identity.<attribute> "
-            "or request.<name>"
-        )
-    kind, name = match.groups()
+    kind, name = require_binding_shape(scope, binding, path=path)
     if kind == "identity":
         return _subject if name == "subject" else functools.partial(_attribute, name)
     source = _sources.get(name)

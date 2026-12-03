@@ -13,15 +13,18 @@ what an Alembic run records: the schema, its ``-x config=`` files and its URL.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Final, get_args
+from typing import TYPE_CHECKING, Final
 
+from alembic import command
+from alembic.util.exc import CommandError
 from sqlalchemy import MetaData
+from sqlalchemy.exc import DBAPIError
 
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import ConfigError, ConfigSection
@@ -32,34 +35,32 @@ from loom.core.locator import add_code_path
 from loom.core.model.audited import AuditedTables
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.scoped import ScopedTable, ScopedTables
-from loom.core.schema_names import SchemaNames, schema_identifier
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     SQLALCHEMY_BACKEND,
     StoreKey,
     load_catalog,
 )
-from loom.core.stores.database import (
-    DatabaseConfig,
-    SchemaConfig,
-    SchemaUser,
-    require_schema_key,
-)
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
+from loom.stores.sqlalchemy.engine import connect_store
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
-from loom.stores.sqlalchemy.rls.config import (
-    Access,
-    BootstrapConfig,
-    DatabaseRoles,
-    DatabaseUser,
-)
+from loom.stores.sqlalchemy.integrity import sqlstate_of
+from loom.stores.sqlalchemy.rls.config import BootstrapConfig
+from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings
+from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE, GuardPurpose, SchemaGuard
 from loom.stores.sqlalchemy.schema import (
     audited_tables,
     compile_all,
     configured_naming_convention,
     scoped_tables,
 )
-from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY
+from loom.stores.sqlalchemy.scoped_ddl import (
+    DEFAULT_LOCK_TIMEOUT,
+    SCHEMA_KEY,
+    check_dialect,
+    validate_timeout,
+)
 
 if TYPE_CHECKING:
     from alembic.config import Config
@@ -79,9 +80,6 @@ class AlembicAttribute(StrEnum):
 
     STORE_SCHEMA = "loom.store_schema"
     READ_ONLY = "loom.read_only"
-
-
-_SCOPE_SOURCE = re.compile(r"^(identity|request)\.[A-Za-z_]\w*$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,16 +137,27 @@ class StoreSchema:
                 extra={StoresKey.STORE: store, SqlalchemyKey.SKIPPED_STORES: skipped},
             )
         schema = database.schema
-        metadata = _compiled_metadata(models, schema, spec.path)
+        metadata = MetaData(
+            naming_convention=configured_naming_convention(schema.naming_convention, path=spec.path)
+        )
+        if (name := schema.validated_name(spec.path)) is not None:
+            metadata.info[SCHEMA_KEY] = name
+        compile_all(*models, metadata=metadata)
         scoped = scoped_tables(metadata)
         audited = audited_tables(metadata)
         return cls(
             models=tuple(models),
             metadata=metadata,
             database=database,
-            bootstrap=_bootstrap(schema, spec.path) if scoped or audited else None,
+            bootstrap=(
+                BootstrapConfig.from_schema_config(schema, spec.path) if scoped or audited else None
+            ),
             scoped=scoped,
-            scope_sources=_scope_sources(schema, scoped, spec.path) if scoped else {},
+            scope_sources=(
+                DeferredScopedSettings(schema.scopes, path=spec.path).declared_bindings(scoped)
+                if scoped
+                else {}
+            ),
             store=store,
             audited=audited,
         )
@@ -243,74 +252,67 @@ class StoreSchema:
             )
         return table
 
+    def check(self, config: Config) -> None:
+        """Fail when the models, the database or the guard registry disagree.
 
-def _compiled_metadata(models: Sequence[type], schema: SchemaConfig, path: str) -> MetaData:
-    """A metadata holding *models* compiled under the store's naming convention and schema."""
-    metadata = MetaData(
-        naming_convention=configured_naming_convention(schema.naming_convention, path=path)
-    )
-    if schema.name is not None:
-        metadata.info[SCHEMA_KEY] = _schema_name(schema.name, path)
-    compile_all(*models, metadata=metadata)
-    return metadata
+        Tables and columns are compared by Alembic's autogenerate on this schema,
+        which replaces any schema *config* records; the registry is compared against the
+        application's scoped tables. Partitions are in neither:
+        :meth:`RevisionLine.include_object` keeps autogenerate away from tables the
+        models do not declare, and a registered partition of a partitioned scoped
+        table is not registry drift. Policy and privilege drift belong to
+        ``verify``. Call it from a thread without a running loop.
 
+        The guard is built before anything is written on *config*.
 
-def _schema_name(name: str, path: str) -> str:
-    try:
-        return schema_identifier(name)
-    except ValueError as exc:
-        raise ConfigError(f"{path}.schema.name: {exc}") from exc
+        Raises:
+            ConfigError: Naming the first drift found.
+        """
+        guard = SchemaGuard.from_store(self, purpose=GuardPurpose.MIGRATIONS)
+        config.attributes[AlembicAttribute.STORE_SCHEMA] = self
+        config.attributes[AlembicAttribute.READ_ONLY] = True
+        try:
+            command.check(config)
+        except CommandError as exc:
+            raise ConfigError(f"schema drift: {exc}") from exc
+        except DBAPIError as exc:
+            if sqlstate_of(exc) != GUARD_SQLSTATE:
+                raise
+            raise ConfigError(f"guard assertion failed: {exc.orig}") from exc
+        asyncio.run(guard.require_matching_registry_at(self.migration_database(config)))
 
+    async def create_tables(
+        self, migrator_url: str, *, lock_timeout: str = DEFAULT_LOCK_TIMEOUT
+    ) -> None:
+        """Run ``create_all`` on this store's metadata through the migrator.
 
-def _bootstrap(schema: SchemaConfig, path: str) -> BootstrapConfig:
-    name = require_schema_key(schema.name, path, "name")
-    roles = require_schema_key(schema.roles, path, "roles")
-    users = require_schema_key(schema.database_users, path, "database_users")
-    groups = require_schema_key(schema.groups, path, "groups")
-    version_tables = require_schema_key(schema.version_tables, path, "version_tables")
-    config = BootstrapConfig(
-        schema=name,
-        roles=DatabaseRoles(owner=roles.owner, migrator=roles.migrator),
-        database_users={
-            user: _database_user(user, section, path) for user, section in users.items()
-        },
-        names=SchemaNames(
-            guard=require_schema_key(schema.guard, path, "guard"),
-            readers=groups.readers,
-            writers=groups.writers,
-            version_table=version_tables.structure,
-            data_version_table=version_tables.data,
-        ),
-        auditor=schema.audit.reader,
-        audit_retention_months=schema.audit.retention_months,
-    )
-    try:
-        return config.validated()
-    except ValueError as exc:
-        raise ConfigError(f"{path}.schema: {exc}") from exc
+        *migrator_url* is connected with the store's driver arguments.
 
+        On a store with a guard, :meth:`SchemaGuard.create_tables
+        <loom.stores.sqlalchemy.rls.schema_guard.SchemaGuard.create_tables>` takes
+        the schema's lock, checks the migrator, creates and protects every table
+        and reconciles the audited ones, in one transaction.
 
-def _database_user(user: str, section: SchemaUser, path: str) -> DatabaseUser:
-    choices: tuple[Access, ...] = get_args(Access)
-    access: Access | None = next((c for c in choices if c == section.access), None)
-    if access is None:
-        raise ConfigError(
-            f"{path}.schema.database_users.{user}.access {section.access!r} "
-            f"is not one of {', '.join(choices)}"
+        Raises:
+            ConfigError: When *migrator_url* does not fit the store section, scoped tables
+                exist on a non-Postgres dialect without the opt-out, a name the store declares
+                is invalid, or the migrator does not act as the owner inside the application
+                schema on a guard at a compatible revision with both its event triggers.
+        """
+        try:
+            validate_timeout(lock_timeout)
+        except ValueError as exc:
+            raise ConfigError(f"create_schema: {exc}") from exc
+        database = self.database_at(migrator_url, source="migrator_url")
+        check_dialect(
+            database.backend_name,
+            self.scoped.names,
+            allow_unprotected=self.database.schema.allow_unprotected_dialect,
+            path=self.path,
         )
-    return DatabaseUser(login=section.login, access=access)
-
-
-def _scope_sources(schema: SchemaConfig, scoped: ScopedTables, path: str) -> dict[str, str]:
-    sources = require_schema_key(schema.scopes, path, "scopes")
-    for scope, binding in sorted(sources.items()):
-        if not _SCOPE_SOURCE.fullmatch(binding):
-            raise ConfigError(
-                f"{path}.schema.scopes.{scope} {binding!r} must be "
-                "identity.<attribute> or request.<name>"
-            )
-    declared = sorted(scoped.declared_scopes)
-    for scope in declared:
-        if scope not in sources:
-            raise ConfigError(f"{path}.schema.scopes.{scope} is missing")
-    return {scope: sources[scope] for scope in declared}
+        async with connect_store(database) as connection, connection.begin():
+            if self.bootstrap is None:
+                await connection.run_sync(self.metadata.create_all)
+            else:
+                guard = SchemaGuard.from_store(self, purpose=GuardPurpose.CREATE_SCHEMA)
+                await connection.run_sync(guard.create_tables, lock_timeout)

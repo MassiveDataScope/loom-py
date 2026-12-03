@@ -16,14 +16,14 @@ from typing import TYPE_CHECKING, Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from loom.stores.sqlalchemy.rls.audit import EXPIRED_AUDIT_PARTITIONS
 from loom.stores.sqlalchemy.rls.findings import Acl, Finding, diff
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import (
     AUDIT_HORIZON_WARNING_MONTHS,
     AUDIT_SHAPE,
     AUDIT_SUPPORTED,
-    audit_months_covered,
+    EXPIRED_AUDIT_PARTITIONS,
+    AuditLog,
     audit_shape_problems,
 )
 
@@ -77,7 +77,7 @@ async def audit_state(connection: AsyncConnection, schema: str, guard: str) -> A
         relations=frozenset(str(row.relname) for row in relations),
         sequences=frozenset(str(row.relname) for row in relations if row.relkind == "S"),
         registry={str(row.relname): frozenset(row.excluded or ()) for row in registry},
-        months_covered=await audit_months_covered(connection, schema) or 0,
+        months_covered=(await AuditLog.on(connection, schema=schema).months_covered() or 0),
         expired=tuple(str(row.relname) for row in expired),
     )
 

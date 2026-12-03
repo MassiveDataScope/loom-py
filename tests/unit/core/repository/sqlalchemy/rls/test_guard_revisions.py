@@ -3,8 +3,6 @@ from __future__ import annotations
 import ast
 from importlib.util import resolve_name
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -19,7 +17,7 @@ from loom.stores.sqlalchemy.rls.guard_manifest import (
     GuardRevisions,
     catalog_digest,
 )
-from loom.stores.sqlalchemy.rls.integrity import catalog_problems, require_installed_revision
+from loom.stores.sqlalchemy.rls.integrity import GuardCatalog
 from loom.testing import make
 
 GUARD = "loom_guard_s1"
@@ -45,16 +43,6 @@ def revisions(function_lines: dict[int, list[str]]) -> GuardRevisions:
         for number, lines in function_lines.items()
     )
     return GuardRevisions(released=released, minimum_compatible=2, audit_revision=3)
-
-
-class ScriptedExecutor:
-    """A `SyncExecutor` that answers every statement with the catalogue lines it was given."""
-
-    def __init__(self, lines: list[str]) -> None:
-        self._rows = [SimpleNamespace(line=line) for line in lines]
-
-    def execute(self, statement: Any, parameters: Any = None, /) -> Any:
-        return self._rows
 
 
 class TestReleasedRevisions:
@@ -91,17 +79,19 @@ class TestRevision:
 
 class TestRequiredFor:
     @pytest.mark.parametrize(
-        ("audited", "expected"), [(True, 3), (False, None)], ids=["audited", "not-audited"]
+        ("audited", "minimum", "expected"),
+        [(True, None, 3), (False, None, None), (True, 2, 3), (False, 2, 2), (True, 4, 4)],
+        ids=["audited", "not-audited", "audited-low", "not-audited-minimum", "audited-high"],
     )
-    def test_only_an_auditing_store_needs_the_audit_revision(
-        self, revisions: GuardRevisions, audited: bool, expected: int | None
+    def test_only_an_auditing_store_raises_the_call_minimum_to_the_audit_revision(
+        self, revisions: GuardRevisions, audited: bool, minimum: int | None, expected: int | None
     ) -> None:
-        assert revisions.required_for(audited) == expected
+        assert revisions.required_for(audited=audited, minimum=minimum) == expected
 
     def test_a_set_that_stops_before_the_audit_revision_still_asks_for_it(
         self, revisions: GuardRevisions
     ) -> None:
-        assert revisions.as_of(2).required_for(True) == 3
+        assert revisions.as_of(2).required_for(audited=True) == 3
 
 
 class TestRequireFunctions:
@@ -140,33 +130,6 @@ class TestRequireFunctions:
     def test_a_guard_this_release_does_not_ship_is_refused(self, revisions: GuardRevisions) -> None:
         with pytest.raises(ConfigError, match="not one this release"):
             revisions.require_functions(["a function nobody released"], GUARD)
-
-
-class TestRequireInstalledRevision:
-    def test_a_guard_whose_catalogue_matches_a_released_revision_is_accepted(
-        self, revisions: GuardRevisions, function_lines: dict[int, list[str]]
-    ) -> None:
-        executor = ScriptedExecutor(function_lines[2])
-
-        accepted = require_installed_revision(executor, GUARD, revisions=revisions)
-
-        assert accepted is None
-
-    def test_a_guard_whose_catalogue_matches_no_released_revision_is_refused(
-        self, revisions: GuardRevisions
-    ) -> None:
-        executor = ScriptedExecutor(["a function nobody released"])
-
-        with pytest.raises(ConfigError, match="not one this release"):
-            require_installed_revision(executor, GUARD, revisions=revisions)
-
-    def test_a_guard_below_the_minimum_is_pending(
-        self, revisions: GuardRevisions, function_lines: dict[int, list[str]]
-    ) -> None:
-        executor = ScriptedExecutor(function_lines[1])
-
-        with pytest.raises(ConfigError, match="guard revision pending"):
-            require_installed_revision(executor, GUARD, revisions=revisions)
 
 
 class TestPending:
@@ -227,7 +190,14 @@ class TestCatalogProblemsMinimum:
         installed: int,
         findings: list[tuple[str, str]],
     ) -> None:
-        problems = catalog_problems({FUNCTIONS: function_lines[installed]}, GUARD, revisions)
+        catalog = make(
+            GuardCatalog,
+            guard=GUARD,
+            lines={FUNCTIONS: tuple(function_lines[installed])},
+            objects=(),
+            missing_event_triggers=(),
+        )
+        problems = catalog.problems(owner="owner", revisions=revisions)
 
         assert [(problem.check, problem.actual) for problem in problems] == findings
 

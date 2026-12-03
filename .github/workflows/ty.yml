@@ -31,4 +31,4 @@ jobs:
       # is not drowned in unresolved-import noise.
       - name: ty check (audit)
         run: |
-          uv run --frozen --with ty ty check src
+          uv run --frozen --with ty==1.0.0 ty check src

@@ -4,7 +4,7 @@
 recording; every table marked ``Audited`` in that store writes no row until
 the switch is back on. The check reads the switch as written, so it
 runs in CI without the models; the compiled models already refuse an excluded
-or secret column in a primary key at startup and in ``create_schema``.
+or secret column in a primary key at startup and in ``StoreSchema.create_tables``.
 """
 
 from __future__ import annotations

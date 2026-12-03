@@ -15,7 +15,7 @@ import asyncpg
 import pytest
 from sqlalchemy.engine import make_url
 
-from loom.stores.sqlalchemy.migrations.guard import GUARD_SQLSTATE
+from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, execute, scalar
 
 pytestmark = pytest.mark.integration

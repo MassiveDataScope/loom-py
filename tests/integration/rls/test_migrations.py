@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -20,19 +19,21 @@ import pytest
 import yaml
 from alembic import command
 from alembic.config import CommandLine
-from sqlalchemy import Connection, Engine, event, text
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from loom.core.config import ConfigError
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 from loom.core.model.redaction import RedactedMap
-from loom.stores.sqlalchemy.alembic import AlembicAttribute
-from loom.stores.sqlalchemy.migrations import alembic_config, check
+from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
+from loom.stores.sqlalchemy.migrations import alembic_config
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from tests.integration.agnosticism import bookkeeping, notes, sites
 from tests.integration.rls.conftest import (
     BootstrapFactory,
+    NoopRevision,
     ScopedDatabase,
+    StreamedResults,
     Trees,
     application_for,
     execute,
@@ -106,38 +107,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     pass
 '''
-
-
-_LABELS = (
-    ("SELECT current_user, current_schema()", "landing"),
-    ("pg_advisory_unlock", "unlock"),
-    ("pg_advisory_lock", "lock"),
-    ("statement_timeout", "timeouts"),
-    ("set_config('lock_timeout'", "lock_timeout"),
-    ("pg_catalog, pg_temp", "guard_first"),
-    ("prepare_version_tables", "prepare"),
-    ("assert_scoped_schema", "assert"),
-)
-
-
-@pytest.fixture
-def loom_statements() -> Iterator[list[str]]:
-    """Every statement, commit and rollback any engine runs meanwhile; unlabelled ones as other."""
-    log: list[str] = []
-
-    def executed(_conn: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
-        log.append(next((label for fragment, label in _LABELS if fragment in statement), "other"))
-
-    listeners = {
-        "before_cursor_execute": executed,
-        "commit": lambda _conn: log.append("commit"),
-        "rollback": lambda _conn: log.append("rollback"),
-    }
-    for name, listener in listeners.items():
-        event.listen(Engine, name, listener)
-    yield log
-    for name, listener in listeners.items():
-        event.remove(Engine, name, listener)
 
 
 async def _upgrade_in_subprocess(location: Path, url: str, config_path: Path) -> None:
@@ -373,30 +342,42 @@ class TestMigrations:
             await asyncio.to_thread(command.upgrade, config, "head")
 
     async def test_check_passes_at_head_and_reports_column_and_registry_drift(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self,
+        scoped_database: BootstrapFactory,
+        tmp_path: Path,
+        streamed_results: StreamedResults,
     ) -> None:
         database = await scoped_database("notes_check")
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_check")
         config = trees.config(trees.structural, database.migrator)
 
-        await asyncio.to_thread(check, config, trees.application)
+        await asyncio.to_thread(trees.application.check, config)
 
         await execute(database.superuser, "ALTER TABLE notes_check.notes DROP COLUMN body")
         with pytest.raises(ConfigError, match="body"):
-            await asyncio.to_thread(check, config, trees.application)
+            await asyncio.to_thread(trees.application.check, config)
 
         await execute(
             database.superuser,
             "ALTER TABLE notes_check.notes ADD COLUMN body text NOT NULL DEFAULT ''",
             "ALTER TABLE notes_check.notes ALTER COLUMN body DROP DEFAULT",
         )
+        registry = "loom_guard_notes_check.scoped_table"
+        extra = "'notes_check.alembic_version'::regclass"
+        await execute(database.superuser, f"INSERT INTO {registry} VALUES ({extra}, '[]', '{{}}')")
+        extra_only = r"missing \[\], unexpected \['alembic_version'\]"
+        with pytest.raises(ConfigError, match=extra_only):
+            await asyncio.to_thread(trees.application.check, config)
+
+        with streamed_results(), pytest.raises(ConfigError, match=extra_only):
+            await asyncio.to_thread(trees.application.check, config)
+
         await execute(
             database.superuser,
-            "DELETE FROM loom_guard_notes_check.scoped_table "
-            "WHERE rel = 'notes_check.note_events'::regclass",
+            f"DELETE FROM {registry} WHERE rel IN ({extra}, 'notes_check.note_events'::regclass)",
         )
         with pytest.raises(ConfigError, match="registry.*note_events"):
-            await asyncio.to_thread(check, config, trees.application)
+            await asyncio.to_thread(trees.application.check, config)
 
         await execute(
             database.superuser,
@@ -446,28 +427,52 @@ class TestMigrations:
         config = trees.config(trees.structural, database.migrator)
 
         with pytest.raises(ConfigError):
-            await asyncio.to_thread(check, config, application)
+            await asyncio.to_thread(application.check, config)
 
         tables = "SELECT count(*) FROM pg_tables WHERE schemaname = 'notes_readonly'"
         assert await scalar(database.superuser, tables) == 0
 
     async def test_a_structural_run_keeps_its_statement_order(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, loom_statements: list[str]
+        self,
+        scoped_database: BootstrapFactory,
+        tmp_path: Path,
+        loom_statements: list[str],
+        noop_revision: NoopRevision,
     ) -> None:
         database = await scoped_database("notes_order")
         application = application_for(notes, database, tmp_path, schema="notes_order")
-        trees = Trees(tmp_path, application)
-        config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "noop")
+        config = await noop_revision(database, application)
         loom_statements.clear()
 
         await asyncio.to_thread(command.upgrade, config, "head")
 
         assert loom_statements == [
-            *("landing", "other", "lock_timeout", "lock", "guard_first", "prepare", "commit"),
-            *("timeouts", "other", "other", "other", "other", "guard_first", "assert", "commit"),
+            *("landing", "revision", "event_triggers", "lock_timeout", "lock", "guard_first"),
+            *("prepare", "commit"),
+            *("timeouts", "table_check", "other", "table_check", "other", "guard_first", "assert"),
+            "commit",
             *("timeouts", "guard_first", "other", "other", "other", "assert", "commit"),
             *("timeouts", "unlock", "commit"),
+        ]
+
+    async def test_an_audited_revision_puts_the_guard_first_once_before_its_assertion(
+        self,
+        scoped_database: BootstrapFactory,
+        tmp_path: Path,
+        loom_statements: list[str],
+        noop_revision: NoopRevision,
+    ) -> None:
+        database = await scoped_database("books_order")
+        application = application_for(bookkeeping, database, tmp_path, schema="books_order")
+        config = await noop_revision(database, application)
+        loom_statements.clear()
+
+        await asyncio.to_thread(command.upgrade, config, "head")
+
+        revision = " ".join(loom_statements).split("commit")[1].split()
+        assert [label for label in revision if label in {"guard_first", "assert"}] == [
+            "guard_first",
+            "assert",
         ]
 
     async def test_a_data_run_keeps_its_statement_order_without_structure_guard_calls(
@@ -484,8 +489,8 @@ class TestMigrations:
         await asyncio.to_thread(command.upgrade, config, "head")
 
         assert loom_statements == [
-            *("other", "lock_timeout", "lock", "other", "other", "commit"),
-            *("timeouts", "other", "other", "other", "other", "other", "commit"),
+            *("other", "lock_timeout", "lock", "table_check", "other", "commit"),
+            *("timeouts", "table_check", "other", "table_check", "other", "other", "commit"),
             *("timeouts", "unlock", "commit"),
         ]
 
@@ -510,7 +515,7 @@ class TestMigrations:
         config = trees.config(trees.structural, database.migrator)
         config.attributes[AlembicAttribute.STORE_SCHEMA] = "a stale schema"
 
-        await asyncio.to_thread(check, config, trees.application)
+        await asyncio.to_thread(trees.application.check, config)
 
         assert config.attributes[AlembicAttribute.STORE_SCHEMA] is trees.application
 
@@ -569,16 +574,29 @@ class TestMigrations:
             )
 
     async def test_a_guard_below_the_minimum_revision_stops_the_runner(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, noop_revision: NoopRevision
     ) -> None:
         database = await scoped_database("books_pending", revisions=GUARD_REVISIONS.as_of(2))
         application = application_for(bookkeeping, database, tmp_path, schema="books_pending")
-        trees = Trees(tmp_path, application)
-        config = trees.config(trees.structural, database.migrator)
-        await asyncio.to_thread(command.revision, config, "noop")
+        config = await noop_revision(database, application)
 
         with pytest.raises(ConfigError, match="guard revision pending"):
             await asyncio.to_thread(command.upgrade, config, "head")
+
+    async def test_misconfigured_event_triggers_stop_the_runner(
+        self, damaged_guard: tuple[ScopedDatabase, StoreSchema], noop_revision: NoopRevision
+    ) -> None:
+        database, application = damaged_guard
+        config = await noop_revision(database, application)
+        guard = f"loom_guard_{database.schema}"
+
+        with pytest.raises(ConfigError) as refused:
+            await asyncio.to_thread(command.upgrade, config, "head")
+
+        assert str(refused.value) == (
+            f"the guard of schema '{database.schema}' has missing or misconfigured event "
+            f"triggers ['{guard}_ddl', '{guard}_drop']: run apply_bootstrap again"
+        )
 
     async def test_a_partitioned_table_takes_partitions_from_a_revision_and_checks_clean(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -608,7 +626,7 @@ class TestMigrations:
         assert await scalar(database.superuser, partitions) == (
             "note_events_p202601,note_events_p202602,note_events_p202603"
         )
-        await asyncio.to_thread(check, config, trees.application)
+        await asyncio.to_thread(trees.application.check, config)
         report = await verify(database.superuser, trees.application)
         assert report.ok, report.findings
 
@@ -698,4 +716,4 @@ class TestRostersUpgrade:
         database, trees = rosters_upgraded
         config = trees.config(trees.structural, database.migrator)
 
-        await asyncio.to_thread(check, config, trees.application)
+        await asyncio.to_thread(trees.application.check, config)

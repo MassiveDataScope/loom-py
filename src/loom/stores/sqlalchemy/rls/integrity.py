@@ -8,18 +8,22 @@ revision its functions identify; owners are compared exactly with the guard
 schema's owner, which must also own both event triggers; every grant and every
 function setting is compared exactly. Only the configuration row needs a
 privileged reader; ``verify`` checks it.
+
+:class:`GuardCatalog` and :class:`AuditLog` are the reads.
+:func:`audit_shape_problems` stays a pure comparison of lines with the
+pinned shape.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from loom.core.model.privilege import Privilege
+from loom.core.errors import InvalidUse
 from loom.core.model.scoped import ScopedTable, ScopedTables
 from loom.stores.sqlalchemy.rls.catalog import (
     CATALOG,
@@ -38,7 +42,14 @@ from loom.stores.sqlalchemy.rls.guard_manifest import (
     GuardRevisions,
     catalog_digest,
 )
-from loom.stores.sqlalchemy.scoped_ddl import MISSING_EVENT_TRIGGERS, SyncExecutor
+from loom.stores.sqlalchemy.scoped_ddl import (
+    DEFAULT_LOCK_TIMEOUT,
+    LOCK_TIMEOUT,
+    MISSING_EVENT_TRIGGERS,
+    MISSING_EVENT_TRIGGERS_STATE,
+    GuardProtection,
+    expected_policies,
+)
 
 AUDIT_SHAPE: Final = (
     "WITH log AS (SELECT to_regclass(quote_ident(:schema) || '.audit_log') AS rel) "
@@ -63,10 +74,24 @@ AUDIT_READABLE: Final = (
 )
 SCHEMA_KIND: Final = "schema"
 _SCHEMA_PARAM: Final = SCHEMA_KIND
-_AUDIT_LOG: Final = "audit_log"
 _AUDIT_SHAPE_CHECK: Final = "audit.shape"
 _MISSING: Final = "missing"
 OWNER_TRIGGER: Final = "loom_deny_owner_dml"
+AUDIT_LOG: Final = "audit_log"
+AUDIT_HORIZON_MONTHS: Final = 12
+ENSURE_AUDIT_PARTITIONS: Final = "SELECT ensure_audit_partitions(CAST(:months AS int))"
+EXPIRED_AUDIT_PARTITIONS: Final = (
+    "SELECT c.relname FROM audit_partition p JOIN pg_class c ON c.oid = p.rel "
+    "CROSS JOIN config cfg WHERE cfg.retention_months IS NOT NULL "
+    "AND p.upper_bound "
+    "<= (date_trunc('month', now() AT TIME ZONE 'UTC') "
+    "- make_interval(months => cfg.retention_months)) AT TIME ZONE 'UTC' "
+    "ORDER BY p.upper_bound"
+)
+OLDEST_EXPIRED_AUDIT_PARTITION: Final = EXPIRED_AUDIT_PARTITIONS + " LIMIT 1"
+DROP_EXPIRED_AUDIT_PARTITION: Final = (
+    "SELECT drop_expired_audit_partition(CAST(:partition AS text))"
+)
 
 _ACCESS_SQL: Final = (
     "WITH g AS (SELECT oid FROM pg_namespace WHERE nspname = :guard) "
@@ -134,6 +159,10 @@ _ACCESS: Final = text(_ACCESS_SQL)
 _LANDING: Final = text(_LANDING_SQL)
 _SCOPED_TABLES: Final = text(_SCOPED_TABLES_SQL)
 _MISSING_EVENT_TRIGGERS: Final = text(MISSING_EVENT_TRIGGERS)
+_ENSURE_AUDIT_PARTITIONS: Final = text(ENSURE_AUDIT_PARTITIONS)
+_LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
+_OLDEST_EXPIRED_AUDIT_PARTITION: Final = text(OLDEST_EXPIRED_AUDIT_PARTITION)
+_DROP_EXPIRED_AUDIT_PARTITION: Final = text(DROP_EXPIRED_AUDIT_PARTITION)
 _EXPECTED_PRIVILEGE: Final = {
     SCHEMA_KIND: ("USAGE", None),
     "function": ("EXECUTE", OWNER_FUNCTIONS),
@@ -152,117 +181,331 @@ class Problem:
     actual: str
 
 
-async def guard_problems(
-    connection: AsyncConnection,
-    guard: str,
-    owner: str,
-    installer: str | None = None,
-    revisions: GuardRevisions = GUARD_REVISIONS,
-) -> list[Problem]:
-    """Return how the guard ``guard`` differs from a released one; empty when it matches.
+@dataclass(frozen=True, slots=True)
+class GuardObject:
+    """One catalogue object of a guard schema: its owner, grants and settings."""
 
-    ``owner`` is the application schema's owner role, the only grantee the
-    guard knows. With ``installer`` the guard's owner must be that role.
+    kind: str
+    name: str
+    subject: str
+    owner: str
+    grants: tuple[str, ...]
+    config: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class GuardCatalog:
+    """The catalogue of one guard schema, as any role reads it."""
+
+    guard: str
+    lines: Mapping[str, tuple[str, ...]]
+    objects: tuple[GuardObject, ...]
+    missing_event_triggers: tuple[str, ...]
+
+    @classmethod
+    async def read(cls, connection: AsyncConnection, guard: str) -> GuardCatalog:
+        """Read ``guard``'s catalogue, and its grants when its functions are installed.
+
+        A guard with no functions is not installed: the grants and the event
+        triggers are left unread, as the check that used to return before them.
+
+        Args:
+            connection: Any role's connection; the catalogue is readable by all.
+            guard: The guard schema's name.
+        """
+        rows = await connection.execute(CATALOG, catalog_parameters(guard, CATALOG_CHECKS))
+        raw = catalog_lines(rows)
+        lines = {check: tuple(raw[check]) for check in CATALOG_CHECKS}
+        if not lines[FUNCTIONS]:
+            return cls(guard, lines, (), ())
+        access = await connection.execute(_ACCESS, guard_parameters(guard))
+        triggers = await connection.execute(_MISSING_EVENT_TRIGGERS, guard_parameters(guard))
+        return cls(
+            guard,
+            lines,
+            tuple(
+                GuardObject(
+                    kind=str(row.kind),
+                    name=str(row.name),
+                    subject=str(row.subject),
+                    owner=str(row.owner),
+                    grants=tuple(str(grant) for grant in row.grants),
+                    config=tuple(str(item) for item in row.config),
+                )
+                for row in access
+            ),
+            tuple(str(row[0]) for row in triggers),
+        )
+
+    def problems(
+        self,
+        *,
+        owner: str,
+        installer: str | None = None,
+        revisions: GuardRevisions = GUARD_REVISIONS,
+    ) -> list[Problem]:
+        """How this guard differs from a released one; empty when it matches.
+
+        ``owner`` is the application schema's owner role, the only grantee the
+        guard knows. With ``installer`` the guard's owner must be that role.
+        A guard with no functions reports only that, and nothing else.
+
+        Args:
+            owner: The application schema's owner role.
+            installer: The role that installed the guard, when the caller knows it.
+            revisions: The guard revisions the catalogue is judged against.
+        """
+        if not self.lines.get(FUNCTIONS):
+            return [Problem("guard.functions", self.guard, "installed", _MISSING)]
+        problems = self._catalog_problems(revisions)
+        problems += self._owner_problems(installer)
+        problems += self._access_problems(owner)
+        problems += [
+            Problem("guard.event_triggers", name, "enabled always", MISSING_EVENT_TRIGGERS_STATE)
+            for name in self.missing_event_triggers
+        ]
+        return problems
+
+    def _catalog_problems(self, revisions: GuardRevisions) -> list[Problem]:
+        """Compare each catalogue category with the revision its functions identify."""
+        number = revisions.identify(catalog_digest(self.lines.get(FUNCTIONS, ())))
+        revision = revisions.revision(number)
+        problems = [
+            Problem(f"guard.{check}", self.guard, revision.catalog[check], actual)
+            for check in CATALOG_CHECKS
+            if (actual := catalog_digest(self.lines.get(check, ()))) != revision.catalog[check]
+        ]
+        if number is not None and number < revisions.minimum_compatible:
+            problems.append(
+                Problem(
+                    "guard.revision",
+                    self.guard,
+                    f">= {revisions.minimum_compatible}",
+                    str(number),
+                )
+            )
+        return problems
+
+    def _owner_problems(self, installer: str | None) -> list[Problem]:
+        """Every guard object must belong to the guard schema's owner, and that to ``installer``."""
+        schema_owner = next((row.owner for row in self.objects if row.kind == SCHEMA_KIND), None)
+        expected = installer or schema_owner
+        return [
+            Problem("guard.owner", row.subject, str(expected), row.owner)
+            for row in self.objects
+            if row.owner != expected
+        ]
+
+    def _access_problems(self, owner: str) -> list[Problem]:
+        """Compare every grant and every function setting of the guard exactly."""
+        problems: list[Problem] = []
+        search_path = f"search_path=pg_catalog, {self.guard}, pg_temp"
+        for row in self.objects:
+            privilege, granted_to_owner = _EXPECTED_PRIVILEGE[row.kind]
+            allowed = granted_to_owner is None or row.name in granted_to_owner
+            expected = {f"{owner}:{privilege}"} if allowed else set()
+            if set(row.grants) != expected:
+                problems.append(
+                    Problem(
+                        f"guard.{row.kind}_grants",
+                        row.subject,
+                        str(sorted(expected)),
+                        str(sorted(row.grants)),
+                    )
+                )
+            settings = [*PINNED_SETTINGS.get(row.name, ()), search_path]
+            if row.kind == "function" and list(row.config) != settings:
+                problems.append(
+                    Problem(
+                        "guard.function_config", row.subject, str(settings), str(list(row.config))
+                    )
+                )
+        return problems
+
+    async def table_problems(
+        self,
+        connection: AsyncConnection,
+        *,
+        schema: str,
+        scoped: ScopedTables,
+    ) -> list[Problem]:
+        """Compare every scoped model table with its canonical protection in the catalogue.
+
+        Uses this catalog's guard name. A table the catalogue does not have is
+        missing; one it has is compared on forced row-level security, policy
+        names, permissiveness and the owner trigger.
+        """
+        parameters = {
+            **guard_parameters(self.guard),
+            _SCHEMA_PARAM: schema,
+            "trigger": OWNER_TRIGGER,
+            "names": sorted(scoped.names),
+        }
+        rows = await connection.execute(_SCOPED_TABLES, parameters)
+        found = {str(row.name): row for row in rows}
+        problems: list[Problem] = []
+        for table in scoped.values():
+            row = found.get(table.name)
+            if row is None:
+                problems.append(Problem("table.missing", table.name, "present", _MISSING))
+            else:
+                problems += self._protection_problems(row, table)
+        return problems
+
+    @staticmethod
+    def _protection_problems(row: Any, table: ScopedTable) -> list[Problem]:
+        """How ``row`` differs from the protection ``table`` declares; empty when it matches."""
+        expected = expected_policies(GuardProtection.privilege_names(table.privileges))
+        actual = {str(policy) for policy in row.policies}
+        checks = (
+            ("table.rls", bool(row.forced), "forced row-level security", "not forced"),
+            ("table.policies", actual == expected, str(sorted(expected)), str(sorted(actual))),
+            ("table.permissive", bool(row.permissive), "permissive policies", "restrictive"),
+            (
+                "table.owner_trigger",
+                bool(row.owner_trigger),
+                "enabled always, guard function",
+                "no",
+            ),
+        )
+        return [
+            Problem(check, table.name, wanted, got)
+            for check, passed, wanted, got in checks
+            if not passed
+        ]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class AuditLog:
+    """The audit log on one connection.
+
+    Partition changes follow the guard already first on that connection: the
+    statements name the guard's own functions and take no schema, so the log
+    that runs them is built with :meth:`on` and no schema. A read names
+    ``schema`` when the caller has one; ``None`` is ``current_schema()`` in
+    the months query. The revision check takes the guard schema itself.
+
+    The caller's transaction stays the caller's. The lock timeout is set
+    inside ``ensure_partitions``, and retention drops at most one partition.
+    A revision check names its guard schema on :meth:`startup_problems`.
     """
-    rows = await connection.execute(CATALOG, catalog_parameters(guard, CATALOG_CHECKS))
-    lines = catalog_lines(rows)
-    if not lines[FUNCTIONS]:
-        return [Problem("guard.functions", guard, "installed", _MISSING)]
-    problems = catalog_problems(lines, guard, revisions)
-    access = list(await connection.execute(_ACCESS, guard_parameters(guard)))
-    problems += owner_problems(access, installer)
-    problems += access_problems(access, guard, owner)
-    triggers = await connection.execute(_MISSING_EVENT_TRIGGERS, guard_parameters(guard))
-    problems += [
-        Problem("guard.event_triggers", str(row[0]), "enabled always", "missing or changed")
-        for row in triggers
-    ]
-    return problems
 
+    connection: AsyncConnection
+    schema: str | None = None
 
-async def startup_problems(
-    connection: AsyncConnection,
-    guard: str,
-    scoped: ScopedTables,
-    *,
-    audited: bool = False,
-    recording: Sequence[str] = (),
-    revisions: GuardRevisions = GUARD_REVISIONS,
-) -> list[Problem]:
-    """Everything the application user can check at startup: guard, scoped tables, audit log.
+    @classmethod
+    def on(cls, connection: AsyncConnection, *, schema: str | None = None) -> AuditLog:
+        """The log ``connection`` reaches.
 
-    The audit log is checked whenever it exists, marked tables or not,
-    and an application with audited tables needs revision 3 and the log.
-    *recording* names the tables that must carry their audit trigger, so a
-    model marked but never migrated does not write unrecorded rows. *revisions* are the
-    guard revisions the catalogue is judged against.
-    """
-    landing = (await connection.execute(_LANDING)).one_or_none()
-    if landing is None:
-        return [Problem("schema.landing", "current_schema()", "an existing schema", "none")]
-    problems = await guard_problems(connection, guard, str(landing.owner), revisions=revisions)
-    problems += await table_problems(connection, guard, str(landing.schema), scoped)
-    problems += await audit_problems(connection, guard, str(landing.schema), audited=audited)
-    if not problems:
-        problems += await _trigger_problems(connection, str(landing.schema), recording)
-    return problems
+        Args:
+            connection: The connection the log reads or changes. It stays the
+                caller's, including its transaction.
+            schema: The application schema a read names. ``None`` selects
+                ``current_schema()`` in the months query.
+        """
+        return cls(connection, schema)
 
+    async def ensure_partitions(self) -> int:
+        """Cover the next :data:`AUDIT_HORIZON_MONTHS` months; return how many partitions were made.
 
-async def audit_problems(
-    connection: AsyncConnection, guard: str, schema: str, *, audited: bool
-) -> list[Problem]:
-    """The audit log's revision, shape and read access, as any role sees them."""
-    if audited and (older := await _older_than_audit(connection, guard)):
-        return [older]
-    parameters = {_SCHEMA_PARAM: schema}
-    shape = [str(row.line) for row in await connection.execute(_AUDIT_SHAPE, parameters)]
-    if not shape and not audited:
+        Idempotent and cheap when nothing is missing: the guard takes its own
+        lock and touches the log only to create a missing month. Meant for a
+        scheduler (EventBridge Scheduler, pg_cron) between deploys. The guard
+        is already first on this connection's path, inside the caller's transaction.
+        """
+        await self.connection.execute(_LOCK_TIMEOUT, {"lock": DEFAULT_LOCK_TIMEOUT})
+        created = await self.connection.execute(
+            _ENSURE_AUDIT_PARTITIONS, {"months": AUDIT_HORIZON_MONTHS}
+        )
+        return int(created.scalar_one())
+
+    async def drop_expired_partition(self) -> str | None:
+        """Drop the oldest audit partition past the configured retention; return its name.
+
+        One partition per call, so a wrong retention costs at most one month
+        before someone notices. ``None`` when nothing is expired or no
+        retention is configured. The guard re-checks the retention and refuses
+        a partition within it, whatever this query found. The guard is already
+        first on this connection's path, inside the caller's transaction.
+        """
+        oldest = (await self.connection.execute(_OLDEST_EXPIRED_AUDIT_PARTITION)).scalar()
+        if oldest is None:
+            return None
+        await self.connection.execute(_DROP_EXPIRED_AUDIT_PARTITION, {"partition": oldest})
+        return str(oldest)
+
+    async def months_covered(self) -> int | None:
+        """Consecutive UTC months from this one the log has partitions for.
+
+        ``None`` when the log is absent. A missing ``schema`` asks the query
+        for ``current_schema()``.
+        """
+        covered = (
+            await self.connection.execute(_AUDIT_MONTHS_COVERED, {_SCHEMA_PARAM: self.schema})
+        ).scalar()
+        return None if covered is None else int(covered)
+
+    async def startup_problems(self, *, audited: bool, guard: str) -> list[Problem]:
+        """The audit log's revision, shape and read access, as any role sees them.
+
+        A readable log is reported here, with the shape, even when other
+        startup checks also differ. The trigger check is separate: it runs
+        only once the rest is clean. ``guard`` is the guard schema the
+        revision check reads; the check does not run without it.
+        """
+        parameters = {_SCHEMA_PARAM: self._named_schema}
+        if audited and (older := await self._older_than_audit(guard)):
+            return [older]
+        shape = [str(row.line) for row in await self.connection.execute(_AUDIT_SHAPE, parameters)]
+        if not shape and not audited:
+            return []
+        return audit_shape_problems(shape) + await self._read_problems(shape, parameters)
+
+    async def trigger_problems(self, recording: Sequence[str]) -> list[Problem]:
+        """A problem per table in ``recording`` without its enabled audit trigger."""
+        parameters = {_SCHEMA_PARAM: self._named_schema}
+        if not recording:
+            return []
+        rows = await self.connection.execute(_AUDIT_TRIGGERS, parameters)
+        present = {str(row.relname) for row in rows}
+        return [
+            Problem("audit.trigger", name, f"{AUDIT_TRIGGER} enabled", _MISSING)
+            for name in recording
+            if name not in present
+        ]
+
+    @property
+    def _named_schema(self) -> str:
+        """The schema the startup reads name; they never fall back to ``current_schema()``.
+
+        Raises:
+            InvalidUse: When the log was built without ``schema``.
+        """
+        if self.schema is None:
+            raise InvalidUse(
+                "the audit log's startup checks name their schema: "
+                "build it with AuditLog.on(connection, schema=...)"
+            )
+        return self.schema
+
+    async def _older_than_audit(self, guard: str) -> Problem | None:
+        """A problem when the installed guard predates the audit log's revision."""
+        if (await self.connection.execute(_AUDIT_SUPPORTED, guard_parameters(guard))).scalar():
+            return None
+        return Problem(
+            "audit.guard_revision",
+            guard,
+            f"revision {GUARD_REVISIONS.audit_revision}",
+            "older",
+        )
+
+    async def _read_problems(
+        self, shape: Sequence[str], parameters: Mapping[str, str | None]
+    ) -> list[Problem]:
+        """A problem when the connecting role can read an existing audit log."""
+        if shape and (await self.connection.execute(_AUDIT_READABLE, parameters)).scalar():
+            return [Problem("audit.read", AUDIT_LOG, "only the auditor reads", "readable")]
         return []
-    return audit_shape_problems(shape) + await _read_problems(connection, shape, parameters)
-
-
-async def _read_problems(
-    connection: AsyncConnection, shape: Sequence[str], parameters: dict[str, str]
-) -> list[Problem]:
-    """A problem when the connecting role can read an existing audit log."""
-    if shape and (await connection.execute(_AUDIT_READABLE, parameters)).scalar():
-        return [Problem("audit.read", _AUDIT_LOG, "only the auditor reads", "readable")]
-    return []
-
-
-async def _trigger_problems(
-    connection: AsyncConnection, schema: str, recording: Sequence[str]
-) -> list[Problem]:
-    """A problem per table in *recording* without its enabled audit trigger."""
-    if not recording:
-        return []
-    rows = await connection.execute(_AUDIT_TRIGGERS, {_SCHEMA_PARAM: schema})
-    present = {str(row.relname) for row in rows}
-    return [
-        Problem("audit.trigger", name, f"{AUDIT_TRIGGER} enabled", _MISSING)
-        for name in recording
-        if name not in present
-    ]
-
-
-async def audit_months_covered(
-    connection: AsyncConnection, schema: str | None = None
-) -> int | None:
-    """Consecutive UTC months from this one the log has partitions for; ``None`` without a log.
-
-    *schema* defaults to the connection's current schema, the one startup lands in.
-    """
-    covered = (await connection.execute(_AUDIT_MONTHS_COVERED, {_SCHEMA_PARAM: schema})).scalar()
-    return None if covered is None else int(covered)
-
-
-async def _older_than_audit(connection: AsyncConnection, guard: str) -> Problem | None:
-    """A problem when the installed guard predates the audit log's revision."""
-    if (await connection.execute(_AUDIT_SUPPORTED, guard_parameters(guard))).scalar():
-        return None
-    return Problem(
-        "audit.guard_revision", guard, f"revision {GUARD_REVISIONS.audit_revision}", "older"
-    )
 
 
 def audit_shape_problems(lines: Sequence[str]) -> list[Problem]:
@@ -271,134 +514,16 @@ def audit_shape_problems(lines: Sequence[str]) -> list[Problem]:
     Empty when they match; the problem lists only the lines that differ.
     """
     if not lines:
-        return [Problem(_AUDIT_SHAPE_CHECK, _AUDIT_LOG, "the pinned shape", _MISSING)]
+        return [Problem(_AUDIT_SHAPE_CHECK, AUDIT_LOG, "the pinned shape", _MISSING)]
     if tuple(lines) == AUDIT_LOG_SHAPE:
         return []
     missing = _absent(AUDIT_LOG_SHAPE, lines)
     extra = _absent(lines, AUDIT_LOG_SHAPE)
     if not (missing or extra):
-        return [Problem(_AUDIT_SHAPE_CHECK, _AUDIT_LOG, "the pinned order", "reordered")]
-    return [Problem(_AUDIT_SHAPE_CHECK, _AUDIT_LOG, missing or "nothing else", extra or "none")]
+        return [Problem(_AUDIT_SHAPE_CHECK, AUDIT_LOG, "the pinned order", "reordered")]
+    return [Problem(_AUDIT_SHAPE_CHECK, AUDIT_LOG, missing or "nothing else", extra or "none")]
 
 
 def _absent(wanted: Sequence[str], held: Sequence[str]) -> str:
-    """The lines of *wanted* that *held* lacks, joined; empty when none."""
+    """The lines of ``wanted`` that ``held`` lacks, joined; empty when none."""
     return "; ".join(line for line in wanted if line not in held)
-
-
-async def table_problems(
-    connection: AsyncConnection,
-    guard: str,
-    schema: str,
-    scoped: ScopedTables,
-) -> list[Problem]:
-    """Compare every scoped model table with its canonical protection in the catalogue."""
-    parameters = {
-        **guard_parameters(guard),
-        _SCHEMA_PARAM: schema,
-        "trigger": OWNER_TRIGGER,
-        "names": sorted(scoped.names),
-    }
-    found = {str(row.name): row for row in await connection.execute(_SCOPED_TABLES, parameters)}
-    problems: list[Problem] = []
-    for table in scoped.values():
-        row = found.get(table.name)
-        if row is None:
-            problems.append(Problem("table.missing", table.name, "present", _MISSING))
-        else:
-            problems += _protection_problems(row, table)
-    return problems
-
-
-def canonical_policies(privileges: Iterable[Privilege]) -> set[str]:
-    """The policy names the guard creates for a scoped table with ``privileges``."""
-    writes = {f"loom_{p.value.lower()}" for p in privileges if p is not Privilege.SELECT}
-    return {"loom_select", *writes}
-
-
-def _protection_problems(row: Any, table: ScopedTable) -> list[Problem]:
-    expected = canonical_policies(table.privileges)
-    actual = set(row.policies)
-    checks = (
-        ("table.rls", bool(row.forced), "forced row-level security", "not forced"),
-        ("table.policies", actual == expected, str(sorted(expected)), str(sorted(actual))),
-        ("table.permissive", bool(row.permissive), "permissive policies", "restrictive"),
-        ("table.owner_trigger", bool(row.owner_trigger), "enabled always, guard function", "no"),
-    )
-    return [
-        Problem(check, table.name, wanted, got)
-        for check, passed, wanted, got in checks
-        if not passed
-    ]
-
-
-def require_installed_revision(
-    connection: SyncExecutor,
-    guard: str,
-    *,
-    minimum: int | None = None,
-    revisions: GuardRevisions = GUARD_REVISIONS,
-) -> None:
-    """Read the functions of ``guard`` and refuse a revision below ``minimum``.
-
-    The one revision check: async callers enter through ``AsyncConnection.run_sync``.
-
-    Raises:
-        ConfigError: When the guard is unknown or its revision is pending.
-    """
-    rows = connection.execute(CATALOG, catalog_parameters(guard, (FUNCTIONS,)))
-    revisions.require_functions((str(row.line) for row in rows), guard, minimum=minimum)
-
-
-def catalog_problems(
-    lines: Mapping[str, Sequence[str]], guard: str, revisions: GuardRevisions = GUARD_REVISIONS
-) -> list[Problem]:
-    """Compare each catalogue category with the revision its functions identify."""
-    number = revisions.identify(catalog_digest(lines.get(FUNCTIONS, ())))
-    revision = revisions.revision(number)
-    problems = [
-        Problem(f"guard.{check}", guard, revision.catalog[check], actual)
-        for check in CATALOG_CHECKS
-        if (actual := catalog_digest(lines.get(check, ()))) != revision.catalog[check]
-    ]
-    if number is not None and number < revisions.minimum_compatible:
-        problems.append(
-            Problem("guard.revision", guard, f">= {revisions.minimum_compatible}", str(number))
-        )
-    return problems
-
-
-def owner_problems(rows: Sequence[Any], installer: str | None) -> list[Problem]:
-    """Every guard object must belong to the guard schema's owner, and that to ``installer``."""
-    schema_owner = next((str(row.owner) for row in rows if row.kind == SCHEMA_KIND), None)
-    expected = installer or schema_owner
-    return [
-        Problem("guard.owner", str(row.subject), str(expected), str(row.owner))
-        for row in rows
-        if str(row.owner) != expected
-    ]
-
-
-def access_problems(rows: Sequence[Any], guard: str, owner: str) -> list[Problem]:
-    """Compare every grant and every function setting of the guard exactly."""
-    problems: list[Problem] = []
-    search_path = f"search_path=pg_catalog, {guard}, pg_temp"
-    for row in rows:
-        privilege, granted_to_owner = _EXPECTED_PRIVILEGE[str(row.kind)]
-        allowed = granted_to_owner is None or row.name in granted_to_owner
-        expected = {f"{owner}:{privilege}"} if allowed else set()
-        if set(row.grants) != expected:
-            problems.append(
-                Problem(
-                    f"guard.{row.kind}_grants",
-                    str(row.subject),
-                    str(sorted(expected)),
-                    str(sorted(row.grants)),
-                )
-            )
-        settings = [*PINNED_SETTINGS.get(str(row.name), ()), search_path]
-        if row.kind == "function" and list(row.config) != settings:
-            problems.append(
-                Problem("guard.function_config", str(row.subject), str(settings), str(row.config))
-            )
-    return problems

@@ -22,8 +22,7 @@ from loom.stores.sqlalchemy.rls.config import (
 from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation, elevate
 from loom.stores.sqlalchemy.rls.findings import Finding
 from loom.stores.sqlalchemy.rls.partitions import PartitionRun
-from loom.stores.sqlalchemy.rls.provider import install_pool_reset, rls_session_settings
-from loom.stores.sqlalchemy.rls.schema import create_schema
+from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
 from loom.stores.sqlalchemy.rls.sources import register_scope_source
 from loom.stores.sqlalchemy.rls.verify import Report, verify
 
@@ -35,15 +34,14 @@ __all__ = [
     "Report",
     "DatabaseRoles",
     "DatabaseUser",
+    "DeferredScopedSettings",
     "ReadOnlyElevation",
     "SQLAlchemyStoreElevation",
     "SchemaNames",
     "apply_bootstrap",
-    "create_schema",
     "elevate",
     "install_pool_reset",
     "register_scope_source",
-    "rls_session_settings",
     "validate_elevations",
     "verify",
 ]

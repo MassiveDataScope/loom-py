@@ -1,4 +1,4 @@
-"""``build_session_manager``: the one constructor of a configured engine."""
+"""``SessionManager.build``: the one constructor of a configured engine."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from loom.core.stores.profile import (
     PoolDefaults,
     RuntimeProfile,
 )
-from loom.stores.sqlalchemy.session_manager import SessionManager, build_session_manager
+from loom.stores.sqlalchemy.session_manager import SessionManager
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 
@@ -32,7 +32,7 @@ class TestBuildSessionManager:
             url=Dsn(_POSTGRES),
             pool=PoolConfig(size=3, max_overflow=1, timeout=4, recycle=60, pre_ping=False),
         )
-        manager = build_session_manager(config, SERVER_PROFILE, database=DEFAULT_STORE)
+        manager = SessionManager.build(config, SERVER_PROFILE, database=DEFAULT_STORE)
         try:
             pool = _pool_of(manager)
             assert pool.size() == 3
@@ -44,7 +44,7 @@ class TestBuildSessionManager:
             await manager.close()
 
     async def test_undeclared_keys_come_from_the_profile(self) -> None:
-        manager = build_session_manager(
+        manager = SessionManager.build(
             DatabaseConfig(url=Dsn(_POSTGRES)), WORKER_PROFILE, database=DEFAULT_STORE
         )
         try:
@@ -60,7 +60,7 @@ class TestBuildSessionManager:
             await manager.close()
 
     async def test_an_in_memory_sqlite_omits_the_sizing_keys_and_starts(self) -> None:
-        manager = build_session_manager(
+        manager = SessionManager.build(
             DatabaseConfig(url=Dsn("sqlite+aiosqlite:///")), SERVER_PROFILE, database=DEFAULT_STORE
         )
         try:
@@ -70,7 +70,7 @@ class TestBuildSessionManager:
 
     async def test_a_sqlite_file_takes_every_key(self, tmp_path: Path) -> None:
         config = DatabaseConfig(url=Dsn(f"sqlite+aiosqlite:///{tmp_path / 'app.db'}"))
-        manager = build_session_manager(config, SERVER_PROFILE, database=DEFAULT_STORE)
+        manager = SessionManager.build(config, SERVER_PROFILE, database=DEFAULT_STORE)
         try:
             pool = _pool_of(manager)
             assert (pool.size(), pool._max_overflow, pool._timeout) == (5, 5, 10)
@@ -87,12 +87,12 @@ class TestBuildSessionManager:
     ) -> None:
         config = decode_database_config({"url": _POSTGRES, **section}, path="stores.db")
 
-        manager = build_session_manager(config, SERVER_PROFILE, database=DEFAULT_STORE)
+        manager = SessionManager.build(config, SERVER_PROFILE, database=DEFAULT_STORE)
 
         assert manager.engine.sync_engine.hide_parameters is hidden
 
     async def test_manager_options_reach_the_manager(self) -> None:
-        manager = build_session_manager(
+        manager = SessionManager.build(
             DatabaseConfig(url=Dsn(_POSTGRES)),
             SERVER_PROFILE,
             session_settings=lambda: None,
@@ -108,7 +108,7 @@ class TestBuildSessionManager:
             name="lambda",
             pool=PoolDefaults(size=1, max_overflow=0, timeout_s=5, recycle_s=300, pre_ping=True),
         )
-        manager = build_session_manager(
+        manager = SessionManager.build(
             DatabaseConfig(url=Dsn(_POSTGRES)), lambda_profile, database=DEFAULT_STORE
         )
         try:
@@ -118,7 +118,7 @@ class TestBuildSessionManager:
             await manager.close()
 
     async def test_a_caller_pool_class_is_honoured(self) -> None:
-        manager = build_session_manager(
+        manager = SessionManager.build(
             DatabaseConfig(url=Dsn(_POSTGRES)),
             SERVER_PROFILE,
             poolclass=NullPool,

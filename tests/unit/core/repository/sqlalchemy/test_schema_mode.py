@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import logging
 from datetime import time
+from typing import cast
 
 import msgspec
 import pytest
 from sqlalchemy import MetaData
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap.kernel import create_kernel
@@ -18,15 +20,16 @@ from loom.core.model.types import Integer, Text
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
-from loom.stores.sqlalchemy.plugin import (
-    SQLAlchemyStorePlugin,
-    check_time_zone_columns,
-    startup_checks,
-)
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin, check_time_zone_columns
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 from tests.helpers.elevation import sink_for
-from tests.helpers.persistence import SessionManagerAt, build_backend, open_session_manager_at
+from tests.helpers.persistence import (
+    CheckStoreAt,
+    SessionManagerAt,
+    build_backend,
+    open_session_manager_at,
+)
 
 
 class Plain(BaseModel):
@@ -103,57 +106,49 @@ class TestSchemaMode:
         assert plain.has_session_settings is False
         assert scoped.has_session_settings is True
 
-    def test_startup_without_scoped_models_changes_nothing(self) -> None:
-        assert (
-            startup_checks(
-                SchemaConfig(), "sqlite", {}, has_session_settings=False, path="stores.default"
-            )
-            == ()
-        )
+    async def test_a_missing_guard_is_refused_before_any_statement(
+        self, check_store: CheckStoreAt
+    ) -> None:
+        no_statement = cast(AsyncConnection, object())
 
-    def test_startup_refuses_create_all_with_scoped_models_on_postgres(self) -> None:
-        schema_config = SchemaConfig()
-        scoped_models = _scoped()
+        with pytest.raises(ConfigError) as caught:
+            await check_store().startup_problems(no_statement, ScopedTables())
 
+        assert str(caught.value).startswith("stores.default.schema.guard is required")
+
+    def test_startup_without_scoped_models_changes_nothing(self, check_store: CheckStoreAt) -> None:
+        assert check_store().startup_checks("sqlite", ScopedTables()) == ()
+
+    def test_startup_refuses_create_all_with_scoped_models_on_postgres(
+        self, check_store: CheckStoreAt
+    ) -> None:
         with pytest.raises(ConfigError, match=r"create_schema\(migrator_url"):
-            startup_checks(
-                schema_config,
-                "postgresql",
-                scoped_models,
-                has_session_settings=False,
-                path="stores.default",
-            )
+            check_store().startup_checks("postgresql", _scoped())
 
-    def test_startup_refuses_scoped_models_on_another_dialect_unless_allowed(self) -> None:
-        schema_config = SchemaConfig()
+    def test_startup_refuses_scoped_models_on_another_dialect_unless_allowed(
+        self, check_store: CheckStoreAt
+    ) -> None:
         scoped_models = _scoped()
         allowed = SchemaConfig(allow_unprotected_dialect=True)
 
         with pytest.raises(ConfigError, match=r"sqlite.*scoped_items"):
-            startup_checks(
-                schema_config,
-                "sqlite",
-                scoped_models,
-                has_session_settings=False,
-                path="stores.default",
-            )
+            check_store().startup_checks("sqlite", scoped_models)
 
-        assert startup_checks(
-            allowed, "sqlite", scoped_models, has_session_settings=False, path="stores.default"
-        ) == ("scoped_items",)
+        assert check_store(schema=allowed).startup_checks("sqlite", scoped_models) == (
+            "scoped_items",
+        )
 
-    def test_startup_never_creates_the_schema_with_the_application_session(self) -> None:
-        schema_config = SchemaConfig()
+    def test_startup_never_creates_the_schema_with_the_application_session(
+        self, check_store: CheckStoreAt
+    ) -> None:
         external = SchemaConfig(mode="external")
 
         with pytest.raises(ConfigError, match="session settings"):
-            startup_checks(
-                schema_config, "sqlite", {}, has_session_settings=True, path="stores.default"
-            )
+            check_store(session_settings=lambda: {}).startup_checks("sqlite", ScopedTables())
 
         assert (
-            startup_checks(
-                external, "sqlite", ScopedTables(), has_session_settings=True, path="stores.default"
+            check_store(schema=external, session_settings=lambda: {}).startup_checks(
+                "sqlite", ScopedTables()
             )
             == ()
         )
@@ -194,18 +189,20 @@ class TestSchemaMode:
         with pytest.raises(ConfigError, match="plain_items"):
             await wiring.startup_checks()
 
-    def test_external_mode_refuses_scoped_models_on_another_dialect_unless_allowed(self) -> None:
+    def test_external_mode_refuses_scoped_models_on_another_dialect_unless_allowed(
+        self, check_store: CheckStoreAt
+    ) -> None:
         external = SchemaConfig(mode="external")
         scoped_models = _scoped()
         allowed = SchemaConfig(mode="external", allow_unprotected_dialect=True)
 
         with pytest.raises(ConfigError, match="scoped_items"):
-            startup_checks(
-                external, "sqlite", scoped_models, has_session_settings=True, path="stores.default"
+            check_store(schema=external, session_settings=lambda: {}).startup_checks(
+                "sqlite", scoped_models
             )
 
-        assert startup_checks(
-            allowed, "sqlite", scoped_models, has_session_settings=True, path="stores.default"
+        assert check_store(schema=allowed, session_settings=lambda: {}).startup_checks(
+            "sqlite", scoped_models
         ) == ("scoped_items",)
 
     def test_external_mode_wires_the_scoped_provider_and_the_store_s_elevation(self) -> None:

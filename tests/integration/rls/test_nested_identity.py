@@ -28,7 +28,6 @@ from loom.core.errors import NestedElevation, NestedIdentityMismatch, Undeclared
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.use_case.invoker import AppInvoker
 from loom.rest.fastapi.runtime import FastAPIRuntime
-from loom.stores.sqlalchemy.rls import create_schema
 from tests.integration.agnosticism import notes
 from tests.integration.rls.apps.nested_identity import (
     ANA,
@@ -69,7 +68,7 @@ async def composed(scoped_database: BootstrapFactory, tmp_path: Path) -> AsyncIt
     schema = f"notes_ident_{secrets.token_hex(3)}"
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     await seed_notes(database.bypass)
     running = Project.load(_config(tmp_path, schema), environment="test").compose(FastAPIRuntime())
     async with running.running():

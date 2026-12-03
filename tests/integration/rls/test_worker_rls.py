@@ -27,7 +27,7 @@ from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.identity.wire import Delegation
 from loom.core.job.envelope import JobEnvelope
 from loom.rest.fastapi.runtime import FastAPIRuntime
-from loom.stores.sqlalchemy.rls import create_schema, register_scope_source
+from loom.stores.sqlalchemy.rls import register_scope_source
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
 from tests.helpers.celery import WorkerDouble, isolated_signals
 from tests.integration.agnosticism import notes
@@ -110,7 +110,7 @@ class TestWorkerRls:
     ) -> None:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         await _seed(database.bypass)
         config = _config(tmp_path)
 

@@ -25,7 +25,7 @@ to several stores is in ADR 0008
 (`docs/architecture/adr/0008-stores-and-units-of-work.md`). Migrations cover
 `default` only and log `StoresNotLoaded` naming the stores they leave out; the
 row-level-security schema tooling takes the store to work on
-(`StoreSchema.from_config(path, store="audit")`, then `create_schema` and `verify`).
+(`StoreSchema.from_config(path, store="audit")`, then `StoreSchema.create_tables` and `verify`).
 A streaming sink
 names any store with `store: <name>`. A `clickhouse` store is
 connection-only: it is no store backend, serves no model, never joins a
@@ -992,7 +992,7 @@ class Measurement(BaseModel):
   `pool.size`, `pool_pre_ping` → `pool.pre_ping`, ...), the same in the API,
   the worker and streaming sinks; the old keys stop startup naming the new
   one. `SessionManager.from_config` and `loom.streaming.SqlAlchemyDatabaseConfig`
-  are replaced by `build_session_manager(DatabaseConfig, profile)` and
+  are replaced by `SessionManager.build(DatabaseConfig, profile)` and
   `loom.core.stores.DatabaseConfig`.
 - Pool defaults now come from the entry point. The worker opens at most two
   connections per process (it allowed thirty); the API keeps five plus five

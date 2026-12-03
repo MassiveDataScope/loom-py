@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
 from sqlalchemy import MetaData, Time, inspect, make_url, text
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.pool import QueuePool
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
@@ -39,11 +37,14 @@ from loom.stores.sqlalchemy.registry import (
 )
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.integrity import (
+    _LANDING,
     AUDIT_HORIZON_WARNING_MONTHS,
     OWNER_TRIGGER,
-    audit_months_covered,
-    startup_problems,
+    AuditLog,
+    GuardCatalog,
+    Problem,
 )
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
 from loom.stores.sqlalchemy.schema import (
@@ -53,7 +54,7 @@ from loom.stores.sqlalchemy.schema import (
     scoped_tables,
 )
 from loom.stores.sqlalchemy.scoped_ddl import POSTGRES_DIALECT, check_dialect
-from loom.stores.sqlalchemy.session_manager import SessionManager, build_session_manager
+from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 
 _logger = logging.getLogger(__name__)
@@ -84,12 +85,313 @@ class _Store:
         path: Dotted path of the store's section, for error messages.
         schema: The store's ``schema`` section.
         session_manager: Its engine, and the metadata its models compile into.
+        settings: The scoped session settings, when this store's sessions carry them.
     """
 
     key: StoreKey
     path: str
     schema: SchemaConfig
     session_manager: SessionManager
+    settings: DeferredScopedSettings | None = None
+
+    @classmethod
+    def open(cls, spec: StoreSpec, config: DatabaseConfig, context: StorePluginContext) -> _Store:
+        """The store ``spec`` names, with its session manager built and no connection open.
+
+        A Postgres store in ``schema.mode: external`` carries scoped session
+        settings; its pooled connections are reset when they return. A
+        connection-only store compiles no model, so it has no metadata of its own.
+        """
+        postgres = make_url(str(config.url)).get_backend_name() == POSTGRES_DIALECT
+        settings = (
+            DeferredScopedSettings(config.schema.scopes, path=spec.path)
+            if config.schema.mode == EXTERNAL and postgres
+            else None
+        )
+        metadata = (
+            None
+            if context.connection_only
+            else MetaData(
+                naming_convention=configured_naming_convention(
+                    config.schema.naming_convention, path=spec.path
+                )
+            )
+        )
+        session_manager = SessionManager.build(
+            config,
+            context.profile,
+            pool_metrics=context.pool_metrics,
+            database=spec.key,
+            session_settings=settings,
+            metadata=metadata,
+        )
+        if settings is not None:
+            install_pool_reset(session_manager.engine)
+        return cls(
+            key=spec.key,
+            path=spec.path,
+            schema=config.schema,
+            session_manager=session_manager,
+            settings=settings,
+        )
+
+    def prepare_models(self, models: Sequence[type[BaseModel]]) -> None:
+        """Compile the discovered models into the store's metadata and bind row-level security.
+
+        The database is not contacted. A later ``startup_checks`` is what creates
+        or verifies the schema, from the scoped tables this compilation captured.
+        """
+        if not models:
+            _logger.warning(SqlalchemyEvent.NO_MODELS_DISCOVERED, extra={StoresKey.STORE: self.key})
+        compile_all(*models, metadata=self.session_manager.metadata)
+        if self.settings is None:
+            return
+        self.settings.attach(scoped_tables(self.session_manager.metadata))
+
+    def startup_checks(self, dialect: str, scoped: ScopedTables) -> tuple[str, ...]:
+        """Decide what startup may do; return the scoped tables left unprotected on purpose.
+
+        Args:
+            dialect: The engine's dialect name.
+            scoped: The scoped tables compiled for the store.
+
+        Raises:
+            ConfigError: When ``create_all`` would run with the application's session
+                settings, when scoped tables exist on a non-Postgres dialect without
+                the opt-out, or when ``create_all`` meets scoped tables on Postgres.
+        """
+        allow = self.schema.allow_unprotected_dialect
+        if self.schema.mode == EXTERNAL:
+            return check_dialect(dialect, scoped.names, allow_unprotected=allow, path=self.path)
+        if self.session_manager.has_session_settings:
+            raise ConfigError(
+                "the schema is never created with the application's session settings; "
+                f"use {self.path}.schema.mode: external and create_schema(migrator_url, schema)"
+            )
+        unprotected = check_dialect(dialect, scoped.names, allow_unprotected=allow, path=self.path)
+        if dialect == POSTGRES_DIALECT:
+            self._refuse_unprotected(scoped.names)
+        return unprotected
+
+    def _refuse_unprotected(self, names: Iterable[str]) -> None:
+        """Refuse the scoped tables *names* outside ``schema.mode: external``, if any.
+
+        Raises:
+            ConfigError: Naming the tables, sorted, and the setting that protects them.
+        """
+        ordered = sorted(names)
+        if not ordered:
+            return
+        raise ConfigError(
+            f"create_all cannot protect scoped tables {', '.join(ordered)}; run "
+            f"create_schema(migrator_url, schema) and set {self.path}.schema.mode: external"
+        )
+
+    async def run_startup_checks(self) -> None:
+        """Create or verify the store's schema, then drop queued connections.
+
+        The checks read the tables :meth:`prepare_models` compiled into the
+        store's metadata, scoped ones included. An in-memory SQLite pool is the
+        database itself, so that connection stays. A failed check releases a
+        queued pool too: the connection must not sit there after the error. On
+        Postgres, a superuser or bypass role is refused in every schema mode:
+        it would read the scoped tables of any store sharing the database.
+        """
+        session_manager, config = self.session_manager, self.schema
+        metadata = session_manager.metadata
+        scoped = scoped_tables(metadata)
+        dialect = session_manager.engine.dialect.name
+        unprotected = self.startup_checks(dialect, scoped)
+        check_time_zone_columns(dialect, metadata)
+        if unprotected:
+            _logger.warning(
+                SqlalchemyEvent.SCOPED_TABLES_UNPROTECTED,
+                extra={SqlalchemyKey.TABLES: list(unprotected)},
+            )
+        try:
+            async with session_manager.engine.begin() as connection:
+                if dialect == POSTGRES_DIALECT:
+                    await self._reject_privileged_connection(connection)
+                if config.mode == EXTERNAL:
+                    await self._check_external(connection, scoped)
+                else:
+                    await connection.run_sync(metadata.create_all)
+        finally:
+            await session_manager.release_queued()
+
+    async def probe_connection(self) -> None:
+        """Open one connection and run ``SELECT 1``, then drop queued connections.
+
+        The startup of a backend serving no repository: it compiles no model, so
+        no table is created or inspected. On Postgres the refusals that protect
+        row-level security still hold. Outside ``schema.mode: external`` it
+        refuses scoped tables wherever they are known: those compiled by hand
+        into the shared registry, before connecting, and, on the probe's
+        connection, any table on the search path with row-level security
+        enabled or loom's owner trigger, which an application composed in
+        another process (or in this one, into its own metadata) created. It
+        also refuses a superuser or bypass role. The engine is used directly,
+        not a session, so unbound row-level security settings do not refuse the
+        probe. A failure to connect propagates as the driver raised it.
+
+        Raises:
+            ConfigError: When a Postgres connection would bypass row-level
+                security, or scoped tables exist outside an external schema.
+        """
+        session_manager = self.session_manager
+        postgres = session_manager.engine.dialect.name == POSTGRES_DIALECT
+        guarded = postgres and self.schema.mode != EXTERNAL
+        if guarded:
+            self._refuse_unprotected(scoped_tables(session_manager.metadata).names)
+        try:
+            async with session_manager.engine.connect() as connection:
+                await connection.execute(_PROBE)
+                if guarded:
+                    await self._refuse_scoped_in_database(connection)
+                if postgres:
+                    await self._reject_privileged_connection(connection)
+        finally:
+            await session_manager.release_queued()
+
+    async def _check_external(self, connection: AsyncConnection, scoped: ScopedTables) -> None:
+        await self._require_tables(connection)
+        marked = audited_tables(self.session_manager.metadata)
+        recording = sorted(t.name for t in marked.values()) if self.schema.audit.enabled else []
+        if connection.dialect.name == POSTGRES_DIALECT and (scoped or marked):
+            await self._check_guard(connection, scoped, audited=bool(marked), recording=recording)
+
+    async def _require_tables(self, connection: AsyncConnection) -> None:
+        """Refuse an external store whose database lacks a table the models declare."""
+        names = [table.name for table in self.session_manager.metadata.sorted_tables]
+        present = await connection.run_sync(lambda sync: set(inspect(sync).get_table_names()))
+        missing = sorted(name for name in names if name not in present)
+        if missing:
+            raise ConfigError(
+                f"{self.path}.schema.mode is external but tables are missing: {', '.join(missing)}"
+            )
+
+    async def startup_problems(
+        self,
+        connection: AsyncConnection,
+        scoped: ScopedTables,
+        *,
+        audited: bool = False,
+        recording: Sequence[str] = (),
+        revisions: GuardRevisions = GUARD_REVISIONS,
+    ) -> list[Problem]:
+        """Everything the application user can check before this store serves traffic.
+
+        The landing schema, this store's guard catalogue, each scoped table's
+        protection and the audit log, in that order. The audit log is checked
+        whenever it exists, marked tables or not, and an application with
+        audited tables needs revision 3 and the log. ``recording`` names the
+        tables that must carry their audit trigger, so a model marked but never
+        migrated does not write unrecorded rows; those triggers are read only
+        when nothing else differs. ``revisions`` are the guard revisions the
+        catalogue is judged against.
+
+        Raises:
+            ConfigError: When the store's section declares no ``schema.guard``.
+        """
+        guard = self._guard
+        landing = (await connection.execute(_LANDING)).one_or_none()
+        if landing is None:
+            return [Problem("schema.landing", "current_schema()", "an existing schema", "none")]
+        schema = str(landing.schema)
+        catalog = await GuardCatalog.read(connection, guard)
+        problems = catalog.problems(owner=str(landing.owner), revisions=revisions)
+        problems += await catalog.table_problems(connection, schema=schema, scoped=scoped)
+        log = AuditLog.on(connection, schema=schema)
+        problems += await log.startup_problems(audited=audited, guard=guard)
+        if not problems:
+            problems += await log.trigger_problems(recording)
+        return problems
+
+    async def _check_guard(
+        self,
+        connection: AsyncConnection,
+        scoped: ScopedTables,
+        *,
+        audited: bool = False,
+        recording: Sequence[str] = (),
+    ) -> None:
+        """Check, as the application user, the guard, every scoped table and the audit log.
+
+        The guard's catalogue, owners, grants, function settings and event
+        triggers, and each scoped table's forced row-level security, canonical
+        permissive policies and owner trigger bound to this guard. The guard's
+        configuration row is not readable here; ``verify`` checks it.
+        """
+        guard = self._guard
+        problems = await self.startup_problems(
+            connection, scoped, audited=audited, recording=recording
+        )
+        if problems:
+            details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
+            raise ConfigError(
+                f"the guard {guard} or the scoped tables differ from what this release "
+                f"of loom ships: {details}"
+            )
+        self.warn_audit_horizon(await AuditLog.on(connection).months_covered())
+
+    @property
+    def _guard(self) -> str:
+        """The guard schema this store's section names.
+
+        Raises:
+            ConfigError: When ``schema.guard`` is not declared.
+        """
+        return require_schema_key(self.schema.guard, self.path, "guard")
+
+    async def readiness(self) -> bool:
+        """Probe the database with ``SELECT 1``.
+
+        Any failure is logged with its traceback and reported as not ready: the
+        probe exists to be answered, never to raise.
+        """
+        try:
+            async with self.session_manager.session() as session:
+                await session.execute(_PROBE)
+        except Exception:
+            _logger.warning(SqlalchemyEvent.READINESS_PROBE_FAILED, exc_info=True)
+            return False
+        return True
+
+    def warn_audit_horizon(self, covered: int | None) -> None:
+        """Log when the audit log's partitions run out soon; never refuse to start.
+
+        The application role cannot create partitions, so startup only raises the
+        alarm: an error when this month is missing (audited writes fail now), a
+        warning with fewer than :data:`AUDIT_HORIZON_WARNING_MONTHS` months left.
+        """
+        if covered is None or covered >= AUDIT_HORIZON_WARNING_MONTHS:
+            return
+        if covered == 0:
+            _logger.error(
+                SqlalchemyEvent.AUDIT_PARTITION_MISSING, extra={StoresKey.STORE: self.key}
+            )
+        else:
+            _logger.warning(
+                SqlalchemyEvent.AUDIT_PARTITIONS_NEARLY_EXHAUSTED,
+                extra={StoresKey.STORE: self.key, SqlalchemyKey.MONTHS_COVERED: covered},
+            )
+
+    async def _refuse_scoped_in_database(self, connection: AsyncConnection) -> None:
+        """Refuse the protected tables on the search path; see :meth:`probe_connection`.
+
+        Raises:
+            ConfigError: As :meth:`_refuse_unprotected`.
+        """
+        found = await connection.execute(_SCOPED_ON_SEARCH_PATH, {"owner_trigger": OWNER_TRIGGER})
+        self._refuse_unprotected(found.scalars())
+
+    async def _reject_privileged_connection(self, connection: AsyncConnection) -> None:
+        """Refuse a connection whose role ignores row-level security, naming this store's path."""
+        if (await connection.execute(_PRIVILEGED_ROLE)).scalar():
+            raise ConfigError(
+                f"{self.path}.url connects as a superuser or a bypass role, which ignores "
+                "row-level security; use the URL of a read or write database user"
+            )
 
 
 class SQLAlchemyStorePlugin:
@@ -136,161 +438,32 @@ class SQLAlchemyStorePlugin:
                 ``stores.settings.cursors`` cannot build a cursor codec.
         """
         spec = context.catalog.served_by(self.name, context.store)
-        db_cfg = spec.decode(DatabaseConfig)
-        postgres = make_url(str(db_cfg.url)).get_backend_name() == POSTGRES_DIALECT
-        settings = (
-            DeferredScopedSettings(db_cfg.schema.scopes or {}, path=spec.path)
-            if db_cfg.schema.mode == EXTERNAL and postgres
-            else None
-        )
+        store = _Store.open(spec, spec.decode(DatabaseConfig), context)
+        session_manager, settings = store.session_manager, store.settings
         module: Callable[[LoomContainer], None]
         prepare: Callable[[Sequence[type[BaseModel]]], None]
-        check: Callable[[_Store], Awaitable[None]]
         elevation: SQLAlchemyStoreElevation | None = None
         if context.connection_only:
-            session_manager = _open_session_manager(db_cfg, context, spec.key, settings, None)
             module = functools.partial(register_session_manager, session_manager=session_manager)
             prepare = no_model_preparation
-            check = _probe_connection
+            check: Callable[[], Awaitable[None]] = store.probe_connection
         else:
-            metadata = MetaData(
-                naming_convention=configured_naming_convention(
-                    db_cfg.schema.naming_convention, path=spec.path
-                )
-            )
-            cursor_codec = context.cursor_codec
-            session_manager = _open_session_manager(db_cfg, context, spec.key, settings, metadata)
             module = build_sqlalchemy_repository_registration_module(
-                session_manager, models, cursor_codec=cursor_codec
+                session_manager, models, cursor_codec=context.cursor_codec
             )
-            prepare = functools.partial(
-                _prepare_models,
-                store=spec.key,
-                metadata=session_manager.metadata,
-                settings=settings,
-            )
-            check = _run_startup_checks
+            prepare = store.prepare_models
+            check = store.run_startup_checks
             if settings is not None:
                 elevation = SQLAlchemyStoreElevation(session_manager)
-        store = _Store(
-            key=spec.key, path=spec.path, schema=db_cfg.schema, session_manager=session_manager
-        )
         return StoreWiring(
             uow_factory=SQLAlchemyUnitOfWorkFactory(session_manager),
             repo_registration_module=module,
-            lifespan_init=lambda: _lifespan(session_manager),
+            lifespan_init=session_manager.lifespan,
             prepare_models=prepare,
-            startup_checks=functools.partial(check, store),
-            readiness=lambda: _readiness(session_manager),
+            startup_checks=check,
+            readiness=store.readiness,
             elevation=elevation,
         )
-
-
-def _open_session_manager(
-    db_cfg: DatabaseConfig,
-    context: StorePluginContext,
-    database: StoreKey,
-    settings: DeferredScopedSettings | None,
-    metadata: MetaData | None,
-) -> SessionManager:
-    """Build the store's session manager, resetting pooled connections when RLS settings apply."""
-    session_manager = build_session_manager(
-        db_cfg,
-        context.profile,
-        pool_metrics=context.pool_metrics,
-        database=database,
-        session_settings=settings,
-        metadata=metadata,
-    )
-    if settings is not None:
-        install_pool_reset(session_manager.engine)
-    return session_manager
-
-
-def _prepare_models(
-    models: Sequence[type[BaseModel]],
-    *,
-    store: StoreKey,
-    metadata: MetaData,
-    settings: DeferredScopedSettings | None,
-) -> None:
-    """Compile the discovered models into the store's metadata and bind row-level security.
-
-    The database is not contacted. A later ``startup_checks`` is what creates
-    or verifies the schema, from the scoped tables this compilation captured.
-    """
-    if not models:
-        _logger.warning(SqlalchemyEvent.NO_MODELS_DISCOVERED, extra={StoresKey.STORE: store})
-    compile_all(*models, metadata=metadata)
-    if settings is None:
-        return
-    settings.attach(scoped_tables(metadata))
-
-
-async def _readiness(session_manager: SessionManager) -> bool:
-    """Probe the database with ``SELECT 1``.
-
-    Any failure is logged with its traceback and reported as not ready: the
-    probe exists to be answered, never to raise.
-    """
-    try:
-        async with session_manager.session() as session:
-            await session.execute(_PROBE)
-    except Exception:
-        _logger.warning(SqlalchemyEvent.READINESS_PROBE_FAILED, exc_info=True)
-        return False
-    return True
-
-
-def startup_checks(
-    config: SchemaConfig,
-    dialect: str,
-    scoped: ScopedTables,
-    *,
-    has_session_settings: bool,
-    path: str,
-) -> tuple[str, ...]:
-    """Decide what startup may do; return the scoped tables left unprotected on purpose.
-
-    Args:
-        config: The store's ``schema`` section.
-        dialect: The engine's dialect name.
-        scoped: The scoped tables compiled for the store.
-        has_session_settings: Whether the store's sessions carry the scoped settings.
-        path: Dotted path of the store's section, which the messages name.
-
-    Raises:
-        ConfigError: When ``create_all`` would run with the application's session
-            settings, when scoped tables exist on a non-Postgres dialect without
-            the opt-out, or when ``create_all`` meets scoped tables on Postgres.
-    """
-    allow = config.allow_unprotected_dialect
-    if config.mode == EXTERNAL:
-        return check_dialect(dialect, scoped, allow_unprotected=allow, path=path)
-    if has_session_settings:
-        raise ConfigError(
-            "the schema is never created with the application's session settings; "
-            f"use {path}.schema.mode: external and create_schema(migrator_url, schema)"
-        )
-    unprotected = check_dialect(dialect, scoped, allow_unprotected=allow, path=path)
-    if dialect == POSTGRES_DIALECT:
-        _refuse_unprotected(scoped.names, path)
-    return unprotected
-
-
-def _refuse_unprotected(names: Iterable[str], path: str) -> None:
-    """Refuse the scoped tables *names* outside ``schema.mode: external``, if any.
-
-    Raises:
-        ConfigError: Naming the tables, sorted, and the setting that protects them.
-    """
-    ordered = sorted(names)
-    if not ordered:
-        return
-    raise ConfigError(
-        f"create_all cannot protect scoped tables {', '.join(ordered)}; run "
-        f"create_schema(migrator_url, schema) and set {path}.schema.mode: external"
-    )
 
 
 def check_time_zone_columns(dialect: str, metadata: MetaData) -> None:
@@ -315,187 +488,6 @@ def check_time_zone_columns(dialect: str, metadata: MetaData) -> None:
         raise ConfigError(
             f"dialect {dialect!r} would drop the UTC offset of the Time(timezone=True) "
             f"columns {', '.join(columns)}; declare a JSON column to keep the offset"
-        )
-
-
-async def _run_startup_checks(store: _Store) -> None:
-    """Create or verify the store's schema, then drop queued connections.
-
-    The checks read the tables :func:`_prepare_models` compiled into the
-    store's metadata, scoped ones included. An in-memory SQLite pool is the
-    database itself, so that connection stays. A failed check releases a
-    queued pool too: the connection must not sit there after the error. On
-    Postgres, a superuser or bypass role is refused in every schema mode:
-    it would read the scoped tables of any store sharing the database.
-    """
-    session_manager, config = store.session_manager, store.schema
-    metadata = session_manager.metadata
-    scoped = scoped_tables(metadata)
-    dialect = session_manager.engine.dialect.name
-    unprotected = startup_checks(
-        config,
-        dialect,
-        scoped,
-        has_session_settings=session_manager.has_session_settings,
-        path=store.path,
-    )
-    check_time_zone_columns(dialect, metadata)
-    if unprotected:
-        _logger.warning(
-            SqlalchemyEvent.SCOPED_TABLES_UNPROTECTED,
-            extra={SqlalchemyKey.TABLES: list(unprotected)},
-        )
-    try:
-        async with session_manager.engine.begin() as connection:
-            if dialect == POSTGRES_DIALECT:
-                await _reject_privileged_connection(connection, store.path)
-            if config.mode == EXTERNAL:
-                await _check_external(connection, store, scoped)
-            else:
-                await connection.run_sync(metadata.create_all)
-    finally:
-        await _release_queued(session_manager)
-
-
-async def _probe_connection(store: _Store) -> None:
-    """Open one connection and run ``SELECT 1``, then drop queued connections.
-
-    The startup of a backend serving no repository: it compiles no model, so
-    no table is created or inspected. On Postgres the refusals that protect
-    row-level security still hold. Outside ``schema.mode: external`` it
-    refuses scoped tables wherever they are known: those compiled by hand
-    into the shared registry, before connecting, and, on the probe's
-    connection, any table on the search path with row-level security
-    enabled or loom's owner trigger, which an application composed in
-    another process (or in this one, into its own metadata) created. It
-    also refuses a superuser or bypass role. The engine is used directly,
-    not a session, so unbound row-level security settings do not refuse the
-    probe. A failure to connect propagates as the driver raised it.
-
-    Raises:
-        ConfigError: When a Postgres connection would bypass row-level
-            security, or scoped tables exist outside an external schema.
-    """
-    session_manager = store.session_manager
-    postgres = session_manager.engine.dialect.name == POSTGRES_DIALECT
-    guarded = postgres and store.schema.mode != EXTERNAL
-    if guarded:
-        _refuse_unprotected(scoped_tables(store.session_manager.metadata).names, store.path)
-    try:
-        async with session_manager.engine.connect() as connection:
-            await connection.execute(_PROBE)
-            if guarded:
-                await _refuse_scoped_in_database(connection, store.path)
-            if postgres:
-                await _reject_privileged_connection(connection, store.path)
-    finally:
-        await _release_queued(session_manager)
-
-
-async def _release_queued(session_manager: SessionManager) -> None:
-    """Dispose a queued pool, so a prefork parent forks with no connection."""
-    if isinstance(session_manager.engine.sync_engine.pool, QueuePool):
-        await session_manager.close()
-
-
-@asynccontextmanager
-async def _lifespan(session_manager: SessionManager) -> AsyncIterator[None]:
-    """Open nothing up front and release the engine on the way out.
-
-    Schema checks belong to ``startup_checks``. The compiled models stay:
-    they belong to the store's metadata.
-    """
-    try:
-        yield
-    finally:
-        await session_manager.close()
-
-
-async def _check_external(
-    connection: AsyncConnection,
-    store: _Store,
-    scoped: ScopedTables,
-) -> None:
-    await _require_tables(connection, store)
-    marked = audited_tables(store.session_manager.metadata)
-    recording = sorted(t.name for t in marked.values()) if store.schema.audit.enabled else []
-    if connection.dialect.name == POSTGRES_DIALECT and (scoped or marked):
-        await _check_guard(connection, scoped, store, audited=bool(marked), recording=recording)
-
-
-async def _require_tables(connection: AsyncConnection, store: _Store) -> None:
-    """Refuse an external store whose database lacks a table the models declare."""
-    names = [table.name for table in store.session_manager.metadata.sorted_tables]
-    present = await connection.run_sync(lambda sync: set(inspect(sync).get_table_names()))
-    missing = sorted(name for name in names if name not in present)
-    if missing:
-        raise ConfigError(
-            f"{store.path}.schema.mode is external but tables are missing: {', '.join(missing)}"
-        )
-
-
-async def _check_guard(
-    connection: AsyncConnection,
-    scoped: ScopedTables,
-    store: _Store,
-    *,
-    audited: bool = False,
-    recording: Sequence[str] = (),
-) -> None:
-    """Check, as the application user, the guard, every scoped table and the audit log.
-
-    The guard's catalogue, owners, grants, function settings and event
-    triggers, and each scoped table's forced row-level security, canonical
-    permissive policies and owner trigger bound to this guard. The guard's
-    configuration row is not readable here; ``verify`` checks it.
-    """
-    guard = require_schema_key(store.schema.guard, store.path, "guard")
-    problems = await startup_problems(
-        connection, guard, scoped, audited=audited, recording=recording
-    )
-    if problems:
-        details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
-        raise ConfigError(
-            f"the guard {guard} or the scoped tables differ from what this release of loom "
-            f"ships: {details}"
-        )
-    _warn_audit_horizon(store.key, await audit_months_covered(connection))
-
-
-def _warn_audit_horizon(store: StoreKey, covered: int | None) -> None:
-    """Log when the audit log's partitions run out soon; never refuse to start.
-
-    The application role cannot create partitions, so startup only raises the
-    alarm: an error when this month is missing (audited writes fail now), a
-    warning with fewer than :data:`AUDIT_HORIZON_WARNING_MONTHS` months left.
-    """
-    if covered is None or covered >= AUDIT_HORIZON_WARNING_MONTHS:
-        return
-    if covered == 0:
-        _logger.error(SqlalchemyEvent.AUDIT_PARTITION_MISSING, extra={StoresKey.STORE: store})
-    else:
-        _logger.warning(
-            SqlalchemyEvent.AUDIT_PARTITIONS_NEARLY_EXHAUSTED,
-            extra={StoresKey.STORE: store, SqlalchemyKey.MONTHS_COVERED: covered},
-        )
-
-
-async def _refuse_scoped_in_database(connection: AsyncConnection, path: str) -> None:
-    """Refuse the protected tables on the search path; see :func:`_probe_connection`.
-
-    Raises:
-        ConfigError: As :func:`_refuse_unprotected`.
-    """
-    found = await connection.execute(_SCOPED_ON_SEARCH_PATH, {"owner_trigger": OWNER_TRIGGER})
-    _refuse_unprotected(found.scalars(), path)
-
-
-async def _reject_privileged_connection(connection: AsyncConnection, path: str) -> None:
-    """Refuse a connection whose role ignores row-level security, naming the store's *path*."""
-    if (await connection.execute(_PRIVILEGED_ROLE)).scalar():
-        raise ConfigError(
-            f"{path}.url connects as a superuser or a bypass role, which ignores "
-            "row-level security; use the URL of a read or write database user"
         )
 
 

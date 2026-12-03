@@ -15,7 +15,7 @@ from loom.core.async_bridge import AsyncBridge  # noqa: E402
 from loom.core.model.redaction import Dsn, RedactedMap  # noqa: E402
 from loom.core.stores.database import DatabaseConfig, PoolConfig  # noqa: E402
 from loom.core.stores.profile import STREAMING_PROFILE, RuntimeProfile  # noqa: E402
-from loom.stores.sqlalchemy import session_manager as session_manager_module  # noqa: E402
+from loom.stores.sqlalchemy.session_manager import SessionManager  # noqa: E402
 from loom.streaming.bytewax._resource_manager import ResourceManager  # noqa: E402
 from loom.testing import make  # noqa: E402
 
@@ -34,7 +34,7 @@ class TestSessionManagerFor:
             calls.append((config, profile))
             return _FakeManager()
 
-        monkeypatch.setattr(session_manager_module, "build_session_manager", _build)
+        monkeypatch.setattr(SessionManager, "build", _build)
 
         manager = ResourceManager(cast(AsyncBridge, object()))
         config = DatabaseConfig(
@@ -56,9 +56,7 @@ class TestSessionManagerFor:
     def test_a_different_section_gets_its_own_session_manager(
         self, monkeypatch: pytest.MonkeyPatch, change: dict[str, object]
     ) -> None:
-        monkeypatch.setattr(
-            session_manager_module, "build_session_manager", lambda config, profile: _FakeManager()
-        )
+        monkeypatch.setattr(SessionManager, "build", lambda config, profile: _FakeManager())
         manager = ResourceManager(cast(AsyncBridge, object()))
 
         first = manager.session_manager_for(make(DatabaseConfig))

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import pytest
 
@@ -19,15 +19,28 @@ from loom.core.stores import (
     StoreWiring,
 )
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreKey, load_catalog
-from loom.core.stores.database import DatabaseConfig, PoolConfig
+from loom.core.stores.database import DatabaseConfig, PoolConfig, SchemaConfig
 from loom.core.stores.repository import CursorCodec
 from loom.testing import make
 
 if TYPE_CHECKING:
+    from loom.stores.sqlalchemy.plugin import _Store
     from loom.stores.sqlalchemy.session_manager import SessionManager
 
 SessionManagerAt = Callable[..., "SessionManager"]
 """The ``session_manager_at`` fixture: :func:`open_session_manager_at`, closed at teardown."""
+
+
+class CheckStoreAt(Protocol):
+    """The ``check_store`` fixture: a SQLAlchemy store whose manager closes at teardown."""
+
+    def __call__(
+        self,
+        *,
+        schema: SchemaConfig | None = None,
+        session_settings: Any = None,
+        url: str | None = None,
+    ) -> _Store: ...
 
 
 def build_backend(
@@ -81,9 +94,9 @@ def open_session_manager_at(
     :class:`~loom.stores.sqlalchemy.session_manager.SessionManager` keywords.
     The caller closes it.
     """
-    from loom.stores.sqlalchemy.session_manager import build_session_manager
+    from loom.stores.sqlalchemy.session_manager import SessionManager
 
     section = make(DatabaseConfig, pool=pool or PoolConfig())
     if url is not None:
         section = section.with_url(url)
-    return build_session_manager(section, SERVER_PROFILE, database=store, **options)
+    return SessionManager.build(section, SERVER_PROFILE, database=store, **options)

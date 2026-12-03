@@ -11,6 +11,7 @@ import datetime as dt
 import secrets
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import event, text
@@ -25,13 +26,15 @@ from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.migrations.guard import SchemaGuard
-from loom.stores.sqlalchemy.rls import PartitionRun, create_schema, verify
+from loom.stores.sqlalchemy.rls import PartitionRun, verify
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
+from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
+    SHARED_ROLES,
     BootstrapFactory,
+    HandBuilt,
     ScopedDatabase,
     application_for,
     execute,
@@ -44,6 +47,7 @@ U1 = "11111111-1111-1111-1111-111111111111"
 U2 = "22222222-2222-2222-2222-222222222222"
 JAN = dt.date(2026, 1, 1)
 APR = dt.date(2026, 4, 1)
+MAY = dt.date(2026, 5, 1)
 MONTHS = ("note_events_p202601", "note_events_p202602", "note_events_p202603")
 
 
@@ -55,7 +59,7 @@ async def _installed(
     schema = f"np{secrets.token_hex(3)}"
     database = await scoped_database(schema, revisions=revisions)
     application = application_for(notes, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     return schema, database, application
 
 
@@ -189,16 +193,56 @@ class TestPartitions:
             "FOR VALUES FROM ('2026-05-01') TO ('2026-06-01')"
         )
 
-        for url in (database.read, database.write):
+        for url, user in ((database.read, f"{schema}_ro"), (database.write, f"{schema}_rw")):
             assert await _sqlstate(url, create) == "42501"
             assert await _sqlstate(url, detach) == "42501"
             assert await _sqlstate(url, by_hand) == "42501"
-            may = APR.replace(month=5)
-            with pytest.raises(ConfigError, match="migrator"):
+            with pytest.raises(ConfigError) as refused:
                 await PartitionRun.ensure_range_partitions(
-                    url, application, notes.NoteEvent, APR, may
+                    url, application, notes.NoteEvent, APR, MAY
                 )
+            assert str(refused.value) == (
+                f"the migrator must act as '{schema}_owner' inside schema '{schema}', "
+                f"found '{user}' in '{schema}': run apply_bootstrap"
+            )
         assert await _sqlstate(database.bypass, create) == "42501"
+
+    async def test_misconfigured_event_triggers_stop_the_partitions(
+        self, damaged_guard: tuple[ScopedDatabase, StoreSchema]
+    ) -> None:
+        database, application = damaged_guard
+        guard = f"loom_guard_{database.schema}"
+
+        with pytest.raises(ConfigError) as refused:
+            await PartitionRun.ensure_range_partitions(
+                database.migrator, application, notes.NoteEvent, JAN, APR
+            )
+
+        assert str(refused.value) == (
+            f"the guard of schema '{database.schema}' has missing or misconfigured event "
+            f"triggers ['{guard}_ddl', '{guard}_drop']: run apply_bootstrap again"
+        )
+
+    @pytest.mark.parametrize(
+        ("changes", "refusal"),
+        [
+            ({"roles": SHARED_ROLES}, "database roles must have distinct names"),
+            ({"audit_retention_months": 0}, "audit retention_months must be at least 1"),
+            ({"scram_iterations": 1}, "scram_iterations must be at least 4096"),
+        ],
+        ids=["shared-roles", "retention-months", "scram-iterations"],
+    )
+    async def test_a_hand_built_bootstrap_is_refused_before_the_lock_timeout_is_read(
+        self, hand_built: HandBuilt, changes: dict[str, Any], refusal: str
+    ) -> None:
+        database, store = hand_built(**changes)
+
+        with pytest.raises(ConfigError) as refused:
+            await PartitionRun.ensure_range_partitions(
+                database.migrator, store, notes.NoteEvent, JAN, APR, lock_timeout="soon"
+            )
+
+        assert str(refused.value).startswith(f"{store.path}.schema: {refusal}")
 
     async def test_partitions_created_in_a_rolled_back_transaction_do_not_exist(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -399,11 +443,11 @@ class TestForeignParent:
         self, foreign_parent: tuple[ScopedDatabase, StoreSchema]
     ) -> None:
         database, application = foreign_parent
-        guard = SchemaGuard.from_store(application, read_only=True)
+        guard = SchemaGuard.from_store(application, purpose=GuardPurpose.MIGRATIONS)
 
         async with connect_store(application.database.with_url(database.migrator)) as connection:
             with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['stray'\]"):
-                await guard.require_matching_registry(connection)
+                await connection.run_sync(guard.require_matching_registry)
 
 
 class TestGuardRegistryRead:
@@ -420,6 +464,6 @@ class TestGuardRegistryRead:
         async with connect_store(DatabaseConfig(url=Dsn(database.superuser))) as connection:
             await connection.execute(text(scoped_ddl.GUARD_FIRST), guard)
             event.listen(connection.sync_engine, "before_cursor_execute", record)
-            await GuardRegistry.read(connection, schema=schema)
+            await connection.run_sync(GuardRegistry.read, schema=schema)
 
         assert [statement.replace("$1", ":schema") for statement in statements] == [REGISTERED]

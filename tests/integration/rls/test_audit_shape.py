@@ -9,7 +9,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.stores.sqlalchemy.rls import create_schema
 from loom.stores.sqlalchemy.rls.guard_manifest import AUDIT_LOG_SHAPE
 from loom.stores.sqlalchemy.rls.integrity import AUDIT_SHAPE
 from tests.integration.agnosticism import bookkeeping
@@ -40,8 +39,8 @@ class TestAuditShape:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database(SCHEMA)
-        await create_schema(
-            database.migrator, application_for(bookkeeping, database, tmp_path, schema=SCHEMA)
+        await application_for(bookkeeping, database, tmp_path, schema=SCHEMA).create_tables(
+            database.migrator
         )
         log = f"{SCHEMA}.audit_log"
 

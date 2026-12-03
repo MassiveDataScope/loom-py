@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from loom.core.authz import Decision, Grant, Scope
 from loom.core.authz.elevation import elevation_scope
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.stores.sqlalchemy.rls import create_schema, elevate, rls_session_settings
+from loom.stores.sqlalchemy.rls import DeferredScopedSettings, elevate
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from tests.helpers.elevation import sink_for
@@ -38,11 +38,14 @@ class TestElevationFlag:
     ) -> None:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         await seed_notes(database.bypass)
 
         manager = open_session_manager_at(
-            database.write, session_settings=rls_session_settings(application)
+            database.write,
+            session_settings=DeferredScopedSettings.from_schema(application).provider(
+                application.scoped
+            ),
         )
         decision = Decision(
             allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
@@ -76,11 +79,14 @@ class TestElevationFlag:
     ) -> None:
         database = await scoped_database("notes_later")
         application = application_for(notes, database, tmp_path, schema="notes_later")
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         await seed_notes(database.bypass)
 
         manager = open_session_manager_at(
-            database.write, session_settings=rls_session_settings(application)
+            database.write,
+            session_settings=DeferredScopedSettings.from_schema(application).provider(
+                application.scoped
+            ),
         )
         decision = Decision(
             allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
@@ -148,9 +154,12 @@ async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> _Nested:
     schema = f"notes_nested_{secrets.token_hex(3)}"
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     manager = open_session_manager_at(
-        database.write, session_settings=rls_session_settings(application)
+        database.write,
+        session_settings=DeferredScopedSettings.from_schema(application).provider(
+            application.scoped
+        ),
     )
     decision = Decision(
         allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
