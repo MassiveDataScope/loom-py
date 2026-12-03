@@ -33,11 +33,11 @@ from tests.integration.rls.conftest import (
     BootstrapFactory,
     NoopRevision,
     ScopedDatabase,
+    StreamedResults,
     Trees,
     application_for,
     execute,
     scalar,
-    streamed_results,
     upgraded_trees,
 )
 
@@ -342,7 +342,10 @@ class TestMigrations:
             await asyncio.to_thread(command.upgrade, config, "head")
 
     async def test_check_passes_at_head_and_reports_column_and_registry_drift(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self,
+        scoped_database: BootstrapFactory,
+        tmp_path: Path,
+        streamed_results: StreamedResults,
     ) -> None:
         database = await scoped_database("notes_check")
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_check")

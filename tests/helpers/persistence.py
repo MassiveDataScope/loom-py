@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import pytest
 
@@ -29,6 +29,18 @@ if TYPE_CHECKING:
 
 SessionManagerAt = Callable[..., "SessionManager"]
 """The ``session_manager_at`` fixture: :func:`open_session_manager_at`, closed at teardown."""
+
+
+class CheckStoreAt(Protocol):
+    """The ``check_store`` fixture: a SQLAlchemy store whose manager closes at teardown."""
+
+    def __call__(
+        self,
+        *,
+        schema: SchemaConfig | None = None,
+        session_settings: Any = None,
+        url: str | None = None,
+    ) -> _Store: ...
 
 
 def build_backend(
@@ -88,35 +100,3 @@ def open_session_manager_at(
     if url is not None:
         section = section.with_url(url)
     return SessionManager.build(section, SERVER_PROFILE, database=store, **options)
-
-
-def open_check_store(
-    *,
-    schema: SchemaConfig | None = None,
-    path: str = "stores.default",
-    key: StoreKey = DEFAULT_STORE,
-    session_settings: Any = None,
-    url: str | None = None,
-) -> _Store:
-    """A SQLAlchemy store at ``url``; without one, a store for a decision that does not connect.
-
-    ``session_settings`` makes ``has_session_settings`` true, and the default URL
-    Postgres, which is what the session manager accepts. The caller closes
-    ``session_manager`` when the test keeps the engine.
-    """
-    from loom.stores.sqlalchemy.plugin import _Store
-
-    if url is None:
-        url = (
-            "postgresql+asyncpg://u:p@localhost/db"
-            if session_settings is not None
-            else "sqlite+aiosqlite://"
-        )
-    return make(
-        _Store,
-        key=key,
-        path=path,
-        schema=schema or SchemaConfig(),
-        session_manager=open_session_manager_at(url, store=key, session_settings=session_settings),
-        settings=None,
-    )

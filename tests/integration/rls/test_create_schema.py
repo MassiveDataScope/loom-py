@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 
 import pytest
@@ -21,11 +19,11 @@ from tests.integration.rls.conftest import (
     BootstrapFactory,
     HandBuilt,
     ScopedDatabase,
+    StreamedResults,
     application_for,
     execute,
     scalar,
     store_section,
-    streamed_results,
 )
 
 pytestmark = pytest.mark.integration
@@ -71,13 +69,12 @@ class TestCreateSchema:
         assert await scalar(database.superuser, registered) == 3
 
     @pytest.mark.parametrize(
-        ("login", "landing", "found", "results"),
+        ("login", "landing", "found"),
         [
-            ("write", "notes_land", "'notes_land_rw' in 'notes_land'", nullcontext),
-            ("migrator", "public", "'notes_land_owner' in 'public'", nullcontext),
-            ("write", "notes_land", "'notes_land_rw' in 'notes_land'", streamed_results),
+            ("write", "notes_land", "'notes_land_rw' in 'notes_land'"),
+            ("migrator", "public", "'notes_land_owner' in 'public'"),
         ],
-        ids=["not-the-owner", "owner-in-another-schema", "streamed-not-the-owner"],
+        ids=["not-the-owner", "owner-in-another-schema"],
     )
     async def test_create_schema_refuses_a_migrator_not_landing_as_the_owner_in_the_schema(
         self,
@@ -86,20 +83,34 @@ class TestCreateSchema:
         login: str,
         landing: str,
         found: str,
-        results: Callable[[], AbstractContextManager[None]],
     ) -> None:
         database = await scoped_database("notes_land")
         application = application_for(notes, database, tmp_path, schema="notes_land")
         landing_path = f"ALTER ROLE notes_land_migrator SET search_path = {landing}"
         await execute(database.superuser, landing_path)
 
-        with results(), pytest.raises(ConfigError) as refused:
+        with pytest.raises(ConfigError) as refused:
             await application.create_tables(getattr(database, login))
 
         assert str(refused.value) == (
             "the migrator must act as 'notes_land_owner' inside schema 'notes_land', "
             f"found {found}: run apply_bootstrap"
         )
+
+    async def test_create_schema_refuses_a_streamed_migrator_that_is_not_the_owner(
+        self,
+        scoped_database: BootstrapFactory,
+        tmp_path: Path,
+        streamed_results: StreamedResults,
+    ) -> None:
+        database = await scoped_database("notes_streamed")
+        application = application_for(notes, database, tmp_path, schema="notes_streamed")
+
+        with (
+            streamed_results(),
+            pytest.raises(ConfigError, match="found 'notes_streamed_rw' in 'notes_streamed'"),
+        ):
+            await application.create_tables(database.write)
 
     async def test_create_schema_refuses_a_hand_built_bootstrap_with_shared_roles(
         self, hand_built: HandBuilt

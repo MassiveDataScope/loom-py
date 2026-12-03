@@ -34,8 +34,10 @@ from tests.helpers.loggers import (  # noqa: F401
 )
 
 if TYPE_CHECKING:
+    from loom.core.stores.database import SchemaConfig
+    from loom.stores.sqlalchemy.plugin import _Store
     from loom.stores.sqlalchemy.session_manager import SessionManager
-    from tests.helpers.persistence import SessionManagerAt
+    from tests.helpers.persistence import CheckStoreAt, SessionManagerAt
 
 pytest_plugins = ["pytester", "tests.helpers.delegation", "tests.helpers.log_standard"]
 
@@ -64,6 +66,42 @@ async def session_manager_at() -> AsyncIterator[SessionManagerAt]:
     yield open_at
     for manager in managers:
         await manager.close()
+
+
+@pytest.fixture
+def check_store(session_manager_at: SessionManagerAt) -> CheckStoreAt:
+    """Open SQLAlchemy stores at ``url`` for the startup checks; managers close at teardown.
+
+    Without ``url`` the store never connects: Postgres when ``session_settings``
+    is given, which is what the session manager accepts with it, SQLite otherwise.
+    """
+    from loom.core.stores.catalog import DEFAULT_STORE
+    from loom.core.stores.database import SchemaConfig
+    from loom.stores.sqlalchemy.plugin import _Store
+    from loom.testing import make
+
+    def open_store(
+        *,
+        schema: SchemaConfig | None = None,
+        session_settings: Any = None,
+        url: str | None = None,
+    ) -> _Store:
+        if url is None:
+            url = (
+                "postgresql+asyncpg://u:p@localhost/db"
+                if session_settings is not None
+                else "sqlite+aiosqlite://"
+            )
+        return make(
+            _Store,
+            key=DEFAULT_STORE,
+            path="stores.default",
+            schema=schema or SchemaConfig(),
+            session_manager=session_manager_at(url, session_settings=session_settings),
+            settings=None,
+        )
+
+    return open_store
 
 
 @pytest.fixture

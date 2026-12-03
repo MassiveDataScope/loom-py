@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
+from typing import Protocol
 
 import pytest
 from sqlalchemy import MetaData
@@ -17,7 +18,11 @@ from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.rls import DeferredScopedSettings, register_scope_source
 from loom.stores.sqlalchemy.rls.sources import bind_sources, clear_scope_sources
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
-from loom.stores.sqlalchemy.session_settings import SET_SETTINGS, settings_statement
+from loom.stores.sqlalchemy.session_settings import (
+    SET_SETTINGS,
+    SessionSettings,
+    settings_statement,
+)
 
 
 class Note(BaseModel, RowScoped):
@@ -51,9 +56,23 @@ def _application(**sources: str) -> StoreSchema:
     )
 
 
-def _provider(application: StoreSchema | None = None, product=None):
-    schema = _application() if application is None else application
-    return DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)
+class ScopeProvider(Protocol):
+    def __call__(
+        self, application: StoreSchema | None = None, *, product: SessionSettings | None = None
+    ) -> Callable[[], Mapping[str, str]]: ...
+
+
+@pytest.fixture
+def scope_provider() -> ScopeProvider:
+    """The session provider of ``application``, the ``Note`` schema by default, with ``product``."""
+
+    def provider(
+        application: StoreSchema | None = None, *, product: SessionSettings | None = None
+    ) -> Callable[[], Mapping[str, str]]:
+        schema = _application() if application is None else application
+        return DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)
+
+    return provider
 
 
 class TestScopeSources:
@@ -90,22 +109,28 @@ class TestScopeSources:
         finally:
             reset_identity(token)
 
-    def test_a_provider_keeps_the_sources_registered_when_it_was_built(self) -> None:
+    def test_a_provider_keeps_the_sources_registered_when_it_was_built(
+        self, scope_provider: ScopeProvider
+    ) -> None:
         register_scope_source("editor", lambda: "ana")
-        provider = _provider()
+        provider = scope_provider()
         clear_scope_sources()
         register_scope_source("editor", lambda: "bob")
 
         assert provider()["loom.scope.editor"] == "ana"
 
-    def test_an_unregistered_request_source_is_a_configuration_error(self) -> None:
+    def test_an_unregistered_request_source_is_a_configuration_error(
+        self, scope_provider: ScopeProvider
+    ) -> None:
         application = _application()
 
         with pytest.raises(ConfigError, match=r"request\.editor"):
-            _provider(application)
+            scope_provider(application)
 
     @pytest.mark.parametrize("binding", ["env.spare", "request.spare"])
-    def test_a_binding_no_model_declares_is_validated_too(self, binding: str) -> None:
+    def test_a_binding_no_model_declares_is_validated_too(
+        self, binding: str, scope_provider: ScopeProvider
+    ) -> None:
         register_scope_source("editor", lambda: "ana")
         application = _application(
             holder="identity.subject",
@@ -115,11 +140,13 @@ class TestScopeSources:
         )
 
         with pytest.raises(ConfigError, match=r"scopes\.spare"):
-            _provider(application)
+            scope_provider(application)
 
-    def test_the_provider_emits_every_key_as_empty_when_nobody_is_authenticated(self) -> None:
+    def test_the_provider_emits_every_key_as_empty_when_nobody_is_authenticated(
+        self, scope_provider: ScopeProvider
+    ) -> None:
         register_scope_source("editor", lambda: None)
-        provider = _provider()
+        provider = scope_provider()
 
         assert provider() == {
             "loom.scope.holder": "",
@@ -135,12 +162,13 @@ class TestScopeSources:
     def test_the_provider_emits_the_resolved_values_and_the_elevation_flags(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        scope_provider: ScopeProvider,
     ) -> None:
         from loom.stores.sqlalchemy.rls import provider as provider_module
 
         monkeypatch.setattr(provider_module, "elevated_scopes", lambda: frozenset({"editor"}))
         register_scope_source("editor", lambda: "ana")
-        provider = _provider()
+        provider = scope_provider()
         token = set_identity(Identity(subject="sub-1", attributes={"region": "7"}))
         try:
             assert provider() == {
@@ -156,31 +184,37 @@ class TestScopeSources:
         finally:
             reset_identity(token)
 
-    def test_non_string_source_values_are_rendered_as_text(self) -> None:
+    def test_non_string_source_values_are_rendered_as_text(
+        self, scope_provider: ScopeProvider
+    ) -> None:
         register_scope_source("editor", lambda: 42)
-        provider = _provider()
+        provider = scope_provider()
 
         assert provider()["loom.scope.editor"] == "42"
 
-    def test_only_elevable_scopes_get_a_flag(self) -> None:
+    def test_only_elevable_scopes_get_a_flag(self, scope_provider: ScopeProvider) -> None:
         register_scope_source("editor", lambda: "ana")
-        provider = _provider()
+        provider = scope_provider()
 
         assert "loom.scope.holder.any" not in provider()
         assert "loom.scope.region.any" not in provider()
 
-    def test_product_settings_are_merged_but_may_not_touch_the_loom_namespace(self) -> None:
+    def test_product_settings_are_merged_but_may_not_touch_the_loom_namespace(
+        self, scope_provider: ScopeProvider
+    ) -> None:
         register_scope_source("editor", lambda: "ana")
-        merged = _provider(product=lambda: {"shop.locale": "es"})
+        merged = scope_provider(product=lambda: {"shop.locale": "es"})
         assert merged()["shop.locale"] == "es"
 
-        intruding = _provider(product=lambda: {"loom.scope.holder": "x"})
+        intruding = scope_provider(product=lambda: {"loom.scope.holder": "x"})
         with pytest.raises(ValueError, match=r"loom\."):
             intruding()
 
-    def test_a_product_provider_returning_none_still_yields_every_scope_key(self) -> None:
+    def test_a_product_provider_returning_none_still_yields_every_scope_key(
+        self, scope_provider: ScopeProvider
+    ) -> None:
         register_scope_source("editor", lambda: "ana")
-        provider = _provider(product=lambda: None)
+        provider = scope_provider(product=lambda: None)
 
         assert set(provider()) == {
             "loom.scope.holder",

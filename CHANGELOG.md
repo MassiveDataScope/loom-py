@@ -30,7 +30,10 @@
   - `audit_problems(...)` is `AuditLog.on(connection, schema=schema).startup_problems(audited=..., guard=guard)`. `audit_months_covered(connection, schema)` is `AuditLog.on(connection, schema=schema).months_covered()`.
   - `guard_problems`, `catalog_problems`, `owner_problems` and `access_problems` are `GuardCatalog.read` and `GuardCatalog.problems`. Startup reads the landing schema, the catalogue, the scoped tables and the audit log, and reads recording triggers only when the rest is clean; that order lives in the SQLAlchemy plugin's startup check, not on `GuardCatalog`. `startup_problems(...)` (`loom.stores.sqlalchemy.rls.integrity`) is that check, a method of the store the plugin builds, with no public replacement; it reads the guard name from the store's `schema.guard` before any statement.
   - `table_problems(...)` is `catalog.table_problems(connection, schema=schema, scoped=scoped)` on the `GuardCatalog` that was read. The expected policy names (`loom_select`, `loom_<write>`) are `expected_policies(privilege_names)` (`loom.stores.sqlalchemy.scoped_ddl`), a function of the privilege names alone.
-  - `require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)` is `revisions.require_functions(function_lines(connection, guard), guard, minimum=minimum)`: `function_lines` (`loom.stores.sqlalchemy.rls.catalog`) reads the guard's function catalogue once.
+  - `require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)` (`loom.stores.sqlalchemy.rls.integrity`) has no single replacement; read the guard's function catalogue and hand it to the revisions, keeping your `minimum`:
+    `rows = connection.execute(CATALOG, catalog_parameters(guard, (FUNCTIONS,)))`, then
+    `revisions.require_functions(catalog_lines(rows)[FUNCTIONS], guard, minimum=minimum)`.
+    `CATALOG`, `catalog_parameters` and `catalog_lines` are in `loom.stores.sqlalchemy.rls.catalog`; `FUNCTIONS` and `GUARD_REVISIONS` are in `loom.stores.sqlalchemy.rls.guard_manifest`. `SchemaGuard.require_migrator` runs the same sequence.
 
   `alembic_config(script_location, url)` stays a function. `audit_shape_problems(lines)` stays a function. `Problem` and `AsyncConnection` stay as they are.
 

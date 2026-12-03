@@ -24,7 +24,7 @@ from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.rls import verify
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources, register_scope_source
 from loom.testing import make
-from tests.helpers.persistence import build_backend, open_check_store
+from tests.helpers.persistence import CheckStoreAt, build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
 
@@ -89,14 +89,11 @@ async def _checks(product: Installed) -> set[str]:
     return {finding.check for finding in report.findings}
 
 
-async def _startup_checks(product: Installed) -> set[str]:
+async def _startup_checks(check_store: CheckStoreAt, product: Installed) -> set[str]:
     schema = make(SchemaConfig, guard=product.guard)
-    store = open_check_store(schema=schema, url=product.database.write)
-    try:
-        async with store.session_manager.engine.connect() as connection:
-            problems = await store.startup_problems(connection, product.application.scoped)
-    finally:
-        await store.session_manager.close()
+    store = check_store(schema=schema, url=product.database.write)
+    async with store.session_manager.engine.connect() as connection:
+        problems = await store.startup_problems(connection, product.application.scoped)
     return {problem.check for problem in problems}
 
 
@@ -302,7 +299,12 @@ class TestStaticGuard:
         ],
     )
     async def test_tampering_with_the_guard_is_reported(
-        self, installed: Installed, statements: Sequence[str], check: str, visible_at_startup: bool
+        self,
+        installed: Installed,
+        statements: Sequence[str],
+        check: str,
+        visible_at_startup: bool,
+        check_store: CheckStoreAt,
     ) -> None:
         values = {
             "guard": installed.guard,
@@ -313,7 +315,7 @@ class TestStaticGuard:
 
         assert check in await _checks(installed)
         if visible_at_startup:
-            assert check in await _startup_checks(installed)
+            assert check in await _startup_checks(check_store, installed)
 
     async def test_the_bootstrap_never_adopts_a_guard_schema_it_did_not_create(
         self, scoped_database: BootstrapFactory, module_database_uri: str, created_roles: set[str]

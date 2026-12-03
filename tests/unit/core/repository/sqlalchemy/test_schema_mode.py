@@ -25,9 +25,9 @@ from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import (
+    CheckStoreAt,
     SessionManagerAt,
     build_backend,
-    open_check_store,
     open_session_manager_at,
 )
 
@@ -106,40 +106,48 @@ class TestSchemaMode:
         assert plain.has_session_settings is False
         assert scoped.has_session_settings is True
 
-    async def test_a_missing_guard_is_refused_before_any_statement(self) -> None:
+    async def test_a_missing_guard_is_refused_before_any_statement(
+        self, check_store: CheckStoreAt
+    ) -> None:
         no_statement = cast(AsyncConnection, object())
 
         with pytest.raises(ConfigError) as caught:
-            await open_check_store().startup_problems(no_statement, ScopedTables())
+            await check_store().startup_problems(no_statement, ScopedTables())
 
         assert str(caught.value).startswith("stores.default.schema.guard is required")
 
-    def test_startup_without_scoped_models_changes_nothing(self) -> None:
-        assert open_check_store().startup_checks("sqlite", ScopedTables()) == ()
+    def test_startup_without_scoped_models_changes_nothing(self, check_store: CheckStoreAt) -> None:
+        assert check_store().startup_checks("sqlite", ScopedTables()) == ()
 
-    def test_startup_refuses_create_all_with_scoped_models_on_postgres(self) -> None:
+    def test_startup_refuses_create_all_with_scoped_models_on_postgres(
+        self, check_store: CheckStoreAt
+    ) -> None:
         with pytest.raises(ConfigError, match=r"create_schema\(migrator_url"):
-            open_check_store().startup_checks("postgresql", _scoped())
+            check_store().startup_checks("postgresql", _scoped())
 
-    def test_startup_refuses_scoped_models_on_another_dialect_unless_allowed(self) -> None:
+    def test_startup_refuses_scoped_models_on_another_dialect_unless_allowed(
+        self, check_store: CheckStoreAt
+    ) -> None:
         scoped_models = _scoped()
         allowed = SchemaConfig(allow_unprotected_dialect=True)
 
         with pytest.raises(ConfigError, match=r"sqlite.*scoped_items"):
-            open_check_store().startup_checks("sqlite", scoped_models)
+            check_store().startup_checks("sqlite", scoped_models)
 
-        assert open_check_store(schema=allowed).startup_checks("sqlite", scoped_models) == (
+        assert check_store(schema=allowed).startup_checks("sqlite", scoped_models) == (
             "scoped_items",
         )
 
-    def test_startup_never_creates_the_schema_with_the_application_session(self) -> None:
+    def test_startup_never_creates_the_schema_with_the_application_session(
+        self, check_store: CheckStoreAt
+    ) -> None:
         external = SchemaConfig(mode="external")
 
         with pytest.raises(ConfigError, match="session settings"):
-            open_check_store(session_settings=lambda: {}).startup_checks("sqlite", ScopedTables())
+            check_store(session_settings=lambda: {}).startup_checks("sqlite", ScopedTables())
 
         assert (
-            open_check_store(schema=external, session_settings=lambda: {}).startup_checks(
+            check_store(schema=external, session_settings=lambda: {}).startup_checks(
                 "sqlite", ScopedTables()
             )
             == ()
@@ -181,17 +189,19 @@ class TestSchemaMode:
         with pytest.raises(ConfigError, match="plain_items"):
             await wiring.startup_checks()
 
-    def test_external_mode_refuses_scoped_models_on_another_dialect_unless_allowed(self) -> None:
+    def test_external_mode_refuses_scoped_models_on_another_dialect_unless_allowed(
+        self, check_store: CheckStoreAt
+    ) -> None:
         external = SchemaConfig(mode="external")
         scoped_models = _scoped()
         allowed = SchemaConfig(mode="external", allow_unprotected_dialect=True)
 
         with pytest.raises(ConfigError, match="scoped_items"):
-            open_check_store(schema=external, session_settings=lambda: {}).startup_checks(
+            check_store(schema=external, session_settings=lambda: {}).startup_checks(
                 "sqlite", scoped_models
             )
 
-        assert open_check_store(schema=allowed, session_settings=lambda: {}).startup_checks(
+        assert check_store(schema=allowed, session_settings=lambda: {}).startup_checks(
             "sqlite", scoped_models
         ) == ("scoped_items",)
 

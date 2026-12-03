@@ -12,7 +12,7 @@ import asyncio
 import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
@@ -578,15 +578,25 @@ async def hand_built(scoped_database: BootstrapFactory, tmp_path: Path) -> HandB
     return built
 
 
-@contextmanager
-def streamed_results() -> Iterator[None]:
-    """Every engine connection opened inside the block streams its results (``stream_results``)."""
+StreamedResults = Callable[[], AbstractContextManager[None]]
+
+
+@pytest.fixture
+def streamed_results() -> StreamedResults:
+    """Open a block in which every engine connection streams its results (``stream_results``).
+
+    A block, not the whole test: async setup and cleanup cannot run streamed.
+    """
 
     def streamed(connection: Connection) -> None:
         connection.execution_options(stream_results=True)
 
-    event.listen(Engine, "engine_connect", streamed)
-    try:
-        yield
-    finally:
-        event.remove(Engine, "engine_connect", streamed)
+    @contextmanager
+    def block() -> Iterator[None]:
+        event.listen(Engine, "engine_connect", streamed)
+        try:
+            yield
+        finally:
+            event.remove(Engine, "engine_connect", streamed)
+
+    return block

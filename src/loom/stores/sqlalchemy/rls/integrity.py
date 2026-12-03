@@ -463,9 +463,10 @@ class AuditLog:
 
     async def trigger_problems(self, recording: Sequence[str]) -> list[Problem]:
         """A problem per table in ``recording`` without its enabled audit trigger."""
+        parameters = {_SCHEMA_PARAM: self._named_schema}
         if not recording:
             return []
-        rows = await self.connection.execute(_AUDIT_TRIGGERS, {_SCHEMA_PARAM: self._named_schema})
+        rows = await self.connection.execute(_AUDIT_TRIGGERS, parameters)
         present = {str(row.relname) for row in rows}
         return [
             Problem("audit.trigger", name, f"{AUDIT_TRIGGER} enabled", _MISSING)
