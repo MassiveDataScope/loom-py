@@ -35,11 +35,11 @@ import inspect
 import logging
 import operator
 import typing
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from http import HTTPStatus
-from typing import Any, NamedTuple, TypeVar
+from typing import Any, NamedTuple
 
 import msgspec
 
@@ -127,7 +127,6 @@ class _SeenRoute(NamedTuple):
 
 
 _MAX_LISTED_CANDIDATES = 20
-_Route = TypeVar("_Route")
 
 
 @dataclass(frozen=True)
@@ -149,9 +148,8 @@ class RouteSources:
             declared by *python* — see
             :meth:`RestInterfaceCompiler.compile_sources`; this never
             targets *config*.
-        unserved: Python interfaces this transport does not serve (another
-            Lambda function does). Compiled only so a *disabled* entry naming
-            one of their routes is still recognised; none of them mounts.
+        unserved: Python interfaces served by another function, left out of
+            *python*. Only their declared route keys are read, to validate *disabled*.
     """
 
     python: Sequence[type[RestInterface[Any]]] = ()
@@ -160,10 +158,14 @@ class RouteSources:
     unserved: Sequence[type[RestInterface[Any]]] = ()
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "python", tuple(self.python))
+        object.__setattr__(self, "unserved", tuple(self.unserved))
+        object.__setattr__(
+            self,
+            "python",
+            tuple(interface for interface in self.python if interface not in self.unserved),
+        )
         object.__setattr__(self, "config", tuple(self.config))
         object.__setattr__(self, "disabled", tuple(self.disabled))
-        object.__setattr__(self, "unserved", tuple(self.unserved))
 
     def published_keys(self) -> list[RouteKey]:
         """List the keys that compile_sources mounts, in order, without compiling.
@@ -171,39 +173,35 @@ class RouteSources:
         Raises:
             InterfaceCompilationError: If a disabled entry matches no Python-declared route.
         """
-        python = [
-            (interface, RouteKey.from_route(interface, route))
-            for interface in (*self.python, *self.unserved)
+        disabled = self.disabled_keys()
+        python = (
+            RouteKey.from_route(interface, route)
+            for interface in self.python
             for route in interface.routes
-        ]
-        kept = self.without_disabled(python, lambda entry: entry[1])
-        unserved = set(self.unserved)
-        config = [
+        )
+        published = [key for key in python if key not in disabled]
+        published.extend(
             RouteKey.from_route(interface, route)
             for interface in self.config
             for route in interface.routes
-        ]
-        return [key for interface, key in kept if interface not in unserved] + config
+        )
+        return published
 
-    def without_disabled(
-        self, routes: list[_Route], key: Callable[[_Route], RouteKey]
-    ) -> list[_Route]:
-        """Drop Python-declared routes named by disabled, preserving order.
+    def disabled_keys(self) -> frozenset[RouteKey]:
+        """Return the disabled keys after checking all Python route declarations.
 
         Raises:
-            InterfaceCompilationError: If a disabled entry matches no supplied route.
+            InterfaceCompilationError: If a disabled entry matches no route in python or unserved.
         """
         if not self.disabled:
-            return routes
-        targets = {RouteKey(method.upper(), path) for method, path in self.disabled}
-        matched: set[RouteKey] = set()
-        kept: list[_Route] = []
-        for route in routes:
-            if key(route) in targets:
-                matched.add(key(route))
-                continue
-            kept.append(route)
-        unmatched = targets - matched
+            return frozenset()
+        targets = frozenset(RouteKey(method.upper(), path) for method, path in self.disabled)
+        declared = {
+            RouteKey.from_route(interface, route)
+            for interface in (*self.python, *self.unserved)
+            for route in interface.routes
+        }
+        unmatched = targets - declared
         if unmatched:
             rendered = ", ".join(f"({method}, {path!r})" for method, path in sorted(unmatched))
             raise InterfaceCompilationError(
@@ -216,14 +214,14 @@ class RouteSources:
                 "Name the full path, prefix included, of a Python-declared "
                 "route that would otherwise be published — check for a typo "
                 "or a route already removed. "
-                f"{self._disabling_candidates_message(map(key, routes))}"
+                f"{self._disabling_candidates_message(declared)}"
             )
-        return kept
+        return targets
 
     @staticmethod
     def _disabling_candidates_message(keys: Iterable[RouteKey]) -> str:
-        """Render the sorted, unique route keys eligible for disablement, capped."""
-        candidates = sorted(set(keys))
+        """Render the route keys eligible for disablement, sorted and capped."""
+        candidates = sorted(keys)
         if not candidates:
             return "no Python-declared route is eligible for disablement."
         shown = candidates[:_MAX_LISTED_CANDIDATES]
@@ -657,19 +655,9 @@ class RestInterfaceCompiler:
     def compile_sources(self, sources: RouteSources) -> list[CompiledRoute]:
         """Compile interfaces from both origins into one deterministic route set.
 
-        Python-declared interfaces compile first. ``sources.disabled`` is
-        then applied to that Python-only set; it never targets config-declared
-        routes. Only after
-        disablement do ``app.rest.interfaces`` entries compile and join the
-        result. A ``(method, path)`` collision between what remains aborts
-        naming both origins involved — order only decides which origin the
-        message names first, it grants neither side precedence.
-
-        This sequencing is what makes overriding a route per environment
-        possible: disabling a Python route removes it, and only then does the
-        collision check run, so the config redeclaration mounts cleanly
-        instead of colliding with a route that would otherwise still be
-        considered occupied.
+        Served Python interfaces compile first. Disablement is validated against
+        all Python declarations and applied before collision checks. Config
+        interfaces compile next and can redeclare a disabled Python route.
 
         Args:
             sources: Interfaces to compile, grouped by origin, plus the
@@ -685,12 +673,9 @@ class RestInterfaceCompiler:
         """
         seen: dict[RouteKey, _SeenRoute] = {}
 
-        unserved = self._compile_many(sources.unserved)
-        dropped = {id(route) for route in unserved}
-        kept = sources.without_disabled(
-            [*self._compile_many(sources.python), *unserved], lambda route: route.key
-        )
-        python_routes = [route for route in kept if id(route) not in dropped]
+        compiled = self._compile_many(sources.python)
+        disabled = sources.disabled_keys()
+        python_routes = [route for route in compiled if route.key not in disabled]
         self._track_routes(python_routes, _RouteOrigin.PYTHON, seen)
 
         config_routes = self._compile_many(sources.config)
