@@ -18,7 +18,12 @@ from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpe
 from loom.core.use_case import Created, Query
 from loom.core.use_case.field_ref import F
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import InterfaceCompilationError, RestInterfaceCompiler, RouteSources
+from loom.rest.compiler import (
+    InterfaceCompilationError,
+    RestInterfaceCompiler,
+    RouteKey,
+    RouteSources,
+)
 from loom.rest.event import RestEvent
 from loom.rest.model import ALL, PaginationMode, RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
@@ -98,9 +103,11 @@ class TestRouteSources:
         )
 
         mounted = rest_compiler.compile_sources(sources)
+        published = sources.published_keys()
 
+        assert all(isinstance(key, RouteKey) for key in published)
         assert (
-            sources.published_keys()
+            published
             == [route.key for route in mounted]
             == [("POST", "/orders/recent"), ("GET", "/orders"), ("GET", "/")]
         )
@@ -518,8 +525,9 @@ class TestCompileSources:
             prefix = "/orders"
             routes = (make(RestRoute, use_case=GetUserUseCase, method="GET", path=""),)
 
-        class Duplicate(Orders):
-            pass
+        class Duplicate(RestInterface[str]):
+            prefix = "/orders"
+            routes = (make(RestRoute, use_case=CreateUserUseCase, method="GET", path=""),)
 
         declared: dict[str, list[type[RestInterface[str]]]] = {"python": [], "config": []}
         declared[first_origin].append(Orders)
@@ -536,11 +544,15 @@ class TestCompileSources:
         )
 
     @pytest.mark.parametrize(
-        ("copies", "candidates"),
+        ("declared", "candidates"),
         [
-            (0, "no Python-declared route is eligible for disablement."),
+            ([], "no Python-declared route is eligible for disablement."),
             (
-                2,
+                [("post", ""), ("get", "/00")],
+                "eligible routes are: (GET, '/orders/00'), (POST, '/orders').",
+            ),
+            (
+                [("get", f"/{number:02}") for number in reversed(range(25))],
                 "eligible routes are: "
                 "(GET, '/orders/00'), (GET, '/orders/01'), (GET, '/orders/02'), "
                 "(GET, '/orders/03'), (GET, '/orders/04'), (GET, '/orders/05'), "
@@ -548,24 +560,27 @@ class TestCompileSources:
                 "(GET, '/orders/09'), (GET, '/orders/10'), (GET, '/orders/11'), "
                 "(GET, '/orders/12'), (GET, '/orders/13'), (GET, '/orders/14'), "
                 "(GET, '/orders/15'), (GET, '/orders/16'), (GET, '/orders/17'), "
-                "(GET, '/orders/18'), (GET, '/orders/19'), and 1 more.",
+                "(GET, '/orders/18'), (GET, '/orders/19'), and 5 more.",
             ),
         ],
-        ids=["no-candidates", "sorted-unique-capped-candidates"],
+        ids=["none", "mixed-methods", "capped"],
     )
     def test_unmatched_disabled_message(
-        self, rest_compiler: RestInterfaceCompiler, copies: int, candidates: str
+        self,
+        rest_compiler: RestInterfaceCompiler,
+        declared: list[tuple[str, str]],
+        candidates: str,
     ) -> None:
         class Orders(RestInterface[str]):
             prefix = "/orders"
             routes = tuple(
-                make(RestRoute, use_case=GetUserUseCase, method="GET", path=f"/{number:02}")
-                for number in reversed(range(21))
+                make(RestRoute, use_case=GetUserUseCase, method=method, path=path)
+                for method, path in declared
             )
 
         sources = make(
             RouteSources,
-            python=[Orders] * copies,
+            python=[Orders, Orders] if declared else [],
             disabled=[("get", "/orders/missing"), ("DELETE", "/orders/absent")],
         )
 
