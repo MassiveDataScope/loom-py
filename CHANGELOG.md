@@ -9,6 +9,11 @@
 - **discovery:** when distinct classes compare equal through a metaclass, which of them the package
   scan keeps, and in which group, may change.
 
+- **cache:** the type parameters of `CachedRepository` are invariant; a type checker may reject an
+  annotation that relied on their variance.
+  **Migration:** annotate with the concrete type arguments of the wrapper, or with `Repository`, whose
+  variance does not change.
+
 - **use case:** `UseCase.describe_main_repo()` is removed, with no alias.
   **Migration:** `describe_main_repo()[0]` is `main_repo_model()`; the repository contract is no
   longer public.
@@ -258,6 +263,11 @@
 
 ## 🐛 Fixes
 
+- **prometheus:** `http_requests_total` and `http_request_duration_seconds` carry the path the matched
+  route declares, instead of `path_template="__unmatched__"` on every series; a request that reaches no
+  route, or a plain Starlette one such as `/docs`, keeps `__unmatched__`. Dashboards and alerts that
+  use it to select all traffic must change. The prefix of a mounted application or of
+  `include_router(prefix=...)` may be missing (#617).
 - **logger:** a record logged with `exc_info=False` is written; every format raised `TypeError` and
   lost it.
 - **command:** `CommandFields` takes a read-only snapshot even when constructed directly.

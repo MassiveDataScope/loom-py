@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial, wraps
 from types import GenericAlias
-from typing import Any, Generic, NamedTuple, cast
+from typing import Any, Generic, NamedTuple, TypeVar, cast
 
 import msgspec
 
@@ -57,12 +57,16 @@ from loom.core.stores.repository.query import (
     PaginationMode,
     QuerySpec,
 )
-from loom.core.stores.repository.repository import CreateT, IdT, OutputT, UpdateT
 from loom.core.stores.repository.session_scope import (
     SupportsCacheScope,
     SupportsCallerScopedSession,
 )
 from loom.core.stores.uow.scope import InvocationScope
+
+OutputT = TypeVar("OutputT", bound=msgspec.Struct)
+CreateT = TypeVar("CreateT", bound=msgspec.Struct)
+UpdateT = TypeVar("UpdateT", bound=msgspec.Struct)
+IdT = TypeVar("IdT")
 
 
 def _infer_otm_cache_dep(model: type, attr_name: str, rel: Relation) -> str | None:
