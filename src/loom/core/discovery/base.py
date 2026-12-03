@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from loom.core.di.installer import Installer
@@ -12,12 +13,7 @@ from loom.core.job.job import Job
 from loom.core.model import BaseModel
 from loom.core.use_case.use_case import UseCase
 
-_KINDS: Final[tuple[tuple[str, type[Any]], ...]] = (
-    ("use_cases", UseCase),
-    ("jobs", Job),
-    ("installers", Installer),
-    ("callbacks", JobCallback),
-)
+_KINDS: Final[tuple[type[Any], ...]] = (UseCase, Job, Installer, JobCallback)
 
 
 @dataclass(frozen=True)
@@ -60,26 +56,24 @@ class AppComponents:
             The components, with *classes* unchanged in ``classes``.
         """
         found = tuple(classes)
-        groups: dict[str, list[type[Any]]] = {}
+        groups: defaultdict[type[Any] | None, list[type[Any]]] = defaultdict(list)
         for candidate in dict.fromkeys(found):
-            kind = cls._kind_of(candidate)
-            if kind is not None:
-                groups.setdefault(kind, []).append(candidate)
+            groups[cls._kind_of(candidate)].append(candidate)
         return cls(
-            models=tuple(groups.get("models", ())),
-            use_cases=tuple(groups.get("use_cases", ())),
-            jobs=tuple(groups.get("jobs", ())),
-            installers=tuple(groups.get("installers", ())),
-            callbacks=tuple(groups.get("callbacks", ())),
+            models=tuple(groups[BaseModel]),
+            use_cases=tuple(groups[UseCase]),
+            jobs=tuple(groups[Job]),
+            installers=tuple(groups[Installer]),
+            callbacks=tuple(groups[JobCallback]),
             classes=found,
             agent_specs=tuple(agent_specs),
         )
 
     @staticmethod
-    def _kind_of(candidate: type[Any]) -> str | None:
+    def _kind_of(candidate: type[Any]) -> type[Any] | None:
         if issubclass(candidate, BaseModel) and "__tablename__" in vars(candidate):
-            return "models"
-        return next((kind for kind, base in _KINDS if issubclass(candidate, base)), None)
+            return BaseModel
+        return next((kind for kind in _KINDS if issubclass(candidate, kind)), None)
 
     def with_changes(self, **changes: Any) -> AppComponents:
         """Return a copy with some fields replaced.
@@ -90,5 +84,4 @@ class AppComponents:
         Returns:
             The copy; every field not named keeps its value.
         """
-        current = {field.name: getattr(self, field.name) for field in fields(self)}
-        return AppComponents(**(current | changes))
+        return replace(self, **changes)
