@@ -133,7 +133,7 @@ class PrometheusMiddleware:
 def _get_path_template(scope: _Scope) -> str:
     """Extract the route path template from the ASGI scope.
 
-    Starlette/FastAPI expose the matched route under ``scope["route"]``.
+    FastAPI exposes the matched API route under ``scope["route"]``.
     Falls back to a fixed ``"__unmatched__"`` label when unavailable to keep
     metric cardinality bounded.
 

@@ -56,6 +56,7 @@ class TestPrometheusMiddlewareHTTP:
                 "POST", "/products/42", "/products/{product_id}", "405", id="method-not-allowed"
             ),
             pytest.param("GET", "/unknown/42", _UNMATCHED_PATH_TEMPLATE, "404", id="not-found"),
+            pytest.param("GET", "/docs", _UNMATCHED_PATH_TEMPLATE, "200", id="starlette-route"),
         ],
     )
     def test_series_carry_the_route_template_and_the_response_status(

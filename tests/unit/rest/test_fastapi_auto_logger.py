@@ -24,18 +24,19 @@ from loom.rest.fastapi.runtime import (
     mount_request_stack,
 )
 from loom.rest.middleware import TraceIdMiddleware
+from loom.testing import make
 from tests.unit.rest._fixture_app import write_project
 
 
 class TestRequestObservabilityStack:
     @staticmethod
     def _declaration(cors: CorsConfig | None = None) -> RestDeclaration:
-        return RestDeclaration(
-            name="demo",
-            rest=_RestConfig(cors=cors),
-            auth=_AuthWiring(authenticator=None, exclude_paths=(), jwt_config=None),
-            metrics_cfg=PrometheusObservabilityConfig(enabled=True, config=None),
-            routes=RouteSources(),
+        return make(
+            RestDeclaration,
+            rest=make(_RestConfig, cors=cors),
+            auth=make(_AuthWiring, authenticator=None, exclude_paths=(), jwt_config=None),
+            metrics_cfg=make(PrometheusObservabilityConfig, enabled=True, config=None),
+            routes=make(RouteSources),
         )
 
     def test_the_request_stack_always_mounts_the_trace_middleware(
@@ -51,7 +52,7 @@ class TestRequestObservabilityStack:
         self,
     ) -> None:
         app = FastAPI()
-        declared = self._declaration(CorsConfig(allow_origins=("https://app.example",)))
+        declared = self._declaration(make(CorsConfig, allow_origins=("https://app.example",)))
 
         mount_request_stack(
             app,
