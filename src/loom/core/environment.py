@@ -25,7 +25,7 @@ The environment also picks the configuration overlay of a config directory:
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
@@ -180,7 +180,7 @@ def configured_variable(name: str) -> str | None:
 
 
 @contextmanager
-def scoped_loom_variable(name: str, value: str) -> Iterator[None]:
+def scoped_loom_variable(name: str, value: str) -> Generator[None]:
     """Set the ``LOOM_*`` variable *name* to *value* inside the block, then restore it.
 
     Not thread-safe: the process environment is shared.

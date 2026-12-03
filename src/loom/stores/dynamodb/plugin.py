@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any, ClassVar, ParamSpec, TypeVar
@@ -155,7 +155,7 @@ class _ReopenableThreads(Executor):
 
 
 @asynccontextmanager
-async def _lifespan(executor: _ReopenableThreads) -> AsyncIterator[None]:
+async def _lifespan(executor: _ReopenableThreads) -> AsyncGenerator[None]:
     executor.reopen()
     try:
         yield

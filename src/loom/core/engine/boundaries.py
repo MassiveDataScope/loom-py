@@ -28,7 +28,7 @@ the execution it starts.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, ClassVar, TypeAlias
@@ -234,7 +234,7 @@ class Boundaries:
 
 
 @contextmanager
-def outside_departed_execution() -> Iterator[None]:
+def outside_departed_execution() -> Generator[None]:
     """Hide the invocation scope and post-commit channel a departed execution left in this task.
 
     For the one execution a task that outlived its execution starts: it

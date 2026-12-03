@@ -15,7 +15,7 @@ calling model or the caller is told about a failure.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from typing import Final
 
@@ -65,7 +65,7 @@ def build_a2a_http_client(capability: CompiledA2ACapability) -> httpx.AsyncClien
 
 
 @asynccontextmanager
-async def create_a2a_client(capability: CompiledA2ACapability) -> AsyncIterator[Client]:
+async def create_a2a_client(capability: CompiledA2ACapability) -> AsyncGenerator[Client]:
     """Open one session against a remote agent, card fetched and checked.
 
     Nothing happens until the context is entered, so the host's start-up

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -66,7 +66,7 @@ class Override:
         )
 
     @contextmanager
-    def apply(self, container: LoomContainer) -> Iterator[None]:
+    def apply(self, container: LoomContainer) -> Generator[None]:
         """Substitute this value in a composed application until the block exits.
 
         Raises:
@@ -86,7 +86,7 @@ class Override:
 
     @classmethod
     @contextmanager
-    def apply_all(cls, container: LoomContainer, overrides: Sequence[Override]) -> Iterator[None]:
+    def apply_all(cls, container: LoomContainer, overrides: Sequence[Override]) -> Generator[None]:
         """Substitute every one of *overrides* in a composed application until the block exits."""
         with ExitStack() as stack:
             for override in overrides:

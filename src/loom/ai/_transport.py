@@ -20,7 +20,7 @@ through and answers as :meth:`TransportError.prompt_too_large`.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Generator
 from contextlib import contextmanager
 from typing import Final, TypeVar
 
@@ -180,7 +180,7 @@ def annotate_usage(span: LoomSpan, usage: AgentUsage | None) -> None:
 
 
 @contextmanager
-def always_closed(span: LoomSpan) -> Iterator[None]:
+def always_closed(span: LoomSpan) -> Generator[None]:
     """Close *span* whatever ends the body, including a client disconnect.
 
     A client that walks away from a stream ends the generator serving it with

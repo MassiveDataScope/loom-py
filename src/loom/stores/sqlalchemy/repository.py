@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import wraps
 from typing import Any, ClassVar, Generic, TypeVar, cast
@@ -172,7 +172,7 @@ class SQLAlchemyRepository(
     @asynccontextmanager
     async def _session_scope(
         self, session: AsyncSession | None = None, *, write: bool
-    ) -> AsyncIterator[AsyncSession]:
+    ) -> AsyncGenerator[AsyncSession]:
         """Yield *session*, checked, or else :meth:`SessionManager.operation_session`'s.
 
         Either way an ``IntegrityError`` raised in the block becomes loom's

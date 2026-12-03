@@ -10,7 +10,7 @@ failures.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar, cast
@@ -238,7 +238,7 @@ class McpGrantView:
         return info
 
     @asynccontextmanager
-    async def _guard(self, tool: str) -> AsyncIterator[None]:
+    async def _guard(self, tool: str) -> AsyncGenerator[None]:
         """Bound one call by this view's own tool timeout, inside its own span."""
         with self._span(tool):
             try:

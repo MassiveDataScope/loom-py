@@ -23,7 +23,7 @@ Requires ``bytewax`` to be installed.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeAlias, cast, runtime_checkable
@@ -480,7 +480,7 @@ class _BuildContext:
         return self._path
 
     @contextmanager
-    def enter_path(self, path: tuple[int, ...]) -> Iterator[None]:
+    def enter_path(self, path: tuple[int, ...]) -> Generator[None]:
         """Temporarily set the current wiring path."""
         previous = self._path
         self._path = path

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -110,7 +110,7 @@ def elevated_scopes() -> frozenset[str]:
 @asynccontextmanager
 async def elevation_scope(
     *, owns_transaction: bool, sink: ElevationSink | None = None, read_only: bool = False
-) -> AsyncIterator[None]:
+) -> AsyncGenerator[None]:
     """Open a frame for one execution; a nested frame starts empty and never mutates its parent.
 
     A ``read_only`` execution's frame refuses every elevation.

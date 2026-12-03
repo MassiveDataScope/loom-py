@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -140,7 +140,7 @@ class GuardSearchPath:
         connection.execute(_APP_FIRST, {"schema": self.schema, "guard": self.guard})
 
     @contextmanager
-    def guard_first(self, connection: SyncExecutor) -> Iterator[None]:
+    def guard_first(self, connection: SyncExecutor) -> Generator[None]:
         """Put the guard first for the block, then restore the application-first path.
 
         A ``DBAPIError`` leaves the path as it is: it aborted the transaction,

@@ -14,7 +14,7 @@ names (``sqlite_errorname``).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final
@@ -107,7 +107,7 @@ class _Violation:
 
 
 @asynccontextmanager
-async def translate_integrity_errors() -> AsyncIterator[None]:
+async def translate_integrity_errors() -> AsyncGenerator[None]:
     """Raise loom's error in place of an ``IntegrityError`` raised in the block.
 
     Used as ``async with translate_integrity_errors():`` around the

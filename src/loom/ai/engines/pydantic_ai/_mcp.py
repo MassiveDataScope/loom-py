@@ -18,7 +18,7 @@ import asyncio
 import logging
 import urllib.parse
 import urllib.request
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, NoReturn, Protocol, TypeVar, cast
@@ -364,7 +364,7 @@ class _ToolsetSession(ConcurrentMcpSession):
             return await operation(held.toolset)
 
     @asynccontextmanager
-    async def _using(self, held: _OpenToolset) -> AsyncIterator[None]:
+    async def _using(self, held: _OpenToolset) -> AsyncGenerator[None]:
         """Hold *held* in use; the last use of a retired toolset hands off its close."""
         held.in_flight += 1
         try:
@@ -748,7 +748,7 @@ class SharedMcpToolsets:
         return built
 
     @asynccontextmanager
-    async def open(self, capability: CompiledMcpCapability) -> AsyncIterator[_ToolsetSession]:
+    async def open(self, capability: CompiledMcpCapability) -> AsyncGenerator[_ToolsetSession]:
         """Open the worker's session for one grant, connected and ready to list.
 
         Satisfies :data:`~loom.ai.execution.McpClientFactory`: nothing happens
@@ -784,7 +784,7 @@ class SharedMcpToolsets:
 @asynccontextmanager
 async def _entered(
     toolset: MCPToolset[Any], *, rebuild: Callable[[], MCPToolset[Any]] | None = None
-) -> AsyncIterator[_ToolsetSession]:
+) -> AsyncGenerator[_ToolsetSession]:
     """Enter *toolset* and hand that entry to a session, which closes all it holds on exit."""
     session = _ToolsetSession(await _OpenToolset.entered(toolset), rebuild=rebuild)
     try:
@@ -796,7 +796,7 @@ async def _entered(
 @asynccontextmanager
 async def create_mcp_client(
     capability: CompiledMcpCapability,
-) -> AsyncIterator[_ToolsetSession]:
+) -> AsyncGenerator[_ToolsetSession]:
     """Open one throw-away session against an MCP server, outside any sharing.
 
     For a caller that needs a session of its own — a diagnostic, a probe,

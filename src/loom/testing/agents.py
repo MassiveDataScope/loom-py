@@ -187,7 +187,7 @@ class FakeAgentEngine:
         return HealthStatus(status=HealthState.OK)
 
     @asynccontextmanager
-    async def _stream(self) -> AsyncIterator[AsyncIterator[AgentEvent]]:
+    async def _stream(self) -> AsyncGenerator[AsyncIterator[AgentEvent]]:
         iterator = self._replay()
         try:
             yield iterator

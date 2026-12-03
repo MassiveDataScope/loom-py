@@ -9,7 +9,7 @@ carries the contract, not the reasoning.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -71,7 +71,7 @@ class _NativeAccess:
 @asynccontextmanager
 async def native_agent(
     handle: AgentHandle[Any], *, state: object | None = None
-) -> AsyncIterator[NativeAgent]:
+) -> AsyncGenerator[NativeAgent]:
     """Drive one agent handle's engine-native objects inside loom's chain and admission bounds.
 
     Args:

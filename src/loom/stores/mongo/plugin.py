@@ -9,7 +9,7 @@ importable without the driver.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, ClassVar, Literal
 
@@ -197,7 +197,7 @@ async def _readiness(client: AsyncMongoClient[Any]) -> bool:
 
 
 @asynccontextmanager
-async def _lifespan(client: AsyncMongoClient[Any]) -> AsyncIterator[None]:
+async def _lifespan(client: AsyncMongoClient[Any]) -> AsyncGenerator[None]:
     try:
         yield
     finally:

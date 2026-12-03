@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import operator
 from abc import abstractmethod
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import reduce
@@ -289,7 +289,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         create_partitions: tuple[str, ...] = (),
         physical_partitions: tuple[str, ...] = (),
         allow_empty: bool = True,
-    ) -> Iterator[_PreparedWrite[WriteFrameT, PhysicalTableT] | None]:
+    ) -> Generator[_PreparedWrite[WriteFrameT, PhysicalTableT] | None]:
         """Run the shared policy up to the point where the write mode differs.
 
         The policy is the same for every mode that may create its destination:
@@ -338,7 +338,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     @contextmanager
     def _rows_for_write(
         self, frame: InputFrameT, ref: TableRef, *, streaming: bool, allow_empty: bool
-    ) -> Iterator[WriteFrameT]:
+    ) -> Generator[WriteFrameT]:
         """The materialised rows of *frame*, kept for the block when *allow_empty* is ``False``.
 
         Rows kept by :meth:`_pin_rows` are released when the block exits.

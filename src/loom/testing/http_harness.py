@@ -18,7 +18,7 @@ Usage::
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -173,7 +173,7 @@ class HttpTestHarness:
         self.application: Application | None = None
 
     @contextmanager
-    def overriding(self, *overrides: Override) -> Iterator[HttpTestHarness]:
+    def overriding(self, *overrides: Override) -> Generator[HttpTestHarness]:
         """Apply substitutions to the built application until the block exits.
 
         Args:

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import threading
 import warnings
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -294,7 +294,7 @@ class LoomContainer:
         return binding is not None and binding.target == target
 
     @contextmanager
-    def overriding(self, interface: BindingKey, instance: Any) -> Iterator[None]:
+    def overriding(self, interface: BindingKey, instance: Any) -> Generator[None]:
         """Serve *instance* for an ``APPLICATION`` binding until the block exits.
 
         The bound singleton is swapped for *instance* and put back on exit,

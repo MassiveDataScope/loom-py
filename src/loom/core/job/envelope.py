@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any
 
@@ -98,7 +98,7 @@ class JobEnvelope(LoomFrozenStruct, frozen=True, kw_only=True):
 
 
 @contextmanager
-def resumed_delegation(delegation: Delegation, trace_id: str | None) -> Iterator[Identity | None]:
+def resumed_delegation(delegation: Delegation, trace_id: str | None) -> Generator[Identity | None]:
     """Act as *delegation*'s caller until its deadline, in *trace_id*, then restore both.
 
     Yields that caller. The caller and the trace are the dispatch's, never what
