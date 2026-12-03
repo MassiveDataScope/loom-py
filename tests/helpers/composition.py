@@ -16,7 +16,7 @@ import pytest
 from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.config import ConfigContext, ConfigSection
 from loom.core.di.container import LoomContainer
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.environment import Environment
 from loom.core.job.service import JobService
@@ -80,7 +80,7 @@ class Serving:
         overrides: tuple[Callable[[LoomContainer], None], ...] = (),
         lenient: bool = False,
     ) -> None:
-        self.discovered = DiscoveryResult(
+        self.discovered = AppComponents(
             models=models, use_cases=cast(Any, use_cases), jobs=cast(Any, jobs)
         )
         self.overrides = overrides

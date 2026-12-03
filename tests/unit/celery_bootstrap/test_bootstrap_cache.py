@@ -15,7 +15,7 @@ import yaml
 
 from loom.celery.bootstrap import bootstrap_worker
 from loom.core.cache import CachedRepository, cached
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import repository_for
@@ -69,7 +69,7 @@ def _bootstrap(tmp_path: Path, cache: dict[str, Any] | None) -> Any:
         cfg["cache"] = cache
     config_path = tmp_path / "worker.yaml"
     config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
-    discovered = DiscoveryResult(models=(_CachedWorkerModel,), use_cases=(), jobs=(_NoopJob,))
+    discovered = AppComponents(models=(_CachedWorkerModel,), use_cases=(), jobs=(_NoopJob,))
     with patch("loom.core.discovery.scanner.PackageScanner.discover", return_value=discovered):
         return bootstrap_worker(str(config_path))
 

@@ -15,7 +15,7 @@ import pytest
 from loom.composition import Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.stores.profile import WORKER_PROFILE
 from loom.stores.clickhouse import registry as clickhouse_registry
 from tests.helpers.composition import composition_project
@@ -31,7 +31,7 @@ class AcmeProbeAdapter:
     def recipe(self, project: Project) -> Recipe:
         return Recipe(
             profile=WORKER_PROFILE,
-            discovered=DiscoveryResult(models=(), use_cases=()),
+            discovered=AppComponents(models=(), use_cases=()),
         )
 
     def mount(self, application: Application) -> Application:

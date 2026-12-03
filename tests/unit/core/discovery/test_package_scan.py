@@ -9,7 +9,7 @@ import pytest
 from loom.celery.runtime import CeleryRuntime
 from loom.composition import Project, Recipe
 from loom.core.config import ConfigError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.stores import SERVER_PROFILE
 from loom.rest.fastapi.runtime import FastAPIRuntime
@@ -329,7 +329,7 @@ class TestProjectScan:
         scans: list[int] = []
         scan = PackageScanner.discover
 
-        def counted(self: PackageScanner, **kwargs: Any) -> DiscoveryResult:
+        def counted(self: PackageScanner, **kwargs: Any) -> AppComponents:
             scans.append(1)
             return scan(self, **kwargs)
 

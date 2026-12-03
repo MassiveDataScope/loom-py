@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 from loom.cli.app import app
 from loom.connections.aws.secrets import SecretsManagerResolver
 from loom.connections.aws.ssm import SsmResolver
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 
 pytestmark = [
@@ -511,7 +511,7 @@ class TestDeployManifest:
         calls: list[int] = []
         scan = PackageScanner.discover
 
-        def counted(self: PackageScanner, **kwargs: Any) -> DiscoveryResult:
+        def counted(self: PackageScanner, **kwargs: Any) -> AppComponents:
             calls.append(1)
             return scan(self, **kwargs)
 

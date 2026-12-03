@@ -14,7 +14,7 @@ from loom.composition.checked import CheckedProject
 from loom.composition.phases import build_stores
 from loom.composition.project import Project
 from loom.core.config import ConfigError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.stores import SERVER_PROFILE
 from loom.core.stores import catalog as catalog_module
 from loom.core.stores import registry as registry_module
@@ -133,7 +133,7 @@ class TestBackendsLoadedPerEntryPoint:
         project = Project.load(config, environment="test")
         recipe = Recipe(
             profile=SERVER_PROFILE,
-            discovered=DiscoveryResult(models=(), use_cases=()),
+            discovered=AppComponents(models=(), use_cases=()),
             default_store_plugin="none",
         )
 

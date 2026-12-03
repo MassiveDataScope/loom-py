@@ -15,7 +15,7 @@ from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import convert_section
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.declared_observers import check_written_execution_observers
 from loom.core.environment import Environment, select_config_sources
 from loom.core.job.config import JobShutdown
@@ -131,7 +131,7 @@ class CheckedProject:
         )
 
     @property
-    def discovered(self) -> DiscoveryResult:
+    def discovered(self) -> AppComponents:
         """What the scan of ``app.packages``, as written, found; the project scans once.
 
         Raises:

@@ -18,7 +18,7 @@ from loom.ai import registry
 from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.job.callback import JobCallback
 from loom.core.stores import SERVER_PROFILE
 from loom.serverless.aws.lambda_ import LambdaRuntime
@@ -74,7 +74,7 @@ class AgentlessHost:
 
     def recipe(self, project: Project) -> Recipe:
         del project
-        discovered = DiscoveryResult(
+        discovered = AppComponents(
             models=(),
             use_cases=self.use_cases,
             jobs=(),

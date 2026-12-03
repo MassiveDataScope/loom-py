@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from loom.core.config import ConfigError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.compilable import Compilable
 from loom.core.job.job import Job
 from loom.core.log_names import LogEvent
@@ -41,7 +41,7 @@ class WorkerComponents:
 
 
 def resolve_worker_components(
-    discovered: DiscoveryResult,
+    discovered: AppComponents,
     explicit_jobs: Sequence[type[Job[Any]]],
     explicit_use_cases: Sequence[type[Compilable]],
     autocrud_use_cases: AutoCRUDUseCases | None = None,

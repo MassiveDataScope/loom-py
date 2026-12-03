@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from loom.composition._sql import SqlWiring
     from loom.core.bootstrap.kernel import Kernel
     from loom.core.config import ConfigContext
-    from loom.core.discovery.base import DiscoveryResult
+    from loom.core.discovery.base import AppComponents
     from loom.core.environment import Environment
     from loom.core.observability.observability import Observability
 
@@ -51,7 +51,7 @@ class Application:
     config: ConfigContext
     environment: Environment
     code_path: Path
-    discovered: DiscoveryResult
+    discovered: AppComponents
     observability: Observability
     sql: SqlWiring
     ai: AiWiring

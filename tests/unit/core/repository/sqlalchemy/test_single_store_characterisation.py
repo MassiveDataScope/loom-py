@@ -28,7 +28,7 @@ from loom.composition import Application, Project, Recipe
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import elevate_scope, elevated_scopes, elevation_scope
 from loom.core.command import Command
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.profile import SERVER_PROFILE
@@ -97,7 +97,7 @@ class _SingleStoreAdapter:
         return application
 
 
-def _config_record(discovered: DiscoveryResult) -> type[BaseModel]:
+def _config_record(discovered: AppComponents) -> type[BaseModel]:
     records = [model for model in discovered.models if model.__name__ == "ConfigRecord"]
     (record,) = records
     return record

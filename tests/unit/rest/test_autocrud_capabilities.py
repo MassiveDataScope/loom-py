@@ -20,7 +20,7 @@ import loom.core.stores.repository as repository_package
 from loom.composition import AppConfig
 from loom.core.bootstrap import BootstrapError
 from loom.core.di.container import LoomContainer, ResolutionError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import UnsupportedQuery
@@ -112,9 +112,9 @@ class TestSupportedOpsFollowTheRegisteredRepository:
         )
 
 
-def _discovery(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> DiscoveryResult:
+def _discovery(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> AppComponents:
     """A scan that found *interfaces* among its classes."""
-    return DiscoveryResult(models=models or (CapabilityRecord,), use_cases=(), classes=interfaces)
+    return AppComponents(models=models or (CapabilityRecord,), use_cases=(), classes=interfaces)
 
 
 def _ops(interface: type[RestInterface[Any]]) -> set[CrudOp]:
@@ -158,7 +158,7 @@ class TestDefaultInclude:
         assert _ops(RecordsOnBoth) == _KEY_OPS | {CrudOp.LIST}
 
     def test_a_pruned_use_case_mounted_elsewhere_survives(self, discover: Any) -> None:
-        """Only a use case no interface mounts any more leaves the discovery result."""
+        """Only a use case no interface mounts any more leaves the application components."""
         shared_list = next(
             r.use_case
             for r in GeneratedCrud(CapabilityRecord).routes(())

@@ -16,7 +16,7 @@ from loom.celery.bootstrap import WorkerBootstrapResult
 from loom.celery.config import CeleryRuntimeConfig
 from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX
 from loom.core.config import ConfigContext
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.discovery.worker import DiscoveryEvent, DuplicateJobName
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
@@ -79,7 +79,7 @@ class TestDuplicateJobQualnames:
             return Duplicate
 
         jobs = [make_job(), make_job()]
-        discovered = DiscoveryResult(models=(), use_cases=())
+        discovered = AppComponents(models=(), use_cases=())
 
         with pytest.raises(DuplicateJobName):
             discovery._resolve_compilables_and_jobs(discovered, jobs, [])

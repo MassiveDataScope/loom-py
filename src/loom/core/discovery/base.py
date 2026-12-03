@@ -13,8 +13,8 @@ from loom.core.use_case.use_case import UseCase
 
 
 @dataclass(frozen=True)
-class DiscoveryResult:
-    """Discovered application components used by bootstrap.
+class AppComponents:
+    """The components an application is composed from.
 
     Attributes:
         models: Discovered persistent models.
@@ -35,7 +35,7 @@ class DiscoveryResult:
     callbacks: tuple[type[JobCallback], ...] = ()
     classes: tuple[type[Any], ...] = ()
 
-    def with_changes(self, **changes: Any) -> DiscoveryResult:
+    def with_changes(self, **changes: Any) -> AppComponents:
         """Return a copy with *changes* applied, keeping every other field (later ones too)."""
         current = {field.name: getattr(self, field.name) for field in fields(self)}
-        return DiscoveryResult(**(current | changes))
+        return AppComponents(**(current | changes))

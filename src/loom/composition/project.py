@@ -29,7 +29,7 @@ from loom.core.stores.catalog import StoreCatalog, StoreKey, load_catalog
 
 if TYPE_CHECKING:
     from loom.composition.recipe import Runtime
-    from loom.core.discovery.base import DiscoveryResult
+    from loom.core.discovery.base import AppComponents
     from loom.core.stores import StorePlugin
 
 
@@ -117,7 +117,7 @@ class Project:
         )
 
     @functools.cached_property
-    def discovered(self) -> DiscoveryResult:
+    def discovered(self) -> AppComponents:
         """What the scan of ``app.packages`` found, with the ``app.agents`` globs; scanned once.
 
         Raises:

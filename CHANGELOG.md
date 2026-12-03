@@ -2,6 +2,10 @@
 
 ## 💥 Breaking
 
+- **discovery:** `DiscoveryResult` is now `AppComponents` (`loom.core.discovery`), with no alias.
+  **Migration:** rename the import and the annotation; its fields, `with_changes` and
+  `project.discovered` do not change.
+
 - **stores (sqlalchemy):** one rule for the scope sources, on `DeferredScopedSettings`, on both schema load and startup. A store with scoped tables and no `schema.scopes` is ``<path>.schema.scopes is required when a model is RowScoped: run `loom schema init <schema>` to write the derived names``, the schema-load message. A declared scope with no binding is `<path>.schema.scopes is missing a source for: <scopes>`, every missing scope, sorted.
 
   Removed, with no alias:
@@ -896,7 +900,7 @@
   building a `StorePluginContext` passes `cursor_codec=` (`CursorCodec.disabled()`
   for none), and code testing a codec for `None` tests `is_enabled`.
 - **discovery:** `DiscoveryResult.interfaces` is removed and
-  `DiscoveryResult.classes` is added: every concrete class the scan found. Core
+  `AppComponents.classes` is added: every concrete class the scan found. Core
   discovery no longer knows `RestInterface`; the REST adapter recognises its
   interfaces (`loom.rest.discovery.interfaces_in`) and folds the use cases their
   routes reference. **Behaviour change:** only the REST adapter folds route use

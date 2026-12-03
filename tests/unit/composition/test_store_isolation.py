@@ -15,7 +15,7 @@ import pytest
 from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.command import Command
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.model import BaseModel, ColumnField
 from loom.core.resources import ResourceKind
 from loom.core.stores.profile import SERVER_PROFILE
@@ -60,7 +60,7 @@ class _Models:
         del project
         return Recipe(
             profile=SERVER_PROFILE,
-            discovered=DiscoveryResult(models=self.models, use_cases=()),
+            discovered=AppComponents(models=self.models, use_cases=()),
             default_store_plugin="sqlalchemy",
         )
 
