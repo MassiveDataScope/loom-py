@@ -258,6 +258,10 @@
 
 ## 🐛 Fixes
 
+- **prometheus:** `http_requests_total` and `http_request_duration_seconds` carry the template of the
+  route that served the request; every series carried `path_template="__unmatched__"`. A request
+  that reaches no route, unmatched or rejected before routing, keeps that label; a dashboard or alert
+  that filters by it must change (#617).
 - **logger:** a record logged with `exc_info=False` is written; every format raised `TypeError` and
   lost it.
 - **command:** `CommandFields` takes a read-only snapshot even when constructed directly.

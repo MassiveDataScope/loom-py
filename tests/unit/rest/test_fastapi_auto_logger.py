@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 from starlette.middleware.cors import CORSMiddleware
 
@@ -85,3 +86,24 @@ class TestRequestObservabilityStack:
         )
 
         assert PrometheusMiddleware in [m.cls for m in app.user_middleware]
+
+    def test_metrics_publish_the_declared_route_template(self, tmp_path: Path) -> None:
+        config_path = write_project(
+            tmp_path,
+            observability={"log": {"enabled": False}, "prometheus": {"enabled": True}},
+            prefix="/records",
+            route_path="/{record_id}",
+        )
+        app = create_app(
+            config_path, metrics_registry=CollectorRegistry(), environment="development"
+        )
+
+        with TestClient(app) as client:
+            response = client.get("/records/42")
+            metrics = client.get("/metrics").text
+
+        assert response.status_code == 200
+        assert (
+            'http_requests_total{method="GET",path_template="/records/{record_id}",'
+            'status_code="200"} 1.0'
+        ) in metrics

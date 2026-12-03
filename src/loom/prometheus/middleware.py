@@ -64,8 +64,8 @@ class PrometheusMiddleware:
 
     ``path_template`` uses the route template (e.g. ``/products/{id}``)
     rather than the actual URL (e.g. ``/products/42``) to prevent
-    cardinality explosion.  Falls back to the raw path when no route
-    template is available.
+    cardinality explosion.  A request that reaches no route,
+    unmatched or rejected before routing, is labelled ``__unmatched__``.
 
     Non-HTTP scopes (WebSocket, lifespan) are passed through unchanged.
 
@@ -103,7 +103,6 @@ class PrometheusMiddleware:
             return
 
         method = str(scope.get("method", "UNKNOWN")).upper()
-        path_template = _get_path_template(scope)
         start = time.perf_counter()
         status_code: list[int] = [200]
 
@@ -116,6 +115,7 @@ class PrometheusMiddleware:
             await self._app(scope, receive, send_wrapper)
         finally:
             elapsed = time.perf_counter() - start
+            path_template = _get_path_template(scope)
             self._requests_total.labels(
                 method=method,
                 path_template=path_template,
