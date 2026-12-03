@@ -33,7 +33,6 @@ from loom.core.config import (
 )
 from loom.core.config.errors import ConfigError
 from loom.core.config.loader import convert_section
-from loom.core.discovery._utils import infer_model_from_use_case
 from loom.core.discovery.base import AppComponents
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.introspection import (
@@ -42,6 +41,7 @@ from loom.core.introspection import (
     ContributorRef,
 )
 from loom.core.logger import LogRuntime
+from loom.core.model import BaseModel
 from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.core.stores import (
     SERVER_PROFILE,
@@ -145,8 +145,8 @@ def _fold_config_interfaces(
     models = list(discovered.models)
     known_models = set(models)
     for use_case in new_use_cases:
-        model = infer_model_from_use_case(use_case)
-        if model is not None and model not in known_models:
+        model, _ = use_case.describe_main_repo()
+        if model is not None and issubclass(model, BaseModel) and model not in known_models:
             models.append(model)
             known_models.add(model)
     return discovered.with_changes(
