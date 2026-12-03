@@ -9,6 +9,15 @@
 - **discovery:** when distinct classes compare equal through a metaclass, which of them the package
   scan keeps, and in which group, may change.
 
+- **use case:** `UseCase.describe_main_repo()` is removed, with no alias.
+  **Migration:** `describe_main_repo()[0]` is `main_repo_model()`; the repository contract is no
+  longer public.
+
+- **rest:** `app.rest.interfaces` composes the model the use case holds (`main_repo_model()`), where
+  it used to read the generic base again. The result changes when a class of the hierarchy
+  overrides `__init_subclass__` without calling `super()` (no model, or the model of its parent), or
+  when a use case already defines a `main_repo_model` of its own.
+
 - **stores (sqlalchemy):** one rule for the scope sources, on `DeferredScopedSettings`, on both schema load and startup. A store with scoped tables and no `schema.scopes` is ``<path>.schema.scopes is required when a model is RowScoped: run `loom schema init <schema>` to write the derived names``, the schema-load message. A declared scope with no binding is `<path>.schema.scopes is missing a source for: <scopes>`, every missing scope, sorted.
 
   Removed, with no alias:

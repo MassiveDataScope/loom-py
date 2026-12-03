@@ -101,9 +101,14 @@ class UseCase(ABC, Generic[ModelT, ResultT, RepoT]):
         self._main_repo = value
 
     @classmethod
-    def describe_main_repo(cls) -> tuple[type[LoomStruct] | None, object]:
-        """Return the normalized main-repository contract for this use case."""
-        return cls.__loom_main_model__, cls.__loom_main_repo_contract__
+    def main_repo_model(cls) -> type[LoomStruct] | None:
+        """Return the model of the main repository.
+
+        Returns:
+            The model resolved when the class was defined, or ``None`` when none
+            was resolved.
+        """
+        return cls.__loom_main_model__
 
     @classmethod
     def _resolve_main_repo_contract(cls) -> tuple[type[LoomStruct] | None, object]:
