@@ -34,35 +34,6 @@ class TestPrometheusMiddlewareHTTP:
         return TestClient(app, raise_server_exceptions=False)
 
     @pytest.mark.parametrize(
-        ("method", "path", "path_template"),
-        [
-            pytest.param("GET", "/products/42", "/products/{product_id}", id="matched"),
-            pytest.param("POST", "/products/42", "/products/{product_id}", id="method-not-allowed"),
-            pytest.param(
-                "GET",
-                "/products/42/failure",
-                "/products/{product_id}/failure",
-                id="handler-raises",
-            ),
-            pytest.param("GET", "/unknown/42", _UNMATCHED_PATH_TEMPLATE, id="not-found"),
-        ],
-    )
-    def test_duration_carries_the_template_of_the_route_that_served_the_request(
-        self,
-        client: TestClient,
-        registry: CollectorRegistry,
-        method: str,
-        path: str,
-        path_template: str,
-    ) -> None:
-        client.request(method, path)
-
-        assert registry.get_sample_value(
-            "http_request_duration_seconds_count",
-            {"method": method, "path_template": path_template},
-        ) == pytest.approx(1.0)
-
-    @pytest.mark.parametrize(
         ("method", "path", "path_template", "status_code"),
         [
             pytest.param("GET", "/products/42", "/products/{product_id}", "200", id="matched"),
@@ -72,7 +43,7 @@ class TestPrometheusMiddlewareHTTP:
             pytest.param("GET", "/unknown/42", _UNMATCHED_PATH_TEMPLATE, "404", id="not-found"),
         ],
     )
-    def test_counter_carries_the_route_template_and_the_response_status(
+    def test_series_carry_the_route_template_and_the_response_status(
         self,
         client: TestClient,
         registry: CollectorRegistry,
@@ -83,9 +54,22 @@ class TestPrometheusMiddlewareHTTP:
     ) -> None:
         client.request(method, path)
 
+        labels = {"method": method, "path_template": path_template}
         assert registry.get_sample_value(
-            "http_requests_total",
-            {"method": method, "path_template": path_template, "status_code": status_code},
+            "http_requests_total", {**labels, "status_code": status_code}
+        ) == pytest.approx(1.0)
+        assert registry.get_sample_value(
+            "http_request_duration_seconds_count", labels
+        ) == pytest.approx(1.0)
+
+    def test_duration_carries_the_route_template_when_the_handler_raises(
+        self, client: TestClient, registry: CollectorRegistry
+    ) -> None:
+        client.get("/products/42/failure")
+
+        assert registry.get_sample_value(
+            "http_request_duration_seconds_count",
+            {"method": "GET", "path_template": "/products/{product_id}/failure"},
         ) == pytest.approx(1.0)
 
 

@@ -75,18 +75,6 @@ class TestRequestObservabilityStack:
 
         assert logging.getLogger().handlers == root_handlers
 
-    def test_prometheus_enabled_mounts_its_middleware(self, tmp_path: Path) -> None:
-        config_path = write_project(
-            tmp_path,
-            observability={"log": {"enabled": False}, "prometheus": {"enabled": True}},
-        )
-
-        app = create_app(
-            config_path, metrics_registry=CollectorRegistry(), environment="development"
-        )
-
-        assert PrometheusMiddleware in [m.cls for m in app.user_middleware]
-
     def test_metrics_publish_the_declared_route_template(self, tmp_path: Path) -> None:
         config_path = write_project(
             tmp_path,

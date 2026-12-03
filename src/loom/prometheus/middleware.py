@@ -66,6 +66,8 @@ class PrometheusMiddleware:
     rather than the actual URL (e.g. ``/products/42``) to prevent
     cardinality explosion.  A request that reaches no route,
     unmatched or rejected before routing, is labelled ``__unmatched__``.
+    The prefix of a mounted application or of ``include_router(prefix=...)``
+    may be missing from the template.
 
     Non-HTTP scopes (WebSocket, lifespan) are passed through unchanged.
 
