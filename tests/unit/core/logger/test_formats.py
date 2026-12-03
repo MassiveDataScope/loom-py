@@ -24,6 +24,7 @@ from loom.core.logger.formats import (
     MAX_VALUE_LENGTH,
     TRUNCATION_MARKER,
     JsonFormatter,
+    LambdaFormatter,
     Logfmt,
     RecordFields,
     TextFormatter,
@@ -65,6 +66,22 @@ class TestJsonFormatter:
 
         assert len(entry[_STACK]) > MAX_VALUE_LENGTH
         assert entry[_STACK].endswith("x" * MAX_VALUE_LENGTH)
+
+
+class TestExcInfo:
+    @pytest.mark.parametrize(
+        "formatter",
+        [JsonFormatter(), TextFormatter(), LambdaFormatter(json_frames=False)],
+        ids=["json", "text", "lambda"],
+    )
+    def test_a_record_without_an_exception_has_no_stack(self, formatter: logging.Formatter) -> None:
+        record = a_record()
+        record.exc_info = False  # type: ignore[assignment]
+
+        line = formatter.format(record)
+
+        assert record.getMessage() in line
+        assert _STACK not in line
 
 
 class TestTimestamp:
