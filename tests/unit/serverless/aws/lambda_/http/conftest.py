@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Unpack, cast
 
 import pytest
 import yaml
@@ -24,44 +25,62 @@ from tests.unit.serverless.aws.lambda_.http._clients import (
     lambda_client,
 )
 from tests.unit.serverless.aws.lambda_.http._contract_app import write_contract_project
+from tests.unit.serverless.aws.lambda_.http.doubles import (
+    ContractOptions,
+    ContractProject,
+    NamedProject,
+    OpenLambda,
+    OpenNamedProject,
+    Serve,
+    ServeOptions,
+)
 
 __all__ = ["application_openings"]
 
 
 @pytest.fixture(scope="module")
-def contract_project(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., str]:
+def contract_project(tmp_path_factory: pytest.TempPathFactory) -> ContractProject:
     """Write the contract project under a fresh module name; return its config path."""
 
-    def write(**options: Any) -> str:
+    def write(**options: Unpack[ContractOptions]) -> str:
         return write_contract_project(tmp_path_factory.mktemp("contract"), **options)
 
     return write
 
 
 @pytest.fixture(scope="module")
-def contract_config(contract_project: Callable[..., str]) -> str:
+def contract_config(contract_project: ContractProject) -> str:
     """One configuration and one codebase, served by both adapters."""
     return contract_project()
 
 
-def _served_as(entry: str, config: str) -> object:
+@pytest.fixture(scope="module")
+def served_as() -> Callable[[str, str], object]:
     """Compose *config* as a deployment does: only ``LOOM__APP__ENTRY`` picks the adapter."""
-    with pytest.MonkeyPatch.context() as env:
-        env.setenv("LOOM__APP__ENTRY", entry)
-        return create_app(config, environment="test")
+
+    def compose(entry: str, config: str) -> object:
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("LOOM__APP__ENTRY", entry)
+            return create_app(config, environment="test")
+
+    return compose
 
 
 @pytest.fixture(scope="module")
-def fastapi_served(contract_config: str) -> Iterator[Client]:
-    app = _served_as("fastapi", contract_config)
+def fastapi_served(
+    contract_config: str, served_as: Callable[[str, str], object]
+) -> Iterator[Client]:
+    app = served_as("fastapi", contract_config)
     assert isinstance(app, FastAPI)
     with TestClient(app) as test_client:
         yield driven_by(test_client)
 
 
 @pytest.fixture(scope="module")
-def lambda_served(contract_config: str) -> Iterator[Client]:
-    handler = _served_as("lambda", contract_config)
+def lambda_served(
+    contract_config: str, served_as: Callable[[str, str], object]
+) -> Iterator[Client]:
+    handler = served_as("lambda", contract_config)
     assert isinstance(handler, LambdaHTTPHandler)
     yield lambda_client(handler)
     handler.close()
@@ -70,17 +89,19 @@ def lambda_served(contract_config: str) -> Iterator[Client]:
 @pytest.fixture(params=["fastapi_served", "lambda_served"], ids=["fastapi", "lambda"])
 def served(request: pytest.FixtureRequest) -> Client:
     """The contract application, served by each adapter in turn."""
-    return request.getfixturevalue(request.param)
+    return cast(Client, request.getfixturevalue(request.param))
 
 
 @pytest.fixture
-def open_lambda(contract_project: Callable[..., str]) -> Iterator[Callable[..., LambdaProject]]:
+def open_lambda(contract_project: ContractProject) -> Iterator[OpenLambda]:
     """Open contract projects on Lambda handlers of their own, closed after the test."""
     opened: list[LambdaHTTPHandler] = []
 
-    def open_project(**options: Any) -> LambdaProject:
+    def open_project(**options: Unpack[ContractOptions]) -> LambdaProject:
         config = contract_project(**options)
-        handler = create_app(config, runtime=LambdaRuntime(), environment="test")
+        handler = cast(
+            LambdaHTTPHandler, create_app(config, runtime=LambdaRuntime(), environment="test")
+        )
         opened.append(handler)
         return LambdaProject(config, handler)
 
@@ -90,9 +111,41 @@ def open_lambda(contract_project: Callable[..., str]) -> Iterator[Callable[..., 
 
 
 @pytest.fixture
-def lambda_project(open_lambda: Callable[..., LambdaProject]) -> LambdaProject:
+def lambda_project(open_lambda: OpenLambda) -> LambdaProject:
     """The contract project on a Lambda handler of its own, closed after the test."""
     return open_lambda()
+
+
+@pytest.fixture
+def project(contract_project: ContractProject) -> OpenNamedProject:
+    """Write the contract project with *entry* and *functions*."""
+
+    def open_project(entry: str, functions: Mapping[str, object]) -> NamedProject:
+        path = Path(contract_project())
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config["app"]["entry"] = entry
+        config["lambda"] = {"functions": deepcopy(dict(functions))}
+        return NamedProject(config, path)
+
+    return open_project
+
+
+@pytest.fixture
+def serve() -> Iterator[Serve]:
+    """Compose from configuration alone; close every handler after the test."""
+    closes: list[Callable[[], None]] = []
+
+    def compose(path: str, **options: Unpack[ServeOptions]) -> object:
+        options.setdefault("environment", "test")
+        handler = create_app(path, **options)
+        close = getattr(handler, "close", None)
+        if close is not None:
+            closes.append(close)
+        return handler
+
+    yield compose
+    for close in closes:
+        close()
 
 
 @pytest.fixture(
