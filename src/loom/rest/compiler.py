@@ -55,6 +55,7 @@ from loom.core.stores.repository.cursor import cursor_carries
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
 from loom.core.use_case.field_ref import FieldRef
 from loom.core.use_case.outcome import Created
+from loom.core.use_case.use_case import UseCase
 from loom.rest.constants import QueryParam
 from loom.rest.event import RestEvent
 from loom.rest.model import (
@@ -245,43 +246,60 @@ class InterfaceCompilationError(Exception):
     """
 
 
-def _execute_hints(use_case_type: type[Any]) -> dict[str, Any]:
-    try:
-        return typing.get_type_hints(use_case_type.execute)
-    except Exception:
-        return {}
+@dataclass(frozen=True, slots=True)
+class _ExecuteSignature:
+    """The execute signature of a use case exposed through REST."""
 
+    use_case: type[UseCase[Any, Any, Any]]
 
-def _split_created(use_case_type: type[Any]) -> tuple[Any, Any]:
-    """Split the result type of ``execute`` around its ``Created`` member.
+    def param_types(self) -> tuple[tuple[str, Any], ...]:
+        """Named parameters in signature order, with raw annotations as fallback."""
+        signature = inspect.signature(self.use_case.execute)
+        hints = self._hints()
 
-    Args:
-        use_case_type: Use case whose ``execute`` return annotation is read.
+        result: list[tuple[str, Any]] = []
+        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        for name, param in signature.parameters.items():
+            if name == "self" or param.kind in variadic:
+                continue
+            annotation = hints.get(name, param.annotation)
+            result.append((name, annotation))
+        return tuple(result)
 
-    Returns:
-        The result type without ``Created``, answered with the route's
-        status, and the type ``Created`` wraps, answered with ``201``; that
-        second item is ``None`` when the result names no ``Created``.
+    def result_types(self) -> tuple[Any, Any]:
+        """The result types for the route status and for ``201``.
 
-    Raises:
-        InterfaceCompilationError: ``Created`` appears more than once, is not
-            parameterised, or wraps a type that is not another member of the
-            result union.
-    """
-    result_type = _execute_hints(use_case_type).get("return", Any)
-    members = Annotation(result_type).alternatives
-    created = [m for m in members if m is Created or typing.get_origin(m) is Created]
-    if not created:
-        return result_type, None
-    others = tuple(m for m in members if m not in created)
-    wrapped = typing.get_args(created[0])
-    if len(created) > 1 or not wrapped or wrapped[0] not in others:
-        raise InterfaceCompilationError(
-            f"{use_case_type.__qualname__}.execute returns {result_type!r}: a use case "
-            "that may create declares `T | Created[T]`, with one Created wrapping "
-            "one of the other members of the result."
-        )
-    return functools.reduce(operator.or_, others), wrapped[0]
+        Returns:
+            The result type without ``Created``, answered with the route's
+            status, and the type ``Created`` wraps, answered with ``201``; that
+            second item is ``None`` when the result names no ``Created``.
+
+        Raises:
+            InterfaceCompilationError: ``Created`` appears more than once, is not
+                parameterised, or wraps a type that is not another member of the
+                result union.
+        """
+        result_type = self._hints().get("return", Any)
+        members = Annotation(result_type).alternatives
+        created = [m for m in members if m is Created or typing.get_origin(m) is Created]
+        if not created:
+            return result_type, None
+        others = tuple(m for m in members if m not in created)
+        wrapped = typing.get_args(created[0])
+        if len(created) > 1 or not wrapped or wrapped[0] not in others:
+            raise InterfaceCompilationError(
+                f"{self.use_case.__qualname__}.execute returns {result_type!r}: a use case "
+                "that may create declares `T | Created[T]`, with one Created wrapping "
+                "one of the other members of the result."
+            )
+        return functools.reduce(operator.or_, others), wrapped[0]
+
+    def _hints(self) -> dict[str, Any]:
+        """Resolved annotations, or an empty mapping when resolution fails."""
+        try:
+            return typing.get_type_hints(self.use_case.execute)
+        except Exception:
+            return {}
 
 
 _SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
@@ -302,37 +320,42 @@ class QueryField:
     required: bool
     schema: Mapping[str, Any]
 
+    @classmethod
+    def from_schema(
+        cls, name: str, prop: Mapping[str, Any], required: bool, definitions: Mapping[str, Any]
+    ) -> typing.Self:
+        """Build a scalar query field from its JSON Schema.
 
-def _declared_query_fields(query_type: type[Any]) -> tuple[QueryField, ...]:
-    """Read the query parameters a ``Query()`` type declares, in declaration order.
+        Raises:
+            InvalidValue: The field schema cannot be carried by a query parameter.
+        """
+        schema = without_null(prop)
+        target = definition(schema, definitions)
+        if "enum" not in target and target.get("type") not in _SCALAR_TYPES:
+            raise InvalidValue(
+                f"query field {name!r} must be a string (UUID, date-time and other string "
+                "formats included), integer, number, boolean, enum or Literal, optionally None."
+            )
+        ref = schema.get(REF)
+        if ref is not None:
+            schema = {**schema, DEFS: {ref.removeprefix(DEFS_PREFIX): target}}
+        return cls(name=name, required=required, schema=schema)
 
-    Raises:
-        ValueError: A field is not a scalar a query parameter can carry.
-    """
-    document = loom_type(query_type).schema()
-    definitions = document.get(DEFS, {})
-    root = definition(document, definitions)
-    required = set(root.get("required", ()))
-    return tuple(
-        _query_field(name, prop, name in required, definitions)
-        for name, prop in root.get("properties", {}).items()
-    )
+    @classmethod
+    def declared_by(cls, query_type: type[Any]) -> tuple[QueryField, ...]:
+        """Read the query parameters a ``Query()`` type declares, in declaration order.
 
-
-def _query_field(
-    name: str, prop: Mapping[str, Any], required: bool, definitions: Mapping[str, Any]
-) -> QueryField:
-    schema = without_null(prop)
-    target = definition(schema, definitions)
-    if "enum" not in target and target.get("type") not in _SCALAR_TYPES:
-        raise InvalidValue(
-            f"query field {name!r} must be a string (UUID, date-time and other string "
-            "formats included), integer, number, boolean, enum or Literal, optionally None."
+        Raises:
+            InvalidValue: A field is not a scalar a query parameter can carry.
+        """
+        document = loom_type(query_type).schema()
+        definitions = document.get(DEFS, {})
+        root = definition(document, definitions)
+        required = set(root.get("required", ()))
+        return tuple(
+            cls.from_schema(name, prop, name in required, definitions)
+            for name, prop in root.get("properties", {}).items()
         )
-    ref = schema.get(REF)
-    if ref is not None:
-        schema = {**schema, DEFS: {ref.removeprefix(DEFS_PREFIX): target}}
-    return QueryField(name=name, required=required, schema=schema)
 
 
 @dataclass(frozen=True)
@@ -526,7 +549,7 @@ class _ColumnPolicy:
                     f"{self.model.__name__}."
                 )
             resolved[name] = columns[name]
-        shown = _response_fields(self.response)
+        shown = self._response_fields()
         for name in resolved:
             if shown is None or name not in shown:
                 raise InterfaceCompilationError(
@@ -542,7 +565,7 @@ class _ColumnPolicy:
         if self.model is None:
             return
         annotations = ModelDeclaration(self.model).scalar_column_annotations()
-        shown = _response_fields(self.response)
+        shown = self._response_fields()
         for name in key:
             if not cursor_carries(annotations.get(name)):
                 raise InterfaceCompilationError(
@@ -569,32 +592,33 @@ class _ColumnPolicy:
             )
         return ".".join(entry.path)
 
+    def _response_fields(self) -> frozenset[str] | None:
+        """Fields every response item shows, or ``None`` when its type does not say.
 
-def _response_fields(response: Any) -> frozenset[str] | None:
-    """Fields every item of ``response`` shows, or ``None`` when its type does not say.
-
-    A ``PageResult[T]``, ``CursorResult[T]`` or ``list[T]`` shows the fields of
-    ``T``: a msgspec struct's fields, or a pydantic model's fields not
-    declared ``exclude=True``. A union shows those all its members share.
-    """
-    shown: frozenset[str] | None = None
-    for member in Annotation(response).alternatives:
-        if member is type(None):
-            continue
-        container = typing.get_origin(member)
-        item = (
-            typing.get_args(member)[0] if container in (PageResult, CursorResult, list) else member
-        )
-        if isinstance(item, type) and issubclass(item, msgspec.Struct):
-            fields = frozenset(field.name for field in msgspec.structs.fields(item))
-        elif is_pydantic_model(item):
-            fields = frozenset(
-                name for name, info in item.model_fields.items() if info.exclude is not True
+        A ``PageResult[T]``, ``CursorResult[T]`` or ``list[T]`` shows the fields of
+        ``T``: a msgspec struct's fields, or a pydantic model's fields not
+        declared ``exclude=True``. A union shows those all its members share.
+        """
+        shown: frozenset[str] | None = None
+        for member in Annotation(self.response).alternatives:
+            if member is type(None):
+                continue
+            container = typing.get_origin(member)
+            item = (
+                typing.get_args(member)[0]
+                if container in (PageResult, CursorResult, list)
+                else member
             )
-        else:
-            return None
-        shown = fields if shown is None else shown & fields
-    return shown
+            if isinstance(item, type) and issubclass(item, msgspec.Struct):
+                fields = frozenset(field.name for field in msgspec.structs.fields(item))
+            elif is_pydantic_model(item):
+                fields = frozenset(
+                    name for name, info in item.model_fields.items() if info.exclude is not True
+                )
+            else:
+                return None
+            shown = fields if shown is None else shown & fields
+        return shown
 
 
 class RestInterfaceCompiler:
@@ -758,7 +782,7 @@ class RestInterfaceCompiler:
                     effective_allow_pagination_override=pagination_override,
                     read_only=mounted.method == "GET",
                     interface_tags=interface.tags,
-                    execute_param_types=self._resolve_execute_param_types(route.use_case),
+                    execute_param_types=_ExecuteSignature(route.use_case).param_types(),
                     effective_requires_roles=self._resolve_requires_roles(route, interface),
                     effective_max_limit=self._defaults.max_limit,
                     query_fields=self._resolve_query_fields(where, takes_query_spec, route, plan),
@@ -808,7 +832,7 @@ class RestInterfaceCompiler:
                 f"references {route.use_case.__qualname__!r} which has not been "
                 "compiled.  Pass it to create_kernel(use_cases=[...]) first."
             )
-        result_type, created_type = _split_created(route.use_case)
+        result_type, created_type = _ExecuteSignature(route.use_case).result_types()
         if created_type is not None and route.status_code == HTTPStatus.CREATED:
             raise InterfaceCompilationError(
                 f"{iface_name}: route ({route.method.upper()}, {route.path!r}) has "
@@ -829,7 +853,7 @@ class RestInterfaceCompiler:
                 f"{where}: Query() cannot be combined with a QuerySpec parameter."
             )
         try:
-            fields = _declared_query_fields(binding.query_type)
+            fields = QueryField.declared_by(binding.query_type)
         except ValueError as exc:
             raise InterfaceCompilationError(f"{where}: {exc}") from exc
         clashes = [
@@ -883,19 +907,3 @@ class RestInterfaceCompiler:
         if interface.allow_pagination_override is not None:
             return interface.allow_pagination_override
         return self._defaults.allow_pagination_override
-
-    def _resolve_execute_param_types(
-        self,
-        use_case_type: type[Any],
-    ) -> tuple[tuple[str, Any], ...]:
-        signature = inspect.signature(use_case_type.execute)
-        hints = _execute_hints(use_case_type)
-
-        result: list[tuple[str, Any]] = []
-        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        for name, param in signature.parameters.items():
-            if name == "self" or param.kind in variadic:
-                continue
-            annotation = hints.get(name, param.annotation)
-            result.append((name, annotation))
-        return tuple(result)
