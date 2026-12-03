@@ -88,7 +88,7 @@ class TestModelsOfConfigInterfaces:
             pytest.param([CheckDraft], (), id="struct-that-is-not-a-model"),
         ],
     )
-    def test_the_models_of_the_use_cases_are_composed(
+    def test_the_use_cases_and_their_models_are_composed(
         self, use_cases: list[type[UseCase[Any, Any]]], models: tuple[type[BaseModel], ...]
     ) -> None:
         routes = [
@@ -104,7 +104,7 @@ class TestModelsOfConfigInterfaces:
 
         components, _ = served_routes(composition_project(ConfigContext.from_dict({"app": app})))
 
-        assert components.models == models
+        assert (components.models, components.use_cases) == (models, tuple(use_cases))
 
 
 class TestBuildInterfacesFromConfig:

@@ -74,14 +74,14 @@ class TestExcInfo:
         [JsonFormatter(), TextFormatter(), LambdaFormatter(json_frames=False)],
         ids=["json", "text", "lambda"],
     )
-    def test_a_record_without_an_exception_has_no_stack(self, formatter: logging.Formatter) -> None:
+    def test_exc_info_false_is_written_on_one_line(self, formatter: logging.Formatter) -> None:
         record = a_record()
         record.exc_info = False  # type: ignore[assignment]
 
         line = formatter.format(record)
 
         assert record.getMessage() in line
-        assert _STACK not in line
+        assert len(line.splitlines()) == 1
 
 
 class TestTimestamp:
