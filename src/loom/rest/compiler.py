@@ -745,8 +745,8 @@ class RestInterfaceCompiler:
                 )
             seen[key] = route
 
-            path = RouteKey.from_route(interface, route).full_path
-            where = f"{iface_name}: route ({route.method.upper()}, {route.path!r})"
+            mounted = RouteKey.from_route(interface, route)
+            where = f"{iface_name}: route ({mounted.method}, {route.path!r})"
             takes_query_spec = any(
                 Annotation(pb.annotation).admits(QuerySpec) for pb in plan.param_bindings
             )
@@ -754,7 +754,7 @@ class RestInterfaceCompiler:
             pagination_override = self._resolve_allow_pagination_override(route, interface)
             columns = _ColumnPolicy(
                 where=where,
-                path=path,
+                path=mounted.full_path,
                 model=route.use_case.main_repo_model(),
                 takes_query_spec=takes_query_spec,
                 response=result_type,
@@ -765,13 +765,13 @@ class RestInterfaceCompiler:
                 CompiledRoute(
                     interface_name=iface_name,
                     route=route,
-                    full_path=path,
+                    full_path=mounted.full_path,
                     effective_pagination_mode=pagination,
                     effective_profile_default=self._resolve_profile_default(route, interface),
                     effective_allowed_profiles=self._resolve_allowed_profiles(route, interface),
                     effective_expose_profile=self._resolve_expose_profile(route, interface),
                     effective_allow_pagination_override=pagination_override,
-                    read_only=route.method.upper() == "GET",
+                    read_only=mounted.method == "GET",
                     interface_tags=interface.tags,
                     execute_param_types=self._resolve_execute_param_types(route.use_case),
                     effective_requires_roles=self._resolve_requires_roles(route, interface),

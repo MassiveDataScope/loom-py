@@ -523,11 +523,11 @@ class TestCompileSources:
     ) -> None:
         class Orders(RestInterface[str]):
             prefix = "/orders"
-            routes = (make(RestRoute, use_case=GetUserUseCase, method="GET", path=""),)
+            routes = (make(RestRoute, use_case=GetUserUseCase, method="POST", path=""),)
 
         class Duplicate(RestInterface[str]):
             prefix = "/orders"
-            routes = (make(RestRoute, use_case=CreateUserUseCase, method="GET", path=""),)
+            routes = (make(RestRoute, use_case=CreateUserUseCase, method="post", path=""),)
 
         declared: dict[str, list[type[RestInterface[str]]]] = {"python": [], "config": []}
         declared[first_origin].append(Orders)
@@ -538,21 +538,30 @@ class TestCompileSources:
             rest_compiler.compile_sources(sources)
 
         assert str(error.value) == (
-            f"route (GET, '/orders') is declared twice: {first_label} ({Orders.__qualname__}) "
+            f"route (POST, '/orders') is declared twice: {first_label} ({Orders.__qualname__}) "
             f"and {second_label} ({Duplicate.__qualname__}). "
             f"A route may be declared by only one origin; {advice}"
         )
 
     @pytest.mark.parametrize(
-        ("declared", "candidates"),
+        ("declared", "missing", "named", "candidates"),
         [
-            ([], "no Python-declared route is eligible for disablement."),
+            (
+                [],
+                [("get", "/orders/missing"), ("DELETE", "/orders/absent")],
+                "(DELETE, '/orders/absent'), (GET, '/orders/missing')",
+                "no Python-declared route is eligible for disablement.",
+            ),
             (
                 [("post", ""), ("get", "/00")],
+                [("get", "/orders/missing")],
+                "(GET, '/orders/missing')",
                 "eligible routes are: (GET, '/orders/00'), (POST, '/orders').",
             ),
             (
                 [("get", f"/{number:02}") for number in reversed(range(25))],
+                [("get", "/orders/missing")],
+                "(GET, '/orders/missing')",
                 "eligible routes are: "
                 "(GET, '/orders/00'), (GET, '/orders/01'), (GET, '/orders/02'), "
                 "(GET, '/orders/03'), (GET, '/orders/04'), (GET, '/orders/05'), "
@@ -569,6 +578,8 @@ class TestCompileSources:
         self,
         rest_compiler: RestInterfaceCompiler,
         declared: list[tuple[str, str]],
+        missing: list[tuple[str, str]],
+        named: str,
         candidates: str,
     ) -> None:
         class Orders(RestInterface[str]):
@@ -581,14 +592,14 @@ class TestCompileSources:
         sources = make(
             RouteSources,
             python=[Orders, Orders] if declared else [],
-            disabled=[("get", "/orders/missing"), ("DELETE", "/orders/absent")],
+            disabled=missing,
         )
 
         with pytest.raises(InterfaceCompilationError) as error:
             rest_compiler.compile_sources(sources)
 
         assert str(error.value) == (
-            "app.rest.disable_routes names (DELETE, '/orders/absent'), (GET, '/orders/missing'), "
+            f"app.rest.disable_routes names {named}, "
             "which matches no route declared by a Python interface. This only covers routes "
             "declared in code (Python RestInterface subclasses) — a config-declared route is "
             "removed by deleting it from app.rest.interfaces, and a route mounted outside "
