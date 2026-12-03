@@ -268,7 +268,7 @@ A `Recipe` is a frozen dataclass:
 | Field | Meaning |
 |---|---|
 | `profile` | Pool defaults of the entry point: `SERVER_PROFILE`, `WORKER_PROFILE`, `STREAMING_PROFILE` or your own `RuntimeProfile`. A key in `stores.default.pool` still wins. |
-| `discovered` | The `AppComponents` to compile: models, use cases, interfaces, agent specs, after whatever the runtime added or pruned. |
+| `discovered` | The `AppComponents` to compile: models, use cases, classes (the REST adapter finds its interfaces in them), agent specs, after whatever the runtime added or pruned. |
 | `default_store_plugin` | Store plugin of the default store when `stores.default` is not declared. Default `none`. |
 | `check_scope` | A `CheckScope`: configuration paths whose deploy checks the entry point requires or leaves out, such as `CheckScope.without_rest()` for a worker. |
 | `agents` | Whether the entry point hosts the agent host; without it an `ai` section is ignored. Default `False`. |
