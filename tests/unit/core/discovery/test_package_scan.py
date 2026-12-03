@@ -18,6 +18,7 @@ from loom.core.stores import SERVER_PROFILE
 from loom.core.use_case.use_case import UseCase
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.testing import make
 from tests.helpers.package_writer import PackageWriter
 
 _MODEL = (
@@ -27,13 +28,7 @@ _MODEL = (
     "    id: int\n"
 )
 
-
-class _EqualToAny(type):
-    def __eq__(cls, other: object) -> bool:
-        return isinstance(other, _EqualToAny)
-
-    def __hash__(cls) -> int:
-        return 0
+_CONCRETE = {"execute": lambda self: None, "install": lambda self, container: None}
 
 
 class TestFromClasses:
@@ -49,18 +44,20 @@ class TestFromClasses:
     def test_a_class_of_two_kinds_belongs_to_the_first(
         self, first: type[Any], second: type[Any], field: str
     ) -> None:
-        both = type("Both", (second, first), {"__tablename__": "both"})
+        both = type("Both", (second, first), {**_CONCRETE, "__tablename__": "both"})
 
         components = AppComponents.from_classes([both], agent_specs=["agents/*.yaml"])
 
-        empty = AppComponents(models=(), use_cases=(), agent_specs=("agents/*.yaml",))
-        assert components == empty.with_changes(**{field: (both,), "classes": (both,)})
+        expected = {"models": (), "use_cases": (), field: (both,), "classes": (both,)}
+        assert components == make(AppComponents, agent_specs=("agents/*.yaml",), **expected)
 
-    def test_a_class_equal_to_one_of_another_kind_is_kept(self) -> None:
-        plain = _EqualToAny("Plain", (), {})
-        callback = _EqualToAny("Callback", (JobCallback,), {})
+    def test_keeps_the_given_order_and_groups_a_repeated_class_once(self) -> None:
+        beta, alpha = (type(name, (JobCallback,), {}) for name in ("Beta", "Alpha"))
 
-        assert AppComponents.from_classes([plain, callback]).callbacks == (callback,)
+        components = AppComponents.from_classes(iter([beta, alpha, beta, int]))
+
+        assert components.callbacks == (beta, alpha)
+        assert components.classes == (beta, alpha, beta, int)
 
 
 class TestPackageScan:

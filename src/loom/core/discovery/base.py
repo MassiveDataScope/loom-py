@@ -55,9 +55,11 @@ class AppComponents:
             The components, with *classes* unchanged in ``classes``.
         """
         found = tuple(classes)
-        groups: defaultdict[type[Any] | None, dict[type[Any], None]] = defaultdict(dict)
+        groups: defaultdict[type[Any], dict[type[Any], None]] = defaultdict(dict)
         for candidate in found:
-            groups[cls._kind_of(candidate)].setdefault(candidate)
+            kind = cls._kind_of(candidate)
+            if kind is not None:
+                groups[kind].setdefault(candidate)
         return cls(
             models=tuple(groups[BaseModel]),
             use_cases=tuple(groups[UseCase]),
