@@ -33,13 +33,11 @@ from loom.core.cache.wiring import CacheGateways, cache_module, cache_module_for
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.errors import InvalidType
-from loom.core.model.redaction import RedactedMap
 from loom.core.stores.repository import RepositoryDecorator
 from loom.core.stores.repository.capabilities import Listable, Readable
 from tests.helpers.loggers import CapturedLog
 
 from ._doubles import (
-    MEMORY_BACKEND,
     SERIALIZED_BACKEND,
     AcmeCacheWidget,
     CachedWidgetRepository,
@@ -78,16 +76,6 @@ class _TaggingDecorator:
         return _Tagged(repository)
 
 
-def _two_aliases() -> CacheConfig:
-    return CacheConfig(
-        aiocache_alias="data",
-        counter_alias="counters",
-        aiocache_config=RedactedMap(
-            {"data": dict(SERIALIZED_BACKEND), "counters": dict(MEMORY_BACKEND)}
-        ),
-    )
-
-
 def _container(*modules: Module) -> LoomContainer:
     container = LoomContainer()
     for module in modules:
@@ -112,7 +100,7 @@ class TestDecoration:
         assert container.resolve(Readable[AcmeCacheWidget]) is primary
         assert container.resolve(Listable[AcmeCacheWidget]) is primary
 
-    @pytest.mark.parametrize("cache_first", [False, True])
+    @pytest.mark.parametrize("cache_first", [False, True], ids=("repository-first", "cache-first"))
     def test_an_unmarked_repository_is_served_bare(
         self, repository_module: Module, cache_first: bool, single_alias: CacheConfig
     ) -> None:
@@ -148,8 +136,8 @@ class TestDecoration:
             {CacheKey.SLOT: "RepositoryDecorator", CacheKey.KEPT_BINDING: "_TaggingDecorator"}
         ]
 
-    def test_two_aliases_open_two_gateways(self) -> None:
-        container = _container(cache_module(_two_aliases()))
+    def test_two_aliases_open_two_gateways(self, two_aliases: CacheConfig) -> None:
+        container = _container(cache_module(two_aliases))
 
         gateways = container.resolve(CacheGateways)
 
@@ -200,9 +188,9 @@ class TestIncompleteRepository:
 
 class TestInvalidationThroughTheContainer:
     async def test_the_second_read_is_served_from_the_cache(
-        self, repository_module: Module, builder: SpyBuilder
+        self, repository_module: Module, builder: SpyBuilder, two_aliases: CacheConfig
     ) -> None:
-        container = _container(repository_module, cache_module(_two_aliases()))
+        container = _container(repository_module, cache_module(two_aliases))
         wrapped = container.resolve_repo(AcmeCacheWidget)
         inner = builder.built[0]
         assert isinstance(inner, CachedWidgetRepository)
@@ -213,9 +201,9 @@ class TestInvalidationThroughTheContainer:
         assert inner.get_by_id_calls == 1
 
     async def test_a_committed_write_sends_the_next_read_through(
-        self, repository_module: Module, builder: SpyBuilder
+        self, repository_module: Module, builder: SpyBuilder, two_aliases: CacheConfig
     ) -> None:
-        container = _container(repository_module, cache_module(_two_aliases()))
+        container = _container(repository_module, cache_module(two_aliases))
         wrapped = container.resolve_repo(AcmeCacheWidget)
         inner = builder.built[0]
         await wrapped.get_by_id(1)
@@ -385,14 +373,16 @@ class TestCachedCallsBinding:
         assert container.resolve(RepositoryDecorator) is _user_decorator
         assert isinstance(cached_calls(container), _ConfiguredCalls)
 
-    async def test_the_configured_binder_writes_to_the_data_alias(self) -> None:
+    async def test_the_configured_binder_writes_to_the_data_alias(
+        self, two_aliases: CacheConfig
+    ) -> None:
         """The binder is built over the data gateway, never the counter one.
 
         The counter alias carries generation numbers and is configured without
         the entity serializer; a payload written there is spec 009's separation
         broken, and an ``isinstance`` check cannot see which gateway went in.
         """
-        container = _container(cache_module(_two_aliases()))
+        container = _container(cache_module(two_aliases))
 
         answer = await cached_calls(container).wrap(fetch_answer)("q")
 

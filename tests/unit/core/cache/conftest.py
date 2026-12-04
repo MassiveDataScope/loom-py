@@ -14,6 +14,7 @@ from loom.testing import make
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 
 from ._doubles import (
+    MEMORY_BACKEND,
     SERIALIZED_BACKEND,
     AcmeCacheWidget,
     CachedWidgetRepository,
@@ -70,3 +71,15 @@ def incomplete_repository_container(
     repository_module(container)
     cache_module(single_alias)(container)
     return container
+
+
+@pytest.fixture
+def two_aliases() -> CacheConfig:
+    return make(
+        CacheConfig,
+        aiocache_alias="data",
+        counter_alias="counters",
+        aiocache_config=RedactedMap(
+            {"data": dict(SERIALIZED_BACKEND), "counters": dict(MEMORY_BACKEND)}
+        ),
+    )
