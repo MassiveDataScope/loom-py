@@ -47,6 +47,8 @@
   This happens during module installation, before `seal()`, and applies to
   default bindings and registered classes using the store builder, including
   DynamoDB and Mongo subclasses.
+  If builder selection raises `InvalidType`, the installation leaves the
+  container unchanged.
   `build_repository_harness` raises the same `InvalidType` for non-persistible
   models that select the SQLAlchemy builder. Supply a repository instance or a
   declared builder to serve such a model. The harness calls a registered class
@@ -60,7 +62,11 @@
   `RepositoryBuildContext`. Pass a store backend's builder as `builder=` and its
   repository class as `repository_type=` to `for_store`. A registered class outside the
   store's family whose constructor takes arguments declares
-  `repository_for(..., builder=...)`.
+  `repository_for(..., builder=...)`. Direct calls to
+  `SQLAlchemyRepositoryBuilder`, `DynamoDBRepositoryBuilder` or
+  `MongoRepositoryBuilder` assume a context already validated by
+  `RepositoryRegistration.builder_for` because those builders no longer check
+  whether the model is persistible.
 - **repository:** `get_repository_registration(Sub)` returns `None` if only a
   parent model is registered. A store serving only the subclass no longer binds
   the parent's repository keys.

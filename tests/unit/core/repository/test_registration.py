@@ -7,7 +7,7 @@ import pytest
 from loom.core.config import ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import BaseModel, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE, store_binding
 from loom.core.stores.repository import (
@@ -19,6 +19,7 @@ from loom.core.stores.repository import (
     Listable,
     Readable,
     RepositoryCatalog,
+    RepositoryRegistrationModule,
     Updatable,
 )
 from loom.core.stores.repository.registration import (
@@ -330,6 +331,40 @@ class TestRepositoryRegistrationModule:
         container.seal()
 
         assert recorder.builds == {Order: 1}
+
+    def test_refused_install_leaves_the_store_available_for_retry(
+        self,
+        repository_container: RepositoryContainerFactory,
+        registered_repository: RepositoryRegistrationFactory,
+        builder: CountingBuilder,
+    ) -> None:
+        container = LoomContainer()
+        registered_repository(Order, DefaultOrderRepository)
+        registered_repository(OrderView, DefaultOrderRepository)
+
+        with pytest.raises(InvalidType):
+            repository_container(
+                ORDER_MODELS,
+                explicit_models=(Order, OrderView),
+                repository_type=DefaultOrderRepository,
+                container=container,
+            )
+        refused_bindings = tuple(container.bindings())
+
+        retry_builder = CountingBuilder()
+        RepositoryRegistrationModule.for_store(
+            models=ORDER_MODELS[DEFAULT_STORE],
+            builder=retry_builder,
+            repository_type=DefaultOrderRepository,
+            store=DEFAULT_STORE,
+        )(container)
+        container.resolve_repo(Order)
+
+        assert (dict(builder.builds), dict(retry_builder.builds), refused_bindings) == (
+            {},
+            {Order: 1},
+            (),
+        )
 
     def test_installs_standard_then_custom_aliases_in_declaration_order(
         self,

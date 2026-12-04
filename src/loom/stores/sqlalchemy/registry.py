@@ -101,7 +101,11 @@ def build_sqlalchemy_repository_registration_module(
     builds the default and the registered repositories of the family.
     """
 
-    register = RepositoryRegistrationModule.for_store(
+    def register_dependencies(container: LoomContainer) -> None:
+        register_session_manager(container, session_manager)
+        register_cursor_codec(container, cursor_codec)
+
+    return RepositoryRegistrationModule.for_store(
         models=models,
         explicit_models=logical_models,
         builder=SQLAlchemyRepositoryBuilder(
@@ -109,11 +113,5 @@ def build_sqlalchemy_repository_registration_module(
         ),
         repository_type=repository_type,
         store=session_manager.store,
+        dependencies=register_dependencies,
     )
-
-    def _register_with_session(container: LoomContainer) -> None:
-        register_session_manager(container, session_manager)
-        register_cursor_codec(container, cursor_codec)
-        register(container)
-
-    return _register_with_session

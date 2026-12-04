@@ -206,6 +206,7 @@ class RepositoryRegistrationModule:
     builder: RepositoryBuilder
     repository_type: type[Any]
     store: StoreKey
+    dependencies: Callable[[LoomContainer], None] | None = None
 
     @classmethod
     def for_store(
@@ -216,6 +217,7 @@ class RepositoryRegistrationModule:
         builder: RepositoryBuilder,
         repository_type: type[Any],
         store: StoreKey,
+        dependencies: Callable[[LoomContainer], None] | None = None,
     ) -> RepositoryRegistrationModule:
         """Snapshot registered and default bindings before container installation.
 
@@ -228,6 +230,9 @@ class RepositoryRegistrationModule:
                 models are built as, and the family whose registered subclasses the
                 store's builder builds.
             store: Key of the store the repositories belong to.
+            dependencies: Registers the store's own infrastructure; runs only after
+                every binding's builder is chosen, so a refused module leaves the
+                container as it was.
         """
         specs: dict[type[LoomStruct], RepositoryBindingSpec] = {}
         for model in dict.fromkeys((*explicit_models, *models)):
@@ -243,26 +248,29 @@ class RepositoryRegistrationModule:
             builder=builder,
             repository_type=repository_type,
             store=store,
+            dependencies=dependencies,
         )
 
     def __call__(self, container: LoomContainer) -> None:
         """Register the store-keyed builder and install repository providers.
 
-        Each binding's builder is chosen here, once. The store's builder is looked
-        up in the container only when a repository is built, so its dependencies
-        may be registered after this module.
+        Choose each binding's builder once before registering any dependencies or
+        bindings. Look up the store builder only when a repository is built, so
+        its dependencies may also be registered after this module.
         """
         builder_key = store_binding(RepositoryBuilder, self.store)
-        if not container.is_registered(builder_key):
-            container.register_instance(builder_key, self.builder)
 
         def store_lookup(context: RepositoryBuildContext) -> Any:
             return container.resolve(builder_key)(context)
 
-        for spec in self.specs:
-            spec.bind(
-                container,
-                spec.provider(
-                    container, spec.registration.builder_for(store_lookup, self.repository_type)
-                ),
-            )
+        selections = [
+            (spec, spec.registration.builder_for(store_lookup, self.repository_type))
+            for spec in self.specs
+        ]
+        if self.dependencies is not None:
+            self.dependencies(container)
+        if not container.is_registered(builder_key):
+            container.register_instance(builder_key, self.builder)
+
+        for spec, builder in selections:
+            spec.bind(container, spec.provider(container, builder))

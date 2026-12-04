@@ -111,7 +111,7 @@ def build_mongo_repository_registration_module(
             no ``builder``.
         logical_models: Extra models with explicit ``repository_for`` registrations.
     """
-    register = RepositoryRegistrationModule.for_store(
+    return RepositoryRegistrationModule.for_store(
         models=models,
         explicit_models=logical_models,
         builder=MongoRepositoryBuilder(
@@ -123,13 +123,8 @@ def build_mongo_repository_registration_module(
         ),
         repository_type=repository_type,
         store=store,
+        dependencies=lambda container: register_cursor_codec(container, cursor_codec),
     )
-
-    def _register_with_database(container: LoomContainer) -> None:
-        register_cursor_codec(container, cursor_codec)
-        register(container)
-
-    return _register_with_database
 
 
 __all__ = [
