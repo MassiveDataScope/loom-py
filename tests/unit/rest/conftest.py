@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+import types
+from typing import Any, Unpack
 
 import pytest
 
@@ -13,7 +14,18 @@ from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.composition import application_openings, fixture_project
 from tests.helpers.served_error import ServedError
-from tests.unit.rest.doubles import CompileRoute
+from tests.unit.rest.doubles import (
+    Book,
+    CompileBooks,
+    CompileColumns,
+    CompileRoute,
+    CreateUserUseCase,
+    GetUserUseCase,
+    ListUsersUseCase,
+    PrepareRoute,
+    RestInterfaceFactory,
+    RestInterfaceOptions,
+)
 
 __all__ = ["application_openings", "fixture_project", "served_error"]
 
@@ -25,22 +37,100 @@ def served_error() -> ServedError:
 
 
 @pytest.fixture
-def compile_route() -> CompileRoute:
+def use_case_compiler() -> UseCaseCompiler:
+    compiler = UseCaseCompiler()
+    for use_case in (CreateUserUseCase, GetUserUseCase, ListUsersUseCase):
+        compiler.compile(use_case)
+    return compiler
+
+
+@pytest.fixture
+def rest_compiler(use_case_compiler: UseCaseCompiler) -> RestInterfaceCompiler:
+    return RestInterfaceCompiler(use_case_compiler)
+
+
+@pytest.fixture
+def rest_interface() -> RestInterfaceFactory:
+    """Declare an interface under ``/users``; ``prefix=None`` or no routes inherits them."""
+
+    def declare(
+        *routes: RestRoute,
+        prefix: str | None = "/users",
+        name: str = "IFace",
+        model: type[Any] = str,
+        **attrs: Unpack[RestInterfaceOptions],
+    ) -> type[RestInterface[Any]]:
+        namespace: dict[str, object] = {**attrs}
+        if prefix is not None:
+            namespace["prefix"] = prefix
+        if routes:
+            namespace["routes"] = routes
+        return types.new_class(
+            name,
+            (types.GenericAlias(RestInterface, model),),
+            exec_body=lambda ns: ns.update(namespace),
+        )
+
+    return declare
+
+
+@pytest.fixture
+def compile_books(
+    rest_interface: RestInterfaceFactory, compile_columns: CompileColumns
+) -> CompileBooks:
+    def compile_one(
+        *routes: RestRoute, **attrs: Unpack[RestInterfaceOptions]
+    ) -> list[CompiledRoute]:
+        return compile_columns(rest_interface(*routes, prefix="/books", model=Book, **attrs))
+
+    return compile_one
+
+
+@pytest.fixture
+def prepare_route(rest_interface: RestInterfaceFactory) -> PrepareRoute:
+    def prepare(
+        use_case: type[UseCase[Any, Any]], *, status_code: int = 200
+    ) -> tuple[RestInterfaceCompiler, type[RestInterface[Any]]]:
+        compiler = UseCaseCompiler()
+        compiler.compile(use_case)
+        route = make(
+            RestRoute,
+            use_case=use_case,
+            method="GET",
+            path="/{item_id}/children",
+            status_code=status_code,
+        )
+        return RestInterfaceCompiler(compiler), rest_interface(route, prefix="/items", model=Any)
+
+    return prepare
+
+
+@pytest.fixture
+def compile_columns() -> CompileColumns:
+    def compile_them(*interfaces: type[RestInterface[Any]]) -> list[CompiledRoute]:
+        compiler = UseCaseCompiler()
+        for interface in interfaces:
+            for route in interface.routes:
+                compiler.compile(route.use_case)
+        rest = RestInterfaceCompiler(compiler)
+        return [route for interface in interfaces for route in rest.compile(interface)]
+
+    return compile_them
+
+
+@pytest.fixture
+def compile_route(
+    rest_interface: RestInterfaceFactory, compile_columns: CompileColumns
+) -> CompileRoute:
     """Build and compile one route with stable method and path defaults."""
 
     def compile_one(
         use_case: type[UseCase[Any, Any]], *, sortable: tuple[str, ...] | None = None
     ) -> CompiledRoute:
-        class Interface(RestInterface[Any]):
-            __qualname__ = "Parcels"
-            prefix = "/parcels"
-            routes = (
-                make(RestRoute, use_case=use_case, method="GET", path="/", sortable=sortable),
-            )
-
-        compiler = UseCaseCompiler()
-        compiler.compile(use_case)
-        (route,) = RestInterfaceCompiler(compiler).compile(Interface)
-        return route
+        route = make(RestRoute, use_case=use_case, method="GET", path="/", sortable=sortable)
+        (compiled,) = compile_columns(
+            rest_interface(route, prefix="/parcels", name="Parcels", model=Any)
+        )
+        return compiled
 
     return compile_one
