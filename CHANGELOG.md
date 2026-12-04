@@ -2,24 +2,27 @@
 
 ## 💥 Breaking
 
-- **stores:** Replace `build_repository_registration_module` with
-  `RepositoryRegistrationModule.for_store(...)`, which returns a callable module.
-  Registered bindings now follow explicit model order, followed by any remaining
+- **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.
+  **Migration:** Replace `build_repository_registration_module` with
+  `RepositoryRegistrationModule.for_store(...)`, which returns a callable module.
   Replace `capabilities_of(T)` with `RepositoryCapabilities(T).standard_protocols()`
   and `capability_keys(T, model)` with `RepositoryCapabilities(T).keys_for(model)`.
   Replace `register_repository_binding(...)` with
   `RepositoryBindingSpec.serving(model, repository_type).bind(container, provider)`.
+  If you supplied your own `capability_keys`, use
+  `RepositoryBindingSpec(binding_key=RepositoryToken(model), capability_keys=keys).bind(container, provider)`.
   Import `RepositoryBindingSpec` from `loom.core.stores.repository.registration`.
-  The binding key is now `RepositoryToken(model)`.
 - **repository:** `get_repository_registration(Sub)` returns `None` if only a
-  parent model is registered. Decorate the subclass's repository with
-  `@repository_for(Sub)` when the subclass needs its own registration.
-- **rest:** Replace `GeneratedCrud(model).registered_repository_type()` with
-  `RepositoryRegistration.repository_type_for(model, None)`. Store plugins must
-  declare `repository_type`, using `None` when they serve no repositories. The
-  FastAPI CRUD gate reads this attribute even for models with `repository_for`.
-  A missing attribute raises `AttributeError`.
+  parent model is registered. A store serving only the subclass no longer binds
+  the parent's repository keys.
+  **Migration:** Decorate the subclass's repository with `@repository_for(Sub)`
+  when the subclass needs its own registration.
+- **rest:** The FastAPI CRUD gate reads `repository_type` even for models with
+  `repository_for`. A missing attribute raises `AttributeError`.
+  **Migration:** Replace `GeneratedCrud(model).registered_repository_type()`
+  with `RepositoryRegistration.repository_type_for(model, None)`. Store plugins
+  must declare `repository_type`, using `None` when they serve no repositories.
 
 - **rest:** `full_path` and `published_routes` (`loom.rest.compiler`) are removed, with no alias.
   **Migration:** `full_path(interface, route)` is `RouteKey.from_route(interface, route).full_path`;

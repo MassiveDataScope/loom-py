@@ -130,7 +130,12 @@ import msgspec
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ModelDeclaration
 from loom.core.stores import StorePluginContext, StoreWiring
-from loom.core.stores.repository import RepositoryRegistrationModule
+from loom.core.stores.catalog import MODELS_ONLY, StoreCapabilities, StoreSpec
+from loom.core.stores.repository import (
+    RepositoryBuildContext,
+    RepositoryRegistration,
+    RepositoryRegistrationModule,
+)
 
 from billing_ledger.client import LedgerClient
 from billing_ledger.repository import RepositoryLedger
@@ -145,6 +150,9 @@ class LedgerBackend:
     name: ClassVar[str] = "ledger"
     repository_type: ClassVar[type[Any] | None] = RepositoryLedger
 
+    def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
+        return MODELS_ONLY
+
     def build(
         self, ctx: ConfigContext, models: Sequence[type[BaseModel]], context: StorePluginContext
     ) -> StoreWiring:
@@ -152,15 +160,21 @@ class LedgerBackend:
         store = context.catalog.served_by(self.name, context.store)
         cfg = store.decode(_LedgerConfig)
         client = LedgerClient(cfg.url, cfg.namespace)
+
+        def build_registered(
+            build_context: RepositoryBuildContext, registration: RepositoryRegistration
+        ) -> Any:
+            if registration.builder is not None:
+                return registration.builder(build_context)
+            return registration.repository_type(client, build_context.model)
+
         return StoreWiring(
             uow_factory=None,
             repo_registration_module=RepositoryRegistrationModule.for_store(
                 models=models,
-                build_registered_repository=lambda ctx, registration: registration.repository_type(
-                    client, ctx.model
-                ),
+                build_registered_repository=build_registered,
                 default_repository_type=RepositoryLedger,
-                default_builder=lambda ctx: RepositoryLedger(client, ctx.model),
+                default_builder=lambda build_context: RepositoryLedger(client, build_context.model),
                 store=context.store,
             ),
             lifespan_init=lambda: _lifespan(client),
@@ -245,11 +259,11 @@ from loom.core.stores.repository.registration import RepositoryCapabilities
 RepositoryCapabilities(LedgerRepository).standard_protocols()  # (Readable, Creatable, BulkCreatable)
 ```
 
-Swapping the `DefaultRepositoryBuilder` does not move the gate: it keeps
-reading the backend's `repository_type`, so a custom builder must declare the
-same capabilities or register its repositories explicitly. The registration
-helper still takes `default_repository_type`: that argument only chooses which
-repository the DI module builds, and it is the same class.
+The CRUD gate still reads the backend's `repository_type` when you supply a
+custom `DefaultRepositoryBuilder`. Its repositories must support the declared
+capabilities. Register repositories explicitly when a model needs a different
+capability set. The registration module calls `default_builder` to construct
+repositories and takes the standard capability keys from `default_repository_type`.
 
 ### `BulkCreatable`
 

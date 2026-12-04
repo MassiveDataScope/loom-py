@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import types
-from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, Unpack, cast
 
 import pytest
-from typing_extensions import override
 
 from loom.composition import Project
 from loom.core.discovery.base import AppComponents
@@ -17,7 +14,6 @@ from loom.core.environment import Environment
 from loom.core.model import BaseModel
 from loom.core.observability.observability import Observability
 from loom.core.stores import StorePlugin
-from loom.core.stores.catalog import StoreKey
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import RestInterface, RestRoute
@@ -32,6 +28,8 @@ from tests.unit.rest.doubles import (
     CompileRoute,
     CreateUserUseCase,
     GetUserUseCase,
+    ListingProject,
+    ListingProjectFactory,
     ListUsersUseCase,
     PrepareRoute,
     RestInterfaceFactory,
@@ -145,24 +143,6 @@ def compile_route(
         return compiled
 
     return compile_one
-
-
-@dataclass(frozen=True, kw_only=True)
-class ListingProject(Project):
-    components: AppComponents
-    backend: StorePlugin
-
-    @property
-    @override
-    def discovered(self) -> AppComponents:
-        return self.components
-
-    @override
-    def resolve_store_plugin(self, key: StoreKey, *, default: str) -> StorePlugin:
-        return self.backend
-
-
-ListingProjectFactory = Callable[[type[BaseModel], object], Project]
 
 
 @pytest.fixture

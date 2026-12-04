@@ -46,10 +46,12 @@ from ._doubles import (
     AcmeCacheWidget,
     CachedWidgetRepository,
     CodeWidget,
+    PlainCodeWidgetRepository,
+    ReadOnlyWidgetRepository,
+    SpyBuilder,
     WidgetUpdate,
     enlisted_write,
 )
-from .conftest import PlainCodeWidgetRepository, ReadOnlyWidgetRepository, SpyBuilder
 
 
 def _backend(alias: str) -> Any:

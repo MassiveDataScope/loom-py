@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 from loom.core.config import ConfigError
@@ -23,6 +21,7 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.registration import (
+    RepositoryBindingSpec,
     RepositoryCapabilities,
     RepositoryDecorator,
 )
@@ -35,18 +34,21 @@ from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import make
 from loom.testing.overrides import Override
-from tests.unit.core.conftest import RepositoryRegistrationFactory
-from tests.unit.core.repository.conftest import (
+from tests.unit.core._doubles import RepositoryRegistrationFactory
+from tests.unit.core.repository._doubles import (
     ORDER_MODELS,
     BulkOrderRepository,
-    CountingBuilder,
+    CountingDecorator,
     DefaultOrderRepository,
     Order,
+    OrderAudit,
     OrderLookup,
     RegisteredOrderRepository,
     RepositoryContainerFactory,
     UrgentOrder,
+    WrappedRepository,
 )
+from tests.unit.core.repository.conftest import CountingBuilder
 
 
 class TestRepositoryCapabilities:
@@ -83,18 +85,24 @@ class TestRepositoryCapabilities:
         capabilities = make(RepositoryCapabilities, repository_type=repository_type)
         assert capabilities.standard_protocols() == expected
 
-    def test_registered_keys_put_standard_first_and_deduplicate_custom(
-        self, registered_repository: RepositoryRegistrationFactory
+    def test_keys_deduplicate_specializations_of_the_same_protocol(
+        self, repository_with_repeated_lookup: type
     ) -> None:
-        repository_type = registered_repository(Order, RegisteredOrderRepository)
-        capabilities = make(RepositoryCapabilities, repository_type=repository_type)
+        capabilities = make(RepositoryCapabilities, repository_type=repository_with_repeated_lookup)
 
-        assert capabilities.keys_for(Order) == (
-            Readable[Order],
-            Creatable[Order],
-            BulkCreatable[Order],
-            OrderLookup,
-        )
+        assert capabilities.keys_for(Order) == (OrderLookup,)
+
+
+class TestRepositoryBindingSpec:
+    def test_can_bind_the_same_spec_twice(self) -> None:
+        container = LoomContainer()
+        spec = RepositoryBindingSpec.serving(Order, BulkOrderRepository)
+        spec.bind(container, BulkOrderRepository)
+        repository = container.resolve(Creatable[Order])
+
+        spec.bind(container, BulkOrderRepository)
+
+        assert container.resolve(Creatable[Order]) is repository
 
 
 class TestDefaultKeys:
@@ -140,7 +148,7 @@ class TestDefaultKeys:
 
         assert str(error.value) == (
             "Repository capability "
-            "loom.core.stores.repository.capabilities.Creatable[tests.unit.core.repository.conftest.Order]"
+            "loom.core.stores.repository.capabilities.Creatable[tests.unit.core.repository._doubles.Order]"
             " is bound independently; use Override.repository(Model, double) in loom.testing"
         )
 
@@ -164,32 +172,18 @@ class TestDefaultKeys:
         assert (overridden, bulk_order_bindings.resolve(Creatable[Order])) == (double, original)
 
 
-class _Wrapped:
-    def __init__(self, repository: Any) -> None:
-        self.repository = repository
-
-
-class _CountingDecorator:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def __call__(self, repository: Any) -> Any:
-        self.calls += 1
-        return _Wrapped(repository)
-
-
 class TestProviderMemo:
     def test_a_registered_decorator_is_applied_once_per_model(
         self, bulk_order_bindings: LoomContainer
     ) -> None:
-        decorator = _CountingDecorator()
+        decorator = CountingDecorator()
         bulk_order_bindings.register_instance(RepositoryDecorator, decorator)
 
         primary = bulk_order_bindings.resolve(make(RepositoryToken, model=Order))
         bulk_order_bindings.resolve(Creatable[Order])
         bulk_order_bindings.resolve(BulkCreatable[Order])
 
-        assert isinstance(primary, _Wrapped)
+        assert isinstance(primary, WrappedRepository)
         assert isinstance(primary.repository, BulkOrderRepository)
         assert decorator.calls == 1
 
@@ -215,6 +209,7 @@ class TestProviderMemo:
         ) == (primary, primary, primary, primary, [primary])
 
 
+@pytest.mark.usefixtures("registered_order")
 class TestRepositoryRegistration:
     @pytest.mark.parametrize(
         ("model", "expected"),
@@ -223,7 +218,6 @@ class TestRepositoryRegistration:
             pytest.param(UrgentOrder, DefaultOrderRepository, id="subclass-default"),
         ],
     )
-    @pytest.mark.usefixtures("registered_order")
     def test_selects_the_registered_type_or_default(
         self, model: type[BaseModel], expected: type
     ) -> None:
@@ -231,7 +225,6 @@ class TestRepositoryRegistration:
 
         assert selected is expected
 
-    @pytest.mark.usefixtures("registered_order")
     def test_subclass_can_register_its_own_repository(
         self, registered_repository: RepositoryRegistrationFactory
     ) -> None:
@@ -241,11 +234,9 @@ class TestRepositoryRegistration:
             RepositoryRegistration.repository_type_for(UrgentOrder, None) is DefaultOrderRepository
         )
 
-    @pytest.mark.usefixtures("registered_order")
     def test_a_different_repository_cannot_replace_the_registration(
         self, registered_repository: RepositoryRegistrationFactory
     ) -> None:
-
         with pytest.raises(InvalidValue) as error:
             registered_repository(Order, DefaultOrderRepository)
 
@@ -253,14 +244,11 @@ class TestRepositoryRegistration:
             str(error.value) == "Repository already registered for model Order: BulkOrderRepository"
         )
 
-    @pytest.mark.usefixtures("registered_order")
     def test_the_same_repository_can_register_again(
         self, registered_repository: RepositoryRegistrationFactory
     ) -> None:
-
         assert registered_repository(Order, BulkOrderRepository) is BulkOrderRepository
 
-    @pytest.mark.usefixtures("registered_order")
     def test_subclass_uses_the_default_binding(
         self, repository_container: RepositoryContainerFactory, builder: CountingBuilder
     ) -> None:
@@ -281,6 +269,25 @@ class TestRepositoryRegistration:
 
 
 class TestRepositoryRegistrationModule:
+    def test_installs_standard_then_custom_aliases_in_declaration_order(
+        self,
+        registered_repository: RepositoryRegistrationFactory,
+        repository_container: RepositoryContainerFactory,
+    ) -> None:
+        registered_repository(Order, RegisteredOrderRepository)
+
+        container = repository_container(ORDER_MODELS)
+
+        assert tuple(container.bindings()) == (
+            store_binding(DefaultRepositoryBuilder, DEFAULT_STORE),
+            make(RepositoryToken, model=Order),
+            Readable[Order],
+            Creatable[Order],
+            BulkCreatable[Order],
+            OrderLookup,
+            OrderAudit,
+        )
+
     @pytest.mark.parametrize(
         ("first", "second"),
         [(Order, UrgentOrder), (UrgentOrder, Order)],

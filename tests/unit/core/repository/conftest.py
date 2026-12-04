@@ -4,27 +4,29 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from typing import Protocol
+from types import new_class
 
 import pytest
-from typing_extensions import override
 
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, LoomStruct
-from loom.core.model.base import LoomStructMeta
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.repository import (
-    BulkCreatable,
-    Creatable,
-    Readable,
-    RepositoryCatalog,
-)
+from loom.core.stores.repository import RepositoryCatalog
 from loom.core.stores.repository.registration import RepositoryRegistrationModule
 from loom.core.stores.repository.registry import (
     DefaultRepositoryBuilder,
     RepositoryBuildContext,
 )
-from tests.unit.core.conftest import RepositoryRegistrationFactory
+from tests.unit.core._doubles import RepositoryRegistrationFactory
+from tests.unit.core.repository._doubles import (
+    ORDER_MODELS,
+    BulkOrderRepository,
+    DefaultOrderRepository,
+    Order,
+    OrderLookup,
+    RepositoryContainerFactory,
+    UrgentOrder,
+)
 
 LEDGER = StoreKey("ledger")
 
@@ -93,18 +95,6 @@ def builder() -> CountingBuilder:
     return CountingBuilder()
 
 
-class RepositoryContainerFactory(Protocol):
-    def __call__(
-        self,
-        served_models: Mapping[StoreKey, Sequence[type[BaseModel]]],
-        *,
-        explicit_models: Sequence[type[LoomStruct]] = (),
-        default_repository_type: type | None = None,
-        default_builder: DefaultRepositoryBuilder | None = None,
-        container: LoomContainer | None = None,
-    ) -> LoomContainer: ...
-
-
 @pytest.fixture
 def repository_container(builder: CountingBuilder) -> RepositoryContainerFactory:
     def build(
@@ -146,45 +136,6 @@ def catalog(
     return RepositoryCatalog(container, served_models)
 
 
-class RegistrationModelMeta(LoomStructMeta):
-    """Give the two registration models distinct set buckets."""
-
-    @override
-    def __hash__(cls) -> int:
-        return 1 if cls.__base__ is BaseModel else 2
-
-
-class Order(BaseModel, metaclass=RegistrationModelMeta):
-    __tablename__ = "registration_orders"
-
-    id: int = ColumnField(primary_key=True)
-
-
-ORDER_MODELS = {DEFAULT_STORE: (Order,)}
-
-
-class UrgentOrder(Order):
-    __tablename__ = "registration_urgent_orders"
-
-
-class OrderLookup(Protocol):
-    def lookup(self) -> Order | None: ...
-
-
-class DefaultOrderRepository(Readable[Order], OrderLookup):
-    pass
-
-
-class BulkOrderRepository(Creatable[Order], BulkCreatable[Order]):
-    pass
-
-
-class RegisteredOrderRepository(DefaultOrderRepository, BulkOrderRepository):
-    """Expose repeated custom protocol metadata to capability discovery."""
-
-    __orig_bases__ = (OrderLookup, OrderLookup)
-
-
 @pytest.fixture
 def registered_order(
     registered_repository: RepositoryRegistrationFactory,
@@ -214,4 +165,18 @@ def bulk_order_bindings(
         ORDER_MODELS,
         default_repository_type=BulkOrderRepository,
         default_builder=bulk_order_builder,
+    )
+
+
+@pytest.fixture
+def repository_with_repeated_lookup() -> type:
+    """Specialize one protocol twice while inheriting its runtime class once."""
+    return new_class(
+        "OrderLookupRepository",
+        (OrderLookup[Order], OrderLookup[UrgentOrder]),
+        {
+            "metaclass": lambda name, bases, namespace: type(
+                name, tuple(dict.fromkeys(bases)), namespace
+            )
+        },
     )

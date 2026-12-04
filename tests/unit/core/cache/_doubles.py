@@ -30,6 +30,8 @@ from loom.core.stores.repository import (
     PageParams,
     PageResult,
     Repository,
+    RepositoryBuildContext,
+    RepositoryRegistration,
 )
 from loom.core.stores.repository.capabilities import Listable, OnConflict, Readable
 from loom.core.stores.repository.query import (
@@ -742,3 +744,45 @@ async def enlisted_write(
             yield channel
         await coordinator.finish(scope, None)
         scope.settle_post_commit(channel, None)
+
+
+class PlainCodeWidgetRepository(
+    WritableRepository[CodeWidget], Readable[CodeWidget], Listable[CodeWidget]
+):
+    """Unmarked double with the same capability keys as the cached one."""
+
+    def __init__(self, rows: Sequence[CodeWidget] = ()) -> None:
+        super().__init__(rows, CodeWidget)
+
+
+class SpyBuilder:
+    """Repository builder that keeps every instance it built."""
+
+    def __init__(self) -> None:
+        self.built: list[Any] = []
+
+    def __call__(
+        self, context: RepositoryBuildContext, registration: RepositoryRegistration
+    ) -> Any:
+        rows = (
+            [make(AcmeCacheWidget, id=1, name="one")]
+            if registration.model is AcmeCacheWidget
+            else []
+        )
+        repository = registration.repository_type(rows)
+        self.built.append(repository)
+        return repository
+
+    def reject_default(self, context: RepositoryBuildContext) -> Any:
+        raise AssertionError(f"Expected an explicit repository for {context.model.__name__}")
+
+
+@cached
+class ReadOnlyWidgetRepository:
+    """Marked double that only reads, so the wrapper would advertise writes it lacks."""
+
+    def __init__(self, rows: Sequence[AcmeCacheWidget] = ()) -> None:
+        self.rows = list(rows)
+
+    async def get_by_id(self, obj_id: int, profile: str = "default") -> AcmeCacheWidget | None:
+        return next((row for row in self.rows if row.id == obj_id), None)

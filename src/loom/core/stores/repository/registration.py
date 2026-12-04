@@ -142,7 +142,10 @@ class RepositoryBindingSpec:
         repository_type: type,
         registration: RepositoryRegistration | None = None,
     ) -> RepositoryBindingSpec:
-        """Bind a model and all capabilities of the class that serves it."""
+        """Describe the binding for a model and the capabilities of its repository class.
+
+        An optional registration makes `provider()` use the registered builder.
+        """
         return cls(
             binding_key=RepositoryToken(model),
             capability_keys=RepositoryCapabilities(repository_type).keys_for(model),

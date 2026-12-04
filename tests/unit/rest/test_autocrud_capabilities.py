@@ -46,7 +46,7 @@ from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
 from tests.unit.rest._composition import build_bootstrap as _build_bootstrap
 from tests.unit.rest._composition import store_context as _ctx
 from tests.unit.rest._fixture_app import write_project
-from tests.unit.rest.conftest import ListingProjectFactory
+from tests.unit.rest.doubles import ListingProjectFactory
 
 _DYNAMODB_STORE = dynamodb_store("capability_records")
 _KEY_OPS = {CrudOp.GET, CrudOp.CREATE, CrudOp.UPDATE, CrudOp.DELETE}

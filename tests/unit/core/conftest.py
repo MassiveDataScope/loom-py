@@ -20,12 +20,12 @@ import pytest
 from loom.core.model import LoomStruct
 from loom.core.stores.repository.registry import repository_for
 from tests.helpers.persistence import SessionManagerAt
+from tests.unit.core._doubles import RepositoryRegistrationFactory
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.session_manager import SessionManager
 
 SessionManagerFactory = Callable[[type], Awaitable["SessionManager"]]
-RepositoryRegistrationFactory = Callable[[type[LoomStruct], type], type]
 
 
 class RecordingSession:
