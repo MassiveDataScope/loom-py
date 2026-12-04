@@ -8,13 +8,14 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from loom.core.backend.sqlalchemy import compile_all, get_metadata, reset_registry
 from loom.core.command import Command
 from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.stores.database import PoolConfig
+from loom.core.stores.repository import CursorCodec
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from tests.helpers.persistence import open_session_manager_at
 
 pytestmark = pytest.mark.integration
 
@@ -38,8 +39,8 @@ class CreateGauge(Command, frozen=True):
 async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     reset_registry()
     compile_all(Gauge)
-    session_manager = SessionManager(
-        pg_admin_uri, pool_size=1, max_overflow=0, pool_pre_ping=False, store=DEFAULT_STORE
+    session_manager = open_session_manager_at(
+        pg_admin_uri, pool=PoolConfig(size=1, max_overflow=0, pre_ping=False)
     )
     async with session_manager.engine.begin() as conn:
         await conn.run_sync(get_metadata().drop_all)
@@ -49,7 +50,7 @@ async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     finally:
         async with session_manager.engine.begin() as conn:
             await conn.run_sync(get_metadata().drop_all)
-        await session_manager.dispose()
+        await session_manager.close()
         reset_registry()
 
 
@@ -58,7 +59,7 @@ class TestNullableColumns:
         self,
         manager: SessionManager,
     ) -> None:
-        repo: RepositorySQLAlchemy[Gauge, int] = RepositorySQLAlchemy(
+        repo: SQLAlchemyRepository[Gauge, int] = SQLAlchemyRepository(
             session_manager=manager,
             model=Gauge,
             cursor_codec=CursorCodec(signing="ephemeral"),

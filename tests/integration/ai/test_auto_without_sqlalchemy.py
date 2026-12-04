@@ -4,7 +4,7 @@ The check runs in a subprocess because the block must be in place before any
 loom module is imported, and this test session already has the SQLAlchemy
 backend loaded.  The child (``_agents_only_app.py``) installs the finder as its
 first statement, builds the app with ``stores.default.backend: none`` and proves
-the block is effective by importing ``loom.core.backend``.
+the block is effective by importing the SQLAlchemy model compiler.
 """
 
 from __future__ import annotations
@@ -18,10 +18,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SENTINEL = "AGENTS_ONLY_APP_OK"
 
 
-def test_create_app_boots_agents_only_app_with_sqlalchemy_blocked() -> None:
+def test_create_app_boots_agents_only_app_with_sqlalchemy_blocked(tmp_path: Path) -> None:
     """``import loom.rest.fastapi.auto`` and ``create_app`` survive a blocked ``sqlalchemy``."""
     result = subprocess.run(
-        [sys.executable, str(_HELPER)],
+        [sys.executable, str(_HELPER), str(tmp_path)],
         cwd=_REPO_ROOT,
         capture_output=True,
         text=True,

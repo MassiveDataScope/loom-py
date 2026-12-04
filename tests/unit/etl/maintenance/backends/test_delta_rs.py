@@ -13,7 +13,7 @@ from deltalake.exceptions import DeltaError
 
 from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance.backends._delta_rs import DeltaRsMaintainer
-from loom.etl.storage._locator import TableLocation
+from loom.etl.storage import PathLocation
 
 _RETENTION_HOURS = 168
 
@@ -28,8 +28,8 @@ def delta_table_uri(tmp_path: object) -> str:
 
 
 @pytest.fixture
-def delta_location(delta_table_uri: str) -> TableLocation:
-    return TableLocation(uri=delta_table_uri)
+def delta_location(delta_table_uri: str) -> PathLocation:
+    return PathLocation(uri=delta_table_uri)
 
 
 def _orphan_older_than_retention(table_uri: str) -> Path:
@@ -42,55 +42,55 @@ def _orphan_older_than_retention(table_uri: str) -> Path:
 
 class TestDeltaRsMaintainerVacuum:
     def test_vacuum_dry_run_returns_file_list(
-        self, delta_table_uri: str, delta_location: TableLocation
+        self, delta_table_uri: str, delta_location: PathLocation
     ) -> None:
         maintainer = DeltaRsMaintainer()
         spec = VacuumSpec(dry_run=True)
-        result = maintainer.vacuum(delta_table_uri, spec, delta_location)
+        result = maintainer.vacuum(delta_location, spec)
         assert isinstance(result.files_deleted, list)
 
     def test_vacuum_dry_run_true_does_not_delete(
-        self, delta_table_uri: str, delta_location: TableLocation
+        self, delta_table_uri: str, delta_location: PathLocation
     ) -> None:
         maintainer = DeltaRsMaintainer()
         spec = VacuumSpec(dry_run=True)
         before = set(os.listdir(delta_table_uri))
-        maintainer.vacuum(delta_table_uri, spec, delta_location)
+        maintainer.vacuum(delta_location, spec)
         after = set(os.listdir(delta_table_uri))
         assert before == after
 
 
 class TestDeltaRsMaintainerVacuumOrphans:
     def test_full_vacuum_deletes_an_orphan_older_than_the_retention(
-        self, delta_table_uri: str, delta_location: TableLocation
+        self, delta_table_uri: str, delta_location: PathLocation
     ) -> None:
         orphan = _orphan_older_than_retention(delta_table_uri)
         spec = VacuumSpec(retention_hours=_RETENTION_HOURS, dry_run=False, full=True)
 
-        result = DeltaRsMaintainer().vacuum(delta_table_uri, spec, delta_location)
+        result = DeltaRsMaintainer().vacuum(delta_location, spec)
 
         assert not orphan.exists()
         assert [Path(f).name for f in result.files_deleted] == [orphan.name]
         assert pl.read_delta(delta_table_uri).height == 3
 
     def test_lite_vacuum_keeps_an_orphan_older_than_the_retention(
-        self, delta_table_uri: str, delta_location: TableLocation
+        self, delta_table_uri: str, delta_location: PathLocation
     ) -> None:
         orphan = _orphan_older_than_retention(delta_table_uri)
         spec = VacuumSpec(retention_hours=_RETENTION_HOURS, dry_run=False)
 
-        result = DeltaRsMaintainer().vacuum(delta_table_uri, spec, delta_location)
+        result = DeltaRsMaintainer().vacuum(delta_location, spec)
 
         assert orphan.exists()
         assert result.files_deleted == []
 
     def test_full_vacuum_dry_run_lists_the_orphan_without_deleting_it(
-        self, delta_table_uri: str, delta_location: TableLocation
+        self, delta_table_uri: str, delta_location: PathLocation
     ) -> None:
         orphan = _orphan_older_than_retention(delta_table_uri)
         spec = VacuumSpec(retention_hours=_RETENTION_HOURS, dry_run=True, full=True)
 
-        result = DeltaRsMaintainer().vacuum(delta_table_uri, spec, delta_location)
+        result = DeltaRsMaintainer().vacuum(delta_location, spec)
 
         assert orphan.exists()
         assert [Path(f).name for f in result.files_deleted] == [orphan.name]
@@ -98,29 +98,29 @@ class TestDeltaRsMaintainerVacuumOrphans:
 
 class TestDeltaRsMaintainerCompact:
     def test_compact_returns_optimize_result(
-        self, delta_table_uri: str, delta_location: TableLocation
+        self, delta_table_uri: str, delta_location: PathLocation
     ) -> None:
         maintainer = DeltaRsMaintainer()
         spec = CompactSpec()
-        result = maintainer.compact(delta_table_uri, spec, delta_location)
+        result = maintainer.compact(delta_location, spec)
         assert result.num_files_added >= 0
         assert result.num_files_removed >= 0
 
 
 class TestDeltaRsMaintainerZOrder:
     def test_z_order_returns_optimize_result(
-        self, delta_table_uri: str, delta_location: TableLocation
+        self, delta_table_uri: str, delta_location: PathLocation
     ) -> None:
         maintainer = DeltaRsMaintainer()
         spec = ZOrderSpec(columns=["id"])
-        result = maintainer.z_order(delta_table_uri, spec, delta_location)
+        result = maintainer.z_order(delta_location, spec)
         assert result.num_files_added >= 0
         assert result.num_files_removed >= 0
 
     def test_z_order_nonexistent_column_raises(
-        self, delta_table_uri: str, delta_location: TableLocation
+        self, delta_table_uri: str, delta_location: PathLocation
     ) -> None:
         maintainer = DeltaRsMaintainer()
         spec = ZOrderSpec(columns=["nonexistent_col"])
         with pytest.raises(DeltaError):
-            maintainer.z_order(delta_table_uri, spec, delta_location)
+            maintainer.z_order(delta_location, spec)

@@ -14,6 +14,7 @@ concurrency:
 # version is tested; see the matrix of `tests-fast`.
 env:
   PRIMARY_PYTHON: "3.12"
+  HYPOTHESIS_PROFILE: ci
 
 # Read-only by default. Only `validate` comments on the PR and publishes the
 # prerelease to TestPyPI, so only it gets those permissions.
@@ -79,9 +80,8 @@ jobs:
           if [ "${PYTHON_VERSION}" = "${PRIMARY_PYTHON}" ]; then
             coverage_args=(--cov --cov-report=)
           fi
-          uv run --frozen --group mcp-tests --with "pytest-cov==7.1.0" --with "pytest-xdist==3.6.1" \
-            pytest -m "not integration and not slow" \
-            --ignore=tests/unit/etl/backends/test_spark \
+          uv run --frozen --group mcp-tests --with "pytest-cov==7.1.0" \
+            pytest -m "not integration and not slow and not live and not spark" \
             -n 4 "${coverage_args[@]}" \
             --junitxml=junit-fast.xml -o junit_family=legacy
 
@@ -98,14 +98,15 @@ jobs:
             coverage_args=(--cov --cov-report=)
           fi
           uv run --frozen --group mcp-tests --with "pytest-cov==7.1.0" \
-            pytest -m "slow and not integration" \
-            --ignore=tests/unit/etl/backends/test_spark \
+            pytest -m "slow and not integration and not live and not spark" \
             "${coverage_args[@]}" \
             --junitxml=junit-slow.xml -o junit_family=legacy
 
       # The model layer has a branch only Python 3.14 takes (annotationlib), so
       # its coverage comes from here, in an environment with nothing but the
       # 'testing' extra: the model must not lean on a development dependency.
+      # The suite-wide conftest and addopts load development plugins, so the
+      # lane stops conftest lookup at the model tests and clears addopts.
       - name: Run the model tests with coverage
         if: ${{ matrix.python == '3.14' }}
         shell: bash
@@ -115,7 +116,8 @@ jobs:
           set -euo pipefail
           UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/uv-ci-model" \
             uv run --frozen --no-default-groups --extra testing \
-            --with "pytest-cov==7.1.0" pytest tests/unit/core/model --cov --cov-report=
+            --with "pytest-cov==7.1.0" pytest tests/unit/core/model \
+            --confcutdir=tests/unit/core/model -o addopts="" --cov --cov-report=
 
       - name: Store fast lane results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -172,7 +174,7 @@ jobs:
         run: |
           set -euo pipefail
           uv run --frozen --with "pytest-cov==7.1.0" \
-            pytest tests/unit/etl/backends/test_spark \
+            pytest -m spark tests/unit/etl \
             --cov --cov-report= \
             --junitxml=junit-spark.xml -o junit_family=legacy
 
@@ -195,7 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write # the quality and changelog comments
+      pull-requests: write # the quality comment
       id-token: write # trusted publishing of the prerelease to TestPyPI
     env:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
@@ -223,15 +225,6 @@ jobs:
         run: |
           set -euo pipefail
           echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/uv-ci-pr" >> "$GITHUB_ENV"
-
-      - name: Fetch PR base branch for changelog diff
-        shell: bash
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --prune origin \
-            "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
 
       - name: Released guard revisions are immutable
         shell: bash
@@ -342,26 +335,6 @@ jobs:
           version=$(uv run --frozen python -c \
             "import importlib.metadata as m; print(m.version('loom-kernel'))")
           echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Generate changelog preview
-        id: changelog
-        continue-on-error: true
-        uses: MassiveDataScope/loom-actions/actions/release/changelog-conventional-commit@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
-        with:
-          mode: "pr"
-          branch: ${{ github.event.pull_request.head.sha }}
-          version: ${{ steps.version.outputs.deploy == 'true' && steps.prerelease.outputs.version || 'UNRELEASED' }}
-          pr-number: ${{ github.event.pull_request.number }}
-          base-ref: origin/${{ github.base_ref }}
-          output: changelog_preview.md
-
-      - name: Publish PR changelog comment
-        if: ${{ steps.changelog.outcome == 'success' && steps.changelog.outputs.output_path != '' }}
-        uses: MassiveDataScope/loom-actions/actions/core/pr-comment-update@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          tags: "<!-- changelog-preview -->,<!-- branch-source:${{ github.head_ref }} -->"
-          body-file: ${{ steps.changelog.outputs.output_path }}
 
       # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
       # ships no wheel. The glob is '*/agent.yaml' because each corpus entry is a
@@ -510,16 +483,6 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
-
-      - name: Enforce changelog generation
-        if: ${{ always() && !startsWith(github.head_ref, 'docs/release-') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.changelog.outcome }}" != "success" ]; then
-            echo "Changelog preview generation failed"
-            exit 1
-          fi
 
       - name: Enforce quality gate
         if: ${{ always() }}

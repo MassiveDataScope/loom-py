@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import date
 from typing import Any, Generic, NamedTuple, TypeVar, cast
 from uuid import UUID
@@ -22,21 +22,28 @@ import msgspec
 from loom.core.cache import CacheConfig, CachedRepository, GenerationalDependencyResolver
 from loom.core.cache.decorators import cache_query, cached
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.model import BaseModel, ColumnField, LoomStruct
-from loom.core.model.introspection import get_id_attribute
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository import FilterParams, PageParams, PageResult, Repository, repository_for
-from loom.core.repository.abc.query import (
+from loom.core.model import BaseModel, ColumnField
+from loom.core.model.introspection import ModelDeclaration
+from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.repository import (
+    FilterParams,
+    PageParams,
+    PageResult,
+    Repository,
+    RepositoryBuildContext,
+    RepositoryRegistration,
+)
+from loom.core.stores.repository.capabilities import Listable, OnConflict, Readable
+from loom.core.stores.repository.query import (
     CursorResult,
     FilterOp,
     PaginationMode,
     QuerySpec,
-    build_page_result,
 )
-from loom.core.repository.abc.repo_for import Listable, Readable
-from loom.core.repository.sqlalchemy.query_compiler import UnsafeFilterError
-from loom.core.uow.coordinator import OrderedCommits
-from loom.core.uow.scope import Frame, invocation
+from loom.core.stores.uow.coordinator import OrderedCommits
+from loom.core.stores.uow.scope import Frame, invocation
+from loom.stores.sqlalchemy.query_compiler import UnsafeFilterError
+from loom.testing import make
 from tests.unit.core.uow._coordinator_fakes import (
     Factory,
     Ledger,
@@ -109,7 +116,7 @@ class WidgetUpdate(msgspec.Struct, kw_only=True):
     name: str | msgspec.UnsetType = msgspec.UNSET
 
 
-class CountingCacheBackend:
+class CountingCacheStore:
     """In-memory cache backend that serializes values and counts its batches.
 
     Attributes:
@@ -230,7 +237,7 @@ class CountingRepository(Repository[RowT, WidgetCreate, WidgetUpdate, Any], Gene
     def __init__(self, rows: Sequence[RowT], row_type: type[RowT]) -> None:
         self.model: type[RowT] = row_type
         self._row_type: type[RowT] = row_type
-        self.id_attribute = get_id_attribute(row_type)
+        self.id_attribute = make(ModelDeclaration, model=row_type).id_attribute()
         self.storage: dict[Any, RowT] = {self.key_of(row): row for row in rows}
         self.get_by_id_calls = 0
         self.list_paginated_calls = 0
@@ -289,7 +296,7 @@ class CountingRepository(Repository[RowT, WidgetCreate, WidgetUpdate, Any], Gene
         self.list_paginated_calls += 1
         values = list(self.storage.values())
         window = values[page_params.offset : page_params.offset + page_params.limit]
-        return build_page_result(window, len(values), page_params)
+        return PageResult.from_page(window, len(values), page_params)
 
     async def list_with_query(
         self,
@@ -302,8 +309,8 @@ class CountingRepository(Repository[RowT, WidgetCreate, WidgetUpdate, Any], Gene
         matched = self._matching_rows(query)
         if query.pagination is PaginationMode.CURSOR:
             return CursorResult(items=tuple(matched), next_cursor=None, has_next=False)
-        page_params = PageParams(page=query.page, limit=query.limit)
-        return build_page_result(matched, len(matched), page_params)
+        page_params = make(PageParams, page=query.page, limit=query.limit)
+        return PageResult.from_page(matched, len(matched), page_params)
 
     def _matching_rows(self, query: QuerySpec) -> list[RowT]:
         rows = list(reversed(list(self.storage.values())))
@@ -353,8 +360,10 @@ class WritableRepository(CountingRepository[RowT], Generic[RowT]):
         self.storage[self.key_of(row)] = row
         return row
 
-    async def create_many(self, data: Sequence[msgspec.Struct]) -> tuple[RowT, ...]:
-        """Persist every payload in *data*, in order."""
+    async def create_many(
+        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
+    ) -> tuple[RowT, ...]:
+        """Persist every payload in *data*, in order, whatever *on_conflict* says."""
         created = [
             await self.create(msgspec.convert(msgspec.to_builtins(item), WidgetCreate))
             for item in data
@@ -386,7 +395,7 @@ class CachedWidgetRepository(
     """Writable double marked ``@cached`` that declares two standard capabilities.
 
     Registered with ``repository_for(AcmeCacheWidget)`` by the test that needs it (see
-    :func:`registered_repository`), so the registration module binds
+    ``registered_repository``), so the registration module binds
     ``Readable[AcmeCacheWidget]`` and ``Listable[AcmeCacheWidget]`` beside the primary key.
     """
 
@@ -483,7 +492,7 @@ class CachedEnv(NamedTuple, Generic[RowT]):
     """A cached repository together with the doubles it was built on."""
 
     repository: CountingRepository[RowT]
-    backend: CountingCacheBackend
+    backend: CountingCacheStore
     resolver: GenerationalDependencyResolver
     wrapper: CachedRepository[RowT, WidgetCreate, WidgetUpdate, Any]
 
@@ -501,7 +510,7 @@ def wrap_with_cache(
     Returns:
         The wrapper and every double it talks to.
     """
-    backend = CountingCacheBackend()
+    backend = CountingCacheStore()
     resolver = GenerationalDependencyResolver(backend)
     wrapper: CachedRepository[RowT, WidgetCreate, WidgetUpdate, Any] = CachedRepository(
         repository,
@@ -714,20 +723,6 @@ def rewrap_with_cache(
     )
 
 
-@contextmanager
-def registered_repository(model: type[LoomStruct], repository_type: type[Any]) -> Iterator[None]:
-    """Register *repository_type* for *model* for the block, then forget it.
-
-    ``repository_for`` writes the registration on the model class, so a test
-    that leaves it behind would leak into every later suite.
-    """
-    repository_for(model)(repository_type)
-    try:
-        yield
-    finally:
-        delattr(model, "__loom_repository__")
-
-
 @asynccontextmanager
 async def enlisted_write(
     store_type: StoreFactory = PhasedStore,
@@ -749,3 +744,45 @@ async def enlisted_write(
             yield channel
         await coordinator.finish(scope, None)
         scope.settle_post_commit(channel, None)
+
+
+class PlainCodeWidgetRepository(
+    WritableRepository[CodeWidget], Readable[CodeWidget], Listable[CodeWidget]
+):
+    """Unmarked double with the same capability keys as the cached one."""
+
+    def __init__(self, rows: Sequence[CodeWidget] = ()) -> None:
+        super().__init__(rows, CodeWidget)
+
+
+class SpyBuilder:
+    """Repository builder that keeps every instance it built."""
+
+    def __init__(self) -> None:
+        self.built: list[Any] = []
+
+    def __call__(
+        self, context: RepositoryBuildContext, registration: RepositoryRegistration
+    ) -> Any:
+        rows = (
+            [make(AcmeCacheWidget, id=1, name="one")]
+            if registration.model is AcmeCacheWidget
+            else []
+        )
+        repository = registration.repository_type(rows)
+        self.built.append(repository)
+        return repository
+
+    def reject_default(self, context: RepositoryBuildContext) -> Any:
+        raise AssertionError(f"Expected an explicit repository for {context.model.__name__}")
+
+
+@cached
+class ReadOnlyWidgetRepository:
+    """Marked double that only reads, so the wrapper would advertise writes it lacks."""
+
+    def __init__(self, rows: Sequence[AcmeCacheWidget] = ()) -> None:
+        self.rows = list(rows)
+
+    async def get_by_id(self, obj_id: int, profile: str = "default") -> AcmeCacheWidget | None:
+        return next((row for row in self.rows if row.id == obj_id), None)

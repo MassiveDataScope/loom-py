@@ -71,7 +71,7 @@ def _talking_model(payload: bytes) -> FunctionModel:
     """A model that says something before answering."""
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        said = TextPart("lo he mirado")
+        said = TextPart("I have looked at it")
         return ModelResponse(
             parts=[said, ToolCallPart(info.output_tools[0].name, payload.decode())]
         )
@@ -84,8 +84,8 @@ def _two_texts_model(payload: bytes) -> FunctionModel:
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         parts = [
-            TextPart("lo he mirado"),
-            TextPart("y esto es lo que veo"),
+            TextPart("I have looked at it"),
+            TextPart("and this is what I see"),
             ToolCallPart(info.output_tools[0].name, payload.decode()),
         ]
         return ModelResponse(parts=parts)
@@ -118,7 +118,7 @@ class TestWholeAnswer:
             seen = [event async for event in events]
 
         assert [event for event in seen if isinstance(event, TextDeltaEvent)] == [
-            TextDeltaEvent(text="lo he mirado")
+            TextDeltaEvent(text="I have looked at it")
         ]
         assert isinstance(seen[-1], FinalEvent)
         assert seen[-1].output == _ANSWER
@@ -133,8 +133,8 @@ class TestWholeAnswer:
             seen = [event async for event in events]
 
         assert [event for event in seen if isinstance(event, TextDeltaEvent)] == [
-            TextDeltaEvent(text="lo he mirado"),
-            TextDeltaEvent(text="y esto es lo que veo"),
+            TextDeltaEvent(text="I have looked at it"),
+            TextDeltaEvent(text="and this is what I see"),
         ]
         assert isinstance(seen[-1], FinalEvent)
         assert seen[-1].output == _ANSWER

@@ -19,7 +19,9 @@ import pytest
 from asyncpg.transaction import Transaction
 from sqlalchemy.engine import make_url
 
-from loom.core.repository.sqlalchemy.rls import (
+from loom.core.model.redaction import Dsn
+from loom.core.stores.database import DatabaseConfig
+from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
     DatabaseUser,
@@ -84,7 +86,11 @@ def guarded(module_database_uri: str, created_roles: set[str]) -> Guarded:
     suffixes = ("owner", "migrator", "readers", "writers", "ro", "rw", "ops")
     for schema in SCHEMAS:
         created_roles.update(f"{schema}_{suffix}" for suffix in suffixes)
-        asyncio.run(apply_bootstrap(module_database_uri, _config(schema), passwords={}))
+        asyncio.run(
+            apply_bootstrap(
+                DatabaseConfig(url=Dsn(module_database_uri)), _config(schema), passwords={}
+            )
+        )
     created_roles.add("notes_new")
     url = make_url(module_database_uri).set(drivername="postgresql")
     dsn = url.render_as_string(hide_password=False)

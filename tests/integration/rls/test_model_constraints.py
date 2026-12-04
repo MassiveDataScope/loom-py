@@ -102,12 +102,12 @@ class TestModelConstraints:
     async def test_create_schema_names_and_enforces_the_declared_constraints(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        from loom.core.repository.sqlalchemy.rls import create_schema, verify
+        from loom.stores.sqlalchemy.rls import verify
 
         database = await scoped_database(rosters.SCHEMA)
         application = application_for(rosters, database, tmp_path)
 
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
 
         report = await verify(database.superuser, application)
         assert report.ok, report.findings
@@ -123,7 +123,7 @@ class TestModelConstraints:
             "WHERE schemaname = 'rosters' AND tablename = 'seats'"
         )
         assert await scalar(database.superuser, indexes) == (
-            "ix_seats_tenant_id_status_code,pk_seats,uq_seats_owner"
+            "ix_seats_active,ix_seats_tenant_id_status_code,pk_seats,uq_seats_owner"
         )
         async with _connect(database.write) as conn:
             scope = "SELECT set_config('loom.scope.tenant', 't1', true)"

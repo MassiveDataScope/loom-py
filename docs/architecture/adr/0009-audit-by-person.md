@@ -51,9 +51,10 @@ database user, not the person.
    triggers, `ENABLE ALWAYS`, refuse changes, the owner included; the
    guard's assertion refuses disabling, dropping or detaching any of it.
 5. **Retention is the database's decision, not a deploy's.** It lives in the
-   guard's configuration, set by bootstrap. `drop_expired_audit_partition`
-   refuses a partition within it; `loom schema audit drop-expired` drops one
-   partition per run. Without retention nothing is dropped.
+   guard's configuration, set by bootstrap. The guard's `drop_expired_audit_partition`
+   refuses a partition within it; `AuditLog.drop_expired_partition`
+   (`loom schema audit drop-expired`) drops one partition per run. Without retention
+   nothing is dropped.
 6. **Change detection on the whole row.** An update that changes nothing
    records nothing; a change to an excluded or secret column alone is
    recorded as redacted. A failure to record fails the business write.

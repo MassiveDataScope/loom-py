@@ -11,7 +11,6 @@ from typing import Any, Protocol, cast
 import msgspec
 
 from loom.core.model import LoomFrozenStruct
-from loom.etl.backends._path_template import extract_template_fields
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.compiler._plan import (
     AgentBinding,
@@ -19,12 +18,15 @@ from loom.etl.compiler._plan import (
     SourceBinding,
     TargetBinding,
 )
+from loom.etl.compiler._validators_json import validate_json_shapes
+from loom.etl.compiler._validators_model import validate_model_sources, validate_model_target
 from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.source import FileSourceSpec
-from loom.etl.declarative.target import TargetSpec
+from loom.etl.declarative.target import MergeSpec, ReplacePartitionValuesSpec, TargetSpec
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.declarative.target._table import UpdateSpec, UpsertSpec, upsert_delete_flag_conflict
+from loom.etl.engines._path_template import extract_template_fields
+from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.pipeline._step_client import ClientStep
 from loom.etl.pipeline._step_sql import StepSQL
 
@@ -47,22 +49,6 @@ class _UnaryPredicateLike(Protocol):
 
 class _ReplaceWhereSpecLike(Protocol):
     replace_predicate: PredicateNode
-
-
-class _UpsertSpecLike(Protocol):
-    """Merge-shaped spec — satisfied by ``UpsertSpec`` fields and ``UpdateSpec`` aliases."""
-
-    @property
-    def upsert_keys(self) -> tuple[str, ...]: ...
-
-    @property
-    def partition_cols(self) -> tuple[str, ...]: ...
-
-    @property
-    def upsert_exclude(self) -> tuple[str, ...]: ...
-
-    @property
-    def upsert_include(self) -> tuple[str, ...]: ...
 
 
 class _HistorifySpecLike(Protocol):
@@ -107,7 +93,7 @@ class StepCompilationContext:
 
 
 def validate_step(ctx: StepCompilationContext) -> None:
-    """Validate signature, upsert, history, param expressions, then file paths."""
+    """Validate signature, models, merge, history, param expressions, then file paths."""
     validate_execute_signature(
         ctx.step_type,
         ctx.params_type,
@@ -115,7 +101,10 @@ def validate_step(ctx: StepCompilationContext) -> None:
         ctx.config_bindings,
         ctx.agent_bindings,
     )
-    validate_upsert_spec(ctx.step_type, ctx.target_binding.spec)
+    validate_model_sources(ctx.step_type, (binding.spec for binding in ctx.source_bindings))
+    validate_model_target(ctx.step_type, ctx.target_binding.spec)
+    validate_json_shapes(ctx.step_type, ctx.source_bindings, ctx.target_binding)
+    validate_merge_spec(ctx.step_type, ctx.target_binding.spec)
     validate_historify_spec(ctx.step_type, ctx.target_binding.spec)
     validate_param_exprs(ctx.step_type, ctx.params_type, ctx.source_bindings, ctx.target_binding)
     validate_file_path_templates(
@@ -308,6 +297,10 @@ def validate_param_exprs(
         target_spec = cast(_ReplaceWhereSpecLike, target_binding.spec)
         _collect_exprs(target_spec.replace_predicate, exprs)
 
+    if isinstance(target_binding.spec, ReplacePartitionValuesSpec):
+        for _, value in target_binding.spec.values:
+            _collect_value(value, exprs)
+
     if _is_historify_like(target_binding.spec):
         historify_spec = cast(_HistorifySpecLike, target_binding.spec)
         if _is_param_expr(historify_spec.effective_date):
@@ -455,22 +448,43 @@ def _is_historify_like(spec: object) -> bool:
     )
 
 
-def validate_upsert_spec(step_type: type[Any], spec: TargetSpec) -> None:
-    """Validate UPSERT/UPDATE merge constraints at compile time.
+def validate_merge_spec(step_type: type[Any], spec: TargetSpec) -> None:
+    """Validate the merge constraints of an upsert or update spec; other specs pass.
 
-    :class:`~loom.etl.declarative.target.UpdateSpec` mirrors the upsert merge fields, so the
-    same checks apply — only the builder method named in the error changes.
+    Raises:
+        ETLCompilationError: The keys, never_update, update_only or delete flag break a
+            merge rule.
     """
-    if not _is_upsert_like(spec):
+    if not isinstance(spec, MergeSpec):
         return
-    method = "update" if isinstance(spec, UpdateSpec) else "upsert"
-    upsert_spec = cast(_UpsertSpecLike, spec)
-    _check_upsert_keys_non_empty(step_type, upsert_spec, method)
-    _check_upsert_exclude_include_exclusive(step_type, upsert_spec, method)
-    _check_upsert_exclude_keys_disjoint(step_type, upsert_spec, method)
-    _check_upsert_delete_flag(step_type, spec, method)
-    if method == "update":
-        _check_update_include_not_absorbed(step_type, upsert_spec)
+    rules: tuple[tuple[bool, ETLErrorCode, dict[str, object]], ...] = (
+        (not spec.keys, ETLErrorCode.UPSERT_NO_KEYS, {}),
+        (
+            bool(spec.never_update and spec.update_only),
+            ETLErrorCode.UPSERT_UPDATE_COLUMNS_CONFLICT,
+            {},
+        ),
+        (
+            bool(spec.never_updated_keys),
+            ETLErrorCode.UPSERT_KEY_IN_NEVER_UPDATE,
+            {"overlap": str(sorted(spec.never_updated_keys))},
+        ),
+        (
+            spec.delete_flag_conflict is not None,
+            ETLErrorCode.UPSERT_DELETE_FLAG_CONFLICT,
+            {"delete_flag": spec.delete_flag, "conflict": spec.delete_flag_conflict},
+        ),
+        (
+            spec.is_no_op,
+            ETLErrorCode.UPDATE_EMPTY_UPDATE_SET,
+            {"update_only": str(sorted(spec.update_only))},
+        ),
+    )
+    for broken, code, details in rules:
+        if broken:
+            raise ETLCompilationError.from_issue(
+                code.issue(component=step_type, method=spec.method, **details)
+            )
 
 
 def validate_historify_spec(step_type: type[Any], spec: TargetSpec) -> None:
@@ -593,102 +607,17 @@ def _check_historify_delete_marker(step_type: type[Any], spec: _HistorifySpecLik
 
 def _warn_historify_no_partition_scope(step_type: type[Any], spec: _HistorifySpecLike) -> None:
     if spec.partition_scope is None:
-        _log.warning(
-            "%s: IntoHistory declared without 'partition_scope' — "
-            "each run will read and write the entire history table. "
-            "Declare partition_scope to constrain Delta reads/writes to relevant partitions.",
-            step_type.__qualname__,
-        )
+        _log.warning(EtlEvent.HISTORIFY_SCOPE_MISSING, extra={EtlKey.STEP: step_type.__qualname__})
 
 
 def _warn_historify_rerun_without_scope(step_type: type[Any], spec: _HistorifySpecLike) -> None:
     if spec.allow_temporal_rerun and spec.partition_scope is None:
-        _log.warning(
-            "%s: IntoHistory has allow_temporal_rerun=True but no 'partition_scope' — "
-            "a re-weave will affect the entire history table. "
-            "Declare partition_scope to limit re-weave scope.",
-            step_type.__qualname__,
-        )
+        _log.warning(EtlEvent.HISTORIFY_RERUN_UNSCOPED, extra={EtlKey.STEP: step_type.__qualname__})
 
 
 def _warn_historify_track_none(step_type: type[Any], spec: _HistorifySpecLike) -> None:
     if spec.track is None:
-        _log.warning(
-            "%s: IntoHistory 'track=None' — tracked columns will be inferred "
-            "at runtime from the incoming frame. "
-            "Declare 'track' explicitly to fix the tracked columns at compile time.",
-            step_type.__qualname__,
-        )
-
-
-def _check_upsert_keys_non_empty(step_type: type[Any], spec: _UpsertSpecLike, method: str) -> None:
-    if not spec.upsert_keys:
-        raise ETLCompilationError.from_issue(
-            ETLErrorCode.UPSERT_NO_KEYS.issue(component=step_type, method=method)
-        )
-
-
-def _check_upsert_exclude_include_exclusive(
-    step_type: type[Any], spec: _UpsertSpecLike, method: str
-) -> None:
-    if spec.upsert_exclude and spec.upsert_include:
-        raise ETLCompilationError.from_issue(
-            ETLErrorCode.UPSERT_EXCLUDE_INCLUDE_CONFLICT.issue(component=step_type, method=method)
-        )
-
-
-def _check_upsert_exclude_keys_disjoint(
-    step_type: type[Any], spec: _UpsertSpecLike, method: str
-) -> None:
-    overlap = frozenset(spec.upsert_exclude) & frozenset(spec.upsert_keys)
-    if overlap:
-        raise ETLCompilationError.from_issue(
-            ETLErrorCode.UPSERT_KEY_IN_EXCLUDE.issue(
-                component=step_type, overlap=str(sorted(overlap)), method=method
-            )
-        )
-
-
-def _check_upsert_delete_flag(step_type: type[Any], spec: object, method: str) -> None:
-    """Raise when ``delete_flag`` names a key, partition, exclude, or include column."""
-    if not isinstance(spec, UpsertSpec):
-        return
-    conflict = upsert_delete_flag_conflict(spec)
-    if conflict is None:
-        return
-    raise ETLCompilationError.from_issue(
-        ETLErrorCode.UPSERT_DELETE_FLAG_CONFLICT.issue(
-            component=step_type,
-            method=method,
-            delete_flag=spec.delete_flag,
-            conflict=conflict,
-        )
-    )
-
-
-def _check_update_include_not_absorbed(step_type: type[Any], spec: _UpsertSpecLike) -> None:
-    """Raise when update() include= cannot produce a single UPDATE SET column.
-
-    Keys and partition columns are always excluded from UPDATE SET, and
-    update() never inserts — so an include list fully absorbed by them makes
-    the whole write a guaranteed no-op: a green pipeline that repairs nothing.
-    """
-    if not spec.upsert_include:
-        return
-    always_excluded = frozenset(spec.upsert_keys) | frozenset(spec.partition_cols)
-    if frozenset(spec.upsert_include) <= always_excluded:
-        raise ETLCompilationError.from_issue(
-            ETLErrorCode.UPDATE_EMPTY_UPDATE_SET.issue(
-                component=step_type, include=str(sorted(spec.upsert_include))
-            )
-        )
-
-
-def _is_upsert_like(spec: object) -> bool:
-    keys = getattr(spec, "upsert_keys", None)
-    exclude = getattr(spec, "upsert_exclude", None)
-    include = getattr(spec, "upsert_include", None)
-    return isinstance(keys, tuple) and isinstance(exclude, tuple) and isinstance(include, tuple)
+        _log.warning(EtlEvent.HISTORIFY_TRACK_INFERRED, extra={EtlKey.STEP: step_type.__qualname__})
 
 
 __all__ = [
@@ -698,5 +627,5 @@ __all__ = [
     "validate_param_exprs",
     "validate_params_compat",
     "validate_step",
-    "validate_upsert_spec",
+    "validate_merge_spec",
 ]

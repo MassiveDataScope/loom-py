@@ -2,7 +2,7 @@
 
 Decouples logical file aliases (e.g. ``"events_raw"``) from physical storage
 URIs and cloud credentials.  Backends receive an optional locator at
-construction time; when present, ``FromFile.alias()`` / ``IntoFile.alias()``
+construction time; when present, ``FromFile.from_alias()`` / ``IntoFile.from_alias()``
 specs are resolved through it at runtime.
 
 Built-in implementation
@@ -25,11 +25,11 @@ File aliases are declared in the storage config::
           path:
             uri: s3://exports-bucket/daily/
 
-And consumed in pipelines via :meth:`~loom.etl.FromFile.alias` and
-:meth:`~loom.etl.IntoFile.alias`::
+And consumed in pipelines via :meth:`~loom.etl.FromFile.from_alias` and
+:meth:`~loom.etl.IntoFile.from_alias`::
 
-    events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
 The runner resolves the alias to the physical URI at job startup —
 the pipeline never hard-codes storage paths.
@@ -39,6 +39,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
+
+from loom.core.errors import UnknownKey
 
 
 @dataclass(frozen=True)
@@ -76,14 +78,14 @@ class FileLocator(Protocol):
 
         Args:
             name: Logical file alias declared via
-                :meth:`~loom.etl.FromFile.alias` or
-                :meth:`~loom.etl.IntoFile.alias`.
+                :meth:`~loom.etl.FromFile.from_alias` or
+                :meth:`~loom.etl.IntoFile.from_alias`.
 
         Returns:
             :class:`FileLocation` with full URI template and credentials.
 
         Raises:
-            KeyError: When *name* is not registered.
+            UnknownKey: When *name* is not registered.
         """
         ...
 
@@ -99,7 +101,7 @@ class MappingFileLocator:
         mapping: ``alias → FileLocation`` dict.
 
     Raises:
-        KeyError: On :meth:`locate` when the alias is not in *mapping*.
+        UnknownKey: On :meth:`locate` when the alias is not in *mapping*.
 
     Example::
 
@@ -129,13 +131,13 @@ class MappingFileLocator:
             :class:`FileLocation` for the alias.
 
         Raises:
-            KeyError: When *name* is not registered.  The error message
+            UnknownKey: When *name* is not registered.  The error message
                 lists available aliases to aid debugging.
         """
         location = self._mapping.get(name)
         if location is None:
             available = sorted(self._mapping)
-            raise KeyError(
+            raise UnknownKey(
                 f"No file route configured for alias {name!r}. "
                 f"Available aliases: {available}. "
                 "Define it under storage.files in your config YAML."

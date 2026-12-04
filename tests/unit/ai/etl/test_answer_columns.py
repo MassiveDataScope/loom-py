@@ -59,7 +59,7 @@ _METADATA_SCHEMA = {
     "agent_cost_usd": pl.Decimal(38, 12),
 }
 _ANSWER = Rich(
-    label="acepta",
+    label="accept",
     mood=Mood.ANGRY,
     priority=Priority.HIGH,
     day=date(2026, 10, 9),
@@ -67,7 +67,7 @@ _ANSWER = Rich(
     amount=Decimal("1500.25"),
     score=0.75,
     flag=True,
-    tags=["precio"],
+    tags=["price"],
     offer=Offer(amount=Decimal("1400"), currency="EUR"),
     extra={"a": 1},
 )
@@ -102,11 +102,11 @@ class TestDeclaredColumns:
     def test_answers_are_read_back_as_their_declared_values(self) -> None:
         row = _frame(_answered()).row(0, named=True)
 
-        assert (row["label"], row["mood"], row["priority"]) == ("acepta", "angry", 2)
+        assert (row["label"], row["mood"], row["priority"]) == ("accept", "angry", 2)
         assert row["day"] == date(2026, 10, 9)
         assert row["seenAt"] == datetime(2026, 10, 9, 10, 30, tzinfo=UTC)
         assert row["amount"] == Decimal("1500.25")
-        assert row["tags"] == ["precio"]
+        assert row["tags"] == ["price"]
         assert row["offer"] == {"amount": Decimal("1400"), "currency": "EUR"}
         assert row["extra"] == '{"a":1}'
         assert row["count"] is None
@@ -140,7 +140,7 @@ class TestUnrepresentableValues:
         assert frame["agent_error"].to_list() == [None, "OUTPUT_UNREPRESENTABLE", None]
         assert all(frame.row(1, named=True)[name] is None for name in _RICH_SCHEMA)
         assert frame["agent_cost_usd"][1] == Decimal("0.5")
-        assert frame["label"].to_list() == ["acepta", None, "acepta"]
+        assert frame["label"].to_list() == ["accept", None, "accept"]
 
 
 class TestPydanticAliases:

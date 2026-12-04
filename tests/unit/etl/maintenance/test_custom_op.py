@@ -17,7 +17,7 @@ from loom.etl.maintenance import (
     OptimizeResult,
     VacuumSpec,
 )
-from loom.etl.storage import StorageConfig, TableLocation
+from loom.etl.storage import PathLocation, StorageConfig
 from tests.unit.etl.maintenance.conftest import StubMaintainer
 
 
@@ -31,13 +31,10 @@ class _CheckpointSpec:
     name: ClassVar[str] = "checkpoint"
 
     def execute(
-        self,
-        maintainer: DeltaTableMaintainer,
-        uri: str,
-        location: TableLocation,
+        self, maintainer: DeltaTableMaintainer, location: PathLocation
     ) -> _CheckpointResult:
-        _ = maintainer, location
-        return _CheckpointResult(uri=uri)
+        _ = maintainer
+        return _CheckpointResult(uri=location.uri)
 
 
 class _Checkpointed:
@@ -51,33 +48,29 @@ class _Checkpointed:
         ]
 
 
-def _runner(config: StorageConfig, maintainer: StubMaintainer) -> MaintenanceRunner:
-    return MaintenanceRunner(maintainer, config.to_path_locator(), config)
-
-
 class TestCustomMaintenanceOp:
-    def test_the_custom_op_runs_after_the_declared_ones(self, routed_config: StorageConfig) -> None:
-        stub = StubMaintainer()
-
+    def test_the_custom_op_runs_after_the_declared_ones(
+        self, stub_maintainer: StubMaintainer, routed_config: StorageConfig
+    ) -> None:
         class Nightly(MaintenanceStep[None]):
             operations = [_Checkpointed(MaintainTable("raw.events").vacuum(dry_run=False))]
 
-        report = _runner(routed_config, stub).run(Nightly)
+        report = MaintenanceRunner(stub_maintainer, routed_config).run(Nightly)
 
         (result,) = report.results
         assert list(result.op_results) == ["vacuum", "checkpoint"]
         checkpoint = result.op_results["checkpoint"]
         assert isinstance(checkpoint, _CheckpointResult)
         assert checkpoint.uri.endswith("raw/events")
-        assert stub.vacuum_calls[0]["spec"] == VacuumSpec(dry_run=False)
+        assert stub_maintainer.vacuum_calls[0]["spec"] == VacuumSpec(dry_run=False)
 
     def test_the_custom_op_reaches_every_table_of_a_schema(
-        self, routed_config: StorageConfig
+        self, stub_maintainer: StubMaintainer, routed_config: StorageConfig
     ) -> None:
         class Nightly(MaintenanceStep[None]):
             operations = [_Checkpointed(MaintainSchema("raw").compact())]
 
-        report = _runner(routed_config, StubMaintainer()).run(Nightly)
+        report = MaintenanceRunner(stub_maintainer, routed_config).run(Nightly)
 
         assert sorted(r.table_ref for r in report.results) == ["raw.events", "raw.snapshots"]
         assert all("checkpoint" in r.op_results for r in report.results)

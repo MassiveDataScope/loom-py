@@ -10,16 +10,12 @@ from loom.core.model import (
     BaseModel,
     Cardinality,
     ColumnField,
+    ModelDeclaration,
     OnDelete,
     ProjectionField,
     RelationField,
-    get_column_fields,
-    get_id_attribute,
-    get_id_attributes,
-    get_projections,
-    get_relations,
-    get_table_name,
 )
+from loom.testing import make
 
 
 class AcmeModelProduct(BaseModel):
@@ -59,26 +55,32 @@ class TestModelMetadata:
 
 class TestModelIntrospection:
     def test_column_fields(self) -> None:
-        fields = get_column_fields(AcmeModelProduct)
+        fields = make(ModelDeclaration, model=AcmeModelProduct).column_fields()
         assert set(fields.keys()) == {"id", "name", "price", "active"}
         assert fields["id"].field.primary_key is True
-        assert fields["name"].column_type.type_name == "String"
+        assert fields["name"].column_type.kind == "String"
         assert fields["name"].column_type.args == (120,)
-        assert fields["price"].column_type.type_name == "Float"
+        assert fields["price"].column_type.kind == "Float"
 
     def test_id_attribute_and_table_name(self) -> None:
-        assert get_id_attribute(AcmeModelProduct) == "id"
-        assert get_table_name(AcmeModelProduct) == "products"
+        assert make(ModelDeclaration, model=AcmeModelProduct).id_attribute() == "id"
+        assert make(ModelDeclaration, model=AcmeModelProduct).table_name() == "products"
 
     def test_id_attributes_list_every_key_column_in_declaration_order(self) -> None:
-        assert get_id_attributes(AcmeModelProduct) == ("id",)
-        assert get_id_attributes(_Line) == ("order_id", "line_no")
+        assert make(ModelDeclaration, model=AcmeModelProduct).id_attributes() == ("id",)
+        assert make(ModelDeclaration, model=_Line).id_attributes() == ("order_id", "line_no")
 
     def test_relations_and_projections(self) -> None:
-        assert "reviews" in get_relations(AcmeModelProduct)
-        assert get_relations(AcmeModelProduct)["reviews"].cardinality == Cardinality.ONE_TO_MANY
-        assert "count_reviews" in get_projections(AcmeModelProduct)
-        assert get_projections(AcmeModelProduct)["count_reviews"].default == 0
+        assert "reviews" in make(ModelDeclaration, model=AcmeModelProduct).relations()
+        assert (
+            make(ModelDeclaration, model=AcmeModelProduct).relations()["reviews"].cardinality
+            == Cardinality.ONE_TO_MANY
+        )
+        assert "count_reviews" in make(ModelDeclaration, model=AcmeModelProduct).projections()
+        assert (
+            make(ModelDeclaration, model=AcmeModelProduct).projections()["count_reviews"].default
+            == 0
+        )
 
 
 class TestStructBehavior:

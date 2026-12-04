@@ -24,15 +24,20 @@ Usage::
 from __future__ import annotations
 
 from http import HTTPStatus
-from typing import Any
+from typing import Any, Self
 
 import msgspec
 from starlette.responses import Response
 
-from loom.core.errors import UnsupportedBoundaryType
+from loom.core.errors import InvalidType, UnsupportedBoundaryType
 from loom.core.model import loom_type_of
+from loom.core.tracing import get_trace_id
 from loom.core.use_case.outcome import Created
+from loom.http.asgi import ErrorField
 from loom.rest.constants import LOCATION_HEADER
+from loom.rest.errors import INTERNAL_ERROR_MESSAGE
+
+_INTERNAL_ERROR_CODE = "internal_error"
 
 
 class MsgspecJSONResponse(Response):
@@ -58,6 +63,24 @@ class MsgspecJSONResponse(Response):
     """
 
     media_type = "application/json"
+
+    @classmethod
+    def internal_error(cls) -> Self:
+        """Return the generic 500 response with the active trace id or an empty string."""
+        return cls(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={
+                ErrorField.CODE: _INTERNAL_ERROR_CODE,
+                ErrorField.MESSAGE: INTERNAL_ERROR_MESSAGE,
+                ErrorField.TRACE_ID: get_trace_id() or "",
+            },
+        )
+
+    @classmethod
+    def from_created(cls, created: Created[Any]) -> Self:
+        """Return a 201 with the created value and its location when provided."""
+        headers = None if created.location is None else {LOCATION_HEADER: created.location}
+        return cls(content=created.value, status_code=HTTPStatus.CREATED, headers=headers)
 
     def render(self, content: object) -> bytes:
         """Encode ``content`` to JSON bytes using ``msgspec.json.encode``.
@@ -92,15 +115,4 @@ def _to_builtins(obj: Any) -> Any:
     try:
         return loom_type_of(type(obj)).to_builtins(obj)
     except UnsupportedBoundaryType as exc:
-        raise TypeError(str(exc)) from exc
-
-
-def created_response(created: Created[Any]) -> MsgspecJSONResponse:
-    """Answer a :class:`~loom.core.use_case.Created` result: ``201``, its value, its location.
-
-    ``Location`` is sent only when the use case gave one (RFC 9110 §15.3.2).
-    """
-    headers = None if created.location is None else {LOCATION_HEADER: created.location}
-    return MsgspecJSONResponse(
-        content=created.value, status_code=HTTPStatus.CREATED, headers=headers
-    )
+        raise InvalidType(str(exc)) from exc

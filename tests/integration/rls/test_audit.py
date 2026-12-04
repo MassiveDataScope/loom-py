@@ -15,7 +15,6 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.core.repository.sqlalchemy.rls import create_schema
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -42,8 +41,8 @@ LOG = (
 
 async def _ledger(factory: BootstrapFactory, tmp_path: Path, schema: str) -> ScopedDatabase:
     database = await factory(schema)
-    await create_schema(
-        database.migrator, application_for(bookkeeping, database, tmp_path, schema=schema)
+    await application_for(bookkeeping, database, tmp_path, schema=schema).create_tables(
+        database.migrator
     )
     return database
 
@@ -256,7 +255,7 @@ class TestAudit:
         schema = "ledger_off"
         database = await scoped_database(schema)
         application = application_for(bookkeeping, database, tmp_path, schema=schema)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         await _as_person(database.write, f"INSERT INTO {schema}.memos (body) VALUES ('kept')")
         guard = f"loom_guard_{schema}"
         audited = f"SELECT array_agg(rel::text ORDER BY rel::text) FROM {guard}.audited_table"
@@ -264,7 +263,7 @@ class TestAudit:
         without_memo = {
             key: table for key, table in application.audited.items() if key[1] != "memos"
         }
-        await create_schema(database.migrator, replace(application, audited=without_memo))
+        await replace(application, audited=without_memo).create_tables(database.migrator)
         assert await scalar(database.superuser, audited) == [f"{schema}.accounts"]
         await _as_person(
             database.write, f"INSERT INTO {schema}.memos (body) VALUES ('not audited')"
@@ -278,7 +277,7 @@ class TestAudit:
             application,
             database=msgspec.structs.replace(application.database, schema=schema_config),
         )
-        await create_schema(database.migrator, disabled)
+        await disabled.create_tables(database.migrator)
         assert await scalar(database.superuser, audited) is None
         triggers = (
             "SELECT count(*) FROM pg_trigger WHERE tgname = 'loom_audit_record' "
@@ -286,7 +285,7 @@ class TestAudit:
         )
         assert await scalar(database.superuser, triggers) == 0
 
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         assert await scalar(database.superuser, audited) == [
             f"{schema}.accounts",
             f"{schema}.memos",

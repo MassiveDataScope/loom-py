@@ -7,35 +7,39 @@ set by chaining a write-intent method::
 
     IntoTable("staging.orders").append()
     IntoTable("staging.orders").replace()
-    IntoTable("staging.orders").replace(schema=SchemaMode.EVOLVE)
-    IntoTable("staging.orders").replace(schema=SchemaMode.OVERWRITE)
+    IntoTable("staging.orders").replace(schema_mode=SchemaMode.EVOLVE)
+    IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
     IntoTable("staging.orders").replace_partitions("year", "month")
+    IntoTable("staging.orders").replace_partitions(values={"year": params.run_date.year})
+    IntoTable("staging.orders").replace_by("day")
     IntoTable("staging.orders").replace_where(
         (col("year") == params.run_date.year) & (col("month") == params.run_date.month)
     )
     IntoTable("staging.orders").upsert(keys=("order_id",))
-    IntoTable("staging.orders").update(keys=("order_id",), include=("status",))
+    IntoTable("staging.orders").update(keys=("order_id",), update_only=("status",))
     IntoFile("s3://exports/report_{run_date}.csv", format=Format.CSV)
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
-from loom.core.routing import LogicalRef
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.schema import SchemaMode
 from loom.etl.checkpoint import CheckpointScope
+from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._utils import _clone_slots
 from loom.etl.declarative._write_options import WriteOptions
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.declarative.expr._predicate import AndPred, EqPred, PredicateNode
-from loom.etl.declarative.expr._refs import TableRef, UnboundColumnRef
+from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.target._errors import UpsertDeleteFlagError
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
     AppendSpec,
-    ReplacePartitionsSpec,
+    ReplaceBySpec,
+    ReplacePartitionValuesSpec,
     ReplaceSpec,
     ReplaceWhereSpec,
     UpdateSpec,
@@ -43,14 +47,15 @@ from loom.etl.declarative.target._table import (
 )
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 
-
-def _build_eq_predicate(values: dict[str, ParamExpr]) -> PredicateNode:
-    items = list(values.items())
-    head_col, head_expr = items[0]
-    result: PredicateNode = EqPred(left=UnboundColumnRef(head_col), right=head_expr)
-    for col_name, expr in items[1:]:
-        result = AndPred(left=result, right=EqPred(left=UnboundColumnRef(col_name), right=expr))
-    return result
+_IntoTableSpec = (
+    AppendSpec
+    | ReplaceSpec
+    | ReplaceBySpec
+    | ReplacePartitionValuesSpec
+    | ReplaceWhereSpec
+    | UpsertSpec
+    | UpdateSpec
+)
 
 
 class IntoTable:
@@ -58,18 +63,23 @@ class IntoTable:
 
     The write mode is set by chaining one of:
     :meth:`append`, :meth:`replace`, :meth:`replace_partitions`,
-    :meth:`replace_where`, :meth:`upsert`, :meth:`update`.
+    :meth:`replace_by`, :meth:`replace_where`, :meth:`upsert`, :meth:`update`.
 
     Args:
-        ref: Logical table reference — ``str`` or :class:`~loom.etl.TableRef`.
+        ref: Logical table reference — ``str`` or :class:`~loom.etl.TableRef` — or a
+            model, which names its table with ``__tablename__`` and, on upsert and
+            update, supplies the default ``keys``.
 
     Example::
 
         # Full replace
         target = IntoTable("staging.orders").replace()
 
-        # Replace only the partitions present in the batch
+        # Replace only the physical partitions present in the batch
         target = IntoTable("staging.orders").replace_partitions("year", "month")
+
+        # Replace the rows whose day appears in the batch
+        target = IntoTable("staging.orders").replace_by("day")
 
         # Replace a date-range for backfill
         target = IntoTable("staging.orders").replace_where(
@@ -77,38 +87,35 @@ class IntoTable:
         )
     """
 
-    __slots__ = ("_ref", "_spec")
+    __slots__ = ("_table", "_spec")
 
-    def __init__(self, ref: str | LogicalRef | TableRef) -> None:
-        table_ref = ref if isinstance(ref, TableRef) else TableRef(ref)
-        self._ref = table_ref
-        self._spec: Any = ReplaceSpec(table_ref=table_ref)
+    def __init__(self, ref: TableDeclaration) -> None:
+        self._table = DeclaredTable.from_declaration(ref)
+        self._spec: _IntoTableSpec = self._build_spec(ReplaceSpec)
 
     def append(
         self,
         *,
-        schema: SchemaMode = SchemaMode.STRICT,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
     ) -> IntoTable:
         """Write mode: append rows to the target table.
 
         Args:
-            schema:    Schema evolution strategy.  Defaults to
-                       :attr:`~SchemaMode.STRICT`.
-            streaming: Kept on the :class:`AppendSpec`; an append does not
-                       read it.  The Polars backend collects the frame with
-                       the streaming engine when the step sets
-                       ``streaming = True``.
+            schema_mode: Schema evolution strategy.  Defaults to
+                         :attr:`~SchemaMode.STRICT`.
+            streaming:   Kept on the :class:`AppendSpec`; an append does not
+                         read it.
 
         Returns:
             New ``IntoTable`` with APPEND mode.
         """
-        return self._with(AppendSpec(table_ref=self._ref, schema_mode=schema, streaming=streaming))
+        return self._with(AppendSpec, schema_mode=schema_mode, streaming=streaming)
 
     def replace(
         self,
         *,
-        schema: SchemaMode = SchemaMode.STRICT,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
         allow_empty: bool = True,
     ) -> IntoTable:
@@ -118,21 +125,20 @@ class IntoTable:
         partition-scoped overwrite or :meth:`replace_where` for predicate-scoped.
 
         Args:
-            schema:      Schema evolution strategy.  Use
+            schema_mode: Schema evolution strategy.  Use
                          :attr:`~SchemaMode.OVERWRITE` to replace the table
                          schema entirely alongside the data.
             streaming:   Kept on the :class:`ReplaceSpec`; a full replace
-                         does not read it.  The Polars backend collects the
-                         frame with the streaming engine when the step sets
-                         ``streaming = True``.
+                         does not read it.
             allow_empty: When ``False``, a frame with no rows raises
                          :class:`~loom.etl.EmptyReplaceError` and the table
                          is neither replaced nor created.  Use it for a
                          table, such as a dimension, that an empty read must
                          never wipe.  Defaults to ``True``: an empty frame
-                         replaces the table with an empty one.  The Spark
-                         backend refuses a streaming DataFrame with
-                         :exc:`ValueError`, since it cannot count its rows.
+                         replaces the table with an empty one.  A frame
+                         whose rows cannot be counted before the write, such
+                         as a streaming source, is refused with
+                         :exc:`ValueError`.
 
         Returns:
             New ``IntoTable`` with REPLACE mode.
@@ -142,206 +148,145 @@ class IntoTable:
             target = IntoTable("silver.dim_dealer").replace(allow_empty=False)
         """
         return self._with(
-            ReplaceSpec(
-                table_ref=self._ref,
-                schema_mode=schema,
-                streaming=streaming,
-                allow_empty=allow_empty,
-            )
+            ReplaceSpec,
+            schema_mode=schema_mode,
+            streaming=streaming,
+            allow_empty=allow_empty,
         )
 
     def replace_partitions(
         self,
-        *cols: str,
-        schema: SchemaMode = SchemaMode.STRICT,
+        *columns: str,
+        values: Mapping[str, ParamExpr] | None = None,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
     ) -> IntoTable:
-        """Write mode: replace the partitions present in the batch frame.
+        """Write mode: replace whole physical partitions of the target table.
 
-        Collects the distinct partition values from the frame at write time and
-        builds the replace predicate dynamically — no params required.
+        Takes exactly one of two forms:
 
-        Despite the name, this never requires the table to be physically
-        partitioned: the write is a Delta replaceWhere over the collected
-        VALUES. When the table is not partitioned and the columns are plain
-        keys (a date column on an unpartitioned fact), prefer the alias
-        :meth:`replace_matching`, which says what actually happens.
+        * ``replace_partitions("year", "month")`` replaces every partition the
+          batch holds: the writer collects the distinct values of *columns*
+          from the frame and replaces the rows equal to one of them.
+        * ``replace_partitions(values={"year": params.run_date.year})``
+          replaces the one partition *values* names: each value is resolved
+          against the run params and the writer replaces the rows matching
+          all of them, a null value matching the null partition.
 
-        For replacing a specific partition whose values come from run params,
-        use :meth:`replace_partition`.
+        Either way the table must be physically partitioned by every named
+        column; the write refuses otherwise, and a missing table is created
+        partitioned by them.  To replace rows by the values of columns the
+        table is not partitioned by, use :meth:`replace_by`.
 
         Args:
-            *cols:   Partition column names to collect from the frame.
-            schema:  Schema evolution strategy.
+            *columns:    Partition columns whose batch values pick the
+                         replaced partitions.
+            values:      Partition column name →
+                         :class:`~loom.etl.declarative.expr._params.ParamExpr`,
+                         naming the one replaced partition.
+            schema_mode: Schema evolution strategy.
+            streaming:   When ``True`` the column form spools the frame and
+                         writes it as a stream, bounding peak memory.
 
         Returns:
             New ``IntoTable`` with REPLACE_PARTITIONS mode.
 
         Raises:
-            ValueError: If no column names are provided.
+            InvalidValue: If both *columns* and *values* are given, neither is,
+                or *values* is empty.
+            InvalidType: If a value of *values* is not a params expression.
 
         Example::
 
             target = IntoTable("staging.orders").replace_partitions("year", "month")
+            target = IntoTable("staging.orders").replace_partitions(
+                values={"year": params.run_date.year, "month": params.run_date.month},
+            )
         """
-        if not cols:
-            raise ValueError("replace_partitions: at least one partition column name is required.")
-        return self._with(
-            ReplacePartitionsSpec(
-                table_ref=self._ref,
-                partition_cols=cols,
-                schema_mode=schema,
+        if columns and values is None:
+            return self._with(
+                ReplaceBySpec,
+                columns=columns,
+                partitioned=True,
+                schema_mode=schema_mode,
                 streaming=streaming,
             )
-        )
-
-    def replace_matching(
-        self,
-        *cols: str,
-        schema: SchemaMode = SchemaMode.STRICT,
-        streaming: bool = False,
-    ) -> IntoTable:
-        """Write mode: replace the rows matching the frame's values of *cols*.
-
-        Alias of :meth:`replace_partitions` with the semantics in the name: the
-        writer collects the distinct values of *cols* present in the batch frame
-        and issues a Delta replaceWhere over them — physical partitioning is
-        never required. This is the natural write mode for a model table built
-        slice by slice (a fact keyed by day, a queue keyed by its snapshot
-        date): the run recomputes its slices whole and substitutes exactly
-        those rows, idempotently.
-
-        Args:
-            *cols:   Column names whose frame values define the replaced rows.
-            schema:  Schema evolution strategy.
-
-        Returns:
-            New ``IntoTable`` with REPLACE_PARTITIONS mode.
-
-        Raises:
-            ValueError: If no column names are provided.
-
-        Example::
-
-            target = IntoTable("mg.fact_family_matriculation").replace_matching("day")
-        """
-        if not cols:
-            raise ValueError("replace_matching: at least one column name is required.")
-        return self.replace_partitions(*cols, schema=schema, streaming=streaming)
-
-    def replace_physical_partitions(
-        self,
-        *cols: str,
-        schema: SchemaMode = SchemaMode.STRICT,
-        streaming: bool = False,
-    ) -> IntoTable:
-        """Write mode: the TRUE partition replace — refuses on an unpartitioned table.
-
-        Same collected-values predicate as :meth:`replace_partitions`, plus a
-        write-time check that the Delta table is physically partitioned by
-        every column in *cols*: on a partitioned table the replaceWhere prunes
-        whole partitions instead of rewriting row groups, and asking for that
-        on a table that cannot deliver it is a design smell this mode turns
-        into an error. For value-based replacement on an unpartitioned table
-        use :meth:`replace_matching`.
-
-        Args:
-            *cols:   Physical partition column names to collect from the frame.
-            schema:  Schema evolution strategy.
-
-        Returns:
-            New ``IntoTable`` with REPLACE_PARTITIONS mode (physical check on).
-
-        Raises:
-            ValueError: If no column names are provided.
-
-        Example::
-
-            target = IntoTable("pg.snap_st_dgt_registration").replace_physical_partitions(
-                "year", "month", "day"
-            )
-        """
-        if not cols:
-            raise ValueError(
-                "replace_physical_partitions: at least one partition column name is required."
-            )
-        return self._with(
-            ReplacePartitionsSpec(
-                table_ref=self._ref,
-                partition_cols=cols,
-                schema_mode=schema,
+        if values and not columns:
+            literals = [name for name, value in values.items() if not isinstance(value, ParamExpr)]
+            if literals:
+                raise InvalidType(
+                    f"replace_partitions: values must be params expressions such as "
+                    f"params.run_date.year; {literals} are not."
+                )
+            return self._with(
+                ReplacePartitionValuesSpec,
+                values=tuple(values.items()),
+                schema_mode=schema_mode,
                 streaming=streaming,
-                require_physical=True,
             )
+        raise InvalidValue(
+            "replace_partitions: pass either partition column names or a non-empty "
+            "values={column: param}, exactly one of the two."
         )
 
-    def replace_partition(
+    def replace_by(
         self,
-        *,
-        schema: SchemaMode = SchemaMode.STRICT,
-        **partition: ParamExpr,
+        *columns: str,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
+        streaming: bool = False,
     ) -> IntoTable:
-        """Write mode: replace a specific partition identified by exact column values from params.
+        """Write mode: replace the rows whose values of *columns* appear in the batch.
 
-        Use when the partition to replace is known at pipeline design time and
-        its values come from run params.  The writer resolves each value against
-        the concrete params at runtime and issues a Delta ``replaceWhere`` on the
-        resulting equality predicate — no collect required.
-
-        For dynamic replacement (values inferred from the batch), use
-        :meth:`replace_partitions`.  For arbitrary predicates, use
-        :meth:`replace_where`.
+        The writer collects the distinct values of *columns* from the frame
+        and replaces the rows equal to one of them; the table need not be
+        partitioned by *columns*, and a missing table is created
+        unpartitioned.  This is the natural write mode for a table built
+        slice by slice (a fact keyed by day): the run recomputes its slices
+        whole and substitutes exactly those rows, idempotently.
 
         Args:
-            schema: Schema evolution strategy.
-            **partition:
-                Partition column name →
-                :class:`~loom.etl.declarative.expr._params.ParamExpr` pairs
-                (e.g. ``year=params.run_date.year``).
+            *columns:    Column names whose frame values pick the replaced rows.
+            schema_mode: Schema evolution strategy.
+            streaming:   When ``True`` the writer spools the frame and writes
+                         it as a stream, bounding peak memory.
 
         Returns:
-            New ``IntoTable`` with REPLACE_WHERE mode.
+            New ``IntoTable`` with REPLACE_BY mode.
 
         Raises:
-            ValueError: If no column=value pairs are provided.
+            InvalidValue: If no column names are provided.
 
         Example::
 
-            target = IntoTable("staging.orders").replace_partition(
-                year=params.run_date.year,
-                month=params.run_date.month,
-            )
+            target = IntoTable("mart.fact_daily_orders").replace_by("day")
         """
-        if not partition:
-            raise ValueError("replace_partition: at least one column=value pair is required.")
-        predicate = _build_eq_predicate(partition)
+        if not columns:
+            raise InvalidValue("replace_by: at least one column name is required.")
         return self._with(
-            ReplaceWhereSpec(
-                table_ref=self._ref,
-                replace_predicate=predicate,
-                schema_mode=schema,
-            )
+            ReplaceBySpec,
+            columns=columns,
+            schema_mode=schema_mode,
+            streaming=streaming,
         )
 
     def replace_where(
         self,
         predicate: PredicateNode,
         *,
-        schema: SchemaMode = SchemaMode.STRICT,
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,
     ) -> IntoTable:
         """Write mode: replace rows matching an explicit predicate.
 
-        The predicate is resolved against the run params and passed to Delta as
-        ``replaceWhere``.  Only the matching data is overwritten — Delta uses
-        partition pruning so only affected files are rewritten.
+        The predicate is resolved against the run params and only the rows it
+        matches are overwritten.
 
         Typical use case: backfill / reprocessing a date range.
 
         Args:
-            predicate: Predicate built with the :func:`~loom.etl.col` /
-                       :data:`~loom.etl.params` DSL.
-            schema:    Schema evolution strategy.
+            predicate:   Predicate built with the :func:`~loom.etl.col` /
+                         :data:`~loom.etl.params` DSL.
+            schema_mode: Schema evolution strategy.
 
         Returns:
             New ``IntoTable`` with REPLACE_WHERE mode.
@@ -353,22 +298,20 @@ class IntoTable:
             )
         """
         return self._with(
-            ReplaceWhereSpec(
-                table_ref=self._ref,
-                replace_predicate=predicate,
-                schema_mode=schema,
-                streaming=streaming,
-            )
+            ReplaceWhereSpec,
+            replace_predicate=predicate,
+            schema_mode=schema_mode,
+            streaming=streaming,
         )
 
     def upsert(
         self,
         *,
-        keys: tuple[str, ...],
-        partition_cols: tuple[str, ...] = (),
-        exclude: tuple[str, ...] = (),
-        include: tuple[str, ...] = (),
-        schema: SchemaMode = SchemaMode.STRICT,
+        keys: tuple[str, ...] | None = None,
+        partitions: tuple[str, ...] = (),
+        never_update: tuple[str, ...] = (),
+        update_only: tuple[str, ...] = (),
+        schema_mode: SchemaMode = SchemaMode.STRICT,
         delete_flag: str | None = None,
     ) -> IntoTable:
         """Write mode: merge rows using the given key columns (UPSERT / MERGE).
@@ -377,7 +320,7 @@ class IntoTable:
         issue a Delta MERGE: matched rows are updated, unmatched rows are
         inserted.
 
-        Declaring ``partition_cols`` is strongly recommended for large tables —
+        Declaring ``partitions`` is strongly recommended for large tables —
         it allows Delta to prune files at the log level before evaluating the
         join condition.  Without it, every MERGE forces a full table scan.
 
@@ -389,12 +332,12 @@ class IntoTable:
         :attr:`~SchemaMode.STRICT`, so it is never written to the target and
         never appears in the update or insert maps.  It must exist on the
         source frame, be boolean, must not be a key, a partition column, or
-        listed in ``exclude`` or ``include``, and must not name a column of the
+        listed in ``never_update`` or ``update_only``, and must not name a column of the
         target table.  On first write the table is created from the rows whose
         flag is false or null, so a batch where every row is flagged creates
         an empty table.  Each key may appear once in the source: a key carried
         by a flagged row and an unflagged row in the same batch fails the
-        MERGE.  The Polars writer accepts it; any other writer raises
+        MERGE.  A writer that cannot apply it raises
         :class:`UnsupportedUpsertDeleteFlagError`.
 
         With :attr:`~SchemaMode.EVOLVE` the MERGE does not add new source
@@ -402,17 +345,20 @@ class IntoTable:
 
         Args:
             keys:           Columns that uniquely identify a row.  Used in the
-                            MERGE ``ON`` join condition.
-            partition_cols: Partition columns to include in the MERGE ``ON``
+                            MERGE ``ON`` join condition.  A model target
+                            defaults to the model's business key, else its
+                            primary key; a string target requires it.
+            partitions:     Partition columns to include in the MERGE ``ON``
                             predicate and for Delta log pruning.  Must be a
                             subset of the frame columns.
-            exclude:        Columns to exclude from ``UPDATE SET`` on match.
-                            Keys and partition columns are always excluded.
-                            Mutually exclusive with *include*.
-            include:        Explicit allow-list of columns to update on match.
-                            Keys and partition columns are always excluded even
-                            if listed here.  Mutually exclusive with *exclude*.
-            schema:         Schema evolution strategy.  Defaults to
+            never_update:   Columns never updated on match.  Keys and
+                            partition columns are never updated either.
+                            Mutually exclusive with *update_only*.
+            update_only:    The only columns updated on match.  Keys and
+                            partition columns are never updated even if
+                            listed here.  Mutually exclusive with
+                            *never_update*.
+            schema_mode:    Schema evolution strategy.  Defaults to
                             :attr:`~SchemaMode.STRICT`.
             delete_flag:    Boolean source column that deletes matched rows
                             when true and skips unmatched rows.  ``None``
@@ -429,33 +375,31 @@ class IntoTable:
 
             target = IntoTable("events.orders").upsert(
                 keys=("order_id",),
-                partition_cols=("year", "month"),
-                exclude=("created_at",),
+                partitions=("year", "month"),
+                never_update=("created_at",),
                 delete_flag="_deleted",
             )
         """
         if delete_flag is not None and not delete_flag.strip():
             raise UpsertDeleteFlagError(delete_flag, "must name a source column")
         return self._with(
-            UpsertSpec(
-                table_ref=self._ref,
-                upsert_keys=keys,
-                partition_cols=partition_cols,
-                upsert_exclude=exclude,
-                upsert_include=include,
-                schema_mode=schema,
-                delete_flag=delete_flag,
-            )
+            UpsertSpec,
+            declared_keys=keys,
+            partitions=partitions,
+            never_update=never_update,
+            update_only=update_only,
+            schema_mode=schema_mode,
+            delete_flag=delete_flag,
         )
 
     def update(
         self,
         *,
-        keys: tuple[str, ...],
-        partition_cols: tuple[str, ...] = (),
-        exclude: tuple[str, ...] = (),
-        include: tuple[str, ...] = (),
-        schema: SchemaMode = SchemaMode.STRICT,
+        keys: tuple[str, ...] | None = None,
+        partitions: tuple[str, ...] = (),
+        never_update: tuple[str, ...] = (),
+        update_only: tuple[str, ...] = (),
+        schema_mode: SchemaMode = SchemaMode.STRICT,
     ) -> IntoTable:
         """Write mode: update matching rows only (matched-only MERGE).
 
@@ -466,23 +410,26 @@ class IntoTable:
         table must already exist — the first-write creation path of
         :meth:`upsert` does not apply and a missing table is a write error.
 
-        Declaring ``partition_cols`` is strongly recommended for large tables —
+        Declaring ``partitions`` is strongly recommended for large tables —
         it allows Delta to prune files at the log level before evaluating the
         join condition.  Without it, every MERGE forces a full table scan.
 
         Args:
             keys:           Columns that uniquely identify a row.  Used in the
-                            MERGE ``ON`` join condition.
-            partition_cols: Partition columns to include in the MERGE ``ON``
+                            MERGE ``ON`` join condition.  A model target
+                            defaults to the model's business key, else its
+                            primary key; a string target requires it.
+            partitions:     Partition columns to include in the MERGE ``ON``
                             predicate and for Delta log pruning.  Must be a
                             subset of the frame columns.
-            exclude:        Columns to exclude from ``UPDATE SET`` on match.
-                            Keys and partition columns are always excluded.
-                            Mutually exclusive with *include*.
-            include:        Explicit allow-list of columns to update on match.
-                            Keys and partition columns are always excluded even
-                            if listed here.  Mutually exclusive with *exclude*.
-            schema:         Schema evolution strategy.  Defaults to
+            never_update:   Columns never updated on match.  Keys and
+                            partition columns are never updated either.
+                            Mutually exclusive with *update_only*.
+            update_only:    The only columns updated on match.  Keys and
+                            partition columns are never updated even if
+                            listed here.  Mutually exclusive with
+                            *never_update*.
+            schema_mode:    Schema evolution strategy.  Defaults to
                             :attr:`~SchemaMode.STRICT`.
 
         Returns:
@@ -493,32 +440,32 @@ class IntoTable:
             # Repair one column of an existing fact — never add rows
             target = IntoTable("mg.fact_orders").update(
                 keys=("order_id",),
-                partition_cols=("year", "month"),
-                include=("family_id",),
+                partitions=("year", "month"),
+                update_only=("family_id",),
             )
         """
         return self._with(
-            UpdateSpec(
-                table_ref=self._ref,
-                keys=keys,
-                partition_cols=partition_cols,
-                exclude=exclude,
-                include=include,
-                schema_mode=schema,
-            )
+            UpdateSpec,
+            declared_keys=keys,
+            partitions=partitions,
+            never_update=never_update,
+            update_only=update_only,
+            schema_mode=schema_mode,
         )
 
-    def _with(self, spec: Any) -> IntoTable:
+    def _build_spec(self, spec_type: type[_IntoTableSpec], **fields: Any) -> _IntoTableSpec:
+        return spec_type(table_ref=self._table.ref, model=self._table.model, **fields)
+
+    def _with(self, spec_type: type[_IntoTableSpec], **fields: Any) -> IntoTable:
         new = _clone_slots(self, IntoTable, IntoTable.__slots__)
-        object.__setattr__(new, "_spec", spec)
+        object.__setattr__(new, "_spec", self._build_spec(spec_type, **fields))
         return new
 
-    def _to_spec(self) -> Any:
+    def _to_spec(self) -> _IntoTableSpec:
         return self._spec
 
     def __repr__(self) -> str:
-        mode = type(self._spec).__name__.removesuffix("Spec").lower()
-        return f"IntoTable({self._ref.ref!r}, mode={mode!r})"
+        return f"IntoTable({self._table.ref.ref!r}, mode={self._spec.method!r})"
 
 
 class IntoFile:
@@ -545,7 +492,7 @@ class IntoFile:
         self._write_options: WriteOptions | None = None
 
     @classmethod
-    def alias(cls, name: str, *, format: Format) -> IntoFile:
+    def from_alias(cls, name: str, *, format: Format) -> IntoFile:
         """Declare a file target by logical alias resolved from storage config.
 
         The physical URI is looked up in ``storage.files`` at runtime via the
@@ -563,7 +510,7 @@ class IntoFile:
 
         Example::
 
-            target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+            target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
         """
         instance = cls.__new__(cls)
         instance._path = name
@@ -623,11 +570,11 @@ class IntoTemp:
                 name must be unique across the pipeline — the compiler raises
                 if two steps write to the same name.
         scope:  Lifetime scope.  Defaults to :attr:`~loom.etl.CheckpointScope.RUN`.
-        append: When ``True``, multiple steps may write to this name; their
-                outputs are concatenated and exposed as one logical intermediate
-                (fan-in pattern).  All writers for a given name must agree on
-                the same ``append`` value — mixing ``True`` and ``False`` is a
-                compile-time error.
+        is_fan_in: When ``True``, multiple steps may write to this name; their
+                   outputs are concatenated and exposed as one logical
+                   intermediate.  All writers for a given name must agree on
+                   the same ``is_fan_in`` value — mixing ``True`` and
+                   ``False`` is a compile-time error.
 
     Example::
 
@@ -635,21 +582,21 @@ class IntoTemp:
         target = IntoTemp("normalized_orders")
 
         # fan-in — multiple partition steps write to the same intermediate
-        target = IntoTemp("order_parts", append=True)
+        target = IntoTemp("order_parts", is_fan_in=True)
     """
 
-    __slots__ = ("_append", "_name", "_scope")
+    __slots__ = ("_is_fan_in", "_name", "_scope")
 
     def __init__(
         self,
         name: str,
         *,
         scope: CheckpointScope = CheckpointScope.RUN,
-        append: bool = False,
+        is_fan_in: bool = False,
     ) -> None:
         self._name = name
         self._scope = scope
-        self._append = append
+        self._is_fan_in = is_fan_in
 
     @property
     def temp_name(self) -> str:
@@ -662,14 +609,14 @@ class IntoTemp:
         return self._scope
 
     @property
-    def append(self) -> bool:
-        """Whether multiple steps may write to this name (fan-in)."""
-        return self._append
+    def is_fan_in(self) -> bool:
+        """Whether multiple steps may write to this name."""
+        return self._is_fan_in
 
     def _to_spec(self) -> Any:
-        if self._append:
+        if self._is_fan_in:
             return TempFanInSpec(temp_name=self._name, temp_scope=self._scope)
         return TempSpec(temp_name=self._name, temp_scope=self._scope)
 
     def __repr__(self) -> str:
-        return f"IntoTemp({self._name!r}, scope={self._scope!r}, append={self._append!r})"
+        return f"IntoTemp({self._name!r}, scope={self._scope!r}, is_fan_in={self._is_fan_in!r})"

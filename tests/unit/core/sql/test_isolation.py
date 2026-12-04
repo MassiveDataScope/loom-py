@@ -6,8 +6,9 @@ import asyncio
 
 import pytest
 
-from loom.core.sql.abc import SqlExecutionOptions
-from loom.core.sql.clickhouse import ClickHouseConnectionRegistry
+from loom.core.stores.sql.abc import SqlExecutionOptions
+from loom.stores.clickhouse import ClickHouseConnectionRegistry
+from loom.testing import make
 from tests.unit.core.sql._fakes import (
     FakeSqlExecutor,
     RecordingClientFactory,
@@ -57,6 +58,6 @@ class TestSqlCallIsolation:
 
     def test_execution_options_are_immutable(self) -> None:
         """``SqlExecutionOptions`` is frozen: the roles cannot be mutated after creation."""
-        options = SqlExecutionOptions(roles=("role_viz_reader",))
+        options = make(SqlExecutionOptions, roles=("role_viz_reader",))
         with pytest.raises(AttributeError):
             options.roles = ("role_admin_evil",)  # type: ignore[misc]

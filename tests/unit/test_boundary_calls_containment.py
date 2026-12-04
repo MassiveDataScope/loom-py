@@ -1,7 +1,7 @@
 """FR-003 ratchet: outside ``_loom_type.py`` no module of ``loom.ai``, ``loom.serverless``,
-``loom.core.cache`` or ``loom.rest`` calls a msgspec or pydantic conversion primitive on a
-boundary value; every remaining call site is allow-listed with its measured count until its
-slice removes it.
+``loom.core.cache``, ``loom.http`` or ``loom.rest`` calls a msgspec or pydantic conversion
+primitive on a boundary value; every remaining call site is allow-listed with its measured
+count until its slice removes it.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 from tests.helpers.source_tree import parsed
 
 _SRC = Path(__file__).resolve().parents[2] / "src" / "loom"
-_PACKAGES = ("ai", "serverless", "core/cache", "core/command", "rest")
+_PACKAGES = ("ai", "serverless", "core/cache", "core/command", "http", "rest")
 _TARGETS = frozenset(
     {
         "msgspec.convert",
@@ -39,7 +39,7 @@ _ALLOWED: dict[tuple[str, str], int] = {
     ("ai/fastapi/endpoints.py", "msgspec.json.Decoder"): 1,
     ("ai/fastapi/response.py", "msgspec.json.Encoder"): 1,
     ("ai/remote_auth.py", "msgspec.convert"): 1,
-    ("ai/runtime/_grants.py", "msgspec.json.encode"): 1,
+    ("ai/execution/_grants.py", "msgspec.json.encode"): 1,
     # Path parameters validated as FastAPI validates them, so the 422 is identical.
     ("serverless/aws/lambda_/triggers/http.py", "pydantic.TypeAdapter"): 1,
     ("core/cache/calls.py", "msgspec.json.encode"): 1,
@@ -48,13 +48,11 @@ _ALLOWED: dict[tuple[str, str], int] = {
     ("core/cache/repository.py", "msgspec.convert"): 1,
     ("core/cache/repository.py", "msgspec.to_builtins"): 1,
     ("core/cache/result_codec.py", "msgspec.to_builtins"): 1,
-    ("rest/_body.py", "msgspec.json.encode"): 1,
-    ("rest/auth/middleware.py", "msgspec.json.encode"): 1,
+    ("http/asgi.py", "msgspec.json.encode"): 1,
     ("rest/fastapi/response.py", "msgspec.json.encode"): 1,
-    ("rest/fastapi/router_runtime.py", "msgspec.json.decode"): 1,
+    ("rest/fastapi/router.py", "msgspec.json.decode"): 1,
     ("rest/fastapi/sql.py", "msgspec.json.Decoder"): 1,
     ("rest/fastapi/sql.py", "msgspec.json.Encoder"): 1,
-    ("rest/rest_adapter.py", "msgspec.to_builtins"): 1,
     ("serverless/aws/lambda_/manifest.py", "msgspec.to_builtins"): 2,
 }
 

@@ -39,19 +39,19 @@ from loom.core.identity import Identity
 from loom.testing import FakeAgentEngine
 
 _IDENTITY = Identity(subject="tester")
-_PROMPT = "resume el estado del pipeline"
+_PROMPT = "summarise the pipeline state"
 
 _USAGE = AgentUsage(input_tokens=12, output_tokens=34, requests=2, duration_ms=56)
 
 _SCRIPT: tuple[AgentEvent, ...] = (
     TextDeltaEvent(text="Consultando "),
     ToolCallEvent(tool="lookup", call_id="call-1", arguments={"query": "pipeline"}),
-    ToolResultEvent(call_id="call-1", ok=True, summary="1 fila"),
+    ToolResultEvent(call_id="call-1", ok=True, summary="1 row"),
     TextDeltaEvent(text="listo."),
-    FinalEvent(output={"answer": "todo verde"}, usage=_USAGE),
+    FinalEvent(output={"answer": "all green"}, usage=_USAGE),
 )
 
-_OUTPUT: dict[str, Any] = {"answer": "todo verde"}
+_OUTPUT: dict[str, Any] = {"answer": "all green"}
 
 _CONVERSATION = Conversation(conversation_id="c", history=b"[]")
 

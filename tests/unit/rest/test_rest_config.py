@@ -9,8 +9,9 @@ from typing import Any
 import msgspec
 import pytest
 
+from loom.core.config import ConfigContext
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnField, LoomStruct
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import InterfaceCompilationError, RestInterfaceCompiler, RouteSources
 from loom.rest.config import (
@@ -21,9 +22,12 @@ from loom.rest.config import (
     validate_disable_routes_config,
     validate_interfaces_config,
 )
+from loom.rest.fastapi.runtime import served_routes
 from loom.rest.model import ALL, RestInterface, RestRoute
+from tests.helpers.composition import composition_project
 
 _MODULE = __name__
+_AGENTS_SO_THE_SCAN_IS_NOT_EMPTY = "agents/*.yaml"
 
 # Fields RestRoute/RestRouteConfig declare besides the three required ones
 # (use_case, method, path) — used by TestFieldDefaultsMatchThePythonRoute to
@@ -43,8 +47,64 @@ class PingUseCase(UseCase[Any, str]):
         return "pong"
 
 
+class TicketDraft(LoomStruct):
+    title: str
+
+
+class FindTicket(UseCase[Ticket, Ticket | None]):
+    async def execute(self, **kwargs: Any) -> Ticket | None:
+        return None
+
+
+class FindTicketAgain(FindTicket):
+    """Inherits the model of its parent."""
+
+
+class _SkipsInitSubclass:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Leave the model of the subclass unresolved."""
+
+
+class FindTicketUnresolved(_SkipsInitSubclass, UseCase[Ticket, Ticket | None]):
+    async def execute(self, **kwargs: Any) -> Ticket | None:
+        return None
+
+
+class CheckDraft(UseCase[TicketDraft, bool]):
+    async def execute(self, **kwargs: Any) -> bool:
+        return True
+
+
 class NotAUseCase:
     """A plain class the ``use_case`` reference must not accept."""
+
+
+class TestModelsOfConfigInterfaces:
+    @pytest.mark.parametrize(
+        ("use_cases", "models"),
+        [
+            pytest.param([FindTicket, FindTicketAgain], (Ticket,), id="shared-model"),
+            pytest.param([FindTicketUnresolved], (), id="unresolved-model"),
+            pytest.param([CheckDraft], (), id="struct-that-is-not-a-model"),
+        ],
+    )
+    def test_the_use_cases_and_their_models_are_composed(
+        self, use_cases: list[type[UseCase[Any, Any]]], models: tuple[type[BaseModel], ...]
+    ) -> None:
+        routes = [
+            {"use_case": f"{_MODULE}:{use_case.__name__}", "method": "GET", "path": f"/{index}"}
+            for index, use_case in enumerate(use_cases)
+        ]
+        interfaces = {"tickets": {"prefix": "/tickets", "routes": routes}}
+        app = {
+            "name": "demo",
+            "agents": [_AGENTS_SO_THE_SCAN_IS_NOT_EMPTY],
+            "rest": {"interfaces": interfaces},
+        }
+
+        components, _ = served_routes(composition_project(ConfigContext.from_dict({"app": app})))
+
+        assert (components.models, components.use_cases) == (models, tuple(use_cases))
 
 
 class TestBuildInterfacesFromConfig:

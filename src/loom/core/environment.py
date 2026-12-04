@@ -7,12 +7,14 @@ developer who forgot it locally meets the deploy checks, whose failure says to
 set ``LOOM_ENV=development``. An unknown value is a startup error, never a
 silent fallback.
 
-This is the only loom module that names or reads loom's process variables:
-the selector, the ``LOOM__SECTION__KEY`` configuration overrides (see
+This is the only loom module that reads loom's process variables, whose
+names live in :mod:`loom.core.environment_variables`: the selector, the
+``LOOM__SECTION__KEY`` configuration overrides (see
 :mod:`loom.core.config.overrides`) and every other ``LOOM_*`` variable, which
 the rest of loom reads through :func:`loom_variable`. It also reads, through
 :func:`configured_variable`, a variable a configuration names to hold a
-value. A containment test enforces it. Every other module receives the
+value, and the two variables the AWS Lambda runtime sets about the function.
+A containment test enforces it. Every other module receives the
 resolved :class:`Environment` through configuration or the container; the
 entry points resolve it once and pass it on.
 
@@ -23,51 +25,26 @@ The environment also picks the configuration overlay of a config directory:
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
 from loom.core.config.errors import ConfigError
-
-ENVIRONMENT_VARIABLE: Final = "LOOM_ENV"
-"""Name of the variable selecting the environment."""
-
-OVERRIDE_PREFIX: Final = "LOOM__"
-"""Prefix of the variables overriding configuration keys."""
-
-CONFIG_VARIABLE: Final = "LOOM_CONFIG"
-"""Configuration file or directory the migration locator loads."""
-
-STORAGE_CONFIG_VARIABLE: Final = "LOOM_STORAGE_CONFIG_PATH"
-"""Storage configuration file or directory a Prefect flow run loads."""
-
-ETL_CONFIG_VARIABLE: Final = "LOOM_ETL_CONFIG"
-"""ETL declaration file a deployed YAML-declared flow is rebuilt from."""
-
-SPOOL_DIR_VARIABLE: Final = "LOOM_SPOOL_DIR"
-"""Directory the Polars streaming writer spools to."""
-
-SPARK_IVY_DIR_VARIABLE: Final = "LOOM_SPARK_IVY_DIR"
-"""Ivy cache directory of the Spark test session."""
-
-SPARK_OFFLINE_VARIABLE: Final = "LOOM_SPARK_OFFLINE"
-"""``1`` makes the Spark test session use only cached jars."""
-
-SUPERUSER_URL_VARIABLE: Final = "LOOM_SUPERUSER_URL"
-"""Database URL ``loom schema bootstrap`` installs the guard with."""
-
-VERIFY_URL_VARIABLE: Final = "LOOM_VERIFY_URL"
-"""Database URL ``loom schema verify`` reads the catalogue with."""
-
-MIGRATOR_URL_VARIABLE: Final = "LOOM_MIGRATOR_URL"
-"""Database URL ``loom schema audit drop-expired`` drops a partition with."""
-
-DB_PASSWORD_PREFIX: Final = "LOOM_DB_PASSWORD_"
-"""Prefix of the variables holding a database login's password, by upper-case login."""
+from loom.core.environment_variables import (
+    CONFIG_DIR_VARIABLE,
+    ENVIRONMENT_VARIABLE,
+    LAMBDA_FUNCTION_VARIABLE,
+    LAMBDA_LOG_FORMAT_VARIABLE,
+    OVERRIDE_PREFIX,
+    OWNED_VARIABLE_PREFIX,
+)
+from loom.core.errors import InvalidValue
 
 _BASE_CONFIG_FILE: Final = "base.yaml"
+
+_DEFAULT_CONFIG_DIR: Final = Path("config")
 
 
 class Environment(StrEnum):
@@ -171,10 +148,20 @@ def loom_variable(name: str) -> str | None:
     """Return the value of the ``LOOM_*`` variable *name*, or ``None`` when unset.
 
     Raises:
-        ValueError: When *name* is not a ``LOOM_*`` variable.
+        InvalidValue: When *name* is not a ``LOOM_*`` variable.
     """
     _require_loom_variable(name)
     return os.environ.get(name)
+
+
+def is_inside_lambda() -> bool:
+    """Whether the process runs as an AWS Lambda function."""
+    return os.environ.get(LAMBDA_FUNCTION_VARIABLE) is not None
+
+
+def lambda_writes_json_logs() -> bool:
+    """Whether the Lambda function's log format is JSON; it is ``Text`` when unset."""
+    return os.environ.get(LAMBDA_LOG_FORMAT_VARIABLE, "").upper() == "JSON"
 
 
 def configured_variable(name: str) -> str | None:
@@ -187,19 +174,19 @@ def configured_variable(name: str) -> str | None:
         ConfigError: When *name* is a ``LOOM_*`` variable: those are loom's
             own and are read through :func:`loom_variable`.
     """
-    if name.startswith("LOOM_"):
+    if name.startswith(OWNED_VARIABLE_PREFIX):
         raise ConfigError(f"{name} is a loom variable and cannot hold a configured value")
     return os.environ.get(name)
 
 
 @contextmanager
-def scoped_loom_variable(name: str, value: str) -> Iterator[None]:
+def scoped_loom_variable(name: str, value: str) -> Generator[None]:
     """Set the ``LOOM_*`` variable *name* to *value* inside the block, then restore it.
 
     Not thread-safe: the process environment is shared.
 
     Raises:
-        ValueError: When *name* is not a ``LOOM_*`` variable.
+        InvalidValue: When *name* is not a ``LOOM_*`` variable.
     """
     _require_loom_variable(name)
     previous = os.environ.get(name)
@@ -214,8 +201,8 @@ def scoped_loom_variable(name: str, value: str) -> Iterator[None]:
 
 
 def _require_loom_variable(name: str) -> None:
-    if not name.startswith("LOOM_"):
-        raise ValueError(f"{name!r} is not a loom variable")
+    if not name.startswith(OWNED_VARIABLE_PREFIX):
+        raise InvalidValue("the name is not a loom variable")
 
 
 def override_variables() -> dict[str, str]:
@@ -227,24 +214,21 @@ def override_variables() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name.startswith(OVERRIDE_PREFIX)}
 
 
-def environment_config_paths(
-    config_dir: str | os.PathLike[str], environment: Environment
+def config_source_paths(
+    source: str | os.PathLike[str], environment: Environment
 ) -> tuple[str, ...]:
-    """Return ``base.yaml`` of *config_dir*, then the overlay of *environment* if present.
+    """Return the files a configuration *source* stands for, in merge order.
 
-    Later files override earlier ones, so the overlay wins over the base.
-
-    Args:
-        config_dir: Local directory holding ``base.yaml`` and the overlays.
-        environment: Environment whose ``<environment>.yaml`` is the overlay.
-
-    Returns:
-        The paths to load, in merge order.
+    A file or a cloud URI loads alone. A local directory loads its ``base.yaml``,
+    then the overlay ``<environment>.yaml`` when present, so the overlay wins.
 
     Raises:
-        ConfigError: When *config_dir* has no ``base.yaml``.
+        ConfigError: When a directory has no ``base.yaml``.
     """
-    directory = Path(config_dir)
+    source_path = Path(source)
+    if not source_path.is_dir():
+        return (str(source),)
+    directory = source_path
     base = directory / _BASE_CONFIG_FILE
     if not base.is_file():
         raise ConfigError(f"config directory {str(directory)!r} has no {_BASE_CONFIG_FILE}")
@@ -252,75 +236,72 @@ def environment_config_paths(
     return (str(base), str(overlay)) if overlay.is_file() else (str(base),)
 
 
-def config_source_paths(
-    source: str | os.PathLike[str], environment: Environment
-) -> tuple[str, ...]:
-    """Return the files a configuration *source* stands for.
+def resolve_config_dir() -> Path:
+    """Return the directory an entry point loads when no path is given.
 
-    A local directory loads through :func:`environment_config_paths` with
-    *environment*; a file or a cloud URI loads alone.
+    ``LOOM_CONFIG_DIR`` when set, else ``./config``.
+
+    Returns:
+        The existing configuration directory.
 
     Raises:
-        ConfigError: When a directory has no ``base.yaml``.
+        ConfigError: When that directory does not exist; the message names the
+            path tried, and both sources when the variable is unset.
     """
-    if Path(source).is_dir():
-        return environment_config_paths(source, environment)
-    return (str(source),)
+    configured = loom_variable(CONFIG_DIR_VARIABLE)
+    directory = Path(configured or _DEFAULT_CONFIG_DIR)
+    if directory.is_dir():
+        return directory
+    if configured:
+        raise ConfigError(
+            f"{CONFIG_DIR_VARIABLE} names {str(directory)!r}, which is not a directory"
+        )
+    raise ConfigError(
+        f"config directory {str(directory)!r} not found: "
+        f"{CONFIG_DIR_VARIABLE} is not set and ./config does not exist"
+    )
 
 
-def select_config_paths(
+def select_config_sources(
     config_paths: Sequence[str],
     config_dir: str | os.PathLike[str] | None,
-    environment: Environment,
     *,
     caller: str,
-) -> tuple[str, ...]:
-    """Return the files an application factory loads: explicit files or a directory.
+) -> tuple[str | os.PathLike[str], ...]:
+    """Return the sources an application factory loads: its files, else its directory.
 
     Args:
         config_paths: Explicit files, merged left to right as given.
-        config_dir: Directory loaded through :func:`environment_config_paths`.
-        environment: Resolved environment picking the overlay of *config_dir*.
+        config_dir: A config directory, given instead of *config_paths*.
         caller: Name of the factory, used in the error message.
 
     Returns:
-        The paths to load, in merge order.
+        The sources in merge order; empty when neither is given, so the
+        default directory loads.
 
     Raises:
-        ConfigError: When both or neither of *config_paths* and *config_dir*
-            are given, or *config_dir* has no ``base.yaml``.
+        ConfigError: When both *config_paths* and *config_dir* are given, or
+            *config_dir* is not an existing directory.
     """
     if config_paths and config_dir is not None:
         raise ConfigError(f"{caller} takes config files or config_dir, not both.")
-    if config_dir is not None:
-        return environment_config_paths(config_dir, environment)
-    if not config_paths:
-        raise ConfigError(f"{caller} requires config files or a config_dir.")
-    return tuple(config_paths)
+    if config_dir is None:
+        return tuple(config_paths)
+    if not Path(config_dir).is_dir():
+        raise ConfigError(f"{caller}: config_dir {str(config_dir)!r} is not a directory")
+    return (config_dir,)
 
 
 __all__ = [
-    "CONFIG_VARIABLE",
-    "DB_PASSWORD_PREFIX",
-    "ENVIRONMENT_VARIABLE",
-    "ETL_CONFIG_VARIABLE",
-    "MIGRATOR_URL_VARIABLE",
-    "OVERRIDE_PREFIX",
-    "SPARK_IVY_DIR_VARIABLE",
-    "SPARK_OFFLINE_VARIABLE",
-    "SPOOL_DIR_VARIABLE",
-    "STORAGE_CONFIG_VARIABLE",
-    "SUPERUSER_URL_VARIABLE",
-    "VERIFY_URL_VARIABLE",
     "Environment",
     "config_source_paths",
     "configured_variable",
     "confirm_environment",
-    "environment_config_paths",
     "loom_variable",
     "override_variables",
     "parse_environment",
+    "resolve_config_dir",
     "resolve_environment",
     "scoped_loom_variable",
-    "select_config_paths",
+    "select_config_sources",
 ]

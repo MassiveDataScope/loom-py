@@ -2,168 +2,299 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any
+import pytest
 
-import msgspec
-
+from loom.core.config import ConfigError
 from loom.core.di.container import LoomContainer
-from loom.core.di.scope import Scope
-from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.abc import (
+from loom.core.errors import InvalidValue
+from loom.core.model import BaseModel
+from loom.core.stores.catalog import DEFAULT_STORE, store_binding
+from loom.core.stores.repository import (
     BulkCreatable,
     Countable,
     Creatable,
     Deletable,
+    FieldReadable,
     Listable,
     Readable,
+    RepositoryCatalog,
     Updatable,
 )
-from loom.core.repository.dynamodb.repository import RepositoryDynamoDB
-from loom.core.repository.registration import (
+from loom.core.stores.repository.registration import (
+    RepositoryBindingSpec,
+    RepositoryCapabilities,
     RepositoryDecorator,
-    build_repository_registration_module,
-    capabilities_of,
 )
-from loom.core.repository.registry import (
+from loom.core.stores.repository.registry import (
     DefaultRepositoryBuilder,
-    RepositoryBuildContext,
     RepositoryRegistration,
     RepositoryToken,
 )
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
+from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.testing import make
+from loom.testing.overrides import Override
+from tests.unit.core._doubles import RepositoryRegistrationFactory
+from tests.unit.core.repository._doubles import (
+    ORDER_MODELS,
+    BulkOrderRepository,
+    CountingBuilder,
+    CountingDecorator,
+    Customer,
+    DefaultOrderRepository,
+    Invoice,
+    Order,
+    OrderAudit,
+    OrderLookup,
+    Product,
+    Refund,
+    RegisteredOrderRepository,
+    RepositoryContainerFactory,
+    Return,
+    Shipment,
+    UrgentOrder,
+    WrappedRepository,
+)
 
 
-class AcmeRegistrationWidget(BaseModel):
-    __tablename__ = "registration_widgets_fixture"
-
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=50)
-
-
-class _BulkWidgetRepository(
-    Creatable[AcmeRegistrationWidget], BulkCreatable[AcmeRegistrationWidget]
-):
-    async def create(
-        self, data: msgspec.Struct
-    ) -> AcmeRegistrationWidget:  # pragma: no cover - never invoked
-        raise AssertionError("not exercised")
-
-    async def create_many(
-        self, data: Sequence[msgspec.Struct]
-    ) -> tuple[AcmeRegistrationWidget, ...]:  # pragma: no cover - never invoked
-        raise AssertionError("not exercised")
-
-
-def _unused_builder(
-    context: RepositoryBuildContext, registration: RepositoryRegistration
-) -> Any:  # pragma: no cover - never invoked
-    raise AssertionError("not exercised")
-
-
-def _container(default_repository_type: type | None) -> LoomContainer:
-    container = LoomContainer()
-    build_repository_registration_module(
-        models=(AcmeRegistrationWidget,),
-        build_registered_repository=_unused_builder,
-        default_repository_type=default_repository_type,
-        default_builder=_default_builder,
-        store=DEFAULT_STORE,
-    )(container)
-    return container
+class TestRepositoryCapabilities:
+    @pytest.mark.parametrize(
+        ("repository_type", "expected"),
+        [
+            pytest.param(
+                DynamoDBRepository,
+                (Readable, Creatable, BulkCreatable, Updatable, Deletable),
+                id="dynamodb-key-operations",
+            ),
+            pytest.param(BulkOrderRepository, (Creatable, BulkCreatable), id="bulk-create"),
+            pytest.param(
+                SQLAlchemyRepository,
+                (
+                    Readable,
+                    FieldReadable,
+                    Creatable,
+                    BulkCreatable,
+                    Updatable,
+                    Deletable,
+                    Listable,
+                    Countable,
+                ),
+                id="sqlalchemy-declaration-order",
+            ),
+        ],
+    )
+    def test_standard_protocols_follow_declaration_order(
+        self,
+        repository_type: type,
+        expected: tuple[type, ...],
+    ) -> None:
+        capabilities = make(RepositoryCapabilities, repository_type=repository_type)
+        assert capabilities.standard_protocols() == expected
 
 
-class TestCapabilitiesOf:
-    def test_dynamodb_declares_only_the_key_operations(self) -> None:
-        assert set(capabilities_of(RepositoryDynamoDB)) == {
-            Readable,
-            Creatable,
-            Updatable,
-            Deletable,
-        }
+class TestRepositoryBindingSpec:
+    def test_can_bind_the_same_spec_twice(self) -> None:
+        container = LoomContainer()
+        spec = RepositoryBindingSpec.serving(Order, BulkOrderRepository)
+        spec.bind(container, BulkOrderRepository)
+        repository = container.resolve(Creatable[Order])
 
-    def test_detects_bulk_creatable(self) -> None:
-        assert set(capabilities_of(_BulkWidgetRepository)) == {Creatable, BulkCreatable}
+        spec.bind(container, BulkOrderRepository)
 
-    def test_keeps_the_declaration_order(self) -> None:
-        assert capabilities_of(RepositorySQLAlchemy) == (
-            Readable,
-            Creatable,
-            BulkCreatable,
-            Updatable,
-            Deletable,
-            Listable,
-            Countable,
+        assert container.resolve(Creatable[Order]) is repository
+
+    def test_capability_key_only_binding_is_refused(
+        self, repository_container: RepositoryContainerFactory
+    ) -> None:
+        container = LoomContainer()
+        container.register_instance(Creatable[Order], object())
+
+        with pytest.raises(ConfigError) as error:
+            repository_container(
+                ORDER_MODELS,
+                default_repository_type=BulkOrderRepository,
+                container=container,
+            )
+
+        assert str(error.value) == (
+            "Repository capability "
+            "loom.core.stores.repository.capabilities.Creatable[tests.unit.core.repository._doubles.Order]"
+            " is bound independently; use Override.repository(Model, double) in loom.testing"
         )
+
+    def test_capability_resolves_through_repository_token(
+        self, bulk_order_bindings: LoomContainer
+    ) -> None:
+        double = object()
+        bulk_order_bindings.register_instance(make(RepositoryToken, model=Order), double)
+
+        assert bulk_order_bindings.resolve(Creatable[Order]) is double
+        assert bulk_order_bindings.resolve(BulkCreatable[Order]) is double
+        assert bulk_order_bindings.resolve_repo(Order) is double
+
+    def test_override_reaches_capability(self, bulk_order_bindings: LoomContainer) -> None:
+        original = bulk_order_bindings.resolve(Creatable[Order])
+        double = object()
+
+        with Override.repository(Order, double).apply(bulk_order_bindings):
+            overridden = bulk_order_bindings.resolve(Creatable[Order])
+
+        assert (overridden, bulk_order_bindings.resolve(Creatable[Order])) == (double, original)
 
 
 class TestDefaultKeys:
-    def test_derived_from_the_default_repository_type(self) -> None:
-        container = _container(_BulkWidgetRepository)
+    def test_default_repository_omits_custom_protocols(
+        self, default_order_bindings: LoomContainer
+    ) -> None:
+        assert not default_order_bindings.is_registered(OrderLookup)
 
-        assert container.is_registered(Creatable[AcmeRegistrationWidget])
-        assert container.is_registered(BulkCreatable[AcmeRegistrationWidget])
-        assert not container.is_registered(Listable[AcmeRegistrationWidget])
-        assert not container.is_registered(Readable[AcmeRegistrationWidget])
+    def test_derived_from_the_default_repository_type(
+        self, bulk_order_bindings: LoomContainer
+    ) -> None:
+        assert bulk_order_bindings.is_registered(Creatable[Order])
+        assert bulk_order_bindings.is_registered(BulkCreatable[Order])
+        assert not bulk_order_bindings.is_registered(Listable[Order])
+        assert not bulk_order_bindings.is_registered(Readable[Order])
 
-    def test_no_default_type_binds_no_capability(self) -> None:
-        container = _container(None)
+    def test_no_default_type_binds_no_capability(
+        self, repository_container: RepositoryContainerFactory
+    ) -> None:
+        container = repository_container(ORDER_MODELS)
 
-        assert container.is_registered(RepositoryToken(AcmeRegistrationWidget))
-        assert not container.is_registered(Readable[AcmeRegistrationWidget])
-        assert not container.is_registered(Creatable[AcmeRegistrationWidget])
-
-
-class _Wrapped:
-    def __init__(self, repository: Any) -> None:
-        self.repository = repository
-
-
-class _CountingDecorator:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def __call__(self, repository: Any) -> Any:
-        self.calls += 1
-        return _Wrapped(repository)
-
-
-def _default_builder(context: RepositoryBuildContext) -> Any:
-    return _BulkWidgetRepository()
-
-
-def _container_with_default_builder() -> LoomContainer:
-    container = _container(_BulkWidgetRepository)
-    container.register(DefaultRepositoryBuilder, lambda: _default_builder, scope=Scope.APPLICATION)
-    return container
+        assert container.is_registered(make(RepositoryToken, model=Order))
+        assert not container.is_registered(Readable[Order])
+        assert not container.is_registered(Creatable[Order])
 
 
 class TestProviderMemo:
-    def test_every_key_of_the_model_resolves_the_same_instance(self) -> None:
-        container = _container_with_default_builder()
+    def test_a_registered_decorator_is_applied_once_per_model(
+        self, bulk_order_bindings: LoomContainer
+    ) -> None:
+        decorator = CountingDecorator()
+        bulk_order_bindings.register_instance(RepositoryDecorator, decorator)
 
-        primary = container.resolve(RepositoryToken(AcmeRegistrationWidget))
+        primary = bulk_order_bindings.resolve(make(RepositoryToken, model=Order))
+        bulk_order_bindings.resolve(Creatable[Order])
+        bulk_order_bindings.resolve(BulkCreatable[Order])
 
-        assert container.resolve(Creatable[AcmeRegistrationWidget]) is primary
-        assert container.resolve(BulkCreatable[AcmeRegistrationWidget]) is primary
-
-    def test_a_registered_decorator_is_applied_once_per_model(self) -> None:
-        container = _container_with_default_builder()
-        decorator = _CountingDecorator()
-        container.register_instance(RepositoryDecorator, decorator)
-
-        primary = container.resolve(RepositoryToken(AcmeRegistrationWidget))
-        container.resolve(Creatable[AcmeRegistrationWidget])
-        container.resolve(BulkCreatable[AcmeRegistrationWidget])
-
-        assert isinstance(primary, _Wrapped)
-        assert isinstance(primary.repository, _BulkWidgetRepository)
+        assert isinstance(primary, WrappedRepository)
+        assert isinstance(primary.repository, BulkOrderRepository)
         assert decorator.calls == 1
 
-    def test_the_repository_is_untouched_without_a_decorator(self) -> None:
-        container = _container_with_default_builder()
+    def test_every_lookup_returns_the_instance_the_provider_built_once(
+        self, bulk_order_bindings: LoomContainer, bulk_order_builder: CountingBuilder
+    ) -> None:
+        catalog = RepositoryCatalog(bulk_order_bindings, ORDER_MODELS)
+        primary = catalog[Order]
+        direct = bulk_order_bindings.resolve(make(RepositoryToken, model=Order))
 
-        assert isinstance(
-            container.resolve(RepositoryToken(AcmeRegistrationWidget)), _BulkWidgetRepository
+        assert (
+            id(direct),
+            bulk_order_bindings.resolve(Creatable[Order]),
+            bulk_order_bindings.resolve(BulkCreatable[Order]),
+            bulk_order_bindings.resolve_repo(Order),
+            catalog.for_table("registration_orders"),
+            bulk_order_builder.instances,
+        ) == (id(primary), primary, primary, primary, primary, [primary])
+
+
+@pytest.mark.usefixtures("registered_order")
+class TestRepositoryRegistration:
+    @pytest.mark.parametrize(
+        ("model", "expected"),
+        [
+            pytest.param(Order, BulkOrderRepository, id="registered-wins"),
+            pytest.param(UrgentOrder, DefaultOrderRepository, id="subclass-default"),
+        ],
+    )
+    def test_selects_the_registered_type_or_default(
+        self, model: type[BaseModel], expected: type
+    ) -> None:
+        selected = RepositoryRegistration.repository_type_for(model, DefaultOrderRepository)
+
+        assert selected is expected
+
+    def test_subclass_can_register_its_own_repository(
+        self, registered_repository: RepositoryRegistrationFactory
+    ) -> None:
+        registered_repository(UrgentOrder, DefaultOrderRepository)
+
+        assert (
+            RepositoryRegistration.repository_type_for(UrgentOrder, None) is DefaultOrderRepository
+        )
+
+    def test_a_different_repository_cannot_replace_the_registration(
+        self, registered_repository: RepositoryRegistrationFactory
+    ) -> None:
+        with pytest.raises(InvalidValue) as error:
+            registered_repository(Order, DefaultOrderRepository)
+
+        assert (
+            str(error.value) == "Repository already registered for model Order: BulkOrderRepository"
+        )
+
+    def test_the_same_repository_can_register_again(
+        self, registered_repository: RepositoryRegistrationFactory
+    ) -> None:
+        assert registered_repository(Order, BulkOrderRepository) is BulkOrderRepository
+
+
+class TestRepositoryRegistrationModule:
+    def test_unregistered_explicit_model_is_skipped(
+        self, default_order_bindings: LoomContainer
+    ) -> None:
+        assert not default_order_bindings.is_registered(make(RepositoryToken, model=UrgentOrder))
+
+    @pytest.mark.usefixtures("registered_order")
+    def test_subclass_uses_the_default_binding(
+        self, repository_container: RepositoryContainerFactory, builder: CountingBuilder
+    ) -> None:
+        container = repository_container(
+            {DEFAULT_STORE: (UrgentOrder,)}, default_repository_type=DefaultOrderRepository
+        )
+
+        container.resolve_repo(UrgentOrder)
+
+        assert (builder.builds, set(container.bindings())) == (
+            {UrgentOrder: 1},
+            {
+                store_binding(DefaultRepositoryBuilder, DEFAULT_STORE),
+                make(RepositoryToken, model=UrgentOrder),
+                Readable[UrgentOrder],
+            },
+        )
+
+    def test_installs_standard_then_custom_aliases_in_declaration_order(
+        self,
+        registered_repository: RepositoryRegistrationFactory,
+        repository_container: RepositoryContainerFactory,
+    ) -> None:
+        registered_repository(Order, RegisteredOrderRepository)
+
+        container = repository_container(ORDER_MODELS)
+
+        assert tuple(container.bindings()) == (
+            store_binding(DefaultRepositoryBuilder, DEFAULT_STORE),
+            make(RepositoryToken, model=Order),
+            Readable[Order],
+            Creatable[Order],
+            BulkCreatable[Order],
+            OrderLookup,
+            OrderAudit,
+        )
+
+    def test_installs_explicit_then_remaining_registered_then_default_models(
+        self, mixed_order_bindings: LoomContainer
+    ) -> None:
+        assert tuple(
+            key for key in mixed_order_bindings.bindings() if isinstance(key, RepositoryToken)
+        ) == (
+            make(RepositoryToken, model=Order),
+            make(RepositoryToken, model=Invoice),
+            make(RepositoryToken, model=Refund),
+            make(RepositoryToken, model=Customer),
+            make(RepositoryToken, model=Shipment),
+            make(RepositoryToken, model=Product),
+            make(RepositoryToken, model=Return),
+            make(RepositoryToken, model=UrgentOrder),
         )

@@ -13,18 +13,20 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import RuntimeExecutor
-from loom.core.errors import ScopeOwnershipError
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
-from loom.core.repository.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from loom.core.uow.coordinator import OrderedCommits, Uncertain
-from loom.core.uow.scope import Frame, current_scope, invocation
+from loom.core.engine.executor import UseCaseExecutor
+from loom.core.errors import Conflict, ScopeOwnershipError
+from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import PoolConfig
+from loom.core.stores.uow.coordinator import OrderedCommits, Uncertain
+from loom.core.stores.uow.scope import Frame, current_scope, invocation
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.support.scope_doubles import BusinessError, Run
 
 
@@ -49,18 +51,13 @@ async def table(pg_admin_uri: str) -> AsyncIterator[str]:
 
 @pytest.fixture
 async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
-    session_manager = SessionManager(
-        pg_admin_uri,
-        pool_size=2,
-        max_overflow=0,
-        pool_timeout=5,
-        pool_recycle=None,
-        store=DEFAULT_STORE,
+    session_manager = open_session_manager_at(
+        pg_admin_uri, pool=PoolConfig(size=2, max_overflow=0, timeout=5)
     )
     try:
         yield session_manager
     finally:
-        await session_manager.dispose()
+        await session_manager.close()
 
 
 @pytest.fixture
@@ -73,8 +70,8 @@ async def observer(pg_admin_uri: str) -> AsyncIterator[AsyncEngine]:
         await engine.dispose()
 
 
-def _executor(manager: SessionManager) -> RuntimeExecutor:
-    return RuntimeExecutor(
+def _executor(manager: SessionManager) -> UseCaseExecutor:
+    return UseCaseExecutor(
         UseCaseCompiler(),
         coordinator=OrderedCommits({DEFAULT_STORE: SQLAlchemyUnitOfWorkFactory(manager)}),
     )
@@ -178,10 +175,9 @@ class TestInvocationScope:
 
         assert await _committed_ids(observer, table) == []
 
-    async def test_a_failed_commit_raises_the_driver_error_and_persists_nothing(
+    async def test_a_key_refused_at_commit_raises_conflict_naming_it_and_persists_nothing(
         self, manager: SessionManager, table: str, observer: AsyncEngine
     ) -> None:
-        """One store raises what it raised before the scope: the driver's error, at commit."""
         executor = _executor(manager)
 
         async def first() -> None:
@@ -194,10 +190,12 @@ class TestInvocationScope:
         await executor.execute(Run(first))
         use_case = Run(duplicate)
 
-        with pytest.raises(IntegrityError):
+        with pytest.raises(Conflict) as raised:
             await executor.execute(use_case)
 
-        assert await _committed_ids(observer, table) == [1]
+        committed = await _committed_ids(observer, table)
+        assert raised.value.message == f"A record with these values already exists ({table}_pkey)."
+        assert committed == [1]
 
     async def test_a_connection_lost_before_commit_leaves_the_store_uncertain(
         self, manager: SessionManager, table: str, observer: AsyncEngine

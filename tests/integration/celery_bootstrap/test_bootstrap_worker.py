@@ -15,13 +15,13 @@ from celery import Celery  # type: ignore[import-untyped]
 from loom.ai.abc import AgentHandle, McpHandle
 from loom.ai.errors import AgentCompilationError
 from loom.celery.bootstrap import WorkerBootstrapResult, bootstrap_worker
-from loom.celery.constants import TASK_JOB_PREFIX
 from loom.core.checks import DeployCheckError
 from loom.core.environment import Environment
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.observability.config import ObservabilityConfig
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.core.repository.abc import CURSOR_SIGNING_CHECK
+from loom.core.observability.observability import Observability
+from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.core.use_case import Agent, Mcp
 from loom.core.use_case.use_case import UseCase
 
@@ -34,7 +34,6 @@ class _DoubleSyncJob(Job[int]):
     """Simple sync job with no infrastructure dependencies."""
 
     __queue__ = "default"
-    __retries__ = 0
     __countdown__ = 0
     __timeout__ = None
     __priority__ = 0
@@ -47,7 +46,6 @@ class _UpperJob(Job[str]):
     """Sync job that upper-cases a string — no dependencies."""
 
     __queue__ = "default"
-    __retries__ = 0
     __countdown__ = 0
     __timeout__ = None
     __priority__ = 0
@@ -125,13 +123,13 @@ class TestBootstrapWorkerResult:
 
     def test_job_task_registered(self, worker_config: str) -> None:
         result = bootstrap_worker(worker_config, jobs=[_DoubleSyncJob])
-        task_name = f"{TASK_JOB_PREFIX}.{_DoubleSyncJob.__qualname__}"
+        task_name = JobEnvelope.wire_name_for(_DoubleSyncJob)
         assert task_name in result.celery_app.tasks
 
     def test_multiple_jobs_all_registered(self, worker_config: str) -> None:
         result = bootstrap_worker(worker_config, jobs=[_DoubleSyncJob, _UpperJob])
-        assert f"{TASK_JOB_PREFIX}.{_DoubleSyncJob.__qualname__}" in result.celery_app.tasks
-        assert f"{TASK_JOB_PREFIX}.{_UpperJob.__qualname__}" in result.celery_app.tasks
+        assert JobEnvelope.wire_name_for(_DoubleSyncJob) in result.celery_app.tasks
+        assert JobEnvelope.wire_name_for(_UpperJob) in result.celery_app.tasks
 
     def test_celery_conf_has_json_serializer(self, worker_config: str) -> None:
         result = bootstrap_worker(worker_config, jobs=[_DoubleSyncJob])
@@ -153,32 +151,37 @@ class TestBootstrapWorkerResult:
                 "default": {
                     "backend": "sqlalchemy",
                     "url": f"sqlite+aiosqlite:///{tmp_path / 'test_worker.db'}",
-                }
+                },
+                "settings": {
+                    "cursors": {
+                        "current_key_id": "k1",
+                        "keys": {"k1": {"env": "CURSOR_KEY_WORKER"}},
+                    }
+                },
             },
             # A deployed worker with a database signs its cursors (loom.cursors.E001).
-            "persistence": {
-                "cursors": {"current_key_id": "k1", "keys": {"k1": {"env": "CURSOR_KEY_WORKER"}}}
-            },
         }
         monkeypatch.setenv("CURSOR_KEY_WORKER", base64.b64encode(secrets.token_bytes(32)).decode())
         config_file = tmp_path / "worker_observability.yaml"
         config_file.write_text(yaml.dump(cfg))
 
         captured: dict[str, Any] = {}
-        runtime = ObservabilityRuntime.noop()
+        runtime = Observability.noop()
 
         def _fake_from_config(
-            cls: type[ObservabilityRuntime],
+            cls: type[Observability],
             config: ObservabilityConfig,
             *,
             environment: Environment,
-        ) -> ObservabilityRuntime:
+            service_name: str | None = None,
+            service_version: str | None = None,
+        ) -> Observability:
             captured["config"] = config
             captured["environment"] = environment
             return runtime
 
         monkeypatch.setattr(
-            ObservabilityRuntime,
+            Observability,
             "from_config",
             classmethod(_fake_from_config),
         )
@@ -198,9 +201,9 @@ class TestBootstrapWorkerResult:
                 "default": {
                     "backend": "sqlalchemy",
                     "url": f"sqlite+aiosqlite:///{tmp_path / 'worker.db'}",
-                }
+                },
+                "settings": {"cursors": {"signing": "unsigned"}},
             },
-            "persistence": {"cursors": {"signing": "unsigned"}},
         }
         config_file = tmp_path / "worker_unsigned.yaml"
         config_file.write_text(yaml.dump(cfg))
@@ -220,7 +223,7 @@ class TestBootstrapWorkerTaskExecution:
         ``Input()`` command construction by the executor.
         """
         result = bootstrap_worker(worker_config, jobs=[_DoubleSyncJob])
-        task_name = f"{TASK_JOB_PREFIX}.{_DoubleSyncJob.__qualname__}"
+        task_name = JobEnvelope.wire_name_for(_DoubleSyncJob)
         task = result.celery_app.tasks[task_name]
 
         eager_result = task.apply(kwargs={"params": {"value": 5}})
@@ -228,7 +231,7 @@ class TestBootstrapWorkerTaskExecution:
 
     def test_second_sync_task_executes_correctly(self, worker_config: str) -> None:
         result = bootstrap_worker(worker_config, jobs=[_UpperJob])
-        task_name = f"{TASK_JOB_PREFIX}.{_UpperJob.__qualname__}"
+        task_name = JobEnvelope.wire_name_for(_UpperJob)
         task = result.celery_app.tasks[task_name]
 
         eager_result = task.apply(kwargs={"params": {"text": "hello"}})

@@ -66,6 +66,39 @@ streaming:
         assert settings.producer.brokers == ("kafka:9092",)
         assert settings.consumer is None
 
+    def test_a_given_config_directory_layers_its_environment_overlay(
+        self, staging_config_dir: Path
+    ) -> None:
+        settings = load_kafka_settings(str(staging_config_dir))
+
+        assert settings.producer is not None
+        assert settings.producer.brokers == ("kafka:9092",)
+
+    def test_with_no_file_the_default_config_directory_is_read(
+        self, staging_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LOOM_CONFIG_DIR", str(staging_config_dir))
+
+        settings = load_kafka_settings()
+
+        assert settings.producer is not None
+        assert settings.producer.brokers == ("kafka:9092",)
+
+    def test_a_file_placeholder_resolves_through_the_built_in_resolvers(
+        self, tmp_path: Path
+    ) -> None:
+        broker_file = tmp_path / "broker.txt"
+        broker_file.write_text("kafka:9092", encoding="utf-8")
+        path = tmp_path / "loom.yaml"
+        path.write_text(
+            f'kafka:\n  producer:\n    brokers: ["${{file:{broker_file}}}"]\n', encoding="utf-8"
+        )
+
+        settings = load_kafka_settings(str(path))
+
+        assert settings.producer is not None
+        assert settings.producer.brokers == ("kafka:9092",)
+
     def test_load_kafka_settings_supports_named_overrides(self, tmp_path: Path) -> None:
         path = tmp_path / "loom.yaml"
         path.write_text(

@@ -26,133 +26,122 @@ from typing import Any
 import pytest
 
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import RuntimeExecutor
-from loom.core.engine.post_commit import active_channel
+from loom.core.engine.executor import UseCaseExecutor
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.job.context import add_pending_dispatch
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.uow.coordinator import OrderedCommits
+from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.use_case.use_case import UseCase
 
 from ._lifecycle_doubles import Log, StubUnitOfWorkFactory
 
 
-class _SlowPriorityAction(UseCase[Any, str]):
-    """Commits, then queues a priority action that blocks on a gate."""
+class _GatedAction(UseCase[Any, str]):
+    """Commits, then queues an action that blocks on a gate and reports how it ended."""
 
-    def __init__(self, gate: asyncio.Event, log: Log) -> None:
+    def __init__(self, gate: asyncio.Event) -> None:
         self._gate = gate
-        self._log = log
+        self.started = asyncio.Event()
+        self.finished = asyncio.Event()
+        self.cancelled = asyncio.Event()
+
+    async def _blocked(self) -> None:
+        self.started.set()
+        try:
+            await self._gate.wait()
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+        self.finished.set()
+
+    async def ended(self) -> None:
+        """Wait, bounded, until the queued action finished or was cancelled."""
+        waits = [
+            asyncio.create_task(self.finished.wait()),
+            asyncio.create_task(self.cancelled.wait()),
+        ]
+        try:
+            async with asyncio.timeout(1):
+                await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
+
+
+class _SlowPriorityAction(_GatedAction):
+    """Queues the gated action on the shielded priority lane."""
 
     async def execute(self, value: str) -> str:
-        channel = active_channel()
+        channel = PostCommitChannel.active_channel()
         assert channel is not None
-
-        async def _slow() -> None:
-            self._log("priority.started")
-            await self._gate.wait()
-            self._log("priority.finished")
-
-        channel.enqueue_priority(_slow)
+        channel.enqueue_priority(self._blocked)
         return value
 
 
-class _SlowDispatch(UseCase[Any, str]):
-    """Commits, then queues a plain dispatch that blocks on a gate."""
-
-    def __init__(self, gate: asyncio.Event, log: Log) -> None:
-        self._gate = gate
-        self._log = log
+class _SlowDispatch(_GatedAction):
+    """Queues the gated action as a plain, cancellable dispatch."""
 
     async def execute(self, value: str) -> str:
-        async def _slow() -> None:
-            self._log("dispatch.started")
-            await self._gate.wait()
-            self._log("dispatch.finished")
-
-        add_pending_dispatch(_slow)
+        add_pending_dispatch(self._blocked)
         return value
 
 
 class TestPostCommitShield:
-    async def test_a_cancellation_after_the_commit_does_not_abort_the_shielded_priority_lane(
-        self,
+    @pytest.mark.parametrize(
+        ("use_case", "finishes"),
+        [(_SlowPriorityAction, True), (_SlowDispatch, False)],
+        ids=["shielded-priority", "cancellable-dispatch"],
+    )
+    async def test_cancellation_after_commit_respects_the_lane(
+        self, use_case: type[_GatedAction], finishes: bool
     ) -> None:
-        log = Log()
-        factory = StubUnitOfWorkFactory(log)
-        executor = RuntimeExecutor(
-            UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: factory})
+        log, gate = Log(), asyncio.Event()
+        executor = UseCaseExecutor(
+            UseCaseCompiler(),
+            coordinator=OrderedCommits({DEFAULT_STORE: StubUnitOfWorkFactory(log)}),
         )
-        gate = asyncio.Event()
+        action = use_case(gate)
+        task = asyncio.create_task(executor.execute(action, params={"value": "x"}))
+        try:
+            async with asyncio.timeout(1):
+                await action.started.wait()
+            assert "uow.commit" in log.entries
 
-        task = asyncio.create_task(
-            executor.execute(_SlowPriorityAction(gate, log), params={"value": "x"})
-        )
-        # Let the pipeline run to the commit and the drain start; the priority
-        # action blocks on the gate right after logging that it started.
-        while "priority.started" not in log.entries:
-            await asyncio.sleep(0)
-        assert "uow.commit" in log.entries
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                async with asyncio.timeout(1):
+                    await task
+        finally:
+            gate.set()
+            task.cancel()
+        await action.ended()
 
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        # The caller gave up, but the shielded priority lane kept running in
-        # the background: releasing the gate lets it finish.
-        gate.set()
-        await asyncio.sleep(0.01)
-
-        assert "priority.finished" in log.entries
-
-    async def test_a_cancellation_after_the_commit_still_aborts_a_plain_dispatch_in_flight(
-        self,
-    ) -> None:
-        """The property the priority lane's shield must not widen: dispatches stay cancellable."""
-        log = Log()
-        factory = StubUnitOfWorkFactory(log)
-        executor = RuntimeExecutor(
-            UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: factory})
-        )
-        gate = asyncio.Event()
-
-        task = asyncio.create_task(
-            executor.execute(_SlowDispatch(gate, log), params={"value": "x"})
-        )
-        while "dispatch.started" not in log.entries:
-            await asyncio.sleep(0)
-        assert "uow.commit" in log.entries
-
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        # Unlike the priority lane, the plain lane really was interrupted: the
-        # drain aborted and re-queued the dispatch instead of resuming it, so
-        # releasing the gate now reaches nothing still waiting on it.
-        gate.set()
-        await asyncio.sleep(0.01)
-
-        assert "dispatch.finished" not in log.entries
+        assert action.finished.is_set() is finishes
 
     async def test_a_cancellation_before_any_commit_still_aborts_normally(self) -> None:
         """No lane, no shield, applies before a unit of work has committed anything."""
         log = Log()
         factory = StubUnitOfWorkFactory(log)
-        executor = RuntimeExecutor(
+        executor = UseCaseExecutor(
             UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: factory})
         )
 
+        entered = asyncio.Event()
+
         class _Hang(UseCase[Any, str]):
             async def execute(self, value: str) -> str:
+                entered.set()
                 await asyncio.Event().wait()
                 return value
 
         task = asyncio.create_task(executor.execute(_Hang(), params={"value": "x"}))
-        await asyncio.sleep(0.01)
+        async with asyncio.timeout(1):
+            await entered.wait()
         task.cancel()
 
         with pytest.raises(asyncio.CancelledError):
-            await task
+            async with asyncio.timeout(1):
+                await task
 
         assert "uow.commit" not in log.entries
         assert "uow.rollback" in log.entries

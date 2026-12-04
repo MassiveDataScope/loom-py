@@ -31,20 +31,24 @@ from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
-from loom.core.config.errors import ConfigError
-from loom.core.errors import BODY_FIELD, LoomError, RuleViolation
+from loom.core.errors import BODY_FIELD, CodedError, RuleViolationError
 from loom.core.identity import current_identity
+from loom.core.log_names import LogField
 from loom.core.model import LoomFrozenStruct
 from loom.core.observability.event import Scope
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.core.sql.config import SqlConfig, SqlConnectionConfig, roles_need_identity_binding
-from loom.core.sql.roles import resolve_query_roles
-from loom.core.sql.service import SqlQueryService
+from loom.core.observability.observability import Observability
+from loom.core.stores.event import StoresKey
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
-from loom.rest._body import MALFORMED_BODY_ERRORS, payload_too_large_detail
+from loom.http.asgi import (
+    MALFORMED_BODY_ERRORS,
+    HttpErrorResponse,
+    RequestBodyLimit,
+)
 from loom.rest.auth.abc import Authenticator
 from loom.rest.errors import HttpErrorMapper
-from loom.rest.fastapi._errors import internal_error_response, malformed_body_error
+from loom.rest.event import RestEvent, RestKey
 from loom.rest.fastapi.response import MsgspecJSONResponse
 
 _logger = logging.getLogger(__name__)
@@ -65,46 +69,6 @@ class _SqlQueryRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
     parameters: dict[str, Any] | None = None
     limit: int | None = None
     offset: int = 0
-
-
-def _role_exposure_notice(mechanism: str | None, allowed_role_count: int) -> str:
-    """State plainly which roles a caller of this endpoint can obtain.
-
-    ``allowed_roles`` is the ceiling of the connection; the effective roles are
-    the ones the verified identity holds inside that ceiling. Without a
-    role-binding mechanism, a mounted endpoint is necessarily single-role by
-    config (threat model in ``docs/rest/sql.md``).
-    """
-    if mechanism is None:
-        return (
-            "the allowlist is empty, so every caller-supplied role is rejected and "
-            "queries run only with 'default_role' — one shared role for every caller"
-        )
-    return (
-        f"the effective roles are the ones the {mechanism!r} mechanism binds to the "
-        f"verified identity, intersected with these {allowed_role_count} allowed roles; "
-        "a caller holding none of them is refused"
-    )
-
-
-def _roles_mechanism(authenticator: Authenticator | None) -> str | None:
-    """Return the name of the mechanism binding roles, or ``None`` when none does."""
-    if authenticator is None or not authenticator.provides_roles:
-        return None
-    return authenticator.name
-
-
-def _connection_mechanism(connection: SqlConnectionConfig, mechanism: str | None) -> str | None:
-    """Narrow the application-wide mechanism to what *this* connection binds.
-
-    The authentication mechanism is global, ``allowed_roles`` is per connection.
-    A connection with an empty allowlist is single-role by config — every
-    caller-supplied role is rejected and ``default_role`` applies — so binding
-    its roles to the identity would intersect against nothing and deny every
-    request. Mixing a multi-role and a single-role connection in one
-    application must not break the second.
-    """
-    return mechanism if connection.allowed_roles else None
 
 
 def _encode_exotic(obj: Any) -> str:
@@ -135,75 +99,23 @@ class _SqlJSONResponse(MsgspecJSONResponse):
 
 def _invalid_request(field: str, message: str) -> HTTPException:
     """Build a 422 with the framework standard error body."""
-    return _error_mapper.to_http(RuleViolation(field, message))
+    response = _error_mapper.response_for(RuleViolationError(field, message))
+    return response.to_exception(HTTPException)
 
 
-def _payload_too_large(max_bytes: int) -> HTTPException:
-    """Build a 413 with the framework standard error body."""
-    return HTTPException(
-        status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE, detail=payload_too_large_detail(max_bytes)
-    )
-
-
-def _declared_content_length(request: Request) -> int | None:
-    """Return the Content-Length header as an int, or ``None`` when unusable."""
-    header = request.headers.get("content-length")
-    if header is None:
-        return None
-    try:
-        return int(header)
-    except ValueError:
-        return None
-
-
-async def _read_body_capped(request: Request, *, max_bytes: int) -> bytes:
-    """Read the request body without ever buffering more than *max_bytes*.
-
-    The Content-Length check is only a fast path for honest clients; the
-    capped stream read is the authoritative defense — it also covers chunked
-    bodies and lying headers, aborting the read as soon as the cap is
-    exceeded.
-
-    Raises:
-        HTTPException: 413 with the standard error body when the cap is hit.
-    """
-    declared = _declared_content_length(request)
-    if declared is not None and declared > max_bytes:
-        raise _payload_too_large(max_bytes)
-    received = 0
-    chunks: list[bytes] = []
-    async for chunk in request.stream():
-        received += len(chunk)
-        if received > max_bytes:
-            raise _payload_too_large(max_bytes)
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
-def _decode_request(body: bytes, *, max_sql_bytes: int) -> _SqlQueryRequest:
+def _decode_request(body: bytes, connection: SqlConnectionConfig) -> _SqlQueryRequest:
     """Decode and validate the request body at the input edge."""
     try:
         query = _REQUEST_DECODER.decode(body)
     except msgspec.ValidationError as exc:
         raise _invalid_request(BODY_FIELD, str(exc)) from exc
     except MALFORMED_BODY_ERRORS as exc:
-        raise malformed_body_error() from exc
-    if len(query.sql.encode("utf-8")) > max_sql_bytes:
-        raise _invalid_request("sql", f"SQL statement exceeds max_sql_bytes ({max_sql_bytes})")
+        raise HttpErrorResponse.malformed_body().to_exception(HTTPException) from exc
+    if not connection.admits_statement(query.sql):
+        raise _invalid_request(
+            "sql", f"SQL statement exceeds max_sql_bytes ({connection.max_sql_bytes})"
+        )
     return query
-
-
-def _effective_roles_label(roles: tuple[str, ...], connection: SqlConnectionConfig) -> str:
-    """Label the roles the query actually runs with.
-
-    An empty resolution is not "no role": it is the documented meaning of
-    ``default_role``, applied by the service when the request carries none. The
-    audit span must say which privileges ran the query, so it names that role
-    instead of claiming there was none.
-    """
-    if roles:
-        return ",".join(roles)
-    return connection.default_role or ""
 
 
 def _make_sql_handler(
@@ -213,26 +125,32 @@ def _make_sql_handler(
     *,
     path: str,
     roles_bound: bool,
-    observability_runtime: ObservabilityRuntime,
+    observability: Observability,
 ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-    """Build the async handler serving SQL queries for one connection."""
+    """Build the async handler serving SQL queries for one connection.
+
+    The roles are resolved before the span opens, so a refused request opens
+    none: through the caller's identity when *roles_bound*, else from the body
+    alone. The service checks them again as the last barrier.
+    """
     handler_name = f"execute_sql_{name}"
-    max_body_bytes = connection.max_sql_bytes + _BODY_OVERHEAD_BYTES
-    allowed_roles = frozenset(connection.allowed_roles)
+    body_limit = RequestBodyLimit(connection.max_sql_bytes + _BODY_OVERHEAD_BYTES)
 
     async def _handler(request: Request) -> Response:
         try:
-            body = await _read_body_capped(request, max_bytes=max_body_bytes)
-            query = _decode_request(body, max_sql_bytes=connection.max_sql_bytes)
+            body = await body_limit.read(request)
+            if body is None:
+                too_large = HttpErrorResponse.payload_too_large(body_limit.max_bytes)
+                raise too_large.to_exception(HTTPException)
+            query = _decode_request(body, connection)
             identity = current_identity()
-            roles = resolve_query_roles(
-                identity,
-                connection=name,
-                roles_bound=roles_bound,
-                allowed_roles=allowed_roles,
-                requested_roles=query.roles,
+            requested = (
+                connection.roles_for_identity(name, identity, query.roles)
+                if roles_bound
+                else query.roles
             )
-            with observability_runtime.span(
+            roles = connection.roles_for_system(name, requested)
+            with observability.span(
                 Scope.USE_CASE,
                 handler_name,
                 trace_id=get_trace_id(),
@@ -240,14 +158,13 @@ def _make_sql_handler(
                 method="POST",
                 status_code=int(HTTPStatus.OK),
                 read_only=connection.readonly,
-                roles=_effective_roles_label(roles, connection),
-                subject=identity.subject,
+                roles=",".join(roles),
                 mechanism=identity.mechanism,
             ):
                 result = await service.execute(
                     query.sql,
                     connection=name,
-                    roles=roles,
+                    roles=requested,
                     parameters=query.parameters,
                     limit=query.limit,
                     offset=query.offset,
@@ -255,47 +172,22 @@ def _make_sql_handler(
             return _SqlJSONResponse(content=result)
         except HTTPException:
             raise
-        except LoomError as exc:
-            http_error = _error_mapper.to_http(exc)
-            if http_error.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
+        except CodedError as exc:
+            response = _error_mapper.response_for(exc)
+            http_error = response.to_exception(HTTPException)
+            if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 _logger.error(
-                    "SQL endpoint failed for connection %r (code=%s trace_id=%s)",
-                    name,
-                    exc.code,
-                    get_trace_id(),
+                    RestEvent.SQL_ENDPOINT_FAILED,
+                    extra={StoresKey.CONNECTION: name},
                     exc_info=exc,
                 )
             raise http_error from exc
         except Exception:
-            _logger.exception("Unhandled error in SQL endpoint for connection %r", name)
-            return internal_error_response()
+            _logger.exception(RestEvent.SQL_ENDPOINT_UNHANDLED, extra={StoresKey.CONNECTION: name})
+            return MsgspecJSONResponse.internal_error()
 
     _handler.__name__ = handler_name
     return _handler
-
-
-def _require_identity_binding(
-    name: str,
-    connection: SqlConnectionConfig,
-    mechanism: str | None,
-) -> None:
-    """Refuse to mount a multi-role endpoint whose roles are not bound to an identity.
-
-    ``create_app`` reports this earlier and with more context, but the rule is
-    enforced here too: this is the point where the route becomes reachable, so
-    any composition root — including a manual one — must obey it. Without the
-    binding the caller would pick their own privilege out of the allowlist.
-    """
-    if not roles_need_identity_binding(
-        connection.allowed_roles, mechanism_binds_roles=mechanism is not None
-    ):
-        return
-    raise ConfigError(
-        f"SQL connection {name!r} allows {len(connection.allowed_roles)} roles but no "
-        "authentication mechanism binds them to the caller identity: pass an "
-        "authenticator that provides roles, or leave 'allowed_roles' empty and use "
-        "'default_role'."
-    )
 
 
 def _mount_endpoint(
@@ -304,18 +196,22 @@ def _mount_endpoint(
     service: SqlQueryService,
     name: str,
     connection: SqlConnectionConfig,
-    mechanism: str | None,
-    observability_runtime: ObservabilityRuntime,
+    authenticator: Authenticator | None,
+    observability: Observability,
 ) -> None:
     """Register the POST route for *name* and emit the startup WARNING.
+
+    ``create_app`` refuses an unbound multi-role connection earlier, but the
+    route becomes reachable here, so every composition root, including a
+    manual one, meets the same refusal.
 
     Raises:
         ConfigError: When the connection allows several roles but no mechanism
             binds them to the caller identity.
     """
     endpoint = connection.sql_endpoint
-    bound_mechanism = _connection_mechanism(connection, mechanism)
-    _require_identity_binding(name, connection, bound_mechanism)
+    connection.require_identity_binding(name, authenticator)
+    bound_mechanism = connection.bound_mechanism(authenticator)
     path = endpoint.mount_path(name)
     app.add_api_route(
         path,
@@ -325,40 +221,28 @@ def _mount_endpoint(
             connection,
             path=path,
             roles_bound=bound_mechanism is not None,
-            observability_runtime=observability_runtime,
+            observability=observability,
         ),
         methods=["POST"],
         include_in_schema=endpoint.include_in_schema,
     )
     _logger.warning(
-        "SQL endpoint mounted: path=%s connection=%s readonly=%s auth=%s allowed_roles=%d. "
-        "'auth' only authenticates the caller; the roles it may use come from the "
-        "identity binding: %s",
-        path,
-        name,
-        connection.readonly,
-        endpoint.auth,
-        len(connection.allowed_roles),
-        _role_exposure_notice(bound_mechanism, len(connection.allowed_roles)),
+        RestEvent.SQL_ENDPOINT_MOUNTED,
+        extra={
+            LogField.HTTP_ROUTE: path,
+            StoresKey.CONNECTION: name,
+            RestKey.ROLES_BOUND: bound_mechanism is not None,
+        },
     )
 
 
-def mounted_sql_endpoints(config: SqlConfig) -> tuple[str, ...]:
-    """Name the connections that mount an endpoint: enabled, and with an explicit ``auth``."""
-    return tuple(
-        name
-        for name, connection in config.connections.items()
-        if connection.sql_endpoint.enabled and connection.sql_endpoint.auth is not None
-    )
-
-
-def bind_sql_endpoints(
+def mount_sql_endpoints(
     app: FastAPI,
     *,
     service: SqlQueryService,
     config: SqlConfig,
     authenticator: Authenticator | None = None,
-    observability_runtime: ObservabilityRuntime | None = None,
+    observability: Observability | None = None,
 ) -> None:
     """Mount one generic SQL endpoint per opted-in connection.
 
@@ -376,25 +260,22 @@ def bind_sql_endpoints(
             Its ``provides_roles`` flag decides whether roles are bound to the
             identity; ``None`` (or a mechanism binding no role) means no
             binding, and the endpoint is then single-role by config.
-        observability_runtime: Runtime emitting one span per request, with the
+        observability: Runtime emitting one span per request, with the
             same labels the router runtime uses. ``None`` falls back to a
             no-op runtime.
 
     Example::
 
         service = SqlQueryService(executors=executors, config=sql_config)
-        bind_sql_endpoints(app, service=service, config=sql_config)
+        mount_sql_endpoints(app, service=service, config=sql_config)
     """
-    runtime = (
-        observability_runtime if observability_runtime is not None else ObservabilityRuntime.noop()
-    )
-    mechanism = _roles_mechanism(authenticator)
-    for name in mounted_sql_endpoints(config):
+    runtime = observability if observability is not None else Observability.noop()
+    for name in config.mounted_endpoints():
         _mount_endpoint(
             app,
             service=service,
             name=name,
             connection=config.connections[name],
-            mechanism=mechanism,
-            observability_runtime=runtime,
+            authenticator=authenticator,
+            observability=runtime,
         )

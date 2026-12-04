@@ -34,28 +34,30 @@ import functools
 import inspect
 import logging
 import operator
-import types
 import typing
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from http import HTTPStatus
-from typing import Any, NamedTuple, TypeVar
+from typing import Any, NamedTuple
 
 import msgspec
 
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.metrics import MetricsAdapter
+from loom.core.engine.execution_observer import ExecutionObserver
 from loom.core.engine.plan import ExecutionPlan
-from loom.core.errors import UnsupportedBoundaryType
-from loom.core.model import get_column_fields, is_pydantic_model, loom_type, msgspec_type
+from loom.core.errors import InvalidValue, UnsupportedBoundaryType
+from loom.core.log_names import LogField
+from loom.core.model import ModelDeclaration, is_pydantic_model, loom_type, msgspec_type
 from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF, definition, without_null
-from loom.core.model.introspection import scalar_column_annotations
-from loom.core.repository.abc.cursor import cursor_carries
-from loom.core.repository.abc.query import CursorResult, PageResult, QuerySpec
+from loom.core.model.inference import Annotation
+from loom.core.stores.repository.cursor import cursor_carries
+from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
 from loom.core.use_case.field_ref import FieldRef
 from loom.core.use_case.outcome import Created
+from loom.core.use_case.use_case import UseCase
 from loom.rest.constants import QueryParam
+from loom.rest.event import RestEvent
 from loom.rest.model import (
     ALL,
     DeclaredFields,
@@ -66,6 +68,21 @@ from loom.rest.model import (
 )
 
 _logger = logging.getLogger(__name__)
+
+
+class RouteKey(NamedTuple):
+    """The uppercase HTTP method and absolute path of a published route."""
+
+    method: str
+    full_path: str
+
+    @classmethod
+    def from_route(cls, interface: type[RestInterface[Any]], route: RestRoute) -> RouteKey:
+        """Build the key from a route declaration and its interface prefix."""
+        method = route.method.upper()
+        prefix = interface.prefix.rstrip("/")
+        path = f"{prefix}{route.path}" if route.path else prefix or "/"
+        return cls(method, path)
 
 
 class _RouteOrigin(Enum):
@@ -91,125 +108,26 @@ class _SeenRoute(NamedTuple):
     origin: _RouteOrigin
     label: str
 
-
-def _collision_message(
-    key: tuple[str, str],
-    existing: _SeenRoute,
-    new_origin: _RouteOrigin,
-    new_label: str,
-) -> str:
-    """Build a collision error, advising to disable-and-redeclare only when it applies.
-
-    Disabling a Python route and redeclaring it in ``app.rest.interfaces``
-    only resolves a collision that involves a Python-declared route on one
-    side. A same-origin collision (two Python interfaces, or two YAML
-    entries) needs the duplicate removed instead — there is no second
-    origin to redeclare into.
-    """
-    header = f"route ({key[0]}, {key[1]!r}) is declared twice: {existing.label} and {new_label}."
-    if existing.origin == new_origin:
-        advice = " A route may be declared by only one origin; remove the duplicate declaration."
-    else:
-        advice = (
-            " A route may be declared by only one origin; disable the "
-            "Python route and redeclare it in app.rest.interfaces to "
-            "change it per environment instead."
+    def collision_message(self, key: RouteKey, duplicate: _SeenRoute) -> str:
+        """Describe a route collision and the resolution for its origins."""
+        header = (
+            f"route ({key.method}, {key.full_path!r}) is declared twice: "
+            f"{self.label} and {duplicate.label}."
         )
-    return header + advice
+        if self.origin == duplicate.origin:
+            advice = (
+                " A route may be declared by only one origin; remove the duplicate declaration."
+            )
+        else:
+            advice = (
+                " A route may be declared by only one origin; disable the "
+                "Python route and redeclare it in app.rest.interfaces to "
+                "change it per environment instead."
+            )
+        return header + advice
 
 
 _MAX_LISTED_CANDIDATES = 20
-_Route = TypeVar("_Route")
-
-
-def _format_candidates(keys: Iterable[tuple[str, str]]) -> str:
-    """Render the ``(method, full_path)`` *keys*, capped.
-
-    *keys* are those of the Python-declared routes actually eligible for
-    disablement — what an operator fixing a typo needs to see, since the
-    entry that failed to match named none of them.
-    """
-    candidates = sorted(set(keys))
-    if not candidates:
-        return "no Python-declared route is eligible for disablement."
-    shown = candidates[:_MAX_LISTED_CANDIDATES]
-    rendered = ", ".join(f"({method}, {path!r})" for method, path in shown)
-    omitted = len(candidates) - len(shown)
-    suffix = f", and {omitted} more" if omitted else ""
-    return f"eligible routes are: {rendered}{suffix}."
-
-
-def full_path(interface: type[RestInterface[Any]], route: RestRoute) -> str:
-    """The path *route* of *interface* is published under, prefix included."""
-    prefix = interface.prefix.rstrip("/")
-    return f"{prefix}{route.path}" if route.path else prefix or "/"
-
-
-def _compiled_key(route: CompiledRoute) -> tuple[str, str]:
-    return route.route.method.upper(), route.full_path
-
-
-def published_routes(sources: RouteSources) -> list[tuple[str, str]]:
-    """The ``(METHOD, full_path)`` of each route :meth:`RestInterfaceCompiler.compile_sources`
-    mounts from *sources*, compiling none.
-
-    Raises:
-        InterfaceCompilationError: If a ``disabled`` entry matches no
-            Python-declared route.
-    """
-
-    python = [
-        (interface, (route.method.upper(), full_path(interface, route)))
-        for interface in (*sources.python, *sources.unserved)
-        for route in interface.routes
-    ]
-    kept = _apply_disablement(python, sources.disabled, lambda entry: entry[1])
-    unserved = set(sources.unserved)
-    config = [(r.method.upper(), full_path(i, r)) for i in sources.config for r in i.routes]
-    return [key for interface, key in kept if interface not in unserved] + config
-
-
-def _apply_disablement(
-    routes: list[_Route],
-    disabled: Sequence[tuple[str, str]],
-    key: Callable[[_Route], tuple[str, str]],
-) -> list[_Route]:
-    """Drop every Python-declared route named by *disabled*, each known by its *key*.
-
-    Only Python-declared routes are eligible: a route declared in
-    ``app.rest.interfaces`` is removed by deleting it from the config
-    instead, so there is nothing for this mechanism to do there.
-
-    Raises:
-        InterfaceCompilationError: If an entry matches no Python-declared
-            route.
-    """
-    if not disabled:
-        return routes
-    targets = {(method.upper(), path) for method, path in disabled}
-    matched: set[tuple[str, str]] = set()
-    kept: list[_Route] = []
-    for route in routes:
-        if key(route) in targets:
-            matched.add(key(route))
-            continue
-        kept.append(route)
-    unmatched = targets - matched
-    if unmatched:
-        rendered = ", ".join(f"({method}, {path!r})" for method, path in sorted(unmatched))
-        raise InterfaceCompilationError(
-            f"app.rest.disable_routes names {rendered}, which "
-            "matches no route declared by a Python interface. This only "
-            "covers routes declared in code (Python RestInterface "
-            "subclasses) — a config-declared route is removed by deleting "
-            "it from app.rest.interfaces, and a route mounted outside "
-            "compile_sources (e.g. the health check) is never a target. "
-            "Name the full path, prefix included, of a Python-declared "
-            "route that would otherwise be published — check for a typo "
-            "or a route already removed. "
-            f"{_format_candidates(map(key, routes))}"
-        )
-    return kept
 
 
 @dataclass(frozen=True)
@@ -231,9 +149,8 @@ class RouteSources:
             declared by *python* — see
             :meth:`RestInterfaceCompiler.compile_sources`; this never
             targets *config*.
-        unserved: Python interfaces this transport does not serve (another
-            Lambda function does). Compiled only so a *disabled* entry naming
-            one of their routes is still recognised; none of them mounts.
+        unserved: Python interfaces served by another function, left out of
+            *python*. Only their declared route keys are read, to validate *disabled*.
     """
 
     python: Sequence[type[RestInterface[Any]]] = ()
@@ -242,10 +159,77 @@ class RouteSources:
     unserved: Sequence[type[RestInterface[Any]]] = ()
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "python", tuple(self.python))
+        object.__setattr__(self, "unserved", tuple(self.unserved))
+        object.__setattr__(
+            self,
+            "python",
+            tuple(interface for interface in self.python if interface not in self.unserved),
+        )
         object.__setattr__(self, "config", tuple(self.config))
         object.__setattr__(self, "disabled", tuple(self.disabled))
-        object.__setattr__(self, "unserved", tuple(self.unserved))
+
+    def published_keys(self) -> list[RouteKey]:
+        """List the keys that compile_sources mounts, in order, without compiling.
+
+        Raises:
+            InterfaceCompilationError: If a disabled entry matches no Python-declared route.
+        """
+        disabled = self.disabled_keys()
+        python = (
+            RouteKey.from_route(interface, route)
+            for interface in self.python
+            for route in interface.routes
+        )
+        published = [key for key in python if key not in disabled]
+        published.extend(
+            RouteKey.from_route(interface, route)
+            for interface in self.config
+            for route in interface.routes
+        )
+        return published
+
+    def disabled_keys(self) -> frozenset[RouteKey]:
+        """Return the disabled keys after checking all Python route declarations.
+
+        Raises:
+            InterfaceCompilationError: If a disabled entry matches no route in python or unserved.
+        """
+        if not self.disabled:
+            return frozenset()
+        targets = frozenset(RouteKey(method.upper(), path) for method, path in self.disabled)
+        declared = {
+            RouteKey.from_route(interface, route)
+            for interface in (*self.python, *self.unserved)
+            for route in interface.routes
+        }
+        unmatched = targets - declared
+        if unmatched:
+            rendered = ", ".join(f"({method}, {path!r})" for method, path in sorted(unmatched))
+            raise InterfaceCompilationError(
+                f"app.rest.disable_routes names {rendered}, which "
+                "matches no route declared by a Python interface. This only "
+                "covers routes declared in code (Python RestInterface "
+                "subclasses) — a config-declared route is removed by deleting "
+                "it from app.rest.interfaces, and a route mounted outside "
+                "compile_sources (e.g. the health check) is never a target. "
+                "Name the full path, prefix included, of a Python-declared "
+                "route that would otherwise be published — check for a typo "
+                "or a route already removed. "
+                f"{self._disabling_candidates_message(declared)}"
+            )
+        return targets
+
+    @staticmethod
+    def _disabling_candidates_message(keys: Iterable[RouteKey]) -> str:
+        """Render the route keys eligible for disablement, sorted and capped."""
+        candidates = sorted(keys)
+        if not candidates:
+            return "no Python-declared route is eligible for disablement."
+        shown = candidates[:_MAX_LISTED_CANDIDATES]
+        rendered = ", ".join(f"({method}, {path!r})" for method, path in shown)
+        omitted = len(candidates) - len(shown)
+        suffix = f", and {omitted} more" if omitted else ""
+        return f"eligible routes are: {rendered}{suffix}."
 
 
 class InterfaceCompilationError(Exception):
@@ -262,44 +246,60 @@ class InterfaceCompilationError(Exception):
     """
 
 
-def _execute_hints(use_case_type: type[Any]) -> dict[str, Any]:
-    try:
-        return typing.get_type_hints(use_case_type.execute)
-    except Exception:
-        return {}
+@dataclass(frozen=True, slots=True)
+class _ExecuteSignature:
+    """The execute signature of a use case exposed through REST."""
 
+    use_case: type[UseCase[Any, Any, Any]]
 
-def _split_created(use_case_type: type[Any]) -> tuple[Any, Any]:
-    """Split the result type of ``execute`` around its ``Created`` member.
+    def param_types(self) -> tuple[tuple[str, Any], ...]:
+        """Named parameters in signature order, with raw annotations as fallback."""
+        signature = inspect.signature(self.use_case.execute)
+        hints = self._hints()
 
-    Args:
-        use_case_type: Use case whose ``execute`` return annotation is read.
+        result: list[tuple[str, Any]] = []
+        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        for name, param in signature.parameters.items():
+            if name == "self" or param.kind in variadic:
+                continue
+            annotation = hints.get(name, param.annotation)
+            result.append((name, annotation))
+        return tuple(result)
 
-    Returns:
-        The result type without ``Created``, answered with the route's
-        status, and the type ``Created`` wraps, answered with ``201``; that
-        second item is ``None`` when the result names no ``Created``.
+    def result_types(self) -> tuple[Any, Any]:
+        """The result types for the route status and for ``201``.
 
-    Raises:
-        InterfaceCompilationError: ``Created`` appears more than once, is not
-            parameterised, or wraps a type that is not another member of the
-            result union.
-    """
-    result_type = _execute_hints(use_case_type).get("return", Any)
-    is_union = typing.get_origin(result_type) in (typing.Union, types.UnionType)
-    members = typing.get_args(result_type) if is_union else (result_type,)
-    created = [m for m in members if m is Created or typing.get_origin(m) is Created]
-    if not created:
-        return result_type, None
-    others = tuple(m for m in members if m not in created)
-    wrapped = typing.get_args(created[0])
-    if len(created) > 1 or not wrapped or wrapped[0] not in others:
-        raise InterfaceCompilationError(
-            f"{use_case_type.__qualname__}.execute returns {result_type!r}: a use case "
-            "that may create declares `T | Created[T]`, with one Created wrapping "
-            "one of the other members of the result."
-        )
-    return functools.reduce(operator.or_, others), wrapped[0]
+        Returns:
+            The result type without ``Created``, answered with the route's
+            status, and the type ``Created`` wraps, answered with ``201``; that
+            second item is ``None`` when the result names no ``Created``.
+
+        Raises:
+            InterfaceCompilationError: ``Created`` appears more than once, is not
+                parameterised, or wraps a type that is not another member of the
+                result union.
+        """
+        result_type = self._hints().get("return", Any)
+        members = Annotation(result_type).alternatives
+        created = [m for m in members if m is Created or typing.get_origin(m) is Created]
+        if not created:
+            return result_type, None
+        others = tuple(m for m in members if m not in created)
+        wrapped = typing.get_args(created[0])
+        if len(created) > 1 or not wrapped or wrapped[0] not in others:
+            raise InterfaceCompilationError(
+                f"{self.use_case.__qualname__}.execute returns {result_type!r}: a use case "
+                "that may create declares `T | Created[T]`, with one Created wrapping "
+                "one of the other members of the result."
+            )
+        return functools.reduce(operator.or_, others), wrapped[0]
+
+    def _hints(self) -> dict[str, Any]:
+        """Resolved annotations, or an empty mapping when resolution fails."""
+        try:
+            return typing.get_type_hints(self.use_case.execute)
+        except Exception:
+            return {}
 
 
 _SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
@@ -320,43 +320,42 @@ class QueryField:
     required: bool
     schema: Mapping[str, Any]
 
+    @classmethod
+    def from_schema(
+        cls, name: str, prop: Mapping[str, Any], required: bool, definitions: Mapping[str, Any]
+    ) -> typing.Self:
+        """Build a scalar query field from its JSON Schema.
 
-def _declared_query_fields(query_type: type[Any]) -> tuple[QueryField, ...]:
-    """Read the query parameters a ``Query()`` type declares, in declaration order.
+        Raises:
+            InvalidValue: The field schema cannot be carried by a query parameter.
+        """
+        schema = without_null(prop)
+        target = definition(schema, definitions)
+        if "enum" not in target and target.get("type") not in _SCALAR_TYPES:
+            raise InvalidValue(
+                f"query field {name!r} must be a string (UUID, date-time and other string "
+                "formats included), integer, number, boolean, enum or Literal, optionally None."
+            )
+        ref = schema.get(REF)
+        if ref is not None:
+            schema = {**schema, DEFS: {ref.removeprefix(DEFS_PREFIX): target}}
+        return cls(name=name, required=required, schema=schema)
 
-    Raises:
-        ValueError: A field is not a scalar a query parameter can carry.
-    """
-    document = loom_type(query_type).schema()
-    definitions = document.get(DEFS, {})
-    root = definition(document, definitions)
-    required = set(root.get("required", ()))
-    return tuple(
-        _query_field(name, prop, name in required, definitions)
-        for name, prop in root.get("properties", {}).items()
-    )
+    @classmethod
+    def declared_by(cls, query_type: type[Any]) -> tuple[QueryField, ...]:
+        """Read the query parameters a ``Query()`` type declares, in declaration order.
 
-
-def _query_field(
-    name: str, prop: Mapping[str, Any], required: bool, definitions: Mapping[str, Any]
-) -> QueryField:
-    schema = without_null(prop)
-    target = definition(schema, definitions)
-    if "enum" not in target and target.get("type") not in _SCALAR_TYPES:
-        raise ValueError(
-            f"query field {name!r} must be a string (UUID, date-time and other string "
-            "formats included), integer, number, boolean, enum or Literal, optionally None."
+        Raises:
+            InvalidValue: A field is not a scalar a query parameter can carry.
+        """
+        document = loom_type(query_type).schema()
+        definitions = document.get(DEFS, {})
+        root = definition(document, definitions)
+        required = set(root.get("required", ()))
+        return tuple(
+            cls.from_schema(name, prop, name in required, definitions)
+            for name, prop in root.get("properties", {}).items()
         )
-    ref = schema.get(REF)
-    if ref is not None:
-        schema = {**schema, DEFS: {ref.removeprefix(DEFS_PREFIX): target}}
-    return QueryField(name=name, required=required, schema=schema)
-
-
-def names_query_spec(annotation: Any) -> bool:
-    """Whether *annotation* is ``QuerySpec`` or a union holding it."""
-    is_union = typing.get_origin(annotation) in (typing.Union, types.UnionType)
-    return annotation is QuerySpec or (is_union and QuerySpec in typing.get_args(annotation))
 
 
 @dataclass(frozen=True)
@@ -418,6 +417,11 @@ class CompiledRoute:
     result_type: Any = Any
     created_type: Any = None
 
+    @property
+    def key(self) -> RouteKey:
+        """Return the uppercase method and mounted path."""
+        return RouteKey(self.route.method.upper(), self.full_path)
+
 
 @dataclass(frozen=True)
 class _ColumnPolicy:
@@ -433,6 +437,7 @@ class _ColumnPolicy:
 
     Args:
         where: Route label used in compilation errors and warnings.
+        path: The route's full path template, the one a warning records.
         model: The use case's model, ``None`` when it declares none.
         takes_query_spec: Whether the use case takes a ``QuerySpec``.
         response: Result type of the use case, ``Created`` removed.
@@ -441,6 +446,7 @@ class _ColumnPolicy:
     """
 
     where: str
+    path: str
     model: type[Any] | None
     takes_query_spec: bool
     response: Any = Any
@@ -489,7 +495,7 @@ class _ColumnPolicy:
         """Primary-key columns, the order the route applies when the client names none."""
         if self.model is None or not self.takes_query_spec:
             return ()
-        fields = get_column_fields(self.model)
+        fields = ModelDeclaration(self.model).column_fields()
         return tuple(name for name, info in fields.items() if info.field.primary_key)
 
     def _declaration(
@@ -530,15 +536,9 @@ class _ColumnPolicy:
                 f"{self.where} {'inherits' if inherited else 'declares'} {kind} fields, but "
                 "its use case declares no model; declare it as UseCase[Model, ...]."
             )
-        columns = scalar_column_annotations(self.model)
+        columns = ModelDeclaration(self.model).scalar_column_annotations()
         if declared is ALL:
-            _logger.warning(
-                "%s makes every scalar column of %s %s (ALL), columns its response does not "
-                "show included; declare the columns instead.",
-                self.where,
-                self.model.__name__,
-                kind,
-            )
+            _logger.warning(RestEvent.COLUMNS_ALL_EXPOSED, extra={LogField.HTTP_ROUTE: self.path})
             return columns
         resolved: dict[str, Any] = {}
         for entry in declared:
@@ -549,7 +549,7 @@ class _ColumnPolicy:
                     f"{self.model.__name__}."
                 )
             resolved[name] = columns[name]
-        shown = _response_fields(self.response)
+        shown = self._response_fields()
         for name in resolved:
             if shown is None or name not in shown:
                 raise InterfaceCompilationError(
@@ -564,8 +564,8 @@ class _ColumnPolicy:
         """Refuse a cursor-capable route whose tokens would carry a hidden or uncarriable key."""
         if self.model is None:
             return
-        annotations = scalar_column_annotations(self.model)
-        shown = _response_fields(self.response)
+        annotations = ModelDeclaration(self.model).scalar_column_annotations()
+        shown = self._response_fields()
         for name in key:
             if not cursor_carries(annotations.get(name)):
                 raise InterfaceCompilationError(
@@ -592,33 +592,33 @@ class _ColumnPolicy:
             )
         return ".".join(entry.path)
 
+    def _response_fields(self) -> frozenset[str] | None:
+        """Fields every response item shows, or ``None`` when its type does not say.
 
-def _response_fields(response: Any) -> frozenset[str] | None:
-    """Fields every item of ``response`` shows, or ``None`` when its type does not say.
-
-    A ``PageResult[T]``, ``CursorResult[T]`` or ``list[T]`` shows the fields of
-    ``T``: a msgspec struct's fields, or a pydantic model's fields not
-    declared ``exclude=True``. A union shows those all its members share.
-    """
-    union = typing.get_origin(response) in (typing.Union, types.UnionType)
-    shown: frozenset[str] | None = None
-    for member in typing.get_args(response) if union else (response,):
-        if member is type(None):
-            continue
-        container = typing.get_origin(member)
-        item = (
-            typing.get_args(member)[0] if container in (PageResult, CursorResult, list) else member
-        )
-        if isinstance(item, type) and issubclass(item, msgspec.Struct):
-            fields = frozenset(field.name for field in msgspec.structs.fields(item))
-        elif is_pydantic_model(item):
-            fields = frozenset(
-                name for name, info in item.model_fields.items() if info.exclude is not True
+        A ``PageResult[T]``, ``CursorResult[T]`` or ``list[T]`` shows the fields of
+        ``T``: a msgspec struct's fields, or a pydantic model's fields not
+        declared ``exclude=True``. A union shows those all its members share.
+        """
+        shown: frozenset[str] | None = None
+        for member in Annotation(self.response).alternatives:
+            if member is type(None):
+                continue
+            container = typing.get_origin(member)
+            item = (
+                typing.get_args(member)[0]
+                if container in (PageResult, CursorResult, list)
+                else member
             )
-        else:
-            return None
-        shown = fields if shown is None else shown & fields
-    return shown
+            if isinstance(item, type) and issubclass(item, msgspec.Struct):
+                fields = frozenset(field.name for field in msgspec.structs.fields(item))
+            elif is_pydantic_model(item):
+                fields = frozenset(
+                    name for name, info in item.model_fields.items() if info.exclude is not True
+                )
+            else:
+                return None
+            shown = fields if shown is None else shown & fields
+        return shown
 
 
 class RestInterfaceCompiler:
@@ -634,7 +634,7 @@ class RestInterfaceCompiler:
         defaults: Global REST API defaults applied when interface/route
             level is unset.  Defaults to :class:`~loom.rest.model.RestApiDefaults`
             with offset pagination.
-        metrics: Optional metrics adapter.  Reserved for future use
+        execution_observer: Optional execution observer.  Reserved for future use
             (HTTP metrics are emitted at request time by the router runtime).
 
     Example::
@@ -647,11 +647,11 @@ class RestInterfaceCompiler:
         self,
         use_case_compiler: UseCaseCompiler,
         defaults: RestApiDefaults | None = None,
-        metrics: MetricsAdapter | None = None,
+        execution_observer: ExecutionObserver | None = None,
     ) -> None:
         self._uc_compiler = use_case_compiler
         self._defaults = defaults or RestApiDefaults()
-        self._metrics = metrics
+        self._execution_observer = execution_observer
         self._cache: dict[type[RestInterface[Any]], list[CompiledRoute]] = {}
 
     def compile(self, interface: type[RestInterface[Any]]) -> list[CompiledRoute]:
@@ -679,19 +679,9 @@ class RestInterfaceCompiler:
     def compile_sources(self, sources: RouteSources) -> list[CompiledRoute]:
         """Compile interfaces from both origins into one deterministic route set.
 
-        Python-declared interfaces compile first. ``sources.disabled`` is
-        then applied to that Python-only set; it never targets config-declared
-        routes. Only after
-        disablement do ``app.rest.interfaces`` entries compile and join the
-        result. A ``(method, path)`` collision between what remains aborts
-        naming both origins involved — order only decides which origin the
-        message names first, it grants neither side precedence.
-
-        This sequencing is what makes overriding a route per environment
-        possible: disabling a Python route removes it, and only then does the
-        collision check run, so the config redeclaration mounts cleanly
-        instead of colliding with a route that would otherwise still be
-        considered occupied.
+        Served Python interfaces compile first. Disablement is validated against
+        all Python declarations and applied before collision checks. Config
+        interfaces compile next and can redeclare a disabled Python route.
 
         Args:
             sources: Interfaces to compile, grouped by origin, plus the
@@ -705,14 +695,11 @@ class RestInterfaceCompiler:
             InterfaceCompilationError: On a same- or cross-origin collision,
                 or a ``disabled`` entry matching no Python-declared route.
         """
-        seen: dict[tuple[str, str], _SeenRoute] = {}
+        seen: dict[RouteKey, _SeenRoute] = {}
 
-        unserved = self._compile_many(sources.unserved)
-        dropped = {id(route) for route in unserved}
-        kept = _apply_disablement(
-            [*self._compile_many(sources.python), *unserved], sources.disabled, _compiled_key
-        )
-        python_routes = [route for route in kept if id(route) not in dropped]
+        compiled = self._compile_many(sources.python)
+        disabled = sources.disabled_keys()
+        python_routes = [route for route in compiled if route.key not in disabled]
         self._track_routes(python_routes, _RouteOrigin.PYTHON, seen)
 
         config_routes = self._compile_many(sources.config)
@@ -731,7 +718,7 @@ class RestInterfaceCompiler:
         self,
         routes: Sequence[CompiledRoute],
         origin: _RouteOrigin,
-        seen: dict[tuple[str, str], _SeenRoute],
+        seen: dict[RouteKey, _SeenRoute],
     ) -> None:
         """Record each route's key against *seen*, raising on a collision.
 
@@ -741,13 +728,11 @@ class RestInterfaceCompiler:
         finds nothing occupying it.
         """
         for route in routes:
-            key = _compiled_key(route)
-            new_label = f"{origin.value} ({route.interface_name})"
+            key = route.key
+            incoming = _SeenRoute(origin, f"{origin.value} ({route.interface_name})")
             if key in seen:
-                raise InterfaceCompilationError(
-                    _collision_message(key, seen[key], origin, new_label)
-                )
-            seen[key] = _SeenRoute(origin, new_label)
+                raise InterfaceCompilationError(seen[key].collision_message(key, incoming))
+            seen[key] = incoming
 
     def _compile_fresh(self, interface: type[RestInterface[Any]]) -> list[CompiledRoute]:
         iface_name = interface.__qualname__
@@ -769,14 +754,17 @@ class RestInterfaceCompiler:
                 )
             seen[key] = route
 
-            path = full_path(interface, route)
-            where = f"{iface_name}: route ({route.method.upper()}, {route.path!r})"
-            takes_query_spec = any(names_query_spec(pb.annotation) for pb in plan.param_bindings)
+            mounted = RouteKey.from_route(interface, route)
+            where = f"{iface_name}: route ({mounted.method}, {route.path!r})"
+            takes_query_spec = any(
+                Annotation(pb.annotation).admits(QuerySpec) for pb in plan.param_bindings
+            )
             pagination = self._resolve_pagination(route, interface)
             pagination_override = self._resolve_allow_pagination_override(route, interface)
             columns = _ColumnPolicy(
                 where=where,
-                model=route.use_case.describe_main_repo()[0],
+                path=mounted.full_path,
+                model=route.use_case.main_repo_model(),
                 takes_query_spec=takes_query_spec,
                 response=result_type,
                 cursor_pages=pagination is PaginationMode.CURSOR or pagination_override,
@@ -786,15 +774,15 @@ class RestInterfaceCompiler:
                 CompiledRoute(
                     interface_name=iface_name,
                     route=route,
-                    full_path=path,
+                    full_path=mounted.full_path,
                     effective_pagination_mode=pagination,
                     effective_profile_default=self._resolve_profile_default(route, interface),
                     effective_allowed_profiles=self._resolve_allowed_profiles(route, interface),
                     effective_expose_profile=self._resolve_expose_profile(route, interface),
                     effective_allow_pagination_override=pagination_override,
-                    read_only=route.method.upper() == "GET",
+                    read_only=mounted.method == "GET",
                     interface_tags=interface.tags,
-                    execute_param_types=self._resolve_execute_param_types(route.use_case),
+                    execute_param_types=_ExecuteSignature(route.use_case).param_types(),
                     effective_requires_roles=self._resolve_requires_roles(route, interface),
                     effective_max_limit=self._defaults.max_limit,
                     query_fields=self._resolve_query_fields(where, takes_query_spec, route, plan),
@@ -844,7 +832,7 @@ class RestInterfaceCompiler:
                 f"references {route.use_case.__qualname__!r} which has not been "
                 "compiled.  Pass it to create_kernel(use_cases=[...]) first."
             )
-        result_type, created_type = _split_created(route.use_case)
+        result_type, created_type = _ExecuteSignature(route.use_case).result_types()
         if created_type is not None and route.status_code == HTTPStatus.CREATED:
             raise InterfaceCompilationError(
                 f"{iface_name}: route ({route.method.upper()}, {route.path!r}) has "
@@ -865,7 +853,7 @@ class RestInterfaceCompiler:
                 f"{where}: Query() cannot be combined with a QuerySpec parameter."
             )
         try:
-            fields = _declared_query_fields(binding.query_type)
+            fields = QueryField.declared_by(binding.query_type)
         except ValueError as exc:
             raise InterfaceCompilationError(f"{where}: {exc}") from exc
         clashes = [
@@ -919,19 +907,3 @@ class RestInterfaceCompiler:
         if interface.allow_pagination_override is not None:
             return interface.allow_pagination_override
         return self._defaults.allow_pagination_override
-
-    def _resolve_execute_param_types(
-        self,
-        use_case_type: type[Any],
-    ) -> tuple[tuple[str, Any], ...]:
-        signature = inspect.signature(use_case_type.execute)
-        hints = _execute_hints(use_case_type)
-
-        result: list[tuple[str, Any]] = []
-        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        for name, param in signature.parameters.items():
-            if name == "self" or param.kind in variadic:
-                continue
-            annotation = hints.get(name, param.annotation)
-            result.append((name, annotation))
-        return tuple(result)

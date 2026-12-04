@@ -19,37 +19,35 @@ from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
-from loom.core.backend.sqlalchemy import compile_all, get_compiled
 from loom.core.command import Command
-from loom.core.errors import ForeignSessionError, ScopeOwnershipError, UndeclaredStoreWrite
+from loom.core.errors import (
+    Conflict,
+    ForeignSessionError,
+    ScopeOwnershipError,
+    UndeclaredStoreWrite,
+)
 from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.elevation import ScopedElevationSink
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey
-from loom.core.repository.abc import CursorCodec, PageParams
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy, with_session_scope
-from loom.core.repository.sqlalchemy.rls import SQLAlchemyStoreElevation
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
-from loom.core.repository.sqlalchemy.transactional import transactional
-from loom.core.repository.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from loom.core.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
-from loom.core.uow.scope import Frame, InvocationScope, invocation
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.elevation import ScopedElevationSink
+from loom.core.stores.repository import CursorCodec, PageParams
+from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
+from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
+from loom.stores.sqlalchemy.event import SqlalchemyEvent
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
+from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
+from loom.stores.sqlalchemy.schema import compile_all, get_compiled
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.transactional import transactional
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from loom.testing import make
+from tests.helpers.driver_errors import ROW_VALUE
 from tests.helpers.elevation import declaring
+from tests.helpers.loggers import CapturedLog
+from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core.conftest import SessionManagerFactory
 
 AUDIT = StoreKey("audit")
 JOINED_AUDIT = Frame(DEFAULT_STORE, frozenset({AUDIT}))
-
-
-def _manager(store: StoreKey, url: str = "sqlite+aiosqlite:///:memory:") -> SessionManager:
-    return SessionManager(
-        url,
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=store,
-    )
 
 
 @dataclass(frozen=True)
@@ -68,13 +66,8 @@ class _Stores:
 
 
 @pytest.fixture
-async def stores() -> AsyncIterator[_Stores]:
-    pair = _Stores(default=_manager(DEFAULT_STORE), audit=_manager(AUDIT))
-    try:
-        yield pair
-    finally:
-        await pair.default.dispose()
-        await pair.audit.dispose()
+def stores(session_manager_at: SessionManagerAt) -> _Stores:
+    return _Stores(default=session_manager_at(), audit=session_manager_at(store=AUDIT))
 
 
 def _handle(scope: InvocationScope, key: StoreKey) -> object:
@@ -144,15 +137,16 @@ class TestTransactional:
             with pytest.raises(UndeclaredStoreWrite, match="enlisted only store default$"):
                 await service.record()
 
-    async def test_the_refusal_never_prints_the_url_s_query(self, stores: _Stores) -> None:
-        manager = _manager(AUDIT, "postgresql+asyncpg://loom@db.internal/audit?sslpassword=hunter2")
+    async def test_the_refusal_never_prints_the_url_s_query(
+        self, stores: _Stores, session_manager_at: SessionManagerAt
+    ) -> None:
+        url = "postgresql+asyncpg://loom@db.internal/audit?sslpassword=hunter2"
+        manager = session_manager_at(url, store=AUDIT)
         service = _AuditService(manager)
-        try:
-            async with invocation(stores.coordinator()):
-                with pytest.raises(UndeclaredStoreWrite) as raised:
-                    await service.record()
-        finally:
-            await manager.dispose()
+
+        async with invocation(stores.coordinator()):
+            with pytest.raises(UndeclaredStoreWrite) as raised:
+                await service.record()
 
         assert "hunter2" not in str(raised.value)
 
@@ -246,7 +240,7 @@ class _Row(BaseModel):
     __tablename__ = "store_session_rows"
 
     id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=32)
+    name: str = ColumnField(length=32, unique=True)
 
 
 class _NewRow(Command, frozen=True):
@@ -258,15 +252,15 @@ class _RowUpdate(Command, frozen=True):
 
 
 @pytest.fixture
-async def rows(sqlite_manager_for: SessionManagerFactory) -> RepositorySQLAlchemy[_Row, int]:
+async def rows(sqlite_manager_for: SessionManagerFactory) -> SQLAlchemyRepository[_Row, int]:
     manager = await sqlite_manager_for(_Row)
-    return RepositorySQLAlchemy(manager, _Row, cursor_codec=CursorCodec(signing="ephemeral"))
+    return SQLAlchemyRepository(manager, _Row, cursor_codec=CursorCodec(signing="ephemeral"))
 
 
 _OPERATIONS = {
     "get_by_id": lambda repo: repo.get_by_id(1),
     "count": lambda repo: repo.count(),
-    "list_paginated": lambda repo: repo.list_paginated(PageParams(page=1, limit=5)),
+    "list_paginated": lambda repo: repo.list_paginated(make(PageParams, page=1, limit=5)),
     "create": lambda repo: repo.create(_NewRow(name="b")),
     "create_many": lambda repo: repo.create_many([_NewRow(name="b")]),
     "update": lambda repo: repo.update(1, _RowUpdate(name="c")),
@@ -288,7 +282,7 @@ class TestRepositoryWriteIntent:
         ],
     )
     async def test_only_a_write_marks_the_participant(
-        self, rows: RepositorySQLAlchemy[_Row, int], operation: str, writes: bool
+        self, rows: SQLAlchemyRepository[_Row, int], operation: str, writes: bool
     ) -> None:
         await rows.create(_NewRow(name="a"))
         coordinator = OrderedCommits(
@@ -306,7 +300,7 @@ _INSERT = text("INSERT INTO store_session_rows (name) VALUES (:name)")
 _COUNT = text("SELECT count(*) FROM store_session_rows")
 
 
-class _AuditRows(RepositorySQLAlchemy[_Row, int]):
+class _AuditRows(SQLAlchemyRepository[_Row, int]):
     @with_session_scope(write=True)
     async def insert_raw(self, session: AsyncSession, name: str) -> None:
         await session.execute(_INSERT, {"name": name})
@@ -404,6 +398,12 @@ async def _read_only_execution(stores: _Stores) -> AsyncIterator[None]:
         yield
 
 
+@asynccontextmanager
+async def _joined_execution(stores: _Stores) -> AsyncIterator[None]:
+    async with invocation(stores.coordinator()) as scope, scope.frame(JOINED_AUDIT):
+        yield
+
+
 def _count_checkouts(manager: SessionManager) -> list[object]:
     checkouts: list[object] = []
     event.listen(manager.engine.sync_engine.pool, "checkout", lambda *args: checkouts.append(args))
@@ -476,7 +476,7 @@ class TestOperationSession:
         assert instance.name == "kept"
 
     async def test_outside_an_invocation_it_persists_nothing_on_error(
-        self, stores: _Stores, audit_rows: _AuditRows
+        self, stores: _Stores, audit_rows: _AuditRows, caplog: pytest.LogCaptureFixture
     ) -> None:
         async def write_then_fail() -> None:
             async with stores.audit.operation_session(write=True) as session:
@@ -487,11 +487,15 @@ class TestOperationSession:
             await write_then_fail()
 
         assert await audit_rows.count() == 0
+        assert CapturedLog(caplog).exception_types(
+            SqlalchemyEvent.OPERATION_SESSION_ROLLED_BACK
+        ) == [_InvocationFailed]
 
     async def test_a_cancelled_write_persists_nothing_and_returns_its_connection(
-        self, tmp_path: Path
+        self, tmp_path: Path, session_manager_at: SessionManagerAt
     ) -> None:
-        manager = _manager(AUDIT, f"sqlite+aiosqlite:///{tmp_path / 'audit.db'}")
+        url = f"sqlite+aiosqlite:///{tmp_path / 'audit.db'}"
+        manager = session_manager_at(url, store=AUDIT)
         try:
             rows = await _rows_of(manager)
             pool = manager.engine.sync_engine.pool
@@ -513,7 +517,48 @@ class TestOperationSession:
 
             assert (checked_out, await rows.count()) == (0, 0)
         finally:
-            await manager.dispose()
+            await manager.close()
+
+
+class TestIntegrityViolation:
+    """A refused constraint leaves the session as loom's error, named without row values."""
+
+    @pytest.mark.parametrize(
+        "context", [_no_invocation, _joined_execution], ids=["own-session", "joined"]
+    )
+    async def test_a_custom_write_of_a_taken_unique_value_raises_conflict(
+        self,
+        stores: _Stores,
+        audit_rows: _AuditRows,
+        context: Callable[[_Stores], AbstractAsyncContextManager[None]],
+    ) -> None:
+        await audit_rows.insert_raw(ROW_VALUE)
+
+        with pytest.raises(Conflict):
+            async with context(stores):
+                await audit_rows.insert_raw(ROW_VALUE)
+
+    async def test_a_custom_write_in_a_handed_in_session_raises_conflict(
+        self, stores: _Stores, audit_rows: _AuditRows
+    ) -> None:
+        await audit_rows.insert_raw(ROW_VALUE)
+
+        async with stores.audit.session() as session:
+            with pytest.raises(Conflict):
+                await audit_rows.insert_raw(ROW_VALUE, session=session)
+
+    async def test_the_rollback_log_names_the_conflict_without_driver_text(
+        self, audit_rows: _AuditRows, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        await audit_rows.create(_NewRow(name=ROW_VALUE))
+
+        with pytest.raises(Conflict):
+            await audit_rows.create(_NewRow(name=ROW_VALUE))
+
+        logged = CapturedLog(caplog).exception_types(SqlalchemyEvent.OPERATION_SESSION_ROLLED_BACK)
+        assert logged == [Conflict]
+        assert ROW_VALUE not in caplog.text
+        assert "INSERT INTO" not in caplog.text
 
 
 class TestHandedInSession:
@@ -531,17 +576,14 @@ class TestHandedInSession:
         assert (await audit_rows.count(), await default_rows.count()) == (0, 0)
 
     async def test_a_session_of_another_engine_is_refused_without_its_secrets(
-        self, audit_rows: _AuditRows
+        self, audit_rows: _AuditRows, session_manager_at: SessionManagerAt
     ) -> None:
-        manager = _manager(
-            AUDIT, "postgresql+asyncpg://loom:s3cret@db.internal/x?sslpassword=hunter2"
-        )
-        try:
-            async with manager.session() as foreign:
-                with pytest.raises(ForeignSessionError, match="another engine") as raised:
-                    await audit_rows.insert_raw("foreign", session=foreign)
-        finally:
-            await manager.dispose()
+        url = "postgresql+asyncpg://loom:s3cret@db.internal/x?sslpassword=hunter2"
+        manager = session_manager_at(url, store=AUDIT)
+
+        async with manager.session() as foreign:
+            with pytest.raises(ForeignSessionError, match="another engine") as raised:
+                await audit_rows.insert_raw("foreign", session=foreign)
 
         message = str(raised.value)
         assert "s3cret" not in message

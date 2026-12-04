@@ -18,7 +18,7 @@ session, dropped at session end.
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -26,20 +26,25 @@ from uuid import uuid4
 
 import pytest
 from pymongo import AsyncMongoClient, MongoClient
+from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import PyMongoError
 
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.mongo.repository import RepositoryMongo
-from loom.core.repository.mongo.uow import MongoSessions, MongoUnitOfWork
-from loom.core.repository.registration import capabilities_of
+from loom.core.model import BaseModel, ModelDeclaration
+from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.repository import CursorCodec
+from loom.stores.mongo.repository import MongoRepository
+from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork
+from loom.testing import make
 from tests.unit.core.repository.contract import conftest as contract
+from tests.unit.core.repository.contract._doubles import STANDARD_CAPABILITIES
 from tests.unit.core.repository.contract.conftest import AcmeContractOrder, BackendCase
+from tests.unit.core.repository.mongo.conftest import Article
 
 URI_ENV_VAR = "LOOM_MONGO_IT_URI"
 DEFAULT_URI = "mongodb://localhost:27017/?replicaSet=rs0"
 _SERVER_SELECTION_TIMEOUT_MS = 2_000
 
+open_repository = contract.open_repository
 repository = contract.repository
 seeded = contract.seeded
 
@@ -97,26 +102,59 @@ async def mongo_client(mongo_database: _SessionDatabase) -> AsyncIterator[AsyncM
         await client.close()
 
 
-@pytest.fixture
-def case(mongo_client: AsyncMongoClient[Any], mongo_database: _SessionDatabase) -> BackendCase:
-    collection = mongo_client[mongo_database.name][
-        f"{AcmeContractOrder.__tablename__}_{uuid4().hex}"
-    ]
+def repository_over(
+    client: AsyncMongoClient[Any], collection: AsyncCollection[Any], model: type[BaseModel]
+) -> MongoRepository[Any, Any]:
+    """The repository of *model* over *collection*, its sessions from *client*."""
+    return MongoRepository(
+        model,
+        collection,
+        session_provider=MongoSessions(client, store=DEFAULT_STORE),
+        cursor_codec=CursorCodec(signing="ephemeral"),
+    )
 
+
+@pytest.fixture
+def fresh_collection(
+    mongo_client: AsyncMongoClient[Any], mongo_database: _SessionDatabase
+) -> Callable[[type[BaseModel]], AsyncCollection[Any]]:
+    """Build an empty collection of the session database for a model, named per call."""
+
+    def build(model: type[BaseModel]) -> AsyncCollection[Any]:
+        return mongo_client[mongo_database.name][
+            f"{make(ModelDeclaration, model=model).table_name()}_{uuid4().hex}"
+        ]
+
+    return build
+
+
+@pytest.fixture
+async def articles(
+    mongo_client: AsyncMongoClient[Any],
+    fresh_collection: Callable[[type[BaseModel]], AsyncCollection[Any]],
+) -> MongoRepository[Any, Any]:
+    """An ``Article`` repository whose collection has a unique index on ``title``."""
+    collection = fresh_collection(Article)
+    await collection.create_index("title", unique=True)
+    return repository_over(mongo_client, collection, Article)
+
+
+@pytest.fixture
+def case(
+    mongo_client: AsyncMongoClient[Any],
+    fresh_collection: Callable[[type[BaseModel]], AsyncCollection[Any]],
+) -> BackendCase:
     @asynccontextmanager
-    async def open_repository() -> AsyncIterator[RepositoryMongo[AcmeContractOrder, int]]:
-        yield RepositoryMongo(
-            AcmeContractOrder,
-            collection,
-            session_provider=MongoSessions(mongo_client, store=DEFAULT_STORE),
-            cursor_codec=CursorCodec(signing="ephemeral"),
-        )
+    async def open_repository(
+        model: type[BaseModel] = AcmeContractOrder,
+    ) -> AsyncIterator[MongoRepository[Any, Any]]:
+        yield repository_over(mongo_client, fresh_collection(model), model)
 
     return BackendCase(
         name="mongo",
         repository_factory=open_repository,
         model=AcmeContractOrder,
-        capabilities=frozenset(capabilities_of(RepositoryMongo)),
+        capabilities=STANDARD_CAPABILITIES[MongoRepository],
         transactions=True,
         unit_of_work=lambda _repository: MongoUnitOfWork(mongo_client, store=DEFAULT_STORE),
     )

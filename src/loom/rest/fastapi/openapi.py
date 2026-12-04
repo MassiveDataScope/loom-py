@@ -7,21 +7,17 @@ keeping runtime execution transport-agnostic.
 from __future__ import annotations
 
 from http import HTTPStatus
-from types import NoneType, UnionType
-from typing import Any, Union, get_args, get_origin, get_type_hints
+from typing import Any, get_type_hints
 
 import msgspec
 
-from loom.core.command.introspection import (
-    get_calculated_fields,
-    get_internal_fields,
-    get_patch_fields,
-)
+from loom.core.command.introspection import CommandFields
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.model import pydantic_type
 from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF
-from loom.core.repository.abc.query import PaginationMode
-from loom.rest.compiler import CompiledRoute, QueryField, names_query_spec
+from loom.core.model.inference import Annotation
+from loom.core.stores.repository.query import PaginationMode, QuerySpec
+from loom.rest.compiler import CompiledRoute, QueryField
 from loom.rest.constants import LIMIT_DEFAULT, LOCATION_HEADER, QueryParam
 
 JsonSchema = dict[str, Any]
@@ -212,7 +208,7 @@ def has_profile_parameter(type_hints: dict[str, Any]) -> bool:
 
 
 def _has_query_spec_parameter(type_hints: dict[str, Any]) -> bool:
-    return any(names_query_spec(annotation) for annotation in type_hints.values())
+    return any(Annotation(annotation).admits(QuerySpec) for annotation in type_hints.values())
 
 
 def _query_spec_openapi_parameters(
@@ -304,17 +300,18 @@ def _command_request_schema(
 
 def _build_public_command_struct(command_type: type[Any]) -> type[Any]:
     struct_fields = {field.name: field for field in msgspec.structs.fields(command_type)}
-    excluded = set(get_internal_fields(command_type)) | set(get_calculated_fields(command_type))
-    patch_fields = set(get_patch_fields(command_type))
+    fields = CommandFields.of(command_type)
+    excluded = fields.internal.keys() | fields.calculated.keys()
+    patch_fields = fields.patch
 
     definitions: list[tuple[Any, ...]] = []
     for name, sf in struct_fields.items():
         if name in excluded:
             continue
 
-        annotation = _without_unset_type(sf.type)
+        annotation = Annotation(sf.type).without(msgspec.UnsetType)
         if name in patch_fields:
-            definitions.append((name, _with_optional_none(annotation), None))
+            definitions.append((name, annotation | None, None))
             continue
 
         if sf.default is msgspec.NODEFAULT:
@@ -392,14 +389,12 @@ def _safe_schema(
     annotation: Any,
     component_registry: dict[str, JsonSchema] | None = None,
 ) -> JsonSchema | None:
-    origin = get_origin(annotation)
-    if origin in (UnionType, Union):
-        union_members = [
-            _safe_schema(member, component_registry) for member in get_args(annotation)
-        ]
-        if any(member is None for member in union_members):
+    union = Annotation(annotation).members
+    if union is not None:
+        schemas = [_safe_schema(member, component_registry) for member in union]
+        if any(schema is None for schema in schemas):
             return None
-        members = [member for member in union_members if member is not None]
+        members = [schema for schema in schemas if schema is not None]
         if len(members) == 1:
             return members[0]
         return {"anyOf": members}
@@ -422,32 +417,3 @@ def _with_component_refs(
             component_registry[name] = _rewrite_to_component_refs(def_schema)
     rewritten: JsonSchema = _rewrite_to_component_refs(raw)
     return rewritten
-
-
-def _without_unset_type(annotation: Any) -> Any:
-    if annotation is msgspec.UnsetType:
-        return Any
-
-    origin = get_origin(annotation)
-    if origin is None:
-        return annotation
-
-    if origin in (UnionType, Union):
-        args = tuple(arg for arg in get_args(annotation) if arg is not msgspec.UnsetType)
-        if not args:
-            return Any
-        result = args[0]
-        for arg in args[1:]:
-            result = result | arg
-        return result
-
-    return annotation
-
-
-def _with_optional_none(annotation: Any) -> Any:
-    origin = get_origin(annotation)
-    if origin in (UnionType, Union) and NoneType in get_args(annotation):
-        return annotation
-    if annotation is NoneType:
-        return annotation
-    return annotation | None

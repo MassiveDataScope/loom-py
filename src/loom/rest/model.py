@@ -3,7 +3,7 @@
 Defines the data structures that describe how UseCases are exposed over HTTP.
 No FastAPI or transport-specific code lives here — this module is the
 declaration layer; :mod:`loom.rest.compiler` validates and compiles it at
-startup and :mod:`loom.rest.router_runtime` binds it to FastAPI.
+startup and :mod:`loom.rest.fastapi.router` binds it to FastAPI.
 
 Usage::
 
@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, ClassVar, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
 
-from loom.core.repository.abc.query import PaginationMode
+from loom.core.stores.repository.query import PaginationMode
 from loom.core.use_case.field_ref import FieldRef
 from loom.core.use_case.use_case import UseCase
 
@@ -233,7 +233,7 @@ class RestInterface(Generic[T]):
         """Auto-populate routes when ``auto=True`` and no routes are declared.
 
         Fires whenever a subclass of ``RestInterface`` is defined.  Calls
-        :func:`~loom.rest.autocrud.build_auto_routes` only when:
+        :meth:`~loom.rest.autocrud.GeneratedCrud.routes` only when:
 
         - ``cls.auto`` is ``True``
         - ``cls.routes`` is empty (user-declared routes take precedence)
@@ -245,9 +245,9 @@ class RestInterface(Generic[T]):
         model_type = _extract_model_type(cls)
         if model_type is None:
             return
-        from loom.rest.autocrud import build_auto_routes
+        from loom.rest.autocrud import GeneratedCrud
 
-        cls.routes = build_auto_routes(model_type, cls.include)
+        cls.routes = GeneratedCrud(model_type).routes(cls.include)
         cls.auto_crud_model = model_type
 
 

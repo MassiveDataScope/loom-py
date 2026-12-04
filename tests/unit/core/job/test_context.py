@@ -7,7 +7,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from loom.core.engine.post_commit import PostCommitChannel, bind_channel, reset_channel
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import PostCommitError
 from loom.core.job.context import (
     add_pending_dispatch,
@@ -20,11 +20,11 @@ from loom.core.job.context import (
 def bound_channel() -> Iterator[PostCommitChannel]:
     """Stand in for the channel the executor binds for the duration of an execution."""
     channel = PostCommitChannel()
-    token = bind_channel(channel)
+    token = PostCommitChannel.bind_channel(channel)
     try:
         yield channel
     finally:
-        reset_channel(token)
+        PostCommitChannel.reset_channel(token)
 
 
 class TestPendingDispatches:
@@ -118,7 +118,7 @@ class TestPendingDispatches:
         calls: list[str] = []
         add_pending_dispatch(lambda: calls.append("queued"))
 
-        with pytest.raises(RuntimeError, match="RuntimeExecutor owns the post-commit channel"):
+        with pytest.raises(RuntimeError, match="UseCaseExecutor owns the post-commit channel"):
             await flush_pending_dispatches()
 
         await bound_channel.drain(committed=False)

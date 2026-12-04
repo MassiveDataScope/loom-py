@@ -28,7 +28,7 @@ the execution it starts.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, ClassVar, TypeAlias
@@ -38,14 +38,10 @@ from loom.core.engine.observation import StartedExecution
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.engine.post_commit import (
     PostCommitChannel,
-    active_channel,
-    bind_channel,
-    drain_after_failure,
-    reset_channel,
 )
 from loom.core.errors import NestedElevation
-from loom.core.uow.coordinator import Coordinator, OrderedCommits
-from loom.core.uow.scope import (
+from loom.core.stores.uow.coordinator import Coordinator, OrderedCommits
+from loom.core.stores.uow.scope import (
     Frame,
     InvocationScope,
     invocation,
@@ -78,7 +74,7 @@ class OpensScope:
         result: Any = None
         error: BaseException | None = None
         async with invocation(self.coordinator) as scope:
-            scope.post_commit = active_channel()
+            scope.post_commit = PostCommitChannel.active_channel()
             try:
                 async with scope.frame(plan.frame):
                     if plan.joined:
@@ -184,13 +180,15 @@ class Boundaries:
         self._hiding_reads = ReadsOnItsOwn(reads_over, hides_scope=True)
         self._sink = elevation_sink
 
-    def of(self, scope: InvocationScope | None, plan: ExecutionPlan, read_only: bool) -> Boundary:
+    def boundary_for(
+        self, scope: InvocationScope | None, plan: ExecutionPlan, read_only: bool
+    ) -> Boundary:
         """The boundary of a run of *plan* finding *scope* published, writing unless *read_only*."""
         if scope is None:
             return self._reads if read_only else self._top_level
         if not read_only:
             return JoinsScope(scope, plan.frame, False)
-        if scope.owned_here():
+        if scope.is_owned_here():
             return JoinsScope(scope, _READ_ONLY, True)
         return self._hiding_reads
 
@@ -207,7 +205,10 @@ class Boundaries:
             NestedElevation: Inside an execution that elevated a scope.
         """
         execution = _Run(
-            plan, started, work, opens=boundary.owns_transaction or active_channel() is None
+            plan,
+            started,
+            work,
+            opens=boundary.owns_transaction or PostCommitChannel.active_channel() is None,
         )
         try:
             elevated = elevated_scopes()
@@ -233,18 +234,18 @@ class Boundaries:
 
 
 @contextmanager
-def outside_departed_execution() -> Iterator[None]:
+def outside_departed_execution() -> Generator[None]:
     """Hide the invocation scope and post-commit channel a departed execution left in this task.
 
     For the one execution a task that outlived its execution starts: it
     joins no scope and drains on no channel of the departed one.
     """
-    channel_token = bind_channel(None)
+    channel_token = PostCommitChannel.bind_channel(None)
     try:
         with unscoped():
             yield
     finally:
-        reset_channel(channel_token)
+        PostCommitChannel.reset_channel(channel_token)
 
 
 class _Run:
@@ -266,18 +267,18 @@ class _Run:
         self.started = started
         self.work = work
         self.opened = PostCommitChannel() if opens else None
-        self._token = None if self.opened is None else bind_channel(self.opened)
+        self._token = None if self.opened is None else PostCommitChannel.bind_channel(self.opened)
         self.settled: PostCommitChannel | None = None
 
     def unbind(self) -> None:
         if self._token is not None:
-            reset_channel(self._token)
+            PostCommitChannel.reset_channel(self._token)
             self._token = None
 
     async def after_failure(self) -> None:
         self.unbind()
         if self.settled is not None:
-            await drain_after_failure(self.settled)
+            await self.settled.drain_after_failure()
         elif self.opened is not None:
             self.opened.discard()
 

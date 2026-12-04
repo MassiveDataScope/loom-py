@@ -5,11 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from loom.core.backend.sqlalchemy import compile_all, get_metadata, reset_registry
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.stores.repository import CursorCodec
+from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.testing import RepositoryIntegrationHarness, build_repository_harness
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.fake_repo.product.category.model import Category
 from tests.integration.fake_repo.product.model import Product
 from tests.integration.fake_repo.product.relations import ProductCategoryLink
@@ -24,15 +23,7 @@ async def integration_context(tmp_path: Path) -> AsyncGenerator[RepositoryIntegr
     db_path = tmp_path / "integration.sqlite"
     database_url = f"sqlite+aiosqlite:///{db_path}"
 
-    manager = SessionManager(
-        database_url,
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=DEFAULT_STORE,
-    )
+    manager = open_session_manager_at(database_url)
 
     integration_context = build_repository_harness(
         session_manager=manager,
@@ -52,7 +43,7 @@ async def integration_context(tmp_path: Path) -> AsyncGenerator[RepositoryIntegr
     finally:
         async with manager.engine.begin() as conn:
             await conn.run_sync(get_metadata().drop_all)
-        await manager.dispose()
+        await manager.close()
         reset_registry()
         if db_path.exists():
             db_path.unlink()

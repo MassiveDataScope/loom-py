@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-from io import StringIO
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from typing import Any
 
 import pytest
 
 from loom.core.config.errors import ConfigError
-from loom.core.config.overrides import load_application_config
 from loom.etl.lineage._config import ETLObservabilityConfig
 from loom.etl.runner.config_loader import _load_yaml, config_dir
-from loom.etl.storage._config import STORAGE_KEYED_COLLECTIONS, StorageConfig
+from loom.etl.storage._config import StorageConfig
+from tests.unit._resolver_stubs import MappingResolver
 
 
 class TestLoadYamlFile:
@@ -65,7 +64,7 @@ class TestLoadYamlFile:
         with pytest.raises(ConfigError, match="storage"):
             _load_yaml(str(path))
 
-    def test_load_yaml_from_cloud_uri(self) -> None:
+    def test_load_yaml_from_cloud_uri(self, memfs: Any) -> None:
         yaml_content = (
             "storage:\n"
             "  defaults:\n"
@@ -77,21 +76,14 @@ class TestLoadYamlFile:
             "  lineage:\n"
             "    enabled: false\n"
         )
+        memfs.pipe("my-bucket/config/prod.yaml", yaml_content.encode())
 
-        mock_open = MagicMock()
-        mock_open.return_value.__enter__ = MagicMock(return_value=StringIO(yaml_content))
-        mock_open.return_value.__exit__ = MagicMock(return_value=False)
-
-        with patch("fsspec.open", mock_open):
-            storage, obs = _load_yaml("s3://my-bucket/config/prod.yaml")
+        storage, obs = _load_yaml("memory://my-bucket/config/prod.yaml")
 
         assert isinstance(storage, StorageConfig)
         assert storage.defaults.table_path is not None
         assert storage.defaults.table_path.uri == "s3://my-lake/delta"
         assert obs.log.enabled is True
-        mock_open.assert_called_once_with(
-            "s3://my-bucket/config/prod.yaml", mode="r", encoding="utf-8"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -205,13 +197,13 @@ class TestLoadYamlMappingForm:
         with pytest.raises(ConfigError, match="loom.yaml"):
             _load_yaml(str(tmp_path / "loom.yaml"))
 
-    def test_load_yaml_conflicting_inner_name_raises_value_error(self, tmp_path: Path) -> None:
+    def test_load_yaml_conflicting_inner_name_raises_config_error(self, tmp_path: Path) -> None:
         _write_tree(
             tmp_path,
             {"loom.yaml": "storage:\n  tables:\n    sales.orders: {name: other, ref: main.a.b}\n"},
         )
 
-        with pytest.raises(ValueError, match=r"storage\.tables\['sales\.orders'\]"):
+        with pytest.raises(ConfigError, match=r"storage\.tables entries must not declare a name"):
             _load_yaml(str(tmp_path / "loom.yaml"))
 
     def test_load_yaml_target_file_size_from_env_interpolation(
@@ -254,23 +246,35 @@ class TestLoadYamlMappingForm:
         with pytest.raises(ConfigError, match="StorageConfig"):
             _load_yaml(str(tmp_path / "loom.yaml"))
 
-    def test_load_yaml_forwards_resolvers_and_keeps_keyed_collections(self, tmp_path: Path) -> None:
-        path = tmp_path / "loom.yaml"
-        path.write_text(
-            "storage:\n  defaults:\n    table_path:\n      uri: /lake\n", encoding="utf-8"
+    def test_a_given_resolver_resolves_its_placeholder(self, tmp_path: Path) -> None:
+        _write_tree(
+            tmp_path,
+            {"loom.yaml": "storage:\n  defaults:\n    table_path:\n      uri: ${stub:lake}\n"},
         )
-        resolver = MagicMock()
-        resolver.name = "stub"
 
-        with patch(
-            "loom.etl.runner.config_loader.load_application_config",
-            wraps=load_application_config,
-        ) as load:
-            _load_yaml(str(path), resolvers=[resolver])
+        storage, _ = _load_yaml(
+            str(tmp_path / "loom.yaml"), resolvers=[MappingResolver("stub", {"lake": "/lake"})]
+        )
 
-        kwargs = load.call_args.kwargs
-        assert kwargs["keyed"] == STORAGE_KEYED_COLLECTIONS
-        assert kwargs["resolvers"][0] is resolver
+        assert storage.defaults.table_path is not None
+        assert storage.defaults.table_path.uri == "/lake"
+
+    def test_a_table_collection_in_two_forms_across_the_base_and_its_overlay_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_tree(
+            tmp_path,
+            {
+                "base.yaml": "storage:\n  tables:\n    sales.orders: {ref: main.sales.orders}\n",
+                "development.yaml": (
+                    "storage:\n  tables:\n    - {name: billing.invoices, ref: main.b.invoices}\n"
+                ),
+            },
+        )
+        monkeypatch.setenv("LOOM_ENV", "development")
+
+        with pytest.raises(ConfigError, match="development.yaml"):
+            _load_yaml(str(tmp_path))
 
 
 class TestConfigDir:

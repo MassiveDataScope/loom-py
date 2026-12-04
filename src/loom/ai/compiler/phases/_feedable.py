@@ -3,7 +3,7 @@
 A use case is feedable from a run when its compiled execution plan declares
 no primitive parameters, one ``Input()`` whose type builds from a payload,
 and every required, user-supplied Input name lies inside the set of names
-the runtime offers.  ``internal`` and ``calculated`` command fields are
+the host offers.  ``internal`` and ``calculated`` command fields are
 infrastructure-owned and never demanded; ``Caller()`` is injected by the
 executor and never demanded either.
 
@@ -19,7 +19,7 @@ from collections.abc import Sequence
 import msgspec
 
 from loom.ai.declarative import UsecaseCapability
-from loom.core.command.introspection import get_command_fields, get_input_fields
+from loom.core.command.introspection import CommandFields
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.plan import ExecutionPlan
 
@@ -44,7 +44,7 @@ def feedable_input(
 
     Args:
         use_case: Compiled use case whose Input the run must feed.
-        offered: Names the runtime offers to that Input.
+        offered: Names the host offers to that Input.
 
     Returns:
         The declared names and ``None``; an empty set and the reason otherwise.
@@ -57,7 +57,8 @@ def feedable_input(
         return frozenset(), reason
     command_type = execution.input_binding.command_type
     declared = {info.name: info for info in msgspec.structs.fields(command_type)}
-    excluded = get_command_fields(command_type).keys() - get_input_fields(command_type).keys()
+    fields = CommandFields.of(command_type)
+    excluded = fields.by_name.keys() - fields.input.keys()
     extra = [
         name
         for name, info in declared.items()

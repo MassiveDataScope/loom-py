@@ -54,7 +54,8 @@ Custom operations
 
 An operation is any class implementing :class:`OpSpec`: a ``name`` class
 variable, which keys its result in :attr:`TableMaintenanceResult.op_results`,
-and an ``execute(maintainer, uri, location)`` method returning a
+and an ``execute(maintainer, location)`` method, which receives the table's
+:class:`~loom.etl.storage.PathLocation` and returns a
 :class:`VacuumResult` or an :class:`OptimizeResult` (or a subclass). To run
 it, wrap a declaration in an :class:`OperationDeclaration` whose ``resolve``
 appends the op to each :class:`MaintenanceSpec`::
@@ -68,8 +69,9 @@ appends the op to each :class:`MaintenanceSpec`::
     class CheckpointSpec:
         name: ClassVar[str] = "checkpoint"
 
-        def execute(self, maintainer, uri, location) -> OptimizeResult:
-            DeltaTable(uri, storage_options=location.storage_options).create_checkpoint()
+        def execute(self, maintainer, location) -> OptimizeResult:
+            options = location.driver_storage_options()
+            DeltaTable(location.uri, storage_options=options).create_checkpoint()
             return OptimizeResult()
 
     class Checkpointed:
@@ -87,6 +89,7 @@ appends the op to each :class:`MaintenanceSpec`::
 """
 
 from loom.etl.maintenance._builder import MaintainSchema, MaintainTable
+from loom.etl.maintenance._errors import MaintenanceError
 from loom.etl.maintenance._ops import CompactSpec, MaintenanceSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance._protocol import (
     DeltaTableMaintainer,
@@ -96,7 +99,7 @@ from loom.etl.maintenance._protocol import (
     TableMaintenanceResult,
     VacuumResult,
 )
-from loom.etl.maintenance._runner import MaintenanceError, MaintenanceReport, MaintenanceRunner
+from loom.etl.maintenance._runner import MaintenanceReport, MaintenanceRunner
 from loom.etl.maintenance._step import MaintenanceStep
 
 __all__ = [

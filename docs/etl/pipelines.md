@@ -68,12 +68,23 @@ runner.run(DailyPipeline, DailyParams(run_date=date(2026, 3, 30)))
 
 ```python
 import polars as pl
-from loom.etl import ETLStep, ETLProcess, ETLPipeline, FromFile, FromTable, IntoFile, IntoTable, Format
+from loom.etl import (
+    ETLStep,
+    ETLProcess,
+    ETLPipeline,
+    FromFile,
+    FromTable,
+    IntoFile,
+    IntoTable,
+    Format,
+)
+
 
 class Payload:
     store: str
     amount: float
     items: int
+
 
 class LoadEvents(ETLStep[DailyParams]):
     events = FromFile("/data/raw/events.csv", format=Format.CSV).parse_json("payload", Payload)
@@ -86,6 +97,7 @@ class LoadEvents(ETLStep[DailyParams]):
             pl.col("payload").struct.field("items").alias("items"),
         )
 
+
 class BuildReport(ETLStep[DailyParams]):
     events = FromTable("staging.events")
     target = IntoFile("/data/exports/daily_report.csv", format=Format.CSV)
@@ -96,8 +108,10 @@ class BuildReport(ETLStep[DailyParams]):
             pl.col("items").sum().alias("item_count"),
         )
 
+
 class ReportProcess(ETLProcess[DailyParams]):
     steps = [LoadEvents, BuildReport]
+
 
 class ReportPipeline(ETLPipeline[DailyParams]):
     processes = [ReportProcess]
@@ -106,7 +120,7 @@ class ReportPipeline(ETLPipeline[DailyParams]):
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
-Use `FromFile.alias()` / `IntoFile.alias()` to declare a **logical name** and
+Use `FromFile.from_alias()` / `IntoFile.from_alias()` to declare a **logical name** and
 resolve it at runtime through the storage config.
 
 Declare aliases in the `storage.files` block:
@@ -130,9 +144,10 @@ Reference them in pipelines using the alias API:
 ```python
 from loom.etl import ETLStep, FromFile, IntoFile, Format
 
+
 class LoadEvents(ETLStep[DailyParams]):
-    events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:
         return events
@@ -145,6 +160,7 @@ You can also implement `FileLocator` directly for custom routing strategies:
 
 ```python
 from loom.etl.storage import FileLocator, FileLocation
+
 
 class MyFileLocator:
     def locate(self, name: str) -> FileLocation:
@@ -261,7 +277,7 @@ class RespondioSettings(msgspec.Struct, kw_only=True):
 
 
 class FetchMessages(ETLStep[DailyParams]):
-    api_token = FromConfig("respondio.api_token")          # str by default
+    api_token = FromConfig("respondio.api_token")  # str by default
     respondio = FromConfig("respondio", RespondioSettings)  # a typed section
     target = IntoTemp("messages")
 
@@ -338,7 +354,7 @@ Full overwrite. Replaces all data in the table.
 ```python
 target = IntoTable("staging.orders").replace()
 # Overwrite schema too:
-target = IntoTable("staging.orders").replace(schema=SchemaMode.OVERWRITE)
+target = IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
 ```
 
 An empty frame replaces the table with an empty one, and loom logs a
@@ -384,40 +400,49 @@ every run, whatever the row count.
 
 ### replace\_partitions
 
-Replaces only the partitions **present in the batch**. The writer collects
-the distinct partition values from the frame at write time — no params required.
+Replaces whole **physical partitions**. The table must be partitioned by every
+named column: the write refuses otherwise, and a missing table is created
+partitioned by them. It takes exactly one of two forms.
+
+With column names, it replaces the partitions **present in the batch**: the
+writer collects the distinct partition values from the frame at write time — no
+params required.
 
 ```python
 target = IntoTable("staging.orders").replace_partitions("year", "month")
 ```
 
-Use this for incremental loads where the batch carries its own partition identity
-(e.g. daily runs writing the day's data).
-
-### replace\_partition
-
-Replaces a **specific partition** whose values come from run params. Resolves
-the equality predicate at runtime without collecting from the frame.
+With `values={column: param}`, it replaces that **one partition**, whose
+values come from run params. The equality predicate is resolved at runtime without
+collecting from the frame.
 
 ```python
 from loom.etl import params
 
-target = IntoTable("staging.orders").replace_partition(
-    year=params.run_date.year,
-    month=params.run_date.month,
+target = IntoTable("staging.orders").replace_partitions(
+    values={"year": params.run_date.year, "month": params.run_date.month},
 )
 ```
 
-Use this when the partition to replace is known at pipeline design time (e.g.
-reprocessing a single day).
-
-**Difference from `replace_partitions`:**
-
-| | `replace_partitions` | `replace_partition` |
+| | `replace_partitions("year")` | `replace_partitions(values={"year": ...})` |
 |---|---|---|
 | Partition values | Collected from frame | Resolved from params |
 | Collect step | Yes (distinct) | No |
 | Use case | Batch carries its partition | Reprocessing a known partition |
+
+### replace\_by
+
+Replaces the rows whose values of the named columns **appear in the batch**.
+The writer collects the distinct values from the frame and replaces exactly
+those rows; the table need not be partitioned by the columns, and a missing
+table is created unpartitioned.
+
+```python
+target = IntoTable("mart.fact_daily_orders").replace_by("day")
+```
+
+Use this for a table built slice by slice (a fact keyed by day) that is not
+physically partitioned by the slice column.
 
 ### replace\_where
 
@@ -441,13 +466,13 @@ MERGE on key columns. Inserts new rows and updates existing ones.
 ```python
 target = IntoTable("events.orders").upsert(
     keys=("order_id",),
-    partition_cols=("year", "month"),  # strongly recommended for large tables
-    exclude=("created_at",),           # columns excluded from UPDATE SET
-    delete_flag="_deleted",            # optional boolean column; omit to keep update+insert
+    partitions=("year", "month"),  # strongly recommended for large tables
+    never_update=("created_at",),  # columns never updated on match
+    delete_flag="_deleted",  # optional boolean column; omit to keep update+insert
 )
 ```
 
-`partition_cols` is optional but strongly recommended — without it every MERGE
+`partitions` is optional but strongly recommended — without it every MERGE
 forces a full table scan.
 
 `delete_flag` is optional. It names a boolean column of the source frame.
@@ -458,11 +483,11 @@ the delete clause and `NOT coalesce(s.<flag>, false)` on the update and
 insert clauses. The column is removed before schema alignment, including
 `SchemaMode.STRICT`, so it is never written to the target and never appears
 in the update or insert maps. It must exist on the source frame, be boolean,
-must not be a key, a partition column, or listed in `exclude` or `include`,
+must not be a key, a partition column, or listed in `never_update` or `update_only`,
 and must not name a column of the target table. A blank name, or a column
 that breaks one of these rules, raises `UpsertDeleteFlagError` before
-anything is written. A conflict with a key, a partition column, `exclude` or
-`include` declared in a step is caught earlier, when the pipeline compiles,
+anything is written. A conflict with a key, a partition column, `never_update` or
+`update_only` declared in a step is caught earlier, when the pipeline compiles,
 as `ETLCompilationError` with code `UPSERT_DELETE_FLAG_CONFLICT`. The Polars
 writer applies it. Any other writer, including Spark,
 raises `UnsupportedUpsertDeleteFlagError` and does not write. Omitting `delete_flag` (or passing `None`) leaves the MERGE as it is
@@ -488,8 +513,8 @@ already exist: a missing table is a write error, not a create.
 ```python
 target = IntoTable("events.orders").update(
     keys=("order_id",),
-    partition_cols=("year", "month"),  # strongly recommended for large tables
-    include=("status",),               # only these columns are updated
+    partitions=("year", "month"),  # strongly recommended for large tables
+    update_only=("status",),  # only these columns are updated
 )
 ```
 
@@ -561,7 +586,7 @@ without wiring full storage infrastructure.
 ## File aliases (FileLocator)
 
 Hard-coding file paths in pipelines couples the logic to the infrastructure.
-Use `FromFile.alias()` / `IntoFile.alias()` to declare a **logical name** and
+Use `FromFile.from_alias()` / `IntoFile.from_alias()` to declare a **logical name** and
 resolve it at runtime through the storage config.
 
 Declare aliases in the `storage.files` block:
@@ -585,9 +610,10 @@ Reference them in pipelines:
 ```python
 from loom.etl import ETLStep, FromFile, IntoFile, Format
 
+
 class LoadEvents(ETLStep[DailyParams]):
-    events = FromFile.alias("events_raw", format=Format.CSV)
-    target = IntoFile.alias("exports_daily", format=Format.PARQUET)
+    events = FromFile.from_alias("events_raw", format=Format.CSV)
+    target = IntoFile.from_alias("exports_daily", format=Format.PARQUET)
 
     def execute(self, params: DailyParams, *, events: pl.LazyFrame) -> pl.LazyFrame:
         return events
@@ -600,6 +626,7 @@ You can also implement the `FileLocator` protocol directly for custom routing:
 
 ```python
 from loom.etl.storage import FileLocator, FileLocation
+
 
 class MyFileLocator:
     def locate(self, name: str) -> FileLocation:
@@ -677,7 +704,7 @@ the storage config is split.
 
 ### Keyed collections
 
-`load_config(..., keyed=)` and `ConfigContext.from_yaml(..., keyed=)` name the
+`load_config(..., keyed_collections=)` and `ConfigContext.from_yaml(..., keyed_collections=)` name the
 dotted paths of collections whose mapping form is merged **by key** within an
 `includes` composition. For those paths:
 
@@ -691,12 +718,12 @@ dotted paths of collections whose mapping form is merged **by key** within an
 from loom.core.config import load_config
 from loom.etl.storage import STORAGE_KEYED_COLLECTIONS
 
-cfg = load_config("config/etl.yaml", keyed=STORAGE_KEYED_COLLECTIONS)
+cfg = load_config("config/etl.yaml", keyed_collections=STORAGE_KEYED_COLLECTIONS)
 ```
 
 `STORAGE_KEYED_COLLECTIONS` is `("storage.tables", "storage.files", "storage.profiles")`.
 `ETLRunner.from_yaml()` passes it for you. Any other entry point that loads the same
-file without `keyed=` (a REST or Celery app built with `create_app`, or a hand-written
+file without `keyed_collections=` (a REST or Celery app built with `create_app`, or a hand-written
 `load_config` call) merges those mappings with OmegaConf's usual deep-merge and
 performs **no duplicate check**. See the ETL guide for the mapping form of
 `storage.tables` / `storage.files`, `storage.profiles`, and a split-layout example.
@@ -711,6 +738,7 @@ from external stores (AWS SSM, Azure Key Vault, …) at parse time:
 ```python
 from loom.core.config import load_config
 
+
 class SsmResolver:
     name = "ssm"
 
@@ -719,8 +747,10 @@ class SsmResolver:
 
     def resolve(self, key: str) -> str:
         import boto3
+
         client = boto3.client("ssm", region_name=self._region)
         return client.get_parameter(Name=key, WithDecryption=True)["Parameter"]["Value"]
+
 
 cfg = load_config("config/etl.yaml", resolvers=[SsmResolver("eu-west-1")])
 ```

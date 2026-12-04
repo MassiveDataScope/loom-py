@@ -16,7 +16,7 @@ from loom.etl.compiler._plan import (
 )
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._specs import TableSourceSpec, TempSourceSpec
-from loom.etl.runtime.contracts import TableDiscovery
+from loom.etl.ports.contracts import TableDiscovery
 
 
 class _TableTargetSpecLike(Protocol):
@@ -160,7 +160,7 @@ def _raise_duplicate(step: type, name: str) -> None:
 
 def _raise_mix(step: type, name: str) -> None:
     raise ETLCompilationError.from_issue(
-        ETLErrorCode.INVALID_TEMP_APPEND_MIX.issue(component=step, name=name)
+        ETLErrorCode.INVALID_TEMP_FAN_IN_MIX.issue(component=step, name=name)
     )
 
 

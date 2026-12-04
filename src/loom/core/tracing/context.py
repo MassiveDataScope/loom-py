@@ -18,7 +18,7 @@ Rules:
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 
@@ -66,7 +66,7 @@ def reset_trace_id(token: Token[str | None]) -> None:
 
 
 @contextmanager
-def active_trace_id(tid: str | None) -> Iterator[None]:
+def active_trace_id(tid: str | None) -> Generator[None]:
     """Activate a trace identifier for the duration of a block.
 
     ``None`` leaves the context untouched, so a caller that may or may not

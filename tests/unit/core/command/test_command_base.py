@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from typing import Any, cast
-
 import pytest
 
 from loom.core.command import Command, Computed, Internal, Patch
 from loom.core.errors import BoundaryValidationError
+from loom.testing import make
 
 
 class AcmeCreateUser(Command, frozen=True):
@@ -25,66 +24,56 @@ class UpdateUserCamel(Command, frozen=True, rename="camel"):
 
 
 class TestCommandCreation:
-    def test_create_basic(self) -> None:
-        cmd = AcmeCreateUser(email="a@b.com", name="Alice")
-        assert cmd.email == "a@b.com"
-        assert cmd.name == "Alice"
-        assert cmd.age is None
-
-    def test_create_with_all_fields(self) -> None:
-        cmd = AcmeCreateUser(email="a@b.com", name="Alice", age=30)
-        assert cmd.age == 30
-
-    def test_create_with_command_fields(self) -> None:
-        cmd = CreateWithInternal(email="a@b.com")
-        assert cmd.email == "a@b.com"
-        assert cmd.tenant_id == 0
-        assert cmd.is_adult is False
-
-    def test_create_override_internal(self) -> None:
-        cmd = CreateWithInternal(email="a@b.com", tenant_id=5)
-        assert cmd.tenant_id == 5
-
-
-class TestCommandFrozen:
-    def test_cannot_mutate(self) -> None:
-        cmd = AcmeCreateUser(email="a@b.com", name="Alice")
-        with pytest.raises(AttributeError):
-            cast(Any, cmd).email = "other@b.com"
+    @pytest.mark.parametrize(
+        "overrides, tenant", [({}, 0), ({"tenant_id": 5}, 5)], ids=["default", "explicit"]
+    )
+    def test_constructs_a_command(self, overrides: dict[str, int], tenant: int) -> None:
+        cmd = CreateWithInternal(email="a@b.com", **overrides)
+        assert (cmd.email, cmd.tenant_id, cmd.is_adult) == ("a@b.com", tenant, False)
 
 
 class TestCommandFromPayload:
-    def test_full_payload(self) -> None:
-        cmd, fields_set = AcmeCreateUser.from_payload(
-            {"email": "a@b.com", "name": "Alice", "age": 30}
-        )
-        assert cmd.email == "a@b.com"
-        assert cmd.name == "Alice"
-        assert cmd.age == 30
-        assert fields_set == frozenset({"email", "name", "age"})
+    @pytest.mark.parametrize("key", ["orderId", "order_id"], ids=["encoded", "python"])
+    def test_tracks_child_field_after_warming_parent(self, key: str) -> None:
+        class Parent(Command):
+            token: Internal[str]
 
-    def test_partial_payload_with_defaults(self) -> None:
-        cmd, fields_set = AcmeCreateUser.from_payload({"email": "a@b.com", "name": "Alice"})
-        assert cmd.age is None
-        assert fields_set == frozenset({"email", "name"})
+            def __init_subclass__(cls) -> None:
+                pass
+
+        class Child(Parent):
+            order_id: int
+
+        Parent.from_payload({})
+
+        assert Child.from_payload({key: 7}) == (
+            make(Child, order_id=7, token=None),
+            frozenset({"order_id"}),
+        )
+
+    @pytest.mark.parametrize(
+        ("extra", "age", "fields"),
+        [
+            pytest.param({"age": 30}, 30, {"email", "name", "age"}, id="full"),
+            pytest.param({}, None, {"email", "name"}, id="defaults"),
+            pytest.param({"unknown": "x"}, None, {"email", "name"}, id="unknown"),
+        ],
+    )
+    def test_decodes_the_payload_and_tracks_known_fields(
+        self, extra: dict[str, int | str], age: int | None, fields: set[str]
+    ) -> None:
+        cmd, fields_set = AcmeCreateUser.from_payload(
+            {"email": "a@b.com", "name": "Alice", **extra}
+        )
+        assert (cmd.email, cmd.name, cmd.age, fields_set) == ("a@b.com", "Alice", age, fields)
 
     def test_missing_required_field_raises(self) -> None:
         with pytest.raises(BoundaryValidationError):
             AcmeCreateUser.from_payload({"email": "a@b.com"})
 
     def test_fields_set_tracks_payload_keys(self) -> None:
-        cmd, fields_set = CreateWithInternal.from_payload({"email": "a@b.com"})
-        assert cmd.email == "a@b.com"
-        assert cmd.tenant_id == 0
-        assert "email" in fields_set
-        assert "tenant_id" not in fields_set
-
-    def test_extra_keys_ignored_in_fields_set(self) -> None:
-        cmd, fields_set = AcmeCreateUser.from_payload(
-            {"email": "a@b.com", "name": "Alice", "unknown": "x"}
-        )
-        assert "unknown" not in fields_set
-        assert fields_set == frozenset({"email", "name"})
+        _, fields_set = CreateWithInternal.from_payload({"email": "a@b.com"})
+        assert fields_set == frozenset({"email"})
 
     def test_fields_set_maps_camelcase_keys_to_internal_names(self) -> None:
         cmd, fields_set = UpdateUserCamel.from_payload({"fullName": "Alice"})

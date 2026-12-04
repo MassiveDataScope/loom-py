@@ -227,7 +227,7 @@ class TestEtlFlow:
 
         monkeypatch.setenv("PROMETHEUS_PUSHGATEWAY_URL", "https://pushgateway:9091")
         observers = build_observers(flow_run_id=None, manifest_store=None, manifest=None)
-        assert any(type(o).__name__ == "PrometheusLifecycleAdapter" for o in observers)
+        assert any(type(o).__name__ == "PrometheusLifecycleObserver" for o in observers)
 
     def test_prometheus_adapter_is_absent_when_env_is_missing(
         self, monkeypatch: pytest.MonkeyPatch
@@ -236,7 +236,7 @@ class TestEtlFlow:
 
         monkeypatch.delenv("PROMETHEUS_PUSHGATEWAY_URL", raising=False)
         observers = build_observers(flow_run_id=None, manifest_store=None, manifest=None)
-        assert not any(type(o).__name__ == "PrometheusLifecycleAdapter" for o in observers)
+        assert not any(type(o).__name__ == "PrometheusLifecycleObserver" for o in observers)
 
     def test_rejects_non_string_tags(self, tmp_path: Path) -> None:
         content = textwrap.dedent(
@@ -328,7 +328,7 @@ class TestDatetimeFieldNormalisation:
         assert out["updated_at_to"] == datetime(2026, 6, 4, tzinfo=UTC)
 
     def test_a_date_field_keeps_its_date(self, tmp_path: Path) -> None:
-        # is_datetime_annotation rejects date, so a date-declared field is untouched.
+        # Only datetime is coerced, so a date-declared field is untouched.
         out = _normalize_datetime_fields({"day": date(2026, 6, 3)}, AcmeDateParams)
         assert out["day"] == date(2026, 6, 3)
 

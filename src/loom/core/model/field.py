@@ -1,23 +1,16 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from typing import Any, Literal, cast
 
 import msgspec
 
-from loom.core.model.enums import OnDelete, ServerDefault, ServerOnUpdate
+from loom.core.model.enums import KeyFill, OnDelete, ServerDefault, ServerOnUpdate
+from loom.core.model.keys import KeyHash
+from loom.core.model.types import ColumnType
 
 Reach = Literal["read", "write", "both"]
-
-
-@dataclass(frozen=True, slots=True)
-class ColumnType:
-    """Backend column type descriptor stored inside ``Annotated[...]``."""
-
-    type_name: str
-    args: tuple[Any, ...] = ()
-    kwargs: dict[str, Any] = dataclass_field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +36,38 @@ class Field:
     scope: str | None = None
     on: Reach = "both"
     elevable: bool = False
+    derived: KeyHash | None = None
+
+    @property
+    def key_fill(self) -> KeyFill | None:
+        """How the store fills this column when it is a key, ``None`` when the frame supplies it."""
+        if self.autoincrement:
+            return KeyFill.AUTOINCREMENT
+        if self.derived is not None:
+            return KeyFill.DERIVED
+        if self.server_default is not None:
+            return KeyFill.SERVER_DEFAULT
+        return None
+
+    @property
+    def is_filled_by_store(self) -> bool:
+        """Whether the store fills this column, by a key fill or an on-update value."""
+        return self.key_fill is not None or self.server_onupdate is not None
+
+    def with_inferred_nullability(self, annotation_nullable: bool) -> Field:
+        """Resolve an undeclared ``nullable`` from the annotation; primary keys stay NOT NULL."""
+        if self.nullable is not None:
+            return self
+        nullable = not self.primary_key and annotation_nullable
+        return replace(self, nullable=nullable)
+
+    def with_struct_default(self, struct_default: Any) -> Field:
+        """Use the struct default when it supplies one and the field has none."""
+        if self.default is not msgspec.UNSET:
+            return self
+        if struct_default is msgspec.NODEFAULT:
+            return self
+        return replace(self, default=struct_default)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +76,14 @@ class ColumnFieldSpec:
 
     column_type: ColumnType | None = None
     field: Field = dataclass_field(default_factory=Field)
+
+    def runtime_default(self) -> Any:
+        """Resolve runtime default assigned to a model field in class namespace."""
+        if self.field.default is not msgspec.UNSET:
+            return self.field.default
+        if self.field.primary_key and self.field.autoincrement:
+            return None
+        return msgspec.UNSET
 
 
 def ColumnField(
@@ -68,8 +101,14 @@ def ColumnField(
     default: Any = msgspec.UNSET,
     length: int | None = None,
     db_type: ColumnType | None = None,
+    derived: KeyHash | None = None,
 ) -> Any:
-    """Declare column metadata without using explicit ``Annotated`` syntax."""
+    """Declare column metadata without using explicit ``Annotated`` syntax.
+
+    ``derived`` marks a field the model and the repository fill from the
+    model's ``__business_key__`` with that formula: the single primary-key
+    field and, beside a derived primary key, any other ``str`` field.
+    """
     selected_type = db_type or column_type
     return cast(
         Any,
@@ -87,9 +126,20 @@ def ColumnField(
                 on_delete=on_delete,
                 default=default,
                 length=length,
+                derived=derived,
             ),
         ),
     )
+
+
+def CreatedAtField() -> Any:
+    """Declare the column the store stamps with the time of the row's insertion."""
+    return ColumnField(server_default=ServerDefault.NOW)
+
+
+def UpdatedAtField() -> Any:
+    """Declare the column the store stamps with the time of the row's insertion and every update."""
+    return ColumnField(server_default=ServerDefault.NOW, server_onupdate=ServerOnUpdate.NOW)
 
 
 def ScopedField(
@@ -128,6 +178,3 @@ def ScopedField(
             ),
         ),
     )
-
-
-column_field = ColumnField

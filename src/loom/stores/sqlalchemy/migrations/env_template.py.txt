@@ -1,0 +1,5 @@
+"""Alembic environment of a store's structure revisions; copy it as ``env.py``."""
+
+from loom.stores.sqlalchemy.migrations import RevisionKind, RevisionLine
+
+RevisionLine.run_alembic_env(kind=RevisionKind.STRUCTURE)

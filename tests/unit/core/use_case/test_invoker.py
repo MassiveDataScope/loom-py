@@ -17,7 +17,7 @@ from loom.core.use_case import Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.keys import use_case_key
 from loom.core.use_case.registry import UseCaseRegistry
-from loom.rest.autocrud import _get_or_create
+from loom.rest.autocrud import GeneratedCrud
 
 
 class AcmeInvokerItem(BaseModel):
@@ -114,8 +114,8 @@ class TestUseCaseInvoker:
             modules=[_module_for(repo)],
         )
 
-        result_by_type = await runtime.app.invoke(_EchoUseCase, payload={"value": "ok"})
-        result_by_name = await runtime.app.invoke_name("demo.echo", payload={"value": "ok2"})
+        result_by_type = await runtime.invoker.invoke(_EchoUseCase, payload={"value": "ok"})
+        result_by_name = await runtime.invoker.invoke_name("demo.echo", payload={"value": "ok2"})
 
         assert result_by_type == "ok"
         assert result_by_name == "ok2"
@@ -124,7 +124,7 @@ class TestUseCaseInvoker:
     @pytest.mark.asyncio
     async def test_entity_facade_invokes_autocrud_create_and_update(self) -> None:
         repo = _Repo()
-        auto = _get_or_create(AcmeInvokerItem)
+        auto = GeneratedCrud(AcmeInvokerItem).use_cases()
         runtime = create_kernel(
             config=object(),
             use_cases=[auto["create"], auto["update"], auto["get"]],
@@ -147,4 +147,4 @@ class TestUseCaseInvoker:
     async def test_invoke_name_raises_for_missing_key(self) -> None:
         runtime = create_kernel(config=object(), use_cases=[_EchoUseCase])
         with pytest.raises(KeyError, match="not registered"):
-            await runtime.app.invoke_name("missing:key", payload={})
+            await runtime.invoker.invoke_name("missing:key", payload={})

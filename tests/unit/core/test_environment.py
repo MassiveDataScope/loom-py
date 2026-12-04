@@ -17,18 +17,16 @@ import pytest
 
 from loom.core.config.errors import ConfigError
 from loom.core.environment import (
-    CONFIG_VARIABLE,
-    ENVIRONMENT_VARIABLE,
     Environment,
     config_source_paths,
     confirm_environment,
-    environment_config_paths,
     loom_variable,
     override_variables,
     parse_environment,
     resolve_environment,
     scoped_loom_variable,
 )
+from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 
 
 @pytest.fixture
@@ -106,30 +104,6 @@ class TestDeployedEnvironments:
         self, environment: Environment, deployed: bool
     ) -> None:
         assert environment.is_deployed is deployed
-
-
-class TestEnvironmentConfigPaths:
-    def test_the_overlay_of_the_environment_follows_the_base(self, tmp_path: Path) -> None:
-        (tmp_path / "base.yaml").write_text("app: {name: demo}\n")
-        (tmp_path / "production.yaml").write_text("app: {name: live}\n")
-        (tmp_path / "development.yaml").write_text("app: {name: local}\n")
-
-        paths = environment_config_paths(tmp_path, Environment.PRODUCTION)
-
-        assert paths == (str(tmp_path / "base.yaml"), str(tmp_path / "production.yaml"))
-
-    def test_an_environment_without_an_overlay_loads_the_base_alone(self, tmp_path: Path) -> None:
-        (tmp_path / "base.yaml").write_text("app: {name: demo}\n")
-
-        assert environment_config_paths(tmp_path, Environment.STAGING) == (
-            str(tmp_path / "base.yaml"),
-        )
-
-    def test_a_directory_without_a_base_is_a_config_error(self, tmp_path: Path) -> None:
-        (tmp_path / "production.yaml").write_text("app: {name: live}\n")
-
-        with pytest.raises(ConfigError, match="base.yaml"):
-            environment_config_paths(tmp_path, Environment.PRODUCTION)
 
 
 class TestOverrideVariables:
@@ -210,20 +184,31 @@ class TestConfigSourcePaths:
             str(tmp_path / "staging.yaml"),
         )
 
+    def test_an_environment_without_an_overlay_loads_the_base_alone(self, tmp_path: Path) -> None:
+        (tmp_path / "base.yaml").write_text("app: {name: demo}\n")
+
+        assert config_source_paths(tmp_path, Environment.STAGING) == (str(tmp_path / "base.yaml"),)
+
+    def test_a_directory_without_a_base_is_a_config_error(self, tmp_path: Path) -> None:
+        (tmp_path / "production.yaml").write_text("app: {name: live}\n")
+
+        with pytest.raises(ConfigError, match="base.yaml"):
+            config_source_paths(tmp_path, Environment.PRODUCTION)
+
 
 class TestLoomVariable:
     def test_a_loom_variable_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv(CONFIG_VARIABLE, "/srv/config")
+        monkeypatch.setenv(CONFIG_DIR_VARIABLE, "/srv/config")
 
-        assert loom_variable(CONFIG_VARIABLE) == "/srv/config"
+        assert loom_variable(CONFIG_DIR_VARIABLE) == "/srv/config"
 
     def test_an_unset_variable_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv(CONFIG_VARIABLE, raising=False)
+        monkeypatch.delenv(CONFIG_DIR_VARIABLE, raising=False)
 
-        assert loom_variable(CONFIG_VARIABLE) is None
+        assert loom_variable(CONFIG_DIR_VARIABLE) is None
 
     def test_only_loom_variables_are_read(self) -> None:
-        with pytest.raises(ValueError, match="HOME"):
+        with pytest.raises(ValueError, match="not a loom variable"):
             loom_variable("HOME")
 
 
@@ -231,23 +216,23 @@ class TestScopedLoomVariable:
     def test_the_variable_is_set_inside_and_removed_after(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv(CONFIG_VARIABLE, raising=False)
+        monkeypatch.delenv(CONFIG_DIR_VARIABLE, raising=False)
 
-        with scoped_loom_variable(CONFIG_VARIABLE, "/srv/inside"):
-            inside = loom_variable(CONFIG_VARIABLE)
+        with scoped_loom_variable(CONFIG_DIR_VARIABLE, "/srv/inside"):
+            inside = loom_variable(CONFIG_DIR_VARIABLE)
 
-        assert (inside, loom_variable(CONFIG_VARIABLE)) == ("/srv/inside", None)
+        assert (inside, loom_variable(CONFIG_DIR_VARIABLE)) == ("/srv/inside", None)
 
     def test_a_previous_value_is_restored(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv(CONFIG_VARIABLE, "/srv/before")
+        monkeypatch.setenv(CONFIG_DIR_VARIABLE, "/srv/before")
 
-        with scoped_loom_variable(CONFIG_VARIABLE, "/srv/inside"):
+        with scoped_loom_variable(CONFIG_DIR_VARIABLE, "/srv/inside"):
             pass
 
-        assert loom_variable(CONFIG_VARIABLE) == "/srv/before"
+        assert loom_variable(CONFIG_DIR_VARIABLE) == "/srv/before"
 
     def test_only_loom_variables_are_set(self) -> None:
         scope = scoped_loom_variable("HOME", "/tmp")
 
-        with pytest.raises(ValueError, match="HOME"):
+        with pytest.raises(ValueError, match="not a loom variable"):
             scope.__enter__()

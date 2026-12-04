@@ -16,12 +16,13 @@ import pytest
 from pymongo import AsyncMongoClient
 
 from loom.core.errors import ForeignSessionError, ScopeOwnershipError
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey
-from loom.core.repository.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
-from loom.core.repository.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from loom.core.uow.coordinator import OrderedCommits
-from loom.core.uow.scope import Frame, InvocationScope, invocation
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.uow.coordinator import OrderedCommits
+from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
+from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from tests.helpers.persistence import SessionManagerAt
 
 from .mongo._fake import FakeMongoClient
 
@@ -37,17 +38,6 @@ class AcmeActiveSessionStores:
     foreign: Callable[[], object]
     """Reads the default store's session through another manager or client."""
     coordinator: Callable[[], OrderedCommits]
-
-
-def _sqlite(store: StoreKey) -> SessionManager:
-    return SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=store,
-    )
 
 
 def _sqlalchemy_stores(managers: dict[StoreKey, SessionManager]) -> AcmeActiveSessionStores:
@@ -77,17 +67,15 @@ def _mongo_stores() -> AcmeActiveSessionStores:
 
 
 @pytest.fixture(params=["sqlalchemy", "mongo"])
-async def stores(request: pytest.FixtureRequest) -> AsyncIterator[AcmeActiveSessionStores]:
+async def stores(
+    request: pytest.FixtureRequest, session_manager_at: SessionManagerAt
+) -> AsyncIterator[AcmeActiveSessionStores]:
     if request.param == "mongo":
         yield _mongo_stores()
         return
-    managers = {key: _sqlite(key) for key in (DEFAULT_STORE, AUDIT)}
-    managers[StoreKey("other")] = _sqlite(DEFAULT_STORE)
-    try:
-        yield _sqlalchemy_stores(managers)
-    finally:
-        for manager in managers.values():
-            await manager.dispose()
+    managers = {key: session_manager_at(store=key) for key in (DEFAULT_STORE, AUDIT)}
+    managers[StoreKey("other")] = session_manager_at()
+    yield _sqlalchemy_stores(managers)
 
 
 def _handles(scope: InvocationScope) -> tuple[object, object]:

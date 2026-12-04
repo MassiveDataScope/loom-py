@@ -3,20 +3,15 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 
-from loom.core.engine.post_commit import (
-    PostCommitChannel,
-    active_channel,
-    bind_channel,
-    reset_channel,
-)
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import PostCommitError
-from loom.core.repository.mutation import MutationEvent
-from loom.core.uow.scope import current_scope
+from loom.core.stores.repository.mutation import MutationEvent
+from loom.core.stores.uow.scope import current_scope
 
+from ...conftest import RecordingSession
 from .conftest import OuterService, PostCommitService, ServiceWithMixedDependencies
 
 
@@ -42,14 +37,14 @@ class TestOwnedChannel:
         assert seen == [None]
 
     async def test_rollback_discards_hooks(
-        self, service: PostCommitService, recording_session: MagicMock, log: list[str]
+        self, service: PostCommitService, recording_session: RecordingSession, log: list[str]
     ) -> None:
         with pytest.raises(RuntimeError, match="boom"):
             await service.fail()
 
-        recording_session.rollback.assert_awaited_once()
+        assert recording_session.count("rollback") == 1
         assert log == ["session_closed"]
-        assert active_channel() is None
+        assert PostCommitChannel.active_channel() is None
 
     async def test_failing_hook_raises_post_commit_error_after_the_others_ran(
         self, service: PostCommitService, log: list[str]
@@ -66,14 +61,14 @@ class TestOwnedChannel:
     async def test_channel_unbound_after_success(self, service: PostCommitService) -> None:
         await service.execute()
 
-        assert active_channel() is None
+        assert PostCommitChannel.active_channel() is None
 
     async def test_nested_call_under_active_session_enqueues_nothing_extra(
-        self, outer_service: OuterService, recording_session: MagicMock, log: list[str]
+        self, outer_service: OuterService, recording_session: RecordingSession, log: list[str]
     ) -> None:
         await outer_service.execute()
 
-        recording_session.commit.assert_awaited_once()
+        assert recording_session.count("commit") == 1
         # The owner walk is one level deep: ``inner`` is a dependency of
         # ``outer`` and runs once; it did not bind a channel of its own.
         assert log == ["body", "commit", "session_closed", "outer", "owner"]
@@ -85,16 +80,16 @@ class TestBoundChannel:
     ) -> None:
         outer = PostCommitChannel()
         outer.enqueue(lambda: log.append("outer_action"))
-        token = bind_channel(outer)
+        token = PostCommitChannel.bind_channel(outer)
         try:
             await service.execute()
 
             assert log == ["body", "commit", "session_closed", "owner", "dep_a", "dep_b"]
-            assert active_channel() is outer
+            assert PostCommitChannel.active_channel() is outer
 
             await outer.drain(committed=True)
         finally:
-            reset_channel(token)
+            PostCommitChannel.reset_channel(token)
 
         assert log[-1] == "outer_action"
 

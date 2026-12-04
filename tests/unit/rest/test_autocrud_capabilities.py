@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import msgspec
@@ -16,33 +17,36 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-import loom.core.repository as repository_package
+import loom.core.stores.repository as repository_package
 from loom.composition import AppConfig
 from loom.core.bootstrap import BootstrapError
 from loom.core.di.container import LoomContainer, ResolutionError
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import RuntimeExecutor
-from loom.core.errors import UnsupportedQuery
+from loom.core.engine.executor import UseCaseExecutor
+from loom.core.errors import InvalidUse, UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField
-from loom.core.observability.runtime import ObservabilityRuntime
-from loom.core.repository.abc import BulkCreatable, Creatable, Listable, Readable
-from loom.core.repository.registration import classify_key
-from loom.core.repository.registry import repository_for
+from loom.core.observability.observability import Observability
+from loom.core.stores.repository import BulkCreatable, Creatable, Listable, OnConflict, Readable
+from loom.core.stores.repository.registration import classify_key
+from loom.core.stores.repository.registry import repository_for
 from loom.core.use_case.constants import KEY_SEPARATOR, CrudOp
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.registry import model_entity_key
 from loom.core.use_case.use_case import UseCase
-from loom.rest.autocrud import build_auto_routes, crud_op_of
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi.auto import create_app
-from loom.rest.fastapi.router_runtime import bind_interfaces
+from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
 from tests.unit.rest._composition import build_bootstrap as _build_bootstrap
 from tests.unit.rest._composition import store_context as _ctx
 from tests.unit.rest._fixture_app import write_project
+from tests.unit.rest.doubles import ListingProjectFactory
 
 _DYNAMODB_STORE = dynamodb_store("capability_records")
 _KEY_OPS = {CrudOp.GET, CrudOp.CREATE, CrudOp.UPDATE, CrudOp.DELETE}
@@ -72,7 +76,7 @@ class BulkOnlyRecord(BaseModel):
 @repository_for(BulkOnlyRecord)
 class _BulkOnlyRepository(BulkCreatable[BulkOnlyRecord]):
     async def create_many(
-        self, data: Sequence[msgspec.Struct]
+        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
     ) -> tuple[BulkOnlyRecord, ...]:  # pragma: no cover - never invoked
         raise AssertionError("not exercised")
 
@@ -102,39 +106,38 @@ class _ReadCreateRepository(Creatable[ReadCreateRecord], Readable[ReadCreateReco
 
 class TestSupportedOpsFollowTheRegisteredRepository:
     def test_a_bulk_only_repository_yields_no_route(self) -> None:
-        assert build_auto_routes(BulkOnlyRecord, ()) == ()
+        assert GeneratedCrud(BulkOnlyRecord).routes(()) == ()
 
     def test_ops_come_from_the_capabilities_in_declaration_order(self) -> None:
-        routes = build_auto_routes(ReadCreateRecord, ())
-        assert tuple(crud_op_of(route.use_case) for route in routes) == (CrudOp.CREATE, CrudOp.GET)
+        routes = GeneratedCrud(ReadCreateRecord).routes(())
+        assert tuple(GeneratedCrud.crud_op_of(route.use_case) for route in routes) == (
+            CrudOp.CREATE,
+            CrudOp.GET,
+        )
 
 
-def _discovery(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> DiscoveryResult:
-    """Mirror discovery: the use cases are those the interface routes reference."""
-    typed = tuple(cast(type[RestInterface[Any]], klass) for klass in interfaces)
-    use_cases = tuple(dict.fromkeys(route.use_case for iface in typed for route in iface.routes))
-    return DiscoveryResult(
-        models=models or (CapabilityRecord,), use_cases=use_cases, interfaces=typed
-    )
+def _discovery(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> AppComponents:
+    """A scan that found *interfaces* among its classes."""
+    return AppComponents(models=models or (CapabilityRecord,), use_cases=(), classes=interfaces)
 
 
 def _ops(interface: type[RestInterface[Any]]) -> set[CrudOp]:
-    return {crud_op_of(route.use_case) for route in interface.routes}
+    return {GeneratedCrud.crud_op_of(route.use_case) for route in interface.routes}
 
 
 @pytest.fixture
 def discover(monkeypatch: pytest.MonkeyPatch) -> Any:
     def _install(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> None:
         result = _discovery(*interfaces, models=models)
-        monkeypatch.setattr("loom.composition.source.discover", lambda _cfg: result)
+        monkeypatch.setattr(
+            "loom.composition.project.PackageScanner.discover", lambda self, agents=None: result
+        )
 
     return _install
 
 
 class TestDefaultInclude:
-    def test_dynamodb_mounts_only_the_key_operations(
-        self, discover: Any, aws_test_credentials: None
-    ) -> None:
+    def test_dynamodb_mounts_only_the_key_operations(self, discover: Any) -> None:
         class RecordsOnDynamo(RestInterface[CapabilityRecord]):
             prefix = "/records"
             auto = True
@@ -145,9 +148,7 @@ class TestDefaultInclude:
 
         assert _ops(RecordsOnDynamo) == _KEY_OPS
 
-    def test_booting_again_on_sqlalchemy_restores_the_list_route(
-        self, discover: Any, aws_test_credentials: None
-    ) -> None:
+    def test_booting_again_on_sqlalchemy_restores_the_list_route(self, discover: Any) -> None:
         class RecordsOnBoth(RestInterface[CapabilityRecord]):
             prefix = "/records"
             auto = True
@@ -160,14 +161,12 @@ class TestDefaultInclude:
         _build_bootstrap(AppConfig(name="demo"), _ctx(store=SQLITE_STORE))
         assert _ops(RecordsOnBoth) == _KEY_OPS | {CrudOp.LIST}
 
-    def test_a_pruned_use_case_mounted_elsewhere_survives(
-        self, discover: Any, aws_test_credentials: None
-    ) -> None:
-        """Only a use case no interface mounts any more leaves the discovery result."""
+    def test_a_pruned_use_case_mounted_elsewhere_survives(self, discover: Any) -> None:
+        """Only a use case no interface mounts any more leaves the application components."""
         shared_list = next(
             r.use_case
-            for r in build_auto_routes(CapabilityRecord, ())
-            if crud_op_of(r.use_case) is CrudOp.LIST
+            for r in GeneratedCrud(CapabilityRecord).routes(())
+            if GeneratedCrud.crud_op_of(r.use_case) is CrudOp.LIST
         )
 
         class RecordsPruned(RestInterface[CapabilityRecord]):
@@ -239,9 +238,28 @@ class TestDefaultInclude:
 
 
 class TestExplicitInclude:
-    def test_absent_operation_names_model_op_and_backend(
-        self, discover: Any, aws_test_credentials: None
+    def test_registered_repository_wins_over_the_backend_default(
+        self, listing_project: ListingProjectFactory
     ) -> None:
+        project = listing_project(ReadCreateRecord, SQLAlchemyStorePlugin())
+
+        with pytest.raises(InvalidUse, match="includes 'list' over ReadCreateRecord"):
+            FastAPIRuntime().recipe(project)
+
+    @pytest.mark.parametrize(
+        "model",
+        (ReadCreateRecord, CapabilityRecord),
+        ids=("registered", "unregistered"),
+    )
+    def test_backend_must_declare_a_repository_type(
+        self, listing_project: ListingProjectFactory, model: type[BaseModel]
+    ) -> None:
+        project = listing_project(model, SimpleNamespace(name="incomplete"))
+
+        with pytest.raises(AttributeError, match="repository_type"):
+            FastAPIRuntime().recipe(project)
+
+    def test_absent_operation_names_model_op_and_backend(self, discover: Any) -> None:
         class RecordListing(RestInterface[CapabilityRecord]):
             prefix = "/records"
             auto = True
@@ -259,9 +277,7 @@ class TestExplicitInclude:
         assert "'list'" in message
         assert "'dynamodb'" in message
 
-    def test_supported_operations_are_kept_as_declared(
-        self, discover: Any, aws_test_credentials: None
-    ) -> None:
+    def test_supported_operations_are_kept_as_declared(self, discover: Any) -> None:
         class RecordReads(RestInterface[CapabilityRecord]):
             prefix = "/records"
             auto = True
@@ -271,12 +287,18 @@ class TestExplicitInclude:
 
         _build_bootstrap(AppConfig(name="demo"), _ctx(store=_DYNAMODB_STORE))
 
-        assert [crud_op_of(r.use_case) for r in RecordReads.routes] == [CrudOp.GET, CrudOp.CREATE]
+        assert [GeneratedCrud.crud_op_of(r.use_case) for r in RecordReads.routes] == [
+            CrudOp.GET,
+            CrudOp.CREATE,
+        ]
 
 
 class TestCrudOpOf:
     def test_maps_every_generated_use_case_to_its_operation(self) -> None:
-        ops = [crud_op_of(route.use_case) for route in build_auto_routes(CapabilityRecord, ())]
+        ops = [
+            GeneratedCrud.crud_op_of(route.use_case)
+            for route in GeneratedCrud(CapabilityRecord).routes(())
+        ]
 
         assert ops == list(CrudOp)
 
@@ -286,7 +308,7 @@ class TestCrudOpOf:
                 return "pong"
 
         with pytest.raises(ValueError, match="Ping"):
-            crud_op_of(Ping)
+            GeneratedCrud.crud_op_of(Ping)
 
 
 class _CountRecords(UseCase[Any, int]):
@@ -306,7 +328,7 @@ class _CountInterface(RestInterface[int]):
 
 class TestHandWrittenCapabilityDependency:
     def test_fails_at_create_app_on_a_backend_without_it(
-        self, tmp_path: Path, discover: Any, aws_test_credentials: None
+        self, tmp_path: Path, discover: Any
     ) -> None:
         discover(_CountInterface)
         config_path = write_project(tmp_path, store=_DYNAMODB_STORE)
@@ -357,12 +379,12 @@ def _lookup_client() -> TestClient:
     factory.register(_LookupByName)
     app = FastAPI()
     register_error_handlers(app)
-    bind_interfaces(
+    mount_interfaces(
         app,
         RestInterfaceCompiler(compiler, defaults=RestApiDefaults()).compile(_LookupInterface),
         factory,
-        RuntimeExecutor(compiler),
-        observability_runtime=ObservabilityRuntime.noop(),
+        UseCaseExecutor(compiler),
+        observability=Observability.noop(),
     )
     return TestClient(app, raise_server_exceptions=False)
 

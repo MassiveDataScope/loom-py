@@ -8,7 +8,6 @@ For FastAPI-specific bindings (response class, route registration, app
 factory) see :mod:`loom.rest.fastapi`.
 """
 
-from loom.rest.adapter import PydanticAdapter
 from loom.rest.checks import AUTHENTICATION_CHECK, SCHEMA_CHECK
 from loom.rest.compiler import (
     CompiledRoute,
@@ -26,7 +25,6 @@ from loom.rest.model import (
     RestInterface,
     RestRoute,
 )
-from loom.rest.rest_adapter import LoomRestAdapter
 
 __all__ = [
     "ALL",
@@ -35,9 +33,7 @@ __all__ = [
     "CompiledRoute",
     "HttpErrorMapper",
     "InterfaceCompilationError",
-    "LoomRestAdapter",
     "PaginationMode",
-    "PydanticAdapter",
     "RestApiDefaults",
     "RestInterface",
     "RestInterfaceCompiler",

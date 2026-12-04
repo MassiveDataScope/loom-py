@@ -1,7 +1,8 @@
-"""Only ``loom.core.environment`` names or touches loom's process variables.
+"""Only ``loom.core.environment_variables`` names loom's process variables.
 
-Every other module receives the resolved environment and configuration from
-it. Three rules keep it that way:
+Only ``loom.core.environment`` reads them, and every other module receives
+the resolved environment and configuration from it. Three rules keep it that
+way:
 
 - no other module names ``LOOM_ENV``, ``ENVIRONMENT``, a similar selector, a
   ``LOOM_*`` variable or the ``LOOM__`` prefix as a string literal;
@@ -27,7 +28,8 @@ from tests.helpers.source_tree import parsed
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SRC = _ROOT / "src" / "loom"
-_SELECTOR_MODULE = _SRC / "core" / "environment.py"
+_NAMES_MODULE = _SRC / "core" / "environment_variables.py"
+_READER_MODULE = _SRC / "core" / "environment.py"
 _SELECTOR_NAMES = re.compile(r"^([A-Z0-9_]*_?ENV(IRONMENT)?|LOOM_[A-Z0-9_]*)$")
 _LOOM_PREFIX = "LOOM_"
 # Names shaped like a loom variable that are something else, with why.
@@ -37,7 +39,8 @@ _NOT_A_VARIABLE = {
 }
 # Files whose read of the process environment is dynamic by design, with why.
 _DYNAMIC_READERS = {
-    "core/config/_resolver_utils.py": "expands the %VAR% placeholders a configuration names",
+    "core/config/resolution.py": "expands the %VAR% placeholders a configuration names",
+    "pytest_isolation.py": "drops inherited variables by prefix before a test run",
 }
 # LOOM_* names loom owns outside loom.core.environment, with why.
 _OWNED_ELSEWHERE = {
@@ -133,7 +136,7 @@ _ALLOWED = (
 
 
 def _owned_names() -> frozenset[str]:
-    tree = parsed(_SELECTOR_MODULE)
+    tree = parsed(_NAMES_MODULE)
     return frozenset(
         node.value
         for node in ast.walk(tree)
@@ -152,14 +155,24 @@ class TestEnvironmentContainment:
 
         assert [name for name in names if not _SELECTOR_NAMES.match(name)] == []
 
-    def test_the_selector_module_is_the_one_naming_the_variables(self) -> None:
-        assert _selector_literals(_SELECTOR_MODULE) != []
+    def test_the_names_module_is_the_one_naming_the_variables(self) -> None:
+        assert _selector_literals(_NAMES_MODULE) != []
+
+    def test_the_names_module_imports_nothing_outside_typing(self) -> None:
+        imported = {
+            alias.name if isinstance(node, ast.Import) else node.module
+            for node in ast.walk(parsed(_NAMES_MODULE))
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in node.names
+        }
+
+        assert imported == {"typing"}
 
     def test_no_other_module_names_a_loom_process_variable(self) -> None:
         offenders = [
             hit
             for path in sorted(_SRC.rglob("*.py"))
-            if path != _SELECTOR_MODULE
+            if path != _NAMES_MODULE
             for hit in _selector_literals(path)
         ]
 
@@ -176,8 +189,7 @@ class TestEnvironmentContainment:
         offenders = [
             f"{path.relative_to(_SRC)}:{hit}"
             for path in sorted(_SRC.rglob("*.py"))
-            if path != _SELECTOR_MODULE
-            and path.relative_to(_SRC).as_posix() not in _DYNAMIC_READERS
+            if path != _READER_MODULE and path.relative_to(_SRC).as_posix() not in _DYNAMIC_READERS
             for hit in _environ_violations(parsed(path))
         ]
 
