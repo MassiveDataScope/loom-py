@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Mapping, Sequence
-from types import new_class
 
 import pytest
 
@@ -13,18 +11,21 @@ from loom.core.model import BaseModel, ColumnField, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import RepositoryCatalog
 from loom.core.stores.repository.registration import RepositoryRegistrationModule
-from loom.core.stores.repository.registry import (
-    DefaultRepositoryBuilder,
-    RepositoryBuildContext,
-)
+from loom.core.stores.repository.registry import DefaultRepositoryBuilder
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.repository._doubles import (
     ORDER_MODELS,
     BulkOrderRepository,
+    CountingBuilder,
+    Customer,
     DefaultOrderRepository,
+    Invoice,
     Order,
-    OrderLookup,
+    Product,
+    Refund,
     RepositoryContainerFactory,
+    Return,
+    Shipment,
     UrgentOrder,
 )
 
@@ -65,21 +66,6 @@ class AcmeUnserved(BaseModel):
     __tablename__ = "catalog_unserved"
 
     id: int = ColumnField(primary_key=True)
-
-
-class CountingBuilder:
-    """A default repository builder that records every repository it builds."""
-
-    def __init__(self, repository_type: type = object) -> None:
-        self.repository_type = repository_type
-        self.builds: Counter[type] = Counter()
-        self.instances: list[object] = []
-
-    def __call__(self, context: RepositoryBuildContext) -> object:
-        self.builds[context.model] += 1
-        instance = self.repository_type()
-        self.instances.append(instance)
-        return instance
 
 
 @pytest.fixture
@@ -169,14 +155,14 @@ def bulk_order_bindings(
 
 
 @pytest.fixture
-def repository_with_repeated_lookup() -> type:
-    """Specialize one protocol twice while inheriting its runtime class once."""
-    return new_class(
-        "OrderLookupRepository",
-        (OrderLookup[Order], OrderLookup[UrgentOrder]),
-        {
-            "metaclass": lambda name, bases, namespace: type(
-                name, tuple(dict.fromkeys(bases)), namespace
-            )
-        },
+def mixed_order_bindings(
+    registered_repository: RepositoryRegistrationFactory,
+    repository_container: RepositoryContainerFactory,
+) -> LoomContainer:
+    explicit_models = (Order, Invoice, Refund)
+    for model in (*explicit_models, Customer, Shipment, Product):
+        registered_repository(model, BulkOrderRepository)
+    return repository_container(
+        {DEFAULT_STORE: (Return, Customer, Invoice, Shipment, UrgentOrder, Product, Refund, Order)},
+        explicit_models=explicit_models,
     )

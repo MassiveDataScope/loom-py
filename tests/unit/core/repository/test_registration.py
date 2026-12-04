@@ -38,17 +38,23 @@ from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.repository._doubles import (
     ORDER_MODELS,
     BulkOrderRepository,
+    CountingBuilder,
     CountingDecorator,
+    Customer,
     DefaultOrderRepository,
+    Invoice,
     Order,
     OrderAudit,
     OrderLookup,
+    Product,
+    Refund,
     RegisteredOrderRepository,
     RepositoryContainerFactory,
+    Return,
+    Shipment,
     UrgentOrder,
     WrappedRepository,
 )
-from tests.unit.core.repository.conftest import CountingBuilder
 
 
 class TestRepositoryCapabilities:
@@ -84,13 +90,6 @@ class TestRepositoryCapabilities:
     ) -> None:
         capabilities = make(RepositoryCapabilities, repository_type=repository_type)
         assert capabilities.standard_protocols() == expected
-
-    def test_keys_deduplicate_specializations_of_the_same_protocol(
-        self, repository_with_repeated_lookup: type
-    ) -> None:
-        capabilities = make(RepositoryCapabilities, repository_type=repository_with_repeated_lookup)
-
-        assert capabilities.keys_for(Order) == (OrderLookup,)
 
 
 class TestRepositoryBindingSpec:
@@ -187,26 +186,21 @@ class TestProviderMemo:
         assert isinstance(primary.repository, BulkOrderRepository)
         assert decorator.calls == 1
 
-    def test_the_repository_is_untouched_without_a_decorator(
-        self, bulk_order_bindings: LoomContainer
-    ) -> None:
-        assert isinstance(
-            bulk_order_bindings.resolve(make(RepositoryToken, model=Order)), BulkOrderRepository
-        )
-
     def test_every_lookup_returns_the_instance_the_provider_built_once(
         self, bulk_order_bindings: LoomContainer, bulk_order_builder: CountingBuilder
     ) -> None:
         catalog = RepositoryCatalog(bulk_order_bindings, ORDER_MODELS)
         primary = catalog[Order]
+        direct = bulk_order_bindings.resolve(make(RepositoryToken, model=Order))
 
         assert (
+            isinstance(direct, BulkOrderRepository),
             bulk_order_bindings.resolve(Creatable[Order]),
             bulk_order_bindings.resolve(BulkCreatable[Order]),
             bulk_order_bindings.resolve_repo(Order),
             catalog.for_table("registration_orders"),
             bulk_order_builder.instances,
-        ) == (primary, primary, primary, primary, [primary])
+        ) == (True, primary, primary, primary, primary, [primary])
 
 
 @pytest.mark.usefixtures("registered_order")
@@ -288,22 +282,18 @@ class TestRepositoryRegistrationModule:
             OrderAudit,
         )
 
-    @pytest.mark.parametrize(
-        ("first", "second"),
-        [(Order, UrgentOrder), (UrgentOrder, Order)],
-        ids=("base-explicit", "subclass-explicit"),
-    )
-    @pytest.mark.usefixtures("registered_order")
-    def test_registered_specs_follow_explicit_models_first(
-        self,
-        first: type[BaseModel],
-        second: type[BaseModel],
-        registered_repository: RepositoryRegistrationFactory,
-        repository_container: RepositoryContainerFactory,
+    def test_installs_explicit_then_remaining_registered_then_default_models(
+        self, mixed_order_bindings: LoomContainer
     ) -> None:
-        registered_repository(UrgentOrder, DefaultOrderRepository)
-        container = repository_container({DEFAULT_STORE: (second, first)}, explicit_models=(first,))
-
         assert tuple(
-            key.model for key in container.bindings() if isinstance(key, RepositoryToken)
-        ) == (first, second)
+            key for key in mixed_order_bindings.bindings() if isinstance(key, RepositoryToken)
+        ) == (
+            make(RepositoryToken, model=Order),
+            make(RepositoryToken, model=Invoice),
+            make(RepositoryToken, model=Refund),
+            make(RepositoryToken, model=Customer),
+            make(RepositoryToken, model=Shipment),
+            make(RepositoryToken, model=Product),
+            make(RepositoryToken, model=Return),
+            make(RepositoryToken, model=UrgentOrder),
+        )

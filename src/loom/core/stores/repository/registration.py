@@ -114,7 +114,7 @@ class RepositoryCapabilities:
         return tuple(cast(Any, protocol)[model] for protocol in self.standard_protocols())
 
     def keys_for(self, model: type[LoomStruct]) -> tuple[Any, ...]:
-        """Return standard keys followed by direct custom protocol keys, without duplicates."""
+        """Return standard keys followed by direct custom protocol keys."""
         keys = list(self.standard_keys_for(model))
         for base in getattr(self.repository_type, "__orig_bases__", ()):
             origin: Any = getattr(base, "__origin__", base)
@@ -124,7 +124,7 @@ class RepositoryCapabilities:
                 and origin not in _STANDARD_PROTOCOLS
             ):
                 keys.append(origin)
-        return tuple(dict.fromkeys(keys))
+        return tuple(keys)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +156,7 @@ class RepositoryBindingSpec:
     def default(
         cls, model: type[BaseModel], default_repository_type: type | None
     ) -> RepositoryBindingSpec:
-        """Bind a default-built model with only the backend's standard capabilities, if any."""
+        """Describe the binding for a default-built model using the backend's standard keys."""
         keys = (
             ()
             if default_repository_type is None

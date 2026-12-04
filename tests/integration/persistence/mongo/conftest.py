@@ -36,6 +36,7 @@ from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork
 from loom.testing import make
 from tests.unit.core.repository.contract import conftest as contract
+from tests.unit.core.repository.contract._doubles import STANDARD_CAPABILITIES
 from tests.unit.core.repository.contract.conftest import AcmeContractOrder, BackendCase
 from tests.unit.core.repository.mongo.conftest import Article
 
@@ -153,7 +154,7 @@ def case(
         name="mongo",
         repository_factory=open_repository,
         model=AcmeContractOrder,
-        capabilities=contract.STANDARD_CAPABILITIES[MongoRepository],
+        capabilities=STANDARD_CAPABILITIES[MongoRepository],
         transactions=True,
         unit_of_work=lambda _repository: MongoUnitOfWork(mongo_client, store=DEFAULT_STORE),
     )

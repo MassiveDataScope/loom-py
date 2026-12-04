@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Protocol, TypeVar
 
@@ -9,7 +10,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import BulkCreatable, Creatable, Readable
-from loom.core.stores.repository.registry import DefaultRepositoryBuilder
+from loom.core.stores.repository.registry import DefaultRepositoryBuilder, RepositoryBuildContext
 
 
 class RepositoryContainerFactory(Protocol):
@@ -35,6 +36,30 @@ ORDER_MODELS = {DEFAULT_STORE: (Order,)}
 
 class UrgentOrder(Order):
     __tablename__ = "registration_urgent_orders"
+
+
+class Invoice(Order):
+    pass
+
+
+class Refund(Order):
+    pass
+
+
+class Customer(Order):
+    pass
+
+
+class Shipment(Order):
+    pass
+
+
+class Product(Order):
+    pass
+
+
+class Return(Order):
+    pass
 
 
 ModelT = TypeVar("ModelT", covariant=True)
@@ -78,3 +103,18 @@ class CountingDecorator:
     def __call__(self, repository: object) -> WrappedRepository:
         self.calls += 1
         return WrappedRepository(repository)
+
+
+class CountingBuilder:
+    """A default repository builder that records every repository it builds."""
+
+    def __init__(self, repository_type: type = object) -> None:
+        self.repository_type = repository_type
+        self.builds: Counter[type] = Counter()
+        self.instances: list[object] = []
+
+    def __call__(self, context: RepositoryBuildContext) -> object:
+        self.builds[context.model] += 1
+        instance = self.repository_type()
+        self.instances.append(instance)
+        return instance

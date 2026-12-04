@@ -35,7 +35,6 @@ from loom.core.model import (
 )
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec, FilterGroup, FilterOp, FilterSpec, SortSpec
-from loom.core.stores.repository.registration import RepositoryCapabilities
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
@@ -51,13 +50,9 @@ from tests.helpers.dynamodb import MotoTable
 from tests.helpers.persistence import open_session_manager_at
 
 from ..mongo._fake import FakeMongoClient
+from ._doubles import STANDARD_CAPABILITIES
 
 _TABLE = "contract_orders"
-
-STANDARD_CAPABILITIES = {
-    backend: frozenset(make(RepositoryCapabilities, repository_type=backend).standard_protocols())
-    for backend in (InMemoryRepository, SQLAlchemyRepository, DynamoDBRepository, MongoRepository)
-}
 
 
 class OrderStatus(StrEnum):

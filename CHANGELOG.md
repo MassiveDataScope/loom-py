@@ -13,17 +13,20 @@
   If you supplied your own `capability_keys`, use
   `RepositoryBindingSpec(binding_key=RepositoryToken(model), capability_keys=keys).bind(container, provider)`.
   Import `RepositoryBindingSpec` from `loom.core.stores.repository.registration`.
+  If you supplied a custom primary `binding_key`, move primary registrations,
+  overrides, and lookups to `RepositoryToken(model)`, imported from
+  `loom.core.stores.repository.registry`. To keep the old key for lookups,
+  register it as an alias of the token after binding.
 - **repository:** `get_repository_registration(Sub)` returns `None` if only a
   parent model is registered. A store serving only the subclass no longer binds
   the parent's repository keys.
   **Migration:** Decorate the subclass's repository with `@repository_for(Sub)`
   when the subclass needs its own registration.
-- **rest:** The FastAPI CRUD gate reads `repository_type` even for models with
+- **rest:** The FastAPI CRUD gate reads the backend's `repository_type` even for models with
   `repository_for`. A missing attribute raises `AttributeError`.
   **Migration:** Replace `GeneratedCrud(model).registered_repository_type()`
   with `RepositoryRegistration.repository_type_for(model, None)`. Store plugins
   must declare `repository_type`, using `None` when they serve no repositories.
-
 - **rest:** `full_path` and `published_routes` (`loom.rest.compiler`) are removed, with no alias.
   **Migration:** `full_path(interface, route)` is `RouteKey.from_route(interface, route).full_path`;
   `published_routes(sources)` is `sources.published_keys()`, a list of `RouteKey`, which unpacks and
