@@ -5,13 +5,16 @@ from __future__ import annotations
 import pytest
 
 from loom.core.cache import CacheConfig
+from loom.core.cache.wiring import cache_module
+from loom.core.di.container import LoomContainer
+from loom.core.model.redaction import RedactedMap
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.repository import (
-    RepositoryRegistrationModule,
-)
+from loom.core.stores.repository import RepositoryRegistrationModule
+from loom.testing import make
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 
 from ._doubles import (
+    SERIALIZED_BACKEND,
     AcmeCacheWidget,
     CachedWidgetRepository,
     CodeWidget,
@@ -51,3 +54,19 @@ def repository_module(
         default_builder=builder.reject_default,
         store=DEFAULT_STORE,
     )
+
+
+@pytest.fixture
+def single_alias() -> CacheConfig:
+    return make(CacheConfig, aiocache_config=RedactedMap({"default": dict(SERIALIZED_BACKEND)}))
+
+
+@pytest.fixture
+def incomplete_repository_container(
+    repository_module: RepositoryRegistrationModule,
+    single_alias: CacheConfig,
+) -> LoomContainer:
+    container = LoomContainer()
+    repository_module(container)
+    cache_module(single_alias)(container)
+    return container

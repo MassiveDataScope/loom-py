@@ -103,35 +103,6 @@ class TestRepositoryBindingSpec:
 
         assert container.resolve(Creatable[Order]) is repository
 
-
-class TestDefaultKeys:
-    def test_default_repository_omits_custom_protocols(
-        self, default_order_bindings: LoomContainer
-    ) -> None:
-        assert not default_order_bindings.is_registered(OrderLookup)
-
-    def test_unregistered_explicit_model_is_skipped(
-        self, default_order_bindings: LoomContainer
-    ) -> None:
-        assert not default_order_bindings.is_registered(make(RepositoryToken, model=UrgentOrder))
-
-    def test_derived_from_the_default_repository_type(
-        self, bulk_order_bindings: LoomContainer
-    ) -> None:
-        assert bulk_order_bindings.is_registered(Creatable[Order])
-        assert bulk_order_bindings.is_registered(BulkCreatable[Order])
-        assert not bulk_order_bindings.is_registered(Listable[Order])
-        assert not bulk_order_bindings.is_registered(Readable[Order])
-
-    def test_no_default_type_binds_no_capability(
-        self, repository_container: RepositoryContainerFactory
-    ) -> None:
-        container = repository_container(ORDER_MODELS)
-
-        assert container.is_registered(make(RepositoryToken, model=Order))
-        assert not container.is_registered(Readable[Order])
-        assert not container.is_registered(Creatable[Order])
-
     def test_capability_key_only_binding_is_refused(
         self, repository_container: RepositoryContainerFactory
     ) -> None:
@@ -171,6 +142,30 @@ class TestDefaultKeys:
         assert (overridden, bulk_order_bindings.resolve(Creatable[Order])) == (double, original)
 
 
+class TestDefaultKeys:
+    def test_default_repository_omits_custom_protocols(
+        self, default_order_bindings: LoomContainer
+    ) -> None:
+        assert not default_order_bindings.is_registered(OrderLookup)
+
+    def test_derived_from_the_default_repository_type(
+        self, bulk_order_bindings: LoomContainer
+    ) -> None:
+        assert bulk_order_bindings.is_registered(Creatable[Order])
+        assert bulk_order_bindings.is_registered(BulkCreatable[Order])
+        assert not bulk_order_bindings.is_registered(Listable[Order])
+        assert not bulk_order_bindings.is_registered(Readable[Order])
+
+    def test_no_default_type_binds_no_capability(
+        self, repository_container: RepositoryContainerFactory
+    ) -> None:
+        container = repository_container(ORDER_MODELS)
+
+        assert container.is_registered(make(RepositoryToken, model=Order))
+        assert not container.is_registered(Readable[Order])
+        assert not container.is_registered(Creatable[Order])
+
+
 class TestProviderMemo:
     def test_a_registered_decorator_is_applied_once_per_model(
         self, bulk_order_bindings: LoomContainer
@@ -194,13 +189,13 @@ class TestProviderMemo:
         direct = bulk_order_bindings.resolve(make(RepositoryToken, model=Order))
 
         assert (
-            isinstance(direct, BulkOrderRepository),
+            id(direct),
             bulk_order_bindings.resolve(Creatable[Order]),
             bulk_order_bindings.resolve(BulkCreatable[Order]),
             bulk_order_bindings.resolve_repo(Order),
             catalog.for_table("registration_orders"),
             bulk_order_builder.instances,
-        ) == (True, primary, primary, primary, primary, [primary])
+        ) == (id(primary), primary, primary, primary, primary, [primary])
 
 
 @pytest.mark.usefixtures("registered_order")
@@ -243,6 +238,14 @@ class TestRepositoryRegistration:
     ) -> None:
         assert registered_repository(Order, BulkOrderRepository) is BulkOrderRepository
 
+
+class TestRepositoryRegistrationModule:
+    def test_unregistered_explicit_model_is_skipped(
+        self, default_order_bindings: LoomContainer
+    ) -> None:
+        assert not default_order_bindings.is_registered(make(RepositoryToken, model=UrgentOrder))
+
+    @pytest.mark.usefixtures("registered_order")
     def test_subclass_uses_the_default_binding(
         self, repository_container: RepositoryContainerFactory, builder: CountingBuilder
     ) -> None:
@@ -261,8 +264,6 @@ class TestRepositoryRegistration:
             },
         )
 
-
-class TestRepositoryRegistrationModule:
     def test_installs_standard_then_custom_aliases_in_declaration_order(
         self,
         registered_repository: RepositoryRegistrationFactory,

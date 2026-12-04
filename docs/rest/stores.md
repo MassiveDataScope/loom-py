@@ -253,10 +253,13 @@ The gate looks at the class that will serve the model — the explicit
   lacks, naming model and backend;
 - refuses an interface whose backend supports none of the five.
 
+For this example, the detected protocols are `Readable`, `Creatable` and
+`BulkCreatable`, in that order.
+
 ```python
 from loom.core.stores.repository.registration import RepositoryCapabilities
 
-RepositoryCapabilities(LedgerRepository).standard_protocols()  # (Readable, Creatable, BulkCreatable)
+RepositoryCapabilities(LedgerRepository).standard_protocols()
 ```
 
 The CRUD gate still reads the backend's `repository_type` when you supply a

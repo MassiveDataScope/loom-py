@@ -34,9 +34,7 @@ from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.errors import InvalidType
 from loom.core.model.redaction import RedactedMap
-from loom.core.stores.repository import (
-    RepositoryDecorator,
-)
+from loom.core.stores.repository import RepositoryDecorator
 from loom.core.stores.repository.capabilities import Listable, Readable
 from tests.helpers.loggers import CapturedLog
 
@@ -80,10 +78,6 @@ class _TaggingDecorator:
         return _Tagged(repository)
 
 
-def _single_alias() -> CacheConfig:
-    return CacheConfig(aiocache_config=RedactedMap({"default": dict(SERIALIZED_BACKEND)}))
-
-
 def _two_aliases() -> CacheConfig:
     return CacheConfig(
         aiocache_alias="data",
@@ -106,29 +100,23 @@ def _in_either_order(first: Module, second: Module, cache_first: bool) -> LoomCo
 
 
 class TestDecoration:
-    @pytest.mark.parametrize("cache_first", [False, True])
+    @pytest.mark.parametrize("cache_first", [False, True], ids=("repository-first", "cache-first"))
     def test_a_marked_repository_is_served_wrapped(
-        self, repository_module: Module, cache_first: bool
+        self, repository_module: Module, cache_first: bool, single_alias: CacheConfig
     ) -> None:
-        container = _in_either_order(repository_module, cache_module(_single_alias()), cache_first)
-
-        assert isinstance(container.resolve_repo(AcmeCacheWidget), CachedRepository)
-
-    def test_every_key_of_the_model_resolves_the_same_instance(
-        self, repository_module: Module
-    ) -> None:
-        container = _container(repository_module, cache_module(_single_alias()))
+        container = _in_either_order(repository_module, cache_module(single_alias), cache_first)
 
         primary = container.resolve_repo(AcmeCacheWidget)
 
+        assert isinstance(primary, CachedRepository)
         assert container.resolve(Readable[AcmeCacheWidget]) is primary
         assert container.resolve(Listable[AcmeCacheWidget]) is primary
 
     @pytest.mark.parametrize("cache_first", [False, True])
     def test_an_unmarked_repository_is_served_bare(
-        self, repository_module: Module, cache_first: bool
+        self, repository_module: Module, cache_first: bool, single_alias: CacheConfig
     ) -> None:
-        container = _in_either_order(repository_module, cache_module(_single_alias()), cache_first)
+        container = _in_either_order(repository_module, cache_module(single_alias), cache_first)
 
         primary = container.resolve_repo(CodeWidget)
 
@@ -137,24 +125,24 @@ class TestDecoration:
         assert container.resolve(Listable[CodeWidget]) is primary
 
     def test_a_decorator_registered_before_the_cache_module_is_kept(
-        self, repository_module: Module
+        self, repository_module: Module, single_alias: CacheConfig
     ) -> None:
         container = LoomContainer()
         container.register_instance(RepositoryDecorator, _user_decorator)
-        cache_module(_single_alias())(container)
+        cache_module(single_alias)(container)
         repository_module(container)
 
         assert container.resolve(RepositoryDecorator) is _user_decorator
         assert isinstance(container.resolve_repo(AcmeCacheWidget), _Tagged)
 
     def test_names_the_decorator_that_already_held_the_slot(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, single_alias: CacheConfig
     ) -> None:
         container = LoomContainer()
         container.register_instance(RepositoryDecorator, _TaggingDecorator())
 
         with caplog.at_level(logging.WARNING, logger="loom.core.cache.wiring"):
-            cache_module(_single_alias())(container)
+            cache_module(single_alias)(container)
 
         assert CapturedLog(caplog).named(CacheEvent.BINDING_KEPT) == [
             {CacheKey.SLOT: "RepositoryDecorator", CacheKey.KEPT_BINDING: "_TaggingDecorator"}
@@ -172,8 +160,8 @@ class TestDecoration:
             ("counters", gateways.counters),
         ]
 
-    def test_one_alias_opens_a_single_gateway(self) -> None:
-        container = _container(cache_module(_single_alias()))
+    def test_one_alias_opens_a_single_gateway(self, single_alias: CacheConfig) -> None:
+        container = _container(cache_module(single_alias))
 
         gateways = container.resolve(CacheGateways)
 
@@ -190,23 +178,19 @@ class TestDecoration:
 )
 class TestIncompleteRepository:
     def test_a_wrapper_refuses_to_advertise_capabilities_the_repository_lacks(
-        self, repository_module: Module
+        self, incomplete_repository_container: LoomContainer
     ) -> None:
-        container = _container(repository_module, cache_module(_single_alias()))
-
         with pytest.raises(InvalidType, match="ReadOnlyWidgetRepository") as info:
-            container.resolve_repo(AcmeCacheWidget)
+            incomplete_repository_container.resolve_repo(AcmeCacheWidget)
 
         assert "create" in str(info.value)
         assert "list_paginated" in str(info.value)
 
     def test_boot_validation_keeps_the_refusal_naming_the_offending_repository(
-        self, repository_module: Module
+        self, incomplete_repository_container: LoomContainer
     ) -> None:
-        container = _container(repository_module, cache_module(_single_alias()))
-
         with pytest.raises(ResolutionError) as info:
-            container.validate()
+            incomplete_repository_container.validate()
 
         refusal = str(info.value.__cause__)
         assert "ReadOnlyWidgetRepository" in refusal
@@ -350,8 +334,8 @@ class _UserCalls:
 class TestCachedCallsBinding:
     """AC14: which ``CachedCalls`` a container hands to a ``kind: python`` factory."""
 
-    def test_a_section_binds_the_configured_binder(self) -> None:
-        container = _container(cache_module(_single_alias()))
+    def test_a_section_binds_the_configured_binder(self, single_alias: CacheConfig) -> None:
+        container = _container(cache_module(single_alias))
 
         assert isinstance(cached_calls(container), _ConfiguredCalls)
 
@@ -375,26 +359,28 @@ class TestCachedCallsBinding:
         assert cached_calls(container) is cached_calls(container)
 
     def test_a_binder_registered_before_the_cache_module_is_kept(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, single_alias: CacheConfig
     ) -> None:
         container = LoomContainer()
         user_calls = _UserCalls()
         container.register_instance(CachedCalls, user_calls)
 
         with caplog.at_level(logging.WARNING, logger="loom.core.cache.wiring"):
-            cache_module(_single_alias())(container)
+            cache_module(single_alias)(container)
 
         assert cached_calls(container) is user_calls
         assert CapturedLog(caplog).named(CacheEvent.BINDING_KEPT) == [
             {CacheKey.SLOT: "CachedCalls", CacheKey.KEPT_BINDING: "_UserCalls"}
         ]
 
-    def test_a_container_holding_a_decorator_still_gets_the_configured_binder(self) -> None:
+    def test_a_container_holding_a_decorator_still_gets_the_configured_binder(
+        self, single_alias: CacheConfig
+    ) -> None:
         """The decorator block returns early; the binder must be bound before it."""
         container = LoomContainer()
         container.register_instance(RepositoryDecorator, _user_decorator)
 
-        cache_module(_single_alias())(container)
+        cache_module(single_alias)(container)
 
         assert container.resolve(RepositoryDecorator) is _user_decorator
         assert isinstance(cached_calls(container), _ConfiguredCalls)
@@ -443,9 +429,9 @@ class TestTheBinderReportsAnAbandonedLoad:
     """
 
     async def test_a_failure_with_no_caller_left_is_logged(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, single_alias: CacheConfig
     ) -> None:
-        container = _container(cache_module(_single_alias()))
+        container = _container(cache_module(single_alias))
         started = asyncio.Event()
         gate = asyncio.Event()
 

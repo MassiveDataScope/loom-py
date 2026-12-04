@@ -57,8 +57,8 @@ class RepositoryRegistration:
     no global mutable state is required.
 
     Capability DI keys (e.g. ``Readable[Product]``, custom Protocol classes)
-    are auto-detected from the repository class's direct bases at registration
-    time — no explicit ``contract`` parameter is needed.
+    are inferred from the repository class when
+    ``RepositoryRegistrationModule.for_store`` snapshots the store's bindings.
     """
 
     model: type[LoomStruct]

@@ -114,7 +114,12 @@ class RepositoryCapabilities:
         return tuple(cast(Any, protocol)[model] for protocol in self.standard_protocols())
 
     def keys_for(self, model: type[LoomStruct]) -> tuple[Any, ...]:
-        """Return standard keys followed by direct custom protocol keys."""
+        """Return standard keys followed by custom protocol keys from ``__orig_bases__``.
+
+        Specialized generic bases expose the original base declarations here.
+        A class declared only as ``class Repo(Port)`` with a plain protocol
+        contributes no custom key.
+        """
         keys = list(self.standard_keys_for(model))
         for base in getattr(self.repository_type, "__orig_bases__", ()):
             origin: Any = getattr(base, "__origin__", base)
