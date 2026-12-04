@@ -14,7 +14,7 @@ from prefect.flows import Flow
 from loom.core.config import ConfigError
 from loom.core.environment import ENVIRONMENT_VARIABLE
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta
-from loom.prefect.deploy import discover_and_deploy_etls
+from loom.prefect.deploy import discover_and_deploy_etls, entrypoint
 from tests.unit.prefect.doubles import AcmeFlowSourceRecorder
 
 
@@ -87,6 +87,44 @@ class TestDiscoverAndDeployEtls:
             f"{ENTRYPOINT_MODULE}.monthly_close",
             f"{ENTRYPOINT_MODULE}.invoice_sync",
         ]
+
+    def test_deployments_grouped_under_one_flow_register_and_rebuild_by_their_own_names(
+        self,
+        write_yaml: Callable[[str, str], Path],
+        recorder: AcmeFlowSourceRecorder,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        path = write_yaml(
+            "market_ads.yaml",
+            f"""\
+            etls:
+              daily:
+                flow: market-ads
+                deployment: daily
+                pipeline: {PIPELINES}.OrdersPipeline
+                tags: [ads]
+              replay-model-by-day:
+                flow: market-ads
+                deployment: replay-model-by-day
+                pipeline: {PIPELINES}.OrdersPipeline
+            """,
+        )
+        discover_and_deploy_etls(config=str(path), work_pool="loom-docker")
+
+        deployed = [call.kwargs for call in recorder.deploy.call_args_list]
+        assert [kwargs["name"] for kwargs in deployed] == ["daily", "replay-model-by-day"]
+        assert [kwargs["tags"] for kwargs in deployed] == [
+            ["market-ads", "deployment:market-ads/daily", "ads"],
+            ["market-ads", "deployment:market-ads/replay-model-by-day"],
+        ]
+        assert [call["entrypoint"] for call in recorder.calls] == [
+            f"{ENTRYPOINT_MODULE}.market_ads__daily",
+            f"{ENTRYPOINT_MODULE}.market_ads__replay_model_by_day",
+        ]
+        monkeypatch.setenv(ENV_VAR, str(path))
+        rebuilt = entrypoint.market_ads__replay_model_by_day
+        assert rebuilt.name == "market-ads"
+        assert getattr(rebuilt, LOOM_ETL_META_ATTR).deployment == "replay-model-by-day"
 
     # --- US5 scenario 3: glob -----------------------------------------------------
 

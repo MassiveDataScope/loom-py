@@ -11,7 +11,7 @@ from typing import Any
 from loom.core.logger import get_logger
 from loom.core.model.redaction import Dsn
 from loom.prefect.notify._event import NotifyEvent
-from loom.prefect.notify._format import FAILURE_STATES, run_details, should_notify
+from loom.prefect.notify._format import FAILURE_STATES, NotifyFilter, run_details, title
 
 _log = get_logger(__name__)
 
@@ -24,8 +24,13 @@ class SlackNotifier:
 
     Args:
         webhook_url: Slack incoming webhook URL.
-        on_failure: Post when state is ``"Failed"`` or ``"Crashed"``.
+        on_failure: Post when state is ``"Failed"``.
         on_completion: Post when state is ``"Completed"``.
+        on_crashed: Post when state is ``"Crashed"``. ``None`` follows
+            ``on_failure``; ``False`` leaves crashes to another channel, such
+            as a Prefect server automation.
+        notify_filter: The states to report, replacing ``on_failure``,
+            ``on_completion`` and ``on_crashed`` when given.
         channel: Optional channel override (``"#data-alerts"``). When
             ``None``, Slack uses the webhook's default channel.
         http_post: Injected HTTP poster used by tests. Defaults to
@@ -39,20 +44,23 @@ class SlackNotifier:
         webhook_url: Dsn | str,
         on_failure: bool = True,
         on_completion: bool = False,
+        on_crashed: bool | None = None,
+        notify_filter: NotifyFilter | None = None,
         channel: str | None = None,
         http_post: HttpPost | None = None,
     ) -> None:
         self._webhook_url = webhook_url
-        self._on_failure = on_failure
-        self._on_completion = on_completion
+        if notify_filter is None:
+            notify_filter = NotifyFilter(
+                on_failure=on_failure, on_completion=on_completion, on_crashed=on_crashed
+            )
+        self._filter = notify_filter
         self._channel = channel
         self._http_post = http_post or _default_http_post
 
     def notify(self, event: NotifyEvent) -> None:
         """Post *event* to Slack when filters match."""
-        if not should_notify(
-            event.state, on_failure=self._on_failure, on_completion=self._on_completion
-        ):
+        if not self._filter.accepts(event.state):
             return
         payload = self._render(event)
         url = self._webhook_url
@@ -70,7 +78,7 @@ class SlackNotifier:
 
     def _render(self, event: NotifyEvent) -> dict[str, Any]:
         icon = ":x:" if event.state in FAILURE_STATES else ":white_check_mark:"
-        header = f"{icon} *{event.flow_name}* → `{event.state}`"
+        header = f"{icon} *{title(event)}* → `{event.state}`"
         meta = "  ".join(f"{label}: `{value}`" for label, value in run_details(event))
 
         lines = [header, meta]

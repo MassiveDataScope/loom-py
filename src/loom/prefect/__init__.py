@@ -27,6 +27,8 @@ Public API
   to the Prefect run logger.
 - :func:`resolve_placeholder` — date/datetime DSL used by parameter
   defaults (``${today}``, ``${now-1h}``, ...).
+- :class:`FlowIdentity` — a deployment's flow and deployment names, and the
+  entrypoint attribute, correlation key and tags derived from them.
 - :class:`FlowTrigger` — the per-flow YAML ``trigger`` block: run after
   another deployment completes, inheriting some of its parameters.
 
@@ -40,7 +42,7 @@ to loom.
 from loom.prefect._config import FlowConfig
 from loom.prefect._config import _load_flow_config as load_flow_config
 from loom.prefect._ctx import FlowCtx
-from loom.prefect._meta import FlowTrigger
+from loom.prefect._meta import FlowIdentity, FlowTrigger
 from loom.prefect._placeholders import resolve_placeholder
 from loom.prefect.deploy import deploy_flow, discover_and_deploy_etls
 from loom.prefect.flow import BackfillChunk, backfill_flow, etl_flow, maintenance_flow
@@ -56,6 +58,7 @@ __all__ = [
     "BackfillChunk",
     "FlowConfig",
     "FlowCtx",
+    "FlowIdentity",
     "FlowTrigger",
     "ManifestStore",
     "PrefectObserver",

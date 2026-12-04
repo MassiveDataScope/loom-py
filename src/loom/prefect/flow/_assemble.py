@@ -27,7 +27,7 @@ from loom.prefect._flow_yaml import (
     read_yaml,
     resolve_config_uri,
 )
-from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowTrigger
+from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowIdentity, FlowTrigger
 from loom.prefect.flow._common import coerce_tags
 from loom.prefect.flow._hooks import make_notification_hooks, pause_schedule_on_failure
 from loom.prefect.flow._run_name import make_run_name_callback
@@ -83,21 +83,9 @@ def flow_settings_from_mapping(raw_cfg: Mapping[str, Any]) -> FlowSettings:
     )
 
 
-def flow_attribute_name(name: str) -> str:
-    """Derive the Python attribute name a flow body carries for *name*.
-
-    Args:
-        name: Logical flow name, free-form (hyphens allowed).
-
-    Returns:
-        *name* with hyphens replaced by underscores.
-    """
-    return name.replace("-", "_")
-
-
 def assemble_flow(
     *,
-    name: str,
+    identity: FlowIdentity,
     body: Callable[..., None],
     signature: inspect.Signature,
     params_type: type[msgspec.Struct],
@@ -111,7 +99,7 @@ def assemble_flow(
     """Decorate *body* as a Prefect flow and attach the deployer metadata.
 
     Args:
-        name: Logical flow name (Prefect flow name AND deployment name).
+        identity: Prefect flow name and deployment name.
         body: The ``**kwargs`` flow-body callable produced by a factory.
         signature: Synthesised ``inspect.Signature`` exposed to Prefect.
         params_type: Struct the flow's parameters decode into.
@@ -125,6 +113,11 @@ def assemble_flow(
         retry_delay_seconds: Delay before the server reschedules the run. The
             container exits while it waits, so an hour-scale delay is free.
 
+    A failed run pauses the deployment's schedules and notifies; a crashed
+    run only notifies, through ``on_crashed``, since a crash is usually the
+    infrastructure's. The hooks run in the flow process: a crash that kills
+    it, or one before the flow loads, notifies nothing.
+
     Returns:
         The ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
         attached at :data:`~loom.prefect._meta.LOOM_ETL_META_ATTR`.
@@ -133,28 +126,32 @@ def assemble_flow(
         ValueError: When the trigger inherits a parameter *params_type* does
             not declare.
     """
-    check_inherited_params(settings.trigger, params_type, name=name)
-    safe_name = flow_attribute_name(name)
+    check_inherited_params(settings.trigger, params_type, name=identity.label)
+    safe_name = identity.attribute
     flow_body: Any = body
     flow_body.__signature__ = signature
     flow_body.__name__ = safe_name
     flow_body.__qualname__ = safe_name
 
-    failure_hooks, completion_hooks = make_notification_hooks(name, settings.notifiers)
+    failure_hooks, completion_hooks, crash_hooks = make_notification_hooks(
+        identity, settings.notifiers
+    )
     decorated = prefect.flow(
-        name=name,
+        name=identity.flow,
         flow_run_name=make_run_name_callback(correlation_field),
         retries=retries,
         retry_delay_seconds=retry_delay_seconds,
         validate_parameters=False,
         on_failure=[pause_schedule_on_failure, *failure_hooks],
         on_completion=completion_hooks or None,
+        on_crashed=crash_hooks or None,
     )(flow_body)
     setattr(
         decorated,
         LOOM_ETL_META_ATTR,
         ETLFlowMeta(
-            name=name,
+            name=identity.flow,
+            deployment=identity.deployment,
             config_path=resolve_config_uri(config_path),
             source_file=str(Path(source_file).resolve()),
             correlation_field=correlation_field,
@@ -214,7 +211,6 @@ __all__ = [
     "FlowSettings",
     "assemble_flow",
     "check_inherited_params",
-    "flow_attribute_name",
     "flow_settings_from_mapping",
     "load_flow_settings",
 ]

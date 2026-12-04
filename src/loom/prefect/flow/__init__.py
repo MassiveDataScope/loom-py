@@ -42,11 +42,10 @@ The sub-modules here split the factory's concerns:
   schedules when the flow finally fails).
 """
 
-from loom.prefect._meta import FlowTrigger
+from loom.prefect._meta import FlowTrigger, flow_attribute_name
 from loom.prefect.flow._assemble import (
     FlowSettings,
     check_inherited_params,
-    flow_attribute_name,
     flow_settings_from_mapping,
 )
 from loom.prefect.flow._backfill import BackfillChunk, backfill_flow

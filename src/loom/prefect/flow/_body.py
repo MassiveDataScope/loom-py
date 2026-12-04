@@ -18,6 +18,7 @@ from loom.etl.compiler._plan import PipelinePlan, iter_processes, iter_steps_in_
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
 from loom.prefect._ctx import FlowCtx
+from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import set_run_summary
 from loom.prefect.flow._common import prefect_flow_run_id, prefect_run_anchor
 from loom.prefect.flow._params import record_run_params, resolve_run_params
@@ -38,7 +39,7 @@ from loom.prefect.observer._logging_bridge import (
 
 def build_flow_body(
     *,
-    flow_name: str,
+    identity: FlowIdentity,
     pipeline: type[ETLPipeline[Any]],
     params_type: type[msgspec.Struct],
     plan: PipelinePlan,
@@ -53,7 +54,8 @@ def build_flow_body(
     attaching a synthesised ``__signature__``.
 
     Args:
-        flow_name: Logical ETL name (used in correlation_id and run_id).
+        identity: Flow and deployment; :attr:`FlowIdentity.key` prefixes
+            the correlation_id and the run_id.
         pipeline: ``ETLPipeline`` subclass to execute.
         params_type: Struct used to decode the bound parameters.
         plan: Pre-compiled pipeline plan.
@@ -87,9 +89,9 @@ def build_flow_body(
         ctx = FlowCtx(
             correlation_id=(
                 explicit_correlation
-                or compute_correlation_id(flow_name, correlation_field, decoded)
+                or compute_correlation_id(identity.key, correlation_field, decoded)
             ),
-            run_id=f"{flow_name}-{uuid4().hex[:8]}",
+            run_id=f"{identity.key}-{uuid4().hex[:8]}",
             processes=processes,
         )
 

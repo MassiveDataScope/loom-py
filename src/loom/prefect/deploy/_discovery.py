@@ -27,7 +27,6 @@ from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowTrigger
 from loom.prefect.deploy import entrypoint
 from loom.prefect.deploy._schedule import build_cron_schedule
 from loom.prefect.deploy._yaml_etls import EtlDeclaration, read_declarations
-from loom.prefect.flow import flow_attribute_name
 
 
 def discover_and_deploy_etls(
@@ -101,11 +100,13 @@ def deploy_flow(
     The deployment's entrypoint is ``<source_file>:<attribute>``, with
     ``source_file`` taken relative to the ``working_dir`` job variable
     (``/app/src`` by default) and ``attribute`` the flow name with hyphens
-    replaced by underscores. The worker rebuilds the flow by importing that
-    attribute, so ``deploy_flow`` checks the module exposes it, through a
-    plain attribute or a module ``__getattr__``, before registering. The
-    module already imported from ``source_file`` is used; otherwise the file
-    is imported the way the worker imports it, running its top level.
+    replaced by underscores; for a deployment not named after its flow,
+    ``<flow>__<deployment>`` with hyphens replaced. The worker rebuilds the
+    flow by importing that attribute, so ``deploy_flow`` checks the module
+    exposes it, through a plain attribute or a module ``__getattr__``, before
+    registering. The module already imported from ``source_file`` is used;
+    otherwise the file is imported the way the worker imports it, running its
+    top level.
 
     Args:
         flow: A flow returned by :func:`~loom.prefect.etl_flow`,
@@ -145,7 +146,7 @@ def deploy_flow(
         )
     if _is_declared_in_yaml(meta):
         raise TypeError(
-            f"deploy_flow() cannot deploy {meta.name!r}: it was built from a YAML "
+            f"deploy_flow() cannot deploy {meta.identity.label!r}: it was built from a YAML "
             f"declaration; deploy it with discover_and_deploy_etls(config=...)."
         )
     plan = _plan(meta, work_pool, resolve_environment(env))
@@ -160,18 +161,18 @@ def _is_declared_in_yaml(meta: ETLFlowMeta) -> bool:
 
 def _check_exposed(meta: ETLFlowMeta) -> None:
     """Refuse a flow the worker cannot import from ``meta.source_file``."""
-    attribute = flow_attribute_name(meta.name)
+    identity = meta.identity
     module = _source_module(meta.source_file)
     message = (
-        f"{meta.source_file} does not expose the flow {meta.name!r} as attribute "
-        f"{attribute!r}; the worker imports the flow from that attribute."
+        f"{meta.source_file} does not expose the flow {identity.label!r} as attribute "
+        f"{identity.attribute!r}; the worker imports the flow from that attribute."
     )
     try:
-        exposed = getattr(module, attribute, None)
+        exposed = getattr(module, identity.attribute, None)
     except Exception as exc:
         raise ValueError(message) from exc
     exposed_meta = getattr(exposed, LOOM_ETL_META_ATTR, None)
-    if not isinstance(exposed_meta, ETLFlowMeta) or exposed_meta.name != meta.name:
+    if not isinstance(exposed_meta, ETLFlowMeta) or exposed_meta.identity != identity:
         raise ValueError(message)
 
 
@@ -281,7 +282,7 @@ def _plan(meta: ETLFlowMeta, work_pool: str | None, env: Environment) -> _Deploy
     resolved_pool = pool_env_config.get("work_pool") or work_pool
     if not resolved_pool:
         raise ValueError(
-            f"no work pool for flow {meta.name!r} in env {str(env)!r}: pass work_pool= "
+            f"no work pool for flow {meta.identity.label!r} in env {str(env)!r}: pass work_pool= "
             f"or set environments.{env}.work_pool in its YAML."
         )
     job_variables = dict(pool_env_config.get("job_variables") or {})
@@ -296,12 +297,13 @@ def _plan(meta: ETLFlowMeta, work_pool: str | None, env: Environment) -> _Deploy
 
 
 def _register(sourced: Any, meta: ETLFlowMeta, plan: _DeploymentPlan) -> str:
+    identity = meta.identity
     kwargs: dict[str, Any] = {
-        "name": meta.name,
+        "name": identity.deployment,
         "work_pool_name": plan.work_pool,
         "build": False,
         "push": False,
-        "tags": [meta.name, *meta.tags],
+        "tags": [*identity.tags, *meta.tags],
         "parameters": {**meta.raw_params, "env": plan.environment.value},
         "job_variables": plan.job_variables,
         "enforce_parameter_schema": False,
@@ -356,7 +358,7 @@ def _file_entrypoint(meta: ETLFlowMeta, working_dir: str) -> str:
             None,
         )
         relative = Path(*parts[anchor + 1 :]) if anchor is not None else Path(flow_file.name)
-    return f"{relative.as_posix()}:{flow_attribute_name(meta.name)}"
+    return f"{relative.as_posix()}:{meta.identity.attribute}"
 
 
 __all__ = ["deploy_flow", "discover_and_deploy_etls"]

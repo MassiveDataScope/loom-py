@@ -16,7 +16,8 @@ from loom.prefect import etl_flow
 from loom.prefect._flow_yaml import read_yaml
 from loom.prefect._meta import LOOM_ETL_META_ATTR as _LOOM_ETL_META_ATTR
 from loom.prefect._placeholders import resolve_placeholder
-from loom.prefect.flow._assemble import flow_attribute_name, flow_settings_from_mapping
+from loom.prefect.flow import flow_attribute_name
+from loom.prefect.flow._assemble import flow_settings_from_mapping
 from loom.prefect.flow._factory import build_etl_flow
 from loom.prefect.flow._run_name import compute_correlation_id
 from loom.prefect.flow._signature import (
