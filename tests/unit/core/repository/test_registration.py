@@ -334,21 +334,23 @@ class TestRepositoryRegistrationModule:
 
     def test_refused_install_leaves_the_store_available_for_retry(
         self,
-        repository_container: RepositoryContainerFactory,
         registered_repository: RepositoryRegistrationFactory,
         builder: CountingBuilder,
     ) -> None:
         container = LoomContainer()
         registered_repository(Order, DefaultOrderRepository)
         registered_repository(OrderView, DefaultOrderRepository)
+        refused = RepositoryRegistrationModule.for_store(
+            models=ORDER_MODELS[DEFAULT_STORE],
+            explicit_models=(Order, OrderView),
+            builder=builder,
+            repository_type=DefaultOrderRepository,
+            store=DEFAULT_STORE,
+            dependencies=lambda container: container.register_instance(CountingBuilder, builder),
+        )
 
         with pytest.raises(InvalidType):
-            repository_container(
-                ORDER_MODELS,
-                explicit_models=(Order, OrderView),
-                repository_type=DefaultOrderRepository,
-                container=container,
-            )
+            refused(container)
         refused_bindings = tuple(container.bindings())
 
         retry_builder = CountingBuilder()

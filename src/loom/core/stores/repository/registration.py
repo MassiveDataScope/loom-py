@@ -231,8 +231,8 @@ class RepositoryRegistrationModule:
                 store's builder builds.
             store: Key of the store the repositories belong to.
             dependencies: Registers the store's own infrastructure; runs only after
-                every binding's builder is chosen, so a refused module leaves the
-                container as it was.
+                every binding's builder is chosen, so a failed builder selection
+                leaves the container as it was.
         """
         specs: dict[type[LoomStruct], RepositoryBindingSpec] = {}
         for model in dict.fromkeys((*explicit_models, *models)):

@@ -48,7 +48,9 @@
   default bindings and registered classes using the store builder, including
   DynamoDB and Mongo subclasses.
   If builder selection raises `InvalidType`, the installation leaves the
-  container unchanged.
+  container unchanged: selection runs before the store's own dependencies
+  (session manager, cursor codec) are registered, so with both faults present
+  the `InvalidType` is raised, not the codec `ConfigError`.
   `build_repository_harness` raises the same `InvalidType` for non-persistible
   models that select the SQLAlchemy builder. Supply a repository instance or a
   declared builder to serve such a model. The harness calls a registered class
