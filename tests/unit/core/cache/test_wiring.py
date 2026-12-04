@@ -45,6 +45,7 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.capabilities import Listable, Readable
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.repository_registration import registered_repository
 
 from ._doubles import (
     MEMORY_BACKEND,
@@ -55,7 +56,6 @@ from ._doubles import (
     WidgetUpdate,
     WritableRepository,
     enlisted_write,
-    registered_repository,
 )
 
 

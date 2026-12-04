@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomStruct
@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from loom.core.di.container import LoomContainer
 
 _LOOM_REPOSITORY_ATTR = "__loom_repository__"
+DefaultT = TypeVar("DefaultT", bound=type | None)
 
 
 @dataclass(frozen=True)
@@ -65,11 +66,10 @@ class RepositoryRegistration:
     builder: RepositoryBuilder | None = None
 
     @classmethod
-    def repository_type_for(cls, model: type[LoomStruct], default: type | None) -> type | None:
+    def repository_type_for(cls, model: type[LoomStruct], default: DefaultT) -> type | DefaultT:
         """Resolve the repository class that serves a model in REST.
 
-        An explicit registration, including an inherited one, takes precedence
-        over the supplied default.
+        A registration declared on the model takes precedence over the supplied default.
         """
         registration = get_repository_registration(model)
         return registration.repository_type if registration is not None else default
@@ -128,7 +128,7 @@ def repository_for(
     """
 
     def decorator(repository_type: type[Any]) -> type[Any]:
-        existing: RepositoryRegistration | None = getattr(model, _LOOM_REPOSITORY_ATTR, None)
+        existing = get_repository_registration(model)
         if existing is not None and existing.repository_type is not repository_type:
             raise InvalidValue(
                 f"Repository already registered for model {model.__qualname__}: "
@@ -146,5 +146,5 @@ def repository_for(
 
 
 def get_repository_registration(model: type[LoomStruct]) -> RepositoryRegistration | None:
-    """Return the repository registration stored on ``model``, if any."""
-    return getattr(model, _LOOM_REPOSITORY_ATTR, None)
+    """Return the registration declared directly on the model, if any."""
+    return model.__dict__.get(_LOOM_REPOSITORY_ATTR)

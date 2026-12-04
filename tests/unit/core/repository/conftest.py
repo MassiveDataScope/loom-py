@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Protocol
 
+import msgspec
 import pytest
 
 from loom.core.di.container import LoomContainer
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, ColumnField, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.repository import Readable, RepositoryCatalog, RepositoryToken
+from loom.core.stores.repository import (
+    BulkCreatable,
+    Creatable,
+    OnConflict,
+    Readable,
+    RepositoryCatalog,
+)
 from loom.core.stores.repository.registration import RepositoryRegistrationModule
-from loom.core.stores.repository.registry import RepositoryBuildContext, repository_for
-from loom.testing import make
+from loom.core.stores.repository.registry import DefaultRepositoryBuilder, RepositoryBuildContext
 
 LEDGER = StoreKey("ledger")
 
@@ -57,12 +64,13 @@ class AcmeUnserved(BaseModel):
 class CountingBuilder:
     """A default repository builder that records every repository it builds."""
 
-    def __init__(self) -> None:
+    def __init__(self, repository_type: type = object) -> None:
+        self.repository_type = repository_type
         self.builds: Counter[type] = Counter()
 
     def __call__(self, context: RepositoryBuildContext) -> object:
         self.builds[context.model] += 1
-        return object()
+        return self.repository_type()
 
 
 @pytest.fixture
@@ -78,19 +86,50 @@ def builder() -> CountingBuilder:
     return CountingBuilder()
 
 
+class RepositoryContainerFactory(Protocol):
+    def __call__(
+        self,
+        served_models: Mapping[StoreKey, Sequence[type[BaseModel]]],
+        *,
+        explicit_models: Sequence[type[LoomStruct]] = (),
+        default_repository_type: type | None = None,
+        default_builder: DefaultRepositoryBuilder | None = None,
+        container: LoomContainer | None = None,
+    ) -> LoomContainer: ...
+
+
+@pytest.fixture
+def repository_container(builder: CountingBuilder) -> RepositoryContainerFactory:
+    def build(
+        served_models: Mapping[StoreKey, Sequence[type[BaseModel]]],
+        *,
+        explicit_models: Sequence[type[LoomStruct]] = (),
+        default_repository_type: type | None = None,
+        default_builder: DefaultRepositoryBuilder | None = None,
+        container: LoomContainer | None = None,
+    ) -> LoomContainer:
+        if container is None:
+            container = LoomContainer()
+        for store, models in served_models.items():
+            RepositoryRegistrationModule.for_store(
+                models=models,
+                explicit_models=explicit_models,
+                build_registered_repository=lambda _, registration: registration.repository_type(),
+                default_repository_type=default_repository_type,
+                default_builder=builder if default_builder is None else default_builder,
+                store=store,
+            )(container)
+        return container
+
+    return build
+
+
 @pytest.fixture
 def container(
-    served_models: dict[StoreKey, tuple[type[BaseModel], ...]], builder: CountingBuilder
+    served_models: dict[StoreKey, tuple[type[BaseModel], ...]],
+    repository_container: RepositoryContainerFactory,
 ) -> LoomContainer:
-    container = LoomContainer()
-    for store, models in served_models.items():
-        RepositoryRegistrationModule.for_store(
-            models=models,
-            build_registered_repository=lambda context, registration: object(),
-            default_builder=builder,
-            store=store,
-        )(container)
-    return container
+    return repository_container(served_models)
 
 
 @pytest.fixture
@@ -100,58 +139,48 @@ def catalog(
     return RepositoryCatalog(container, served_models)
 
 
-class OrderSelection(BaseModel):
-    __tablename__ = "repository_selection_orders"
+class Order(BaseModel):
+    __tablename__ = "registration_orders"
 
     id: int = ColumnField(primary_key=True)
+    name: str = ColumnField(length=50)
 
 
-@repository_for(OrderSelection)
-class OrderRepository:
-    pass
+class UrgentOrder(Order):
+    __tablename__ = "registration_urgent_orders"
 
 
 class OrderLookup(Protocol):
-    def lookup(self) -> AcmeOrder | None: ...
+    def lookup(self) -> Order | None: ...
 
 
-class DefaultOrderRepository(Readable[AcmeOrder], OrderLookup):
+class DefaultOrderRepository(Readable[Order], OrderLookup):
     pass
 
 
-@pytest.fixture(
-    params=[
-        (OrderSelection, DefaultOrderRepository, OrderRepository),
-        (AcmeUnserved, DefaultOrderRepository, DefaultOrderRepository),
-        (AcmeUnserved, None, None),
-    ],
-    ids=["registered-wins", "backend-default", "no-default"],
-)
-def repository_type_case(
-    request: pytest.FixtureRequest,
-) -> tuple[type[BaseModel], type | None, type | None]:
-    return request.param
+class BulkOrderRepository(Creatable[Order], BulkCreatable[Order]):
+    async def create(self, data: msgspec.Struct) -> Order:  # pragma: no cover - never invoked
+        raise AssertionError("not exercised")
+
+    async def create_many(
+        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
+    ) -> tuple[Order, ...]:  # pragma: no cover - never invoked
+        raise AssertionError("not exercised")
 
 
 @pytest.fixture
-def default_order_bindings(builder: CountingBuilder) -> LoomContainer:
-    container = LoomContainer()
-    RepositoryRegistrationModule.for_store(
-        models=(AcmeOrder,),
-        explicit_models=(AcmeUnserved,),
-        build_registered_repository=lambda context, registration: object(),
+def default_order_bindings(repository_container: RepositoryContainerFactory) -> LoomContainer:
+    return repository_container(
+        {DEFAULT_STORE: (Order,)},
+        explicit_models=(UrgentOrder,),
         default_repository_type=DefaultOrderRepository,
-        default_builder=builder,
-        store=LEDGER,
-    )(container)
-    return container
+    )
 
 
 @pytest.fixture
-def order_lookup_key() -> type[OrderLookup]:
-    return OrderLookup
-
-
-@pytest.fixture
-def unregistered_explicit_token() -> RepositoryToken:
-    return make(RepositoryToken, model=AcmeUnserved)
+def bulk_order_bindings(repository_container: RepositoryContainerFactory) -> LoomContainer:
+    return repository_container(
+        {DEFAULT_STORE: (Order,)},
+        default_repository_type=BulkOrderRepository,
+        default_builder=CountingBuilder(BulkOrderRepository),
+    )

@@ -7,7 +7,8 @@
   Use `RepositoryCapabilities` in place of
   `capabilities_of` and `capability_keys`, and `RepositoryBindingSpec.bind` in
   place of `register_repository_binding`.
-- **rest:** Use `RepositoryRegistration.repository_type_for(model, default=None)`
+- **repository:** `repository_for` registrations are no longer inherited by subclass models.
+- **rest:** Use `RepositoryRegistration.repository_type_for(model, default)`
   in place of `GeneratedCrud.registered_repository_type()`. The FastAPI CRUD
   gate reads the required `StorePlugin.repository_type` even for models with
   `repository_for`. A missing attribute now raises `AttributeError`.

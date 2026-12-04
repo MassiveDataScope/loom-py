@@ -394,7 +394,7 @@ class GeneratedCrud:
         Returns:
             The supported operations in :data:`CRUD_OP_CAPABILITY` order.
         """
-        repository_type = RepositoryRegistration.repository_type_for(self._model, default=None)
+        repository_type = RepositoryRegistration.repository_type_for(self._model, None)
         supported = (
             frozenset(_ALL_OPS)
             if repository_type is None

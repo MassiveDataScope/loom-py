@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import date
 from typing import Any, Generic, NamedTuple, TypeVar, cast
 from uuid import UUID
@@ -22,7 +22,7 @@ import msgspec
 from loom.core.cache import CacheConfig, CachedRepository, GenerationalDependencyResolver
 from loom.core.cache.decorators import cache_query, cached
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.model import BaseModel, ColumnField, LoomStruct
+from loom.core.model import BaseModel, ColumnField
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
@@ -30,7 +30,6 @@ from loom.core.stores.repository import (
     PageParams,
     PageResult,
     Repository,
-    repository_for,
 )
 from loom.core.stores.repository.capabilities import Listable, OnConflict, Readable
 from loom.core.stores.repository.query import (
@@ -720,20 +719,6 @@ def rewrap_with_cache(
         cache=env.backend,
         dependency_resolver=env.resolver,
     )
-
-
-@contextmanager
-def registered_repository(model: type[LoomStruct], repository_type: type[Any]) -> Iterator[None]:
-    """Register *repository_type* for *model* for the block, then forget it.
-
-    ``repository_for`` writes the registration on the model class, so a test
-    that leaves it behind would leak into every later suite.
-    """
-    repository_for(model)(repository_type)
-    try:
-        yield
-    finally:
-        delattr(model, "__loom_repository__")
 
 
 @asynccontextmanager

@@ -38,7 +38,6 @@ from loom.core.stores.repository.query import (
 )
 from loom.core.stores.repository.query_compiler import QueryCompiler
 from loom.core.stores.repository.registration import (
-    RepositoryBindingSpec,
     RepositoryCapabilities,
     RepositoryDecorator,
     RepositoryRegistrationModule,
@@ -68,7 +67,6 @@ from loom.core.stores.repository.session_scope import (
 
 __all__ = [
     "MutationEvent",
-    "RepositoryBindingSpec",
     "RepositoryCapabilities",
     "RepositoryDecorator",
     "RepositoryRegistrationModule",

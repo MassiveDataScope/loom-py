@@ -150,14 +150,12 @@ class RepositoryBindingSpec:
         cls, model: type[BaseModel], default_repository_type: type | None
     ) -> RepositoryBindingSpec:
         """Bind a default-built model with only the backend's standard capabilities, if any."""
-        if default_repository_type is None:
-            return cls(binding_key=RepositoryToken(model), capability_keys=())
-        return cls(
-            binding_key=RepositoryToken(model),
-            capability_keys=RepositoryCapabilities(default_repository_type).standard_keys_for(
-                model
-            ),
+        keys = (
+            ()
+            if default_repository_type is None
+            else RepositoryCapabilities(default_repository_type).standard_keys_for(model)
         )
+        return cls(binding_key=RepositoryToken(model), capability_keys=keys)
 
     def provider(
         self,
@@ -178,9 +176,8 @@ class RepositoryBindingSpec:
                 repository = build_registered_repository(context, registration)
             else:
                 repository = container.resolve(builder_key)(context)
-            if not container.is_registered(RepositoryDecorator):
-                return repository
-            return container.resolve(RepositoryDecorator)(repository)
+            decorator = container.resolve_or_none(RepositoryDecorator)
+            return repository if decorator is None else decorator(repository)
 
         return provide
 
