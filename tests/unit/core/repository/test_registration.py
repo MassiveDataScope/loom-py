@@ -7,14 +7,13 @@ import pytest
 from loom.core.config import ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.errors import InvalidType, InvalidValue
-from loom.core.model import BaseModel
+from loom.core.errors import InvalidValue
+from loom.core.model import BaseModel, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE, store_binding
 from loom.core.stores.repository import (
     BulkCreatable,
     Countable,
     Creatable,
-    CursorCodec,
     Deletable,
     FieldReadable,
     Listable,
@@ -33,11 +32,9 @@ from loom.core.stores.repository.registry import (
     RepositoryToken,
 )
 from loom.stores.dynamodb.repository import DynamoDBRepository
-from loom.stores.sqlalchemy.registry import build_sqlalchemy_repository_registration_module
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import make
 from loom.testing.overrides import Override
-from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.repository._doubles import (
     ORDER_MODELS,
@@ -51,7 +48,6 @@ from tests.unit.core.repository._doubles import (
     OrderAudit,
     OrderLookup,
     OrderView,
-    OrderViewRepository,
     Product,
     Refund,
     RegisteredOrderRepository,
@@ -245,45 +241,25 @@ class TestRepositoryRegistration:
     ) -> None:
         assert registered_repository(Order, BulkOrderRepository) is BulkOrderRepository
 
-
-class TestSQLAlchemyRegistration:
-    def test_registered_family_repository_over_a_non_persistible_model_names_the_builder(
-        self,
-        registered_repository: RepositoryRegistrationFactory,
-        session_manager_at: SessionManagerAt,
-    ) -> None:
-        registered_repository(OrderView, OrderViewRepository)
-        container = LoomContainer()
-        build_sqlalchemy_repository_registration_module(
-            session_manager_at(),
-            (),
-            cursor_codec=CursorCodec(signing="ephemeral"),
-            repository_type=SQLAlchemyRepository,
-            logical_models=(OrderView,),
-        )(container)
-
-        with pytest.raises(
-            InvalidType,
-            match="^SQLAlchemyRepositoryBuilder cannot build a repository "
-            "for non-persistible type OrderView$",
-        ):
-            container.resolve_repo(OrderView)
-
-
-class TestBuilderFor:
     @pytest.mark.parametrize(
-        ("repository_type", "declared", "expected"),
+        ("model", "repository_type", "declared", "expected"),
         [
             pytest.param(
-                BulkOrderRepository, WrappedRepository, (WrappedRepository, {}), id="declared-wins"
+                OrderView,
+                BulkOrderRepository,
+                WrappedRepository,
+                (WrappedRepository, {}),
+                id="declared-wins",
             ),
             pytest.param(
+                Order,
                 RegisteredOrderRepository,
                 None,
                 (RegisteredOrderRepository, {Order: 1}),
                 id="family-class-uses-the-store-builder",
             ),
             pytest.param(
+                OrderView,
                 DefaultOrderRepository,
                 None,
                 (DefaultOrderRepository, {}),
@@ -294,12 +270,13 @@ class TestBuilderFor:
     def test_chooses_the_declared_then_the_store_then_the_no_argument_builder(
         self,
         builder: CountingBuilder,
+        model: type[LoomStruct],
         repository_type: type,
         declared: RepositoryBuilder | None,
         expected: tuple[type, dict[type, int]],
     ) -> None:
         registration = make(
-            RepositoryRegistration, model=Order, repository_type=repository_type, builder=declared
+            RepositoryRegistration, model=model, repository_type=repository_type, builder=declared
         )
         spec = RepositoryBindingSpec.serving(registration)
         selected = registration.builder_for(builder, BulkOrderRepository)
@@ -335,7 +312,7 @@ class TestRepositoryRegistrationModule:
         )
 
     def test_a_store_builder_may_depend_on_a_key_registered_after_the_module(
-        self, repository_container: RepositoryContainerFactory, builder: CountingBuilder
+        self, repository_container: RepositoryContainerFactory
     ) -> None:
         def factory(delegate: CountingBuilder) -> RepositoryBuilder:
             return delegate
@@ -347,11 +324,12 @@ class TestRepositoryRegistrationModule:
             scope=Scope.APPLICATION,
         )
         repository_container(ORDER_MODELS, container=container)
-        container.register_instance(CountingBuilder, builder)
+        recorder = CountingBuilder()
+        container.register_instance(CountingBuilder, recorder)
 
         container.seal()
 
-        assert builder.builds == {Order: 1}
+        assert recorder.builds == {Order: 1}
 
     def test_installs_standard_then_custom_aliases_in_declaration_order(
         self,

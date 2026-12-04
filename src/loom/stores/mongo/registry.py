@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from loom.core.di.container import LoomContainer
-from loom.core.errors import InvalidType
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import StoreKey
@@ -63,17 +62,8 @@ class MongoRepositoryBuilder:
     cursor_codec: CursorCodec
 
     def __call__(self, context: RepositoryBuildContext, /) -> Any:
-        """Build ``context.repository_type`` for ``context.model``.
-
-        Raises:
-            InvalidType: When the model is not a persistible ``BaseModel``.
-        """
+        """Build ``context.repository_type`` for ``context.model``."""
         model = context.model
-        if not issubclass(model, BaseModel):
-            raise InvalidType(
-                "MongoRepositoryBuilder cannot build a repository "
-                f"for non-persistible type {model.__qualname__}"
-            )
         collection = self.collections.get(model.__name__, ModelDeclaration(model).table_name())
         return context.repository_type(
             model,

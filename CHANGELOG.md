@@ -8,11 +8,13 @@
   `RepositoryRegistrationModule.for_store(...)`, which returns a callable module.
   Replace `capabilities_of(T)` with `RepositoryCapabilities(T).standard_protocols()`
   and `capability_keys(T, model)` with `RepositoryCapabilities(T).keys_for(model)`.
-  Replace `register_repository_binding(...)` with
-  `RepositoryBindingSpec.serving(model, repository_type).bind(container, provider)`.
+  Create `registration = RepositoryRegistration(model=model, repository_type=repository_type)`
+  and replace `register_repository_binding(...)` with
+  `RepositoryBindingSpec.serving(registration).bind(container, provider)`.
   If you supplied your own `capability_keys`, use
-  `RepositoryBindingSpec(binding_key=RepositoryToken(model), capability_keys=keys).bind(container, provider)`.
-  Import `RepositoryBindingSpec` from `loom.core.stores.repository.registration`.
+  `RepositoryBindingSpec(binding_key=RepositoryToken(model), capability_keys=keys, registration=registration).bind(container, provider)`.
+  Import `RepositoryBindingSpec` from `loom.core.stores.repository.registration` and
+  `RepositoryRegistration` from `loom.core.stores.repository.registry`.
   If you supplied a custom primary `binding_key`, move primary registrations,
   overrides, and lookups to `RepositoryToken(model)`, imported from
   `loom.core.stores.repository.registry`. To keep the old key for lookups,
@@ -29,20 +31,27 @@
   the store's repository class for a default model, the registered class otherwise.
   `RepositoryRegistrationModule.for_store(*, models, explicit_models=(), builder,
   repository_type, store)` replaces `build_registered_repository=`, `default_builder=`
-  and `default_repository_type=`; `build_sqlalchemy_repository_registration_module`,
-  `build_dynamodb_repository_registration_module` and
-  `build_mongo_repository_registration_module` take a required `repository_type=`.
+  and the optional `default_repository_type=`. The replacement `repository_type=`
+  is required by `for_store` and the three store module factories. Pass
+  `SQLAlchemyRepository` for SQLAlchemy, `DynamoDBRepository` for DynamoDB, or
+  `MongoRepository` for Mongo. Use your own repository base for a custom store.
+  A registered class must subclass that base to use the store builder.
   `RepositoryRegistration.builder_for(store_builder, store_repository_type)` chooses a
   registration's builder: its own `builder`, else the store's for a subclass of the
   store's repository class, else the class called with no arguments.
   A builder registered under `store_binding(RepositoryBuilder, store)` now builds the
   registered repositories of its family as well as the default ones.
-  The built-in builders reject non-persistible models with `InvalidType` and name
-  the builder and model in the message. This now also applies to registered
-  DynamoDB and Mongo subclasses. Registered SQLAlchemy subclasses now report
-  `SQLAlchemyRepositoryBuilder cannot build a repository for non-persistible type <Model>`.
-  `build_repository_harness` builds a registered class outside the SQLAlchemy family,
-  without `builder`, with no arguments, where it passed the SQLAlchemy keywords.
+  When `RepositoryRegistration.builder_for` selects the store builder for a
+  non-persistible model, it raises `InvalidType` with
+  `<StoreRepository> cannot serve non-persistible type <Model>`.
+  This happens during module installation, before `seal()`, and applies to
+  default bindings and registered classes using the store builder, including
+  DynamoDB and Mongo subclasses.
+  `build_repository_harness` raises the same `InvalidType` for non-persistible
+  models that select the SQLAlchemy builder. Supply a repository instance or a
+  declared builder to serve such a model. The harness calls a registered class
+  outside the SQLAlchemy family with no arguments when it has no declared builder.
+  It previously passed the SQLAlchemy keywords.
   **Migration:** rename the imports; import `RepositoryBuilder` where you imported
   `DefaultRepositoryBuilder` and key a swapped builder
   `store_binding(RepositoryBuilder, store)`. A swapped builder builds

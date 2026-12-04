@@ -27,20 +27,31 @@ class TestDynamoDBRegistry:
         builder = container.resolve(RepositoryBuilder)
         assert isinstance(builder, DynamoDBRepositoryBuilder)
 
+    def test_store_builder_builds_the_registered_subclass(
+        self,
+        registered_repository: RepositoryRegistrationFactory,
+        registry_container: RegistryContainer,
+    ) -> None:
+        class RegisteredRepository(DynamoDBRepository[Product, int]):
+            pass
+
+        registered_repository(Product, RegisteredRepository)
+        container = registry_container()
+
+        assert type(container.resolve_repo(Product)) is RegisteredRepository
+
     def test_registered_family_repository_over_a_non_persistible_model_is_refused(
         self,
-        registry_container: RegistryContainer,
         registered_repository: RepositoryRegistrationFactory,
+        registry_container: RegistryContainer,
     ) -> None:
         registered_repository(AcmeProductView, AcmeProductViewRepository)
-        container = registry_container((AcmeProductView,))
 
         with pytest.raises(
             InvalidType,
-            match="^DynamoDBRepositoryBuilder cannot build a repository "
-            "for non-persistible type AcmeProductView$",
+            match="^DynamoDBRepository cannot serve non-persistible type AcmeProductView$",
         ):
-            container.resolve_repo(AcmeProductView)
+            registry_container((AcmeProductView,))
 
     def test_module_registers_capability_bindings(
         self, registry_container: RegistryContainer
@@ -52,15 +63,16 @@ class TestDynamoDBRegistry:
         assert container.resolve_repo(Product) is not None
 
     @pytest.mark.asyncio
-    async def test_registered_repository_persists_through_dynamodb(
+    async def test_default_repository_persists_through_dynamodb(
         self,
         registry_container: RegistryContainer,
     ) -> None:
         container = registry_container()
 
+        expected = make(Product, id=1, name="Widget", price=2.5)
         repo = container.resolve(Creatable[Product])
         created = await repo.create(make(ProductCreate, id=1, name="Widget", price=2.5))
-        assert created == make(Product, id=1, name="Widget", price=2.5)
+        assert created == expected
 
         reader = container.resolve(Readable[Product])
-        assert await reader.get_by_id(1) == make(Product, id=1, name="Widget", price=2.5)
+        assert await reader.get_by_id(1) == expected

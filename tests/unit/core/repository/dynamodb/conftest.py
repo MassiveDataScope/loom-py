@@ -53,15 +53,14 @@ def refusing_client(mocked_aws: None) -> Iterator[Any]:
 def registry_container(products_table: MotoTable) -> RegistryContainer:
     def build(logical_models: tuple[type[LoomStruct], ...] = ()) -> LoomContainer:
         container = LoomContainer()
-        module = build_dynamodb_repository_registration_module(
+        build_dynamodb_repository_registration_module(
             products_table.client,
             "products",
             (Product,),
             store=DEFAULT_STORE,
             repository_type=DynamoDBRepository,
             logical_models=logical_models,
-        )
-        module(container)
+        )(container)
         return container
 
     return build

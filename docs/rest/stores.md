@@ -256,7 +256,7 @@ For this example, the detected protocols are `Readable`, `Creatable` and
 ```python
 from loom.core.stores.repository.registration import RepositoryCapabilities
 
-RepositoryCapabilities(LedgerRepository).standard_protocols()
+RepositoryCapabilities(RepositoryLedger).standard_protocols()
 ```
 
 The CRUD gate still reads the backend's `repository_type` when you supply a

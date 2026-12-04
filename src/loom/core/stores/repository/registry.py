@@ -4,8 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
-from loom.core.errors import InvalidValue
-from loom.core.model import LoomStruct
+from loom.core.errors import InvalidType, InvalidValue
+from loom.core.model import BaseModel, LoomStruct
 
 if TYPE_CHECKING:
     from loom.core.di.container import LoomContainer
@@ -54,8 +54,9 @@ class RepositoryBuilder(Protocol):
 class RepositoryRegistration:
     """Repository registration metadata for a logical Loom type.
 
-    Stored directly on the model class as ``__loom_repository__`` so that
-    no global mutable state is required.
+    The ``repository_for`` decorator stores declared registrations on the
+    model class as ``__loom_repository__``. Default bindings, overrides and
+    the test harness can also construct registrations directly.
 
     Capability DI keys (e.g. ``Readable[Product]``, custom Protocol classes)
     are inferred from the repository class when
@@ -79,10 +80,18 @@ class RepositoryRegistration:
             The declared builder when there is one; else ``store_builder`` when
             the registered class belongs to the store's family; else a builder
             that calls the registered class with no arguments.
+
+        Raises:
+            InvalidType: If the store builder is selected for a non-persistible model.
         """
         if self.builder is not None:
             return self.builder
         if issubclass(self.repository_type, store_repository_type):
+            if not issubclass(self.model, BaseModel):
+                raise InvalidType(
+                    f"{store_repository_type.__qualname__} cannot serve non-persistible type "
+                    f"{self.model.__qualname__}"
+                )
             return store_builder
         return lambda context: context.repository_type()
 

@@ -6,7 +6,6 @@ from typing import Any
 
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.errors import InvalidType
 from loom.core.model import BaseModel
 from loom.core.stores.catalog import store_binding
 from loom.core.stores.repository import (
@@ -56,16 +55,7 @@ class SQLAlchemyRepositoryBuilder:
     cursor_codec: CursorCodec
 
     def __call__(self, context: RepositoryBuildContext, /) -> Any:
-        """Build ``context.repository_type`` for ``context.model``.
-
-        Raises:
-            InvalidType: When the model is not a persistible ``BaseModel``.
-        """
-        if not issubclass(context.model, BaseModel):
-            raise InvalidType(
-                f"SQLAlchemyRepositoryBuilder cannot build a repository "
-                f"for non-persistible type {context.model.__qualname__}"
-            )
+        """Build ``context.repository_type`` for ``context.model``."""
         return context.repository_type(
             session_manager=self.session_manager,
             model=context.model,

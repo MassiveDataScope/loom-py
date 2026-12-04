@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from bson import ObjectId
 
 from loom.core.errors import InvalidType
 from loom.core.model.introspection import ModelDeclaration
@@ -53,23 +54,23 @@ class TestMongoRegistry:
 
     @pytest.mark.asyncio
     async def test_model_binds_to_the_collection_named_by_tablename(
-        self, registry_container: RegistryContainer
+        self, registry_container: RegistryContainer, article_create: ArticleCreate
     ) -> None:
         client = FakeMongoClient()
         container = registry_container(client)
 
-        await container.resolve(Creatable[Article]).create(make(ArticleCreate, slug="a", title="A"))
+        await container.resolve(Creatable[Article]).create(article_create)
 
         assert "a" in client.collection("articles").documents
 
     @pytest.mark.asyncio
     async def test_collections_override_replaces_the_table_name(
-        self, registry_container: RegistryContainer
+        self, registry_container: RegistryContainer, article_create: ArticleCreate
     ) -> None:
         client = FakeMongoClient()
         container = registry_container(client, collections={"Article": "posts"})
 
-        await container.resolve(Creatable[Article]).create(make(ArticleCreate, slug="a", title="A"))
+        await container.resolve(Creatable[Article]).create(article_create)
 
         assert "a" in client.collection("posts").documents
         assert "articles" not in client.collections
@@ -85,7 +86,20 @@ class TestMongoRegistry:
             make(NoteCreate, body="hi")
         )
 
-        assert ObjectIdPolicy().to_storage(created.id) in client.collection("notes").documents
+        assert ObjectId(created.id) in client.collection("notes").documents
+
+    def test_store_builder_builds_the_registered_subclass(
+        self,
+        registered_repository: RepositoryRegistrationFactory,
+        registry_container: RegistryContainer,
+    ) -> None:
+        class RegisteredRepository(MongoRepository[Article, str]):
+            pass
+
+        registered_repository(Article, RegisteredRepository)
+        container = registry_container(FakeMongoClient())
+
+        assert type(container.resolve_repo(Article)) is RegisteredRepository
 
     def test_registered_family_repository_over_a_non_persistible_model_is_refused(
         self,
@@ -93,14 +107,12 @@ class TestMongoRegistry:
         registry_container: RegistryContainer,
     ) -> None:
         registered_repository(AcmeArticleView, AcmeArticleViewRepository)
-        container = registry_container(FakeMongoClient(), logical_models=(AcmeArticleView,))
 
         with pytest.raises(
             InvalidType,
-            match="^MongoRepositoryBuilder cannot build a repository "
-            "for non-persistible type AcmeArticleView$",
+            match="^MongoRepository cannot serve non-persistible type AcmeArticleView$",
         ):
-            container.resolve_repo(AcmeArticleView)
+            registry_container(FakeMongoClient(), logical_models=(AcmeArticleView,))
 
     @pytest.mark.asyncio
     async def test_the_registered_codec_verifies_the_cursors_repositories_issue(
