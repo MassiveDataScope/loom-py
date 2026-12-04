@@ -31,7 +31,6 @@ from loom.core.config import (
     ConfigContext,
     ConfigSection,
 )
-from loom.core.config.errors import ConfigError
 from loom.core.config.loader import convert_section
 from loom.core.discovery.base import AppComponents
 from loom.core.errors import InvalidUse, InvalidValue
@@ -49,6 +48,7 @@ from loom.core.stores import (
     StorePlugin,
 )
 from loom.core.stores.catalog import SQLALCHEMY_BACKEND, StoreKey, store_of
+from loom.core.stores.repository.registry import RepositoryRegistration
 from loom.core.use_case.constants import CrudOp
 from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
 from loom.prometheus import PrometheusExecutionObserver
@@ -234,7 +234,7 @@ def _gate_interface(
 ) -> frozenset[type[Any]]:
     """Narrow one interface's generated routes; return the use cases pruned from it."""
     backend_name = backend.name
-    repository_type = _serving_repository_type(model, backend)
+    repository_type = RepositoryRegistration.repository_type_for(model, backend.repository_type)
     if repository_type is None:
         raise InvalidUse(
             f"{interface.__name__} generates CRUD routes over {model.__name__}, but "
@@ -256,19 +256,6 @@ def _gate_interface(
         )
     kept = {route.use_case for route in interface.routes}
     return frozenset(route.use_case for route in generated if route.use_case not in kept)
-
-
-def _serving_repository_type(model: type[Any], backend: StorePlugin) -> type[Any] | None:
-    """Return the repository class that will serve *model* on *backend*."""
-    registered = GeneratedCrud(model).registered_repository_type()
-    if registered is not None:
-        return registered
-    try:
-        return backend.repository_type
-    except AttributeError as exc:
-        raise ConfigError(
-            f"store plugin {type(backend).__name__} does not declare repository_type"
-        ) from exc
 
 
 def _reject_unsupported_include(

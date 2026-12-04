@@ -12,9 +12,7 @@ from loom.core.stores.catalog import store_binding
 from loom.core.stores.repository import (
     CursorCodec,
     RepositoryBuildContext,
-)
-from loom.core.stores.repository import (
-    build_repository_registration_module as build_main_repository_module,
+    RepositoryRegistrationModule,
 )
 from loom.core.stores.repository.cursor import register_cursor_codec
 from loom.core.stores.repository.registry import (
@@ -126,7 +124,7 @@ def build_sqlalchemy_repository_registration_module(
             )
         return repository_type()
 
-    register = build_main_repository_module(
+    register = RepositoryRegistrationModule.for_store(
         models=models,
         explicit_models=logical_models,
         build_registered_repository=_registered_builder,

@@ -12,13 +12,8 @@ from loom.composition.errors import ReservedBindingError
 from loom.connections.aws import AwsClients
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.model import LoomStruct
-from loom.core.stores.repository.registration import (
-    capability_keys,
-    register_repository_binding,
-)
-from loom.core.stores.repository.registry import (
-    RepositoryToken,
-)
+from loom.core.stores.repository.registration import RepositoryBindingSpec
+from loom.core.stores.repository.registry import RepositoryToken
 
 if TYPE_CHECKING:
     from loom.composition.application import Application
@@ -57,13 +52,8 @@ class Override:
             container.register_instance(self.key, self.value)
             return
         model = cast(type[LoomStruct], self.key)
-        register_repository_binding(
-            container=container,
-            model=model,
-            capability_keys=capability_keys(type(self.value), model),
-            binding_key=self.binding_key,
-            provider=lambda: self.value,
-        )
+        spec = RepositoryBindingSpec.serving(model, type(self.value))
+        spec.bind(container, lambda: self.value)
 
     @contextmanager
     def apply(self, container: LoomContainer) -> Generator[None]:

@@ -11,13 +11,16 @@ with nothing but the ``testing`` extra, and this conftest loads for it too.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from loom.core.model import LoomStruct
+from loom.core.stores.repository.registry import repository_for
 from tests.helpers.persistence import SessionManagerAt
+from tests.unit.core._doubles import RepositoryRegistrationFactory
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -155,3 +158,22 @@ def sqlite_manager_for(session_manager_at: SessionManagerAt) -> SessionManagerFa
         return manager
 
     return open_for
+
+
+@pytest.fixture
+def registered_repository() -> Iterator[RepositoryRegistrationFactory]:
+    attribute = "__loom_repository__"
+    absent = object()
+    previous: dict[type[LoomStruct], object] = {}
+
+    def register(model: type[LoomStruct], repository_type: type) -> type:
+        previous.setdefault(model, model.__dict__.get(attribute, absent))
+        return repository_for(model)(repository_type)
+
+    yield register
+
+    for model, value in previous.items():
+        if value is not absent:
+            setattr(model, attribute, value)
+        elif attribute in model.__dict__:
+            delattr(model, attribute)

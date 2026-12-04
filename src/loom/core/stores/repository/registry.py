@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomStruct
@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from loom.core.di.container import LoomContainer
 
 _LOOM_REPOSITORY_ATTR = "__loom_repository__"
+DefaultT = TypeVar("DefaultT", bound=type | None)
 
 
 @dataclass(frozen=True)
@@ -56,13 +57,22 @@ class RepositoryRegistration:
     no global mutable state is required.
 
     Capability DI keys (e.g. ``Readable[Product]``, custom Protocol classes)
-    are auto-detected from the repository class's direct bases at registration
-    time — no explicit ``contract`` parameter is needed.
+    are inferred from the repository class when
+    ``RepositoryRegistrationModule.for_store`` snapshots the store's bindings.
     """
 
     model: type[LoomStruct]
     repository_type: type[Any]
     builder: RepositoryBuilder | None = None
+
+    @staticmethod
+    def repository_type_for(model: type[LoomStruct], default: DefaultT) -> type | DefaultT:
+        """Resolve the repository class that serves a model in REST.
+
+        A registration declared on the model takes precedence over the supplied default.
+        """
+        registration = get_repository_registration(model)
+        return registration.repository_type if registration is not None else default
 
 
 @dataclass(frozen=True)
@@ -118,7 +128,7 @@ def repository_for(
     """
 
     def decorator(repository_type: type[Any]) -> type[Any]:
-        existing: RepositoryRegistration | None = getattr(model, _LOOM_REPOSITORY_ATTR, None)
+        existing = get_repository_registration(model)
         if existing is not None and existing.repository_type is not repository_type:
             raise InvalidValue(
                 f"Repository already registered for model {model.__qualname__}: "
@@ -129,12 +139,12 @@ def repository_for(
             repository_type=repository_type,
             builder=builder,
         )
-        model.__loom_repository__ = registration  # type: ignore[attr-defined]
+        setattr(model, _LOOM_REPOSITORY_ATTR, registration)
         return repository_type
 
     return decorator
 
 
 def get_repository_registration(model: type[LoomStruct]) -> RepositoryRegistration | None:
-    """Return the repository registration stored on ``model``, if any."""
-    return getattr(model, _LOOM_REPOSITORY_ATTR, None)
+    """Return the registration declared directly on the model, if any."""
+    return model.__dict__.get(_LOOM_REPOSITORY_ATTR)

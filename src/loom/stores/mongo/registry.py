@@ -21,9 +21,7 @@ from loom.core.stores.catalog import StoreKey
 from loom.core.stores.repository import (
     CursorCodec,
     RepositoryBuildContext,
-)
-from loom.core.stores.repository import (
-    build_repository_registration_module as build_main_repository_module,
+    RepositoryRegistrationModule,
 )
 from loom.core.stores.repository.cursor import register_cursor_codec
 from loom.core.stores.repository.registry import RepositoryRegistration
@@ -153,7 +151,7 @@ def build_mongo_repository_registration_module(
             return builder.build(repository_type, context.model)
         return repository_type()
 
-    register = build_main_repository_module(
+    register = RepositoryRegistrationModule.for_store(
         models=models,
         explicit_models=logical_models,
         build_registered_repository=_registered_builder,

@@ -128,10 +128,14 @@ from typing import Any, ClassVar
 import msgspec
 
 from loom.core.config import ConfigContext
-from loom.core.model import BaseModel
-from loom.core.model.introspection import get_id_attribute
+from loom.core.model import BaseModel, ModelDeclaration
 from loom.core.stores import StorePluginContext, StoreWiring
-from loom.core.stores.repository import RepositoryBuildContext, build_repository_registration_module
+from loom.core.stores.catalog import MODELS_ONLY, StoreCapabilities, StoreSpec
+from loom.core.stores.repository import (
+    RepositoryBuildContext,
+    RepositoryRegistration,
+    RepositoryRegistrationModule,
+)
 
 from billing_ledger.client import LedgerClient
 from billing_ledger.repository import RepositoryLedger
@@ -146,6 +150,9 @@ class LedgerBackend:
     name: ClassVar[str] = "ledger"
     repository_type: ClassVar[type[Any] | None] = RepositoryLedger
 
+    def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
+        return MODELS_ONLY
+
     def build(
         self, ctx: ConfigContext, models: Sequence[type[BaseModel]], context: StorePluginContext
     ) -> StoreWiring:
@@ -153,13 +160,21 @@ class LedgerBackend:
         store = context.catalog.served_by(self.name, context.store)
         cfg = store.decode(_LedgerConfig)
         client = LedgerClient(cfg.url, cfg.namespace)
+
+        def build_registered(
+            build_context: RepositoryBuildContext, registration: RepositoryRegistration
+        ) -> Any:
+            if registration.builder is not None:
+                return registration.builder(build_context)
+            return registration.repository_type(client, build_context.model)
+
         return StoreWiring(
             uow_factory=None,
-            repo_registration_module=build_repository_registration_module(
+            repo_registration_module=RepositoryRegistrationModule.for_store(
                 models=models,
-                build_registered_repository=lambda context, registration: _build(client, context),
+                build_registered_repository=build_registered,
                 default_repository_type=RepositoryLedger,
-                default_builder=lambda context: _build(client, context),
+                default_builder=lambda build_context: RepositoryLedger(client, build_context.model),
                 store=context.store,
             ),
             lifespan_init=lambda: _lifespan(client),
@@ -168,13 +183,9 @@ class LedgerBackend:
         )
 
 
-def _build(client: LedgerClient, context: RepositoryBuildContext) -> Any:
-    return RepositoryLedger(client, context.model)
-
-
 def _validate_identifiers(models: Sequence[type[BaseModel]]) -> None:
     for model in models:
-        get_id_attribute(model)  # a model without a primary key fails here, at startup
+        ModelDeclaration(model).id_attribute()
 
 
 @asynccontextmanager
@@ -220,7 +231,7 @@ and the post-commit actions that run once it has closed.
 Repositories declare what they can do by inheriting capability protocols:
 `Readable` (by primary key), `FieldReadable` (by any field), `Creatable`,
 `BulkCreatable`, `Updatable`, `Deletable`, `Listable` and `Countable`
-(`loom.core.stores.repository`). `capabilities_of(repository_type)`
+(`loom.core.stores.repository`). `RepositoryCapabilities(repository_type).standard_protocols()`
 is the single detector — the registration module binds a DI key per declared
 protocol, and the auto-CRUD gate mounts one operation per protocol:
 
@@ -242,17 +253,20 @@ The gate looks at the class that will serve the model — the explicit
   lacks, naming model and backend;
 - refuses an interface whose backend supports none of the five.
 
-```python
-from loom.core.stores.repository.registration import capabilities_of
+For this example, the detected protocols are `Readable`, `Creatable` and
+`BulkCreatable`, in that order.
 
-capabilities_of(LedgerRepository)  # (Readable, Creatable, BulkCreatable)
+```python
+from loom.core.stores.repository.registration import RepositoryCapabilities
+
+RepositoryCapabilities(LedgerRepository).standard_protocols()
 ```
 
-Swapping the `DefaultRepositoryBuilder` does not move the gate: it keeps
-reading the backend's `repository_type`, so a custom builder must declare the
-same capabilities or register its repositories explicitly. The registration
-helper still takes `default_repository_type`: that argument only chooses which
-repository the DI module builds, and it is the same class.
+The CRUD gate still reads the backend's `repository_type` when you supply a
+custom `DefaultRepositoryBuilder`. Its repositories must support the declared
+capabilities. Register repositories explicitly when a model needs a different
+capability set. The registration module calls `default_builder` to construct
+repositories and takes the standard capability keys from `default_repository_type`.
 
 ### `BulkCreatable`
 

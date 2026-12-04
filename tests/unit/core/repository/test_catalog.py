@@ -11,6 +11,7 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import RepositoryCatalog
 from loom.core.stores.repository.registry import RepositoryToken
 from loom.testing.overrides import Override
+from tests.unit.core.repository._doubles import CountingBuilder
 from tests.unit.core.repository.conftest import (
     LEDGER,
     AcmeInvoice,
@@ -19,7 +20,6 @@ from tests.unit.core.repository.conftest import (
     AcmeSharedDefault,
     AcmeSharedLedger,
     AcmeUnserved,
-    CountingBuilder,
 )
 
 
