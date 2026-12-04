@@ -43,7 +43,6 @@ from loom.core.stores.repository.registration import (
     RepositoryRegistrationModule,
 )
 from loom.core.stores.repository.registry import (
-    DefaultRepositoryBuilder,
     RepositoryBuildContext,
     RepositoryBuilder,
     RepositoryRegistration,
@@ -70,7 +69,6 @@ __all__ = [
     "RepositoryCapabilities",
     "RepositoryDecorator",
     "RepositoryRegistrationModule",
-    "DefaultRepositoryBuilder",
     "RepositoryBuildContext",
     "RepositoryBuilder",
     "RepositoryCatalog",

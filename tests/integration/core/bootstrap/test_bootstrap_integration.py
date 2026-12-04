@@ -18,7 +18,6 @@ Infrastructure:
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import cast
 
 import pytest
@@ -26,15 +25,11 @@ import pytest
 from loom.core.bootstrap.kernel import create_kernel
 from loom.core.errors import NotFound
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.use_case import Input
 from loom.core.use_case.markers import LoadById
 from loom.core.use_case.use_case import UseCase
-from loom.stores.sqlalchemy import build_sqlalchemy_repository_registration_module
-from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from tests.helpers.persistence import open_session_manager_at
 from tests.integration.fake_repo.product.model import Product
 from tests.integration.fake_repo.product.schemas import CreateProduct
 
@@ -68,33 +63,6 @@ class _LoadByIdUC(UseCase[Product, str]):
         product: Product = LoadById(Product, by="product_id"),
     ) -> str:
         return product.name
-
-
-@pytest.fixture
-async def sa_env(tmp_path: Path):  # type: ignore[no-untyped-def]
-    """Yield a (session_manager, repo_module) for SQLite in-memory tests."""
-    reset_registry()
-    compile_all(Product)
-    db_path = tmp_path / "bootstrap_test.sqlite"
-    database_url = f"sqlite+aiosqlite:///{db_path}"
-
-    manager = open_session_manager_at(database_url)
-    async with manager.engine.begin() as conn:
-        await conn.run_sync(get_metadata().create_all)
-
-    repo_module = build_sqlalchemy_repository_registration_module(
-        manager, (Product,), cursor_codec=CursorCodec(signing="ephemeral")
-    )
-
-    try:
-        yield manager, repo_module
-    finally:
-        async with manager.engine.begin() as conn:
-            await conn.run_sync(get_metadata().drop_all)
-        await manager.close()
-        reset_registry()
-        if db_path.exists():
-            db_path.unlink()
 
 
 # ---------------------------------------------------------------------------

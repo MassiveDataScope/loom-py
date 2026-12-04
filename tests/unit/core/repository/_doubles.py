@@ -10,7 +10,8 @@ from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import BulkCreatable, Creatable, Readable
-from loom.core.stores.repository.registry import DefaultRepositoryBuilder, RepositoryBuildContext
+from loom.core.stores.repository.registry import RepositoryBuildContext
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 
 
 class RepositoryContainerFactory(Protocol):
@@ -19,8 +20,7 @@ class RepositoryContainerFactory(Protocol):
         served_models: Mapping[StoreKey, Sequence[type[BaseModel]]],
         *,
         explicit_models: Sequence[type[LoomStruct]] = (),
-        default_repository_type: type | None = None,
-        default_builder: DefaultRepositoryBuilder | None = None,
+        repository_type: type = object,
         container: LoomContainer | None = None,
     ) -> LoomContainer: ...
 
@@ -59,6 +59,14 @@ class Product(Order):
 
 
 class Return(Order):
+    pass
+
+
+class OrderView(LoomStruct):
+    id: int
+
+
+class OrderViewRepository(SQLAlchemyRepository[OrderView, int]):
     pass
 
 
@@ -106,15 +114,14 @@ class CountingDecorator:
 
 
 class CountingBuilder:
-    """A default repository builder that records every repository it builds."""
+    """A store repository builder that records every repository it builds."""
 
-    def __init__(self, repository_type: type = object) -> None:
-        self.repository_type = repository_type
+    def __init__(self) -> None:
         self.builds: Counter[type] = Counter()
         self.instances: list[object] = []
 
-    def __call__(self, context: RepositoryBuildContext) -> object:
+    def __call__(self, context: RepositoryBuildContext, /) -> object:
         self.builds[context.model] += 1
-        instance = self.repository_type()
+        instance = context.repository_type()
         self.instances.append(instance)
         return instance

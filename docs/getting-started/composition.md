@@ -431,7 +431,7 @@ happens to a key you bind depends on who owns it:
 | Key | A binding in your `Installer` |
 |---|---|
 | `JobService` | kept: the framework's default (Celery or inline) is built and registered only when nothing is bound |
-| A model's repository, `RepositoryToken(Order)` | kept; the usual way to replace one is `repository_for` or a custom `DefaultRepositoryBuilder` (keyed `(DefaultRepositoryBuilder, store)` for a store other than `default`) |
+| A model's repository, `RepositoryToken(Order)` | kept; the usual way to replace one is `repository_for` or a custom `RepositoryBuilder` (keyed `(RepositoryBuilder, store)` for a store other than `default`), which builds the store's default and registered repositories of its family |
 | A capability key such as `Listable[Order]`, on its own | refused: startup fails with a `ConfigError` naming `Override.repository`. Every capability key is an alias of the model's repository; to substitute a double use `loom.testing.Override.repository` |
 | `CachedCalls`, `RepositoryDecorator` | kept |
 | `SessionManager` and `MongoSessions`, also keyed `(…, store)` for any declared store, `SqlQueryService`, `CallerBoundSql`, `Observability`, `ElevationSink`, `UseCaseExecutor`, `UseCaseRegistry`, `ApplicationInvoker` | reserved: startup fails with a typed reserved-binding error naming the key |

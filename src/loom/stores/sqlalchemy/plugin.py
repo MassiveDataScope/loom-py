@@ -405,7 +405,7 @@ class SQLAlchemyStorePlugin:
     """
 
     name: ClassVar[str] = SQLALCHEMY_BACKEND
-    repository_type: ClassVar[type[Any] | None] = SQLAlchemyRepository
+    repository_type: ClassVar[type[Any]] = SQLAlchemyRepository
 
     def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
         """Describe SQLAlchemy: models and rollback, whatever *spec* says."""
@@ -449,7 +449,10 @@ class SQLAlchemyStorePlugin:
             check: Callable[[], Awaitable[None]] = store.probe_connection
         else:
             module = build_sqlalchemy_repository_registration_module(
-                session_manager, models, cursor_codec=context.cursor_codec
+                session_manager,
+                models,
+                cursor_codec=context.cursor_codec,
+                repository_type=self.repository_type,
             )
             prepare = store.prepare_models
             check = store.run_startup_checks

@@ -20,7 +20,7 @@ from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.persistence import build_backend
 from tests.helpers.silent_endpoint import silent_endpoint  # noqa: F401 - pytest fixture
 
-from .conftest import Product
+from .doubles import Product
 
 _REQUIRED = {"region": OTHER_REGION, "table": "products"}
 

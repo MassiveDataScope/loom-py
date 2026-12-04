@@ -23,8 +23,8 @@ from loom.core.stores.repository.capabilities import (
     Updatable,
 )
 from loom.core.stores.repository.registry import (
-    DefaultRepositoryBuilder,
     RepositoryBuildContext,
+    RepositoryBuilder,
     RepositoryRegistration,
     RepositoryToken,
     get_repository_registration,
@@ -134,60 +134,42 @@ class RepositoryCapabilities:
 
 @dataclass(frozen=True, slots=True)
 class RepositoryBindingSpec:
-    """Describe one model's repository binding and its capability aliases."""
+    """Describe one model's repository binding, the class it builds and its capability aliases."""
 
     binding_key: RepositoryToken
     capability_keys: tuple[Any, ...]
-    registration: RepositoryRegistration | None = None
+    registration: RepositoryRegistration
 
     @classmethod
-    def serving(
-        cls,
-        model: type[LoomStruct],
-        repository_type: type,
-        registration: RepositoryRegistration | None = None,
-    ) -> RepositoryBindingSpec:
-        """Describe the binding for a model and the capabilities of its repository class.
-
-        An optional registration makes `provider()` use the registered builder.
-        """
+    def serving(cls, registration: RepositoryRegistration) -> RepositoryBindingSpec:
+        """Describe the binding with the registered repository's standard and custom keys."""
         return cls(
-            binding_key=RepositoryToken(model),
-            capability_keys=RepositoryCapabilities(repository_type).keys_for(model),
+            binding_key=RepositoryToken(registration.model),
+            capability_keys=RepositoryCapabilities(registration.repository_type).keys_for(
+                registration.model
+            ),
             registration=registration,
         )
 
     @classmethod
-    def default(
-        cls, model: type[BaseModel], default_repository_type: type | None
-    ) -> RepositoryBindingSpec:
+    def default(cls, model: type[BaseModel], repository_type: type) -> RepositoryBindingSpec:
         """Describe the binding for a default-built model using the backend's standard keys."""
-        keys = (
-            ()
-            if default_repository_type is None
-            else RepositoryCapabilities(default_repository_type).standard_keys_for(model)
+        return cls(
+            binding_key=RepositoryToken(model),
+            capability_keys=RepositoryCapabilities(repository_type).standard_keys_for(model),
+            registration=RepositoryRegistration(model=model, repository_type=repository_type),
         )
-        return cls(binding_key=RepositoryToken(model), capability_keys=keys)
 
-    def provider(
-        self,
-        container: LoomContainer,
-        *,
-        build_registered_repository: Callable[
-            [RepositoryBuildContext, RepositoryRegistration], Any
-        ],
-        builder_key: object,
-    ) -> Callable[[], Any]:
-        """Build a provider that looks up the repository decorator on resolution."""
-        model = self.binding_key.model
-        context = RepositoryBuildContext(model=model, container=container)
-        registration = self.registration
+    def provider(self, container: LoomContainer, builder: RepositoryBuilder) -> Callable[[], Any]:
+        """Build a provider that builds the repository and looks up its decorator on resolution."""
+        context = RepositoryBuildContext(
+            model=self.binding_key.model,
+            container=container,
+            repository_type=self.registration.repository_type,
+        )
 
         def provide() -> Any:
-            if registration is not None:
-                repository = build_registered_repository(context, registration)
-            else:
-                repository = container.resolve(builder_key)(context)
+            repository = builder(context)
             decorator = container.resolve_or_none(RepositoryDecorator)
             return repository if decorator is None else decorator(repository)
 
@@ -217,13 +199,14 @@ class RepositoryRegistrationModule:
     """Snapshot repository bindings for a store and install them into a container.
 
     Explicit registrations bind their declaring model. The remaining persistible
-    models use the store's default builder and expose only standard capabilities.
+    models are built by the store's builder and expose only standard capabilities.
     """
 
     specs: tuple[RepositoryBindingSpec, ...]
-    build_registered_repository: Callable[[RepositoryBuildContext, RepositoryRegistration], Any]
-    default_builder: DefaultRepositoryBuilder
+    builder: RepositoryBuilder
+    repository_type: type[Any]
     store: StoreKey
+    dependencies: Callable[[LoomContainer], None] | None = None
 
     @classmethod
     def for_store(
@@ -231,41 +214,63 @@ class RepositoryRegistrationModule:
         *,
         models: Sequence[type[BaseModel]],
         explicit_models: Sequence[type[LoomStruct]] = (),
-        build_registered_repository: Callable[
-            [RepositoryBuildContext, RepositoryRegistration], Any
-        ],
-        default_repository_type: type | None = None,
-        default_builder: DefaultRepositoryBuilder,
+        builder: RepositoryBuilder,
+        repository_type: type[Any],
         store: StoreKey,
+        dependencies: Callable[[LoomContainer], None] | None = None,
     ) -> RepositoryRegistrationModule:
-        """Snapshot registered and default bindings before container installation."""
+        """Snapshot registered and default bindings before container installation.
+
+        Args:
+            models: Persistible models the store serves.
+            explicit_models: Extra models with explicit ``repository_for`` registrations.
+            builder: The store's builder, registered under
+                ``store_binding(RepositoryBuilder, store)`` unless one is there already.
+            repository_type: The store's repository base class: the class default
+                models are built as, and the family whose registered subclasses the
+                store's builder builds.
+            store: Key of the store the repositories belong to.
+            dependencies: Registers the store's own infrastructure; runs only after
+                every binding's builder is chosen, so a failed builder selection
+                leaves the container as it was.
+        """
         specs: dict[type[LoomStruct], RepositoryBindingSpec] = {}
         for model in dict.fromkeys((*explicit_models, *models)):
             registration = get_repository_registration(model)
             if registration is not None:
-                specs[registration.model] = RepositoryBindingSpec.serving(
-                    registration.model, registration.repository_type, registration
-                )
+                specs[registration.model] = RepositoryBindingSpec.serving(registration)
 
         for model in models:
             if model not in specs:
-                specs[model] = RepositoryBindingSpec.default(model, default_repository_type)
+                specs[model] = RepositoryBindingSpec.default(model, repository_type)
         return cls(
             specs=tuple(specs.values()),
-            build_registered_repository=build_registered_repository,
-            default_builder=default_builder,
+            builder=builder,
+            repository_type=repository_type,
             store=store,
+            dependencies=dependencies,
         )
 
     def __call__(self, container: LoomContainer) -> None:
-        """Register the store-keyed builder and install repository providers."""
-        builder_key = store_binding(DefaultRepositoryBuilder, self.store)
+        """Register the store-keyed builder and install repository providers.
+
+        Choose each binding's builder once before registering any dependencies or
+        bindings. Look up the store builder only when a repository is built, so
+        its dependencies may also be registered after this module.
+        """
+        builder_key = store_binding(RepositoryBuilder, self.store)
+
+        def store_lookup(context: RepositoryBuildContext) -> Any:
+            return container.resolve(builder_key)(context)
+
+        selections = [
+            (spec, spec.registration.builder_for(store_lookup, self.repository_type))
+            for spec in self.specs
+        ]
+        if self.dependencies is not None:
+            self.dependencies(container)
         if not container.is_registered(builder_key):
-            container.register_instance(builder_key, self.default_builder)
-        for spec in self.specs:
-            provider = spec.provider(
-                container,
-                build_registered_repository=self.build_registered_repository,
-                builder_key=builder_key,
-            )
-            spec.bind(container, provider)
+            container.register_instance(builder_key, self.builder)
+
+        for spec, builder in selections:
+            spec.bind(container, spec.provider(container, builder))

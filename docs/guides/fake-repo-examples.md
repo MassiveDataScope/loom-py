@@ -31,15 +31,19 @@ Custom repository pattern:
 - `repository_for(...)` also works for non-persistible logical types:
   - use `LoomStruct` for neutral internal structs
   - use `Response` for API-facing structs that should serialize in `camelCase`
-- The SQLAlchemy bootstrap module now registers `DefaultRepositoryBuilder` with
-  `SQLAlchemyDefaultRepositoryBuilder` as the current fallback for `BaseModel`.
-- That fallback keeps `SessionManager` inside the SQLAlchemy adapter, so SQLAlchemy
+- The SQLAlchemy store module registers `SQLAlchemyRepositoryBuilder` as the store's
+  `RepositoryBuilder`. It builds `RepositoryBuildContext.repository_type`:
+  `SQLAlchemyRepository` for a model without registration, the registered
+  subclass for a model registered with one.
+- That builder keeps `SessionManager` inside the SQLAlchemy adapter, so SQLAlchemy
   construction details do not leak into the core repository contract.
-- To replace the project-wide backend, register another `DefaultRepositoryBuilder`
-  implementation in the container; `UseCase[Model, Result]` will continue to
-  resolve `self.main_repo` through that new base repository.
-- Explicit `repository_for(...)` bindings still take precedence for both
-  persistible and non-persistible types.
-- When a custom repository needs more constructor dependencies than the default
-  class path supports, use `repository_for(..., builder=...)` and resolve those
+- To replace how a store builds its repositories, register another
+  `RepositoryBuilder` implementation in the container. It builds the store's
+  default repositories and the registered subclasses of its repository class,
+  so it builds `context.repository_type`; `UseCase[Model, Result]` keeps
+  resolving `self.main_repo` through it.
+- A registered class outside the store's repository family is called with no
+  arguments; one that needs arguments declares `repository_for(..., builder=...)`.
+- When a custom repository needs more constructor dependencies than the store's
+  builder passes, use `repository_for(..., builder=...)` and resolve those
   dependencies from `RepositoryBuildContext.container`.

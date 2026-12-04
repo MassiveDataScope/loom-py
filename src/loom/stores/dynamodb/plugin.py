@@ -78,7 +78,7 @@ class DynamoDBStorePlugin:
     """
 
     name: ClassVar[str] = "dynamodb"
-    repository_type: ClassVar[type[Any] | None] = DynamoDBRepository
+    repository_type: ClassVar[type[Any]] = DynamoDBRepository
 
     def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
         """Describe DynamoDB: models, without rollback or cursor paging, whatever *spec* says."""
@@ -118,7 +118,12 @@ class DynamoDBStorePlugin:
             uow_factory=DynamoDBUnitOfWorkFactory(),
             prepare_models=_prepare_models,
             repo_registration_module=build_dynamodb_repository_registration_module(
-                client, dynamo_cfg.table, models, store=spec.key, executor=executor
+                client,
+                dynamo_cfg.table,
+                models,
+                store=spec.key,
+                repository_type=self.repository_type,
+                executor=executor,
             ),
             lifespan_init=lambda: _lifespan(executor),
             readiness=lambda: _readiness(client, dynamo_cfg.table, executor),

@@ -8,15 +8,67 @@
   `RepositoryRegistrationModule.for_store(...)`, which returns a callable module.
   Replace `capabilities_of(T)` with `RepositoryCapabilities(T).standard_protocols()`
   and `capability_keys(T, model)` with `RepositoryCapabilities(T).keys_for(model)`.
-  Replace `register_repository_binding(...)` with
-  `RepositoryBindingSpec.serving(model, repository_type).bind(container, provider)`.
+  Create `registration = RepositoryRegistration(model=model, repository_type=repository_type)`
+  and replace `register_repository_binding(...)` with
+  `RepositoryBindingSpec.serving(registration).bind(container, provider)`.
   If you supplied your own `capability_keys`, use
-  `RepositoryBindingSpec(binding_key=RepositoryToken(model), capability_keys=keys).bind(container, provider)`.
-  Import `RepositoryBindingSpec` from `loom.core.stores.repository.registration`.
+  `RepositoryBindingSpec(binding_key=RepositoryToken(model), capability_keys=keys, registration=registration).bind(container, provider)`.
+  Import `RepositoryBindingSpec` from `loom.core.stores.repository.registration` and
+  `RepositoryRegistration` from `loom.core.stores.repository.registry`.
   If you supplied a custom primary `binding_key`, move primary registrations,
   overrides, and lookups to `RepositoryToken(model)`, imported from
   `loom.core.stores.repository.registry`. To keep the old key for lookups,
   register it as an alias of the token after binding.
+- **repository:** every repository, default or registered, is built by one call,
+  `builder(context)`. `RepositoryBuilder` (`loom.core.stores.repository`) is one
+  `Protocol`, `__call__(self, context, /)`, replacing both `DefaultRepositoryBuilder` and
+  the `Callable` alias of the same name, with no alias. The store builders are renamed
+  `SQLAlchemyRepositoryBuilder`, `DynamoDBRepositoryBuilder` and `MongoRepositoryBuilder`
+  (from `SQLAlchemyDefaultRepositoryBuilder`, `DynamoDBDefaultRepositoryBuilder` and
+  `MongoDefaultRepositoryBuilder`); each builds `context.repository_type`.
+  `MongoDefaultRepositoryBuilder.build` and `loom.stores.mongo.registry.collection_name`
+  are removed. `RepositoryBuildContext` takes a required keyword-only `repository_type`:
+  the store's repository class for a default model, the registered class otherwise.
+  `RepositoryRegistrationModule.for_store(*, models, explicit_models=(), builder,
+  repository_type, store)` replaces `build_registered_repository=`, `default_builder=`
+  and the optional `default_repository_type=`. The replacement `repository_type=`
+  is required by `for_store` and the three store module factories. Pass
+  `SQLAlchemyRepository` for SQLAlchemy, `DynamoDBRepository` for DynamoDB, or
+  `MongoRepository` for Mongo. Use your own repository base for a custom store.
+  A registered class must subclass that base to use the store builder.
+  `RepositoryRegistration.builder_for(store_builder, store_repository_type)` chooses a
+  registration's builder: its own `builder`, else the store's for a subclass of the
+  store's repository class, else the class called with no arguments.
+  A builder registered under `store_binding(RepositoryBuilder, store)` now builds the
+  registered repositories of its family as well as the default ones.
+  When `RepositoryRegistration.builder_for` selects the store builder for a
+  non-persistible model, it raises `InvalidType` with
+  `<StoreRepository> cannot serve non-persistible type <Model>`.
+  This happens during module installation, before `seal()`, and applies to
+  default bindings and registered classes using the store builder, including
+  DynamoDB and Mongo subclasses.
+  If builder selection raises `InvalidType`, the installation leaves the
+  container unchanged: selection runs before the store's own dependencies
+  (session manager, cursor codec) are registered, so with both faults present
+  the `InvalidType` is raised, not the codec `ConfigError`.
+  `build_repository_harness` raises the same `InvalidType` for non-persistible
+  models that select the SQLAlchemy builder. Supply a repository instance or a
+  declared builder to serve such a model. The harness calls a registered class
+  outside the SQLAlchemy family with no arguments when it has no declared builder.
+  It previously passed the SQLAlchemy keywords.
+  **Migration:** rename the imports; import `RepositoryBuilder` where you imported
+  `DefaultRepositoryBuilder` and key a swapped builder
+  `store_binding(RepositoryBuilder, store)`. A swapped builder builds
+  `context.repository_type`, not a class of its own, or a registered subclass loses its
+  methods. Pass `repository_type=` to the registration module builders and to
+  `RepositoryBuildContext`. Pass a store backend's builder as `builder=` and its
+  repository class as `repository_type=` to `for_store`. A registered class outside the
+  store's family whose constructor takes arguments declares
+  `repository_for(..., builder=...)`. Direct calls to
+  `SQLAlchemyRepositoryBuilder`, `DynamoDBRepositoryBuilder` or
+  `MongoRepositoryBuilder` assume a context already validated by
+  `RepositoryRegistration.builder_for` because those builders no longer check
+  whether the model is persistible.
 - **repository:** `get_repository_registration(Sub)` returns `None` if only a
   parent model is registered. A store serving only the subclass no longer binds
   the parent's repository keys.

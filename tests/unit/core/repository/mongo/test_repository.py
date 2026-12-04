@@ -41,18 +41,11 @@ from loom.testing import make
 from tests.helpers.driver_errors import ROW_VALUE, is_raised_unchained
 
 from ._fake import FakeCollection, FakeMongoClient
-from .conftest import Article
-from .doubles import Counter
+from .doubles import AcmeMongoNote, Article, ArticleCreate, Counter, NoteCreate
 
 pytestmark = pytest.mark.asyncio
 
 _CODEC = CursorCodec(signing="ephemeral")
-
-
-class ArticleCreate(BaseModel):
-    slug: str
-    title: str
-    views: int = 0
 
 
 class PlainArticleCreate(msgspec.Struct, omit_defaults=True):
@@ -115,23 +108,6 @@ class InvoiceCreate(BaseModel):
     id: UUID
     amount: Decimal
     issued_on: date
-
-
-class AcmeMongoNote(BaseModel):
-    """Model whose key is minted by loom: ``ServerDefault.UUID4`` plus a NOW column."""
-
-    __tablename__ = "notes"
-
-    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
-    body: str = ColumnField(length=64)
-    created_at: datetime | None = ColumnField(
-        server_default=ServerDefault.NOW, nullable=True, default=None
-    )
-
-
-class NoteCreate(BaseModel):
-    body: str
-    id: str | None = None
 
 
 class Stamped(TimestampedModel):

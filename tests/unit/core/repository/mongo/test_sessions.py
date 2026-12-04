@@ -17,7 +17,7 @@ from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork, MongoUnitOfWorkFactory
 
 from ._fake import FakeMongoClient
-from .conftest import Article
+from .doubles import Article
 
 AUDIT = StoreKey("audit")
 

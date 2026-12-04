@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 
@@ -13,21 +13,30 @@ from loom.composition import AppConfig, Application, Project
 from loom.core.bootstrap.bootstrap import BootstrapError
 from loom.core.command import Command
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.di.container import BindingKey, LoomContainer
+from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.discovery.base import AppComponents
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
-from loom.core.stores.catalog import StoreKey
-from loom.core.stores.repository import DefaultRepositoryBuilder, RepoFor, RepositoryBuildContext
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_binding
+from loom.core.stores.repository import (
+    CursorCodec,
+    RepoFor,
+    RepositoryBuildContext,
+    RepositoryBuilder,
+    repository_for,
+)
 from loom.core.use_case import Input, UseCase
 from loom.core.use_case.errors import UncomposedWriteStore
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestInterface
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
+from loom.testing import make
 from tests.helpers.composition import Serving, composition_project
 
 pytestmark = pytest.mark.timeout(30)
@@ -147,12 +156,36 @@ def _rows(database: Path) -> dict[str, int]:
 
 
 class _RecordingBuilder:
-    def __init__(self) -> None:
+    def __init__(self, store: StoreKey) -> None:
+        self.store = store
         self.models: set[type[Any]] = set()
 
-    def __call__(self, context: RepositoryBuildContext) -> object:
+    def __call__(self, context: RepositoryBuildContext, /) -> object:
+        assert context.container is not None
+        builder = make(
+            SQLAlchemyRepositoryBuilder,
+            session_manager=context.container.resolve(store_binding(SessionManager, self.store)),
+            cursor_codec=context.container.resolve(CursorCodec),
+        )
         self.models.add(context.model)
-        return object()
+        return builder(context)
+
+
+class AcmeLedgerStoreTransfer(BaseModel):
+    __tablename__ = "per_store_transfers"
+    __store__ = "ledger"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+
+
+class TransferLookup(Protocol):
+    def lookup(self) -> str: ...
+
+
+@repository_for(AcmeLedgerStoreTransfer)
+class _TransferRepository(SQLAlchemyRepository[AcmeLedgerStoreTransfer, int], TransferLookup):
+    def lookup(self) -> str:
+        return "transfer"
 
 
 class AcmeBackendNamedAudit(BaseModel):
@@ -305,18 +338,17 @@ class TestPerStoreWiring:
                 await application.kernel.invoker.invoke(_ViaDefaultService)
 
     @pytest.mark.parametrize(
-        ("key", "served"),
+        ("store", "served"),
         [
-            pytest.param(DefaultRepositoryBuilder, _Account, id="default-store"),
-            pytest.param(
-                (DefaultRepositoryBuilder, _LEDGER), AcmeLedgerStoreEntry, id="ledger-store"
-            ),
+            pytest.param(DEFAULT_STORE, _Account, id="default-store"),
+            pytest.param(_LEDGER, AcmeLedgerStoreEntry, id="ledger-store"),
         ],
     )
     def test_a_caller_builder_builds_the_repositories_of_its_store_only(
-        self, databases: tuple[Path, Path], key: BindingKey, served: type[BaseModel]
+        self, databases: tuple[Path, Path], store: StoreKey, served: type[BaseModel]
     ) -> None:
-        builder = _RecordingBuilder()
+        builder = _RecordingBuilder(store)
+        key = store_binding(RepositoryBuilder, store)
 
         container = _compose(
             databases, (lambda c: c.register_instance(key, builder),)
@@ -325,6 +357,22 @@ class TestPerStoreWiring:
             container.resolve_repo(model)
 
         assert builder.models == {served}
+
+    def test_a_swapped_store_builder_builds_the_registered_family_repositories_of_its_store(
+        self, databases: tuple[Path, Path]
+    ) -> None:
+        builder = _RecordingBuilder(_LEDGER)
+        key = store_binding(RepositoryBuilder, _LEDGER)
+        adapter = Serving(
+            _Account,
+            AcmeLedgerStoreTransfer,
+            overrides=(lambda c: c.register_instance(key, builder),),
+        )
+
+        container = _project(databases).compose(adapter).kernel.container
+        capability = container.resolve(TransferLookup)
+
+        assert (capability.lookup(), builder.models) == ("transfer", {AcmeLedgerStoreTransfer})
 
     async def test_two_stores_on_one_backend_keep_one_readiness_probe_each(
         self,

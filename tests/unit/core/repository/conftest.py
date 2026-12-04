@@ -11,7 +11,6 @@ from loom.core.model import BaseModel, ColumnField, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import RepositoryCatalog
 from loom.core.stores.repository.registration import RepositoryRegistrationModule
-from loom.core.stores.repository.registry import DefaultRepositoryBuilder
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.repository._doubles import (
     ORDER_MODELS,
@@ -87,8 +86,7 @@ def repository_container(builder: CountingBuilder) -> RepositoryContainerFactory
         served_models: Mapping[StoreKey, Sequence[type[BaseModel]]],
         *,
         explicit_models: Sequence[type[LoomStruct]] = (),
-        default_repository_type: type | None = None,
-        default_builder: DefaultRepositoryBuilder | None = None,
+        repository_type: type = object,
         container: LoomContainer | None = None,
     ) -> LoomContainer:
         if container is None:
@@ -97,9 +95,8 @@ def repository_container(builder: CountingBuilder) -> RepositoryContainerFactory
             RepositoryRegistrationModule.for_store(
                 models=models,
                 explicit_models=explicit_models,
-                build_registered_repository=lambda _, registration: registration.repository_type(),
-                default_repository_type=default_repository_type,
-                default_builder=builder if default_builder is None else default_builder,
+                builder=builder,
+                repository_type=repository_type,
                 store=store,
             )(container)
         return container
@@ -134,24 +131,13 @@ def default_order_bindings(repository_container: RepositoryContainerFactory) -> 
     return repository_container(
         ORDER_MODELS,
         explicit_models=(UrgentOrder,),
-        default_repository_type=DefaultOrderRepository,
+        repository_type=DefaultOrderRepository,
     )
 
 
 @pytest.fixture
-def bulk_order_builder() -> CountingBuilder:
-    return CountingBuilder(BulkOrderRepository)
-
-
-@pytest.fixture
-def bulk_order_bindings(
-    repository_container: RepositoryContainerFactory, bulk_order_builder: CountingBuilder
-) -> LoomContainer:
-    return repository_container(
-        ORDER_MODELS,
-        default_repository_type=BulkOrderRepository,
-        default_builder=bulk_order_builder,
-    )
+def bulk_order_bindings(repository_container: RepositoryContainerFactory) -> LoomContainer:
+    return repository_container(ORDER_MODELS, repository_type=BulkOrderRepository)
 
 
 @pytest.fixture

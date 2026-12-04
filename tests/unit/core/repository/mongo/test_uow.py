@@ -28,8 +28,7 @@ from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 
 from ._fake import FakeMongoClient
-from .conftest import Article
-from .test_repository import ArticleCreate
+from .doubles import Article, ArticleCreate
 
 pytestmark = pytest.mark.asyncio
 

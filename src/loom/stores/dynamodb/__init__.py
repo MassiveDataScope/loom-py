@@ -1,5 +1,5 @@
 from loom.stores.dynamodb.registry import (
-    DynamoDBDefaultRepositoryBuilder,
+    DynamoDBRepositoryBuilder,
     build_dynamodb_repository_registration_module,
 )
 from loom.stores.dynamodb.repository import DynamoDBRepository
@@ -9,7 +9,7 @@ from loom.stores.dynamodb.uow import (
 )
 
 __all__ = [
-    "DynamoDBDefaultRepositoryBuilder",
+    "DynamoDBRepositoryBuilder",
     "DynamoDBUnitOfWork",
     "DynamoDBUnitOfWorkFactory",
     "DynamoDBRepository",

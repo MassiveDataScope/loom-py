@@ -15,7 +15,7 @@ from tests.helpers.aws import moto_client
 from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.dynamodb import MotoTable
 
-from .conftest import Product, ProductCreate, ProductUpdate
+from .doubles import Product, ProductCreate, ProductUpdate
 
 pytestmark = pytest.mark.asyncio
 

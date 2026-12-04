@@ -35,6 +35,7 @@ from tests.helpers.loggers import (  # noqa: F401
 
 if TYPE_CHECKING:
     from loom.core.stores.database import SchemaConfig
+    from loom.core.stores.repository import CursorCodec
     from loom.stores.sqlalchemy.plugin import _Store
     from loom.stores.sqlalchemy.session_manager import SessionManager
     from tests.helpers.persistence import CheckStoreAt, SessionManagerAt
@@ -49,6 +50,13 @@ _GOLDEN_DIR = Path(__file__).parent / "golden"
 _PLANS_DIR = _GOLDEN_DIR / "plans"
 _OUTPUTS_DIR = _GOLDEN_DIR / "outputs"
 _BUILTIN_RESOLVER_NAMES = tuple(resolver.name for resolver in built_in_resolvers())
+
+
+@pytest.fixture
+def ephemeral_cursor_codec() -> CursorCodec:
+    from loom.core.stores.repository import CursorCodec
+
+    return CursorCodec(signing="ephemeral")
 
 
 @pytest.fixture

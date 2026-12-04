@@ -23,7 +23,7 @@ from loom.stores.mongo.repository import MongoCollection, MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 
 from ._fake import FakeCollection, FakeMongoClient
-from .conftest import Article
+from .doubles import Article
 
 pytestmark = pytest.mark.timeout(30)
 

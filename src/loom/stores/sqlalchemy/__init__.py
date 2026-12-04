@@ -9,7 +9,7 @@ from loom.stores.sqlalchemy.model import (
 )
 from loom.stores.sqlalchemy.projection import Projection
 from loom.stores.sqlalchemy.registry import (
-    SQLAlchemyDefaultRepositoryBuilder,
+    SQLAlchemyRepositoryBuilder,
     build_sqlalchemy_repository_registration_module,
 )
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
@@ -29,7 +29,7 @@ __all__ = [
     "SessionSettings",
     "SupportsPostCommit",
     "TimestampMixin",
-    "SQLAlchemyDefaultRepositoryBuilder",
+    "SQLAlchemyRepositoryBuilder",
     "create_store_engine",
     "build_sqlalchemy_repository_registration_module",
     "transactional",

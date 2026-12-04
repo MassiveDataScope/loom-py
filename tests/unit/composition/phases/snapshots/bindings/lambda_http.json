@@ -30,11 +30,6 @@
       "resolved": "CursorCodec",
       "scope": "APPLICATION"
     },
-    "DefaultRepositoryBuilder": {
-      "provider": "LoomContainer.register_instance.<locals>.<lambda>",
-      "resolved": "SQLAlchemyDefaultRepositoryBuilder",
-      "scope": "APPLICATION"
-    },
     "Environment": {
       "provider": "LoomContainer.register_instance.<locals>.<lambda>",
       "resolved": "Environment",
@@ -48,6 +43,11 @@
     "Observability": {
       "provider": "LoomContainer.register_instance.<locals>.<lambda>",
       "resolved": "Observability",
+      "scope": "APPLICATION"
+    },
+    "RepositoryBuilder": {
+      "provider": "LoomContainer.register_instance.<locals>.<lambda>",
+      "resolved": "SQLAlchemyRepositoryBuilder",
       "scope": "APPLICATION"
     },
     "RepositoryCatalog": {
