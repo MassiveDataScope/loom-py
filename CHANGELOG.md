@@ -52,7 +52,9 @@
 - **prefect:** a flow or deployment name that is empty or contains `/`
   raises `ValueError` when the flow is built; Prefect already refused a flow
   name with `/`. A notifications flag that is neither a boolean nor its text
-  (for example `""`) is a `ValueError` instead of reading as `false`.
+  (for example `""`) is a `ValueError` instead of reading as `false`. In a
+  YAML declaration, an `etl:` that is not a non-empty string (a number, `""`)
+  is a `ConfigError` instead of being converted or replaced by the file name.
 
 # 🚀 Releases 9.1.0 to 11.0.0
 

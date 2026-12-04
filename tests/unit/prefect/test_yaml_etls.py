@@ -383,7 +383,7 @@ class TestFlowAndDeploymentKeys:
             pytest.param(
                 "deployment: daily\n", "'deployment' requires 'flow'", id="deployment_alone"
             ),
-            pytest.param("flow: 2024\n", "'flow' must be a string", id="non_string_flow"),
+            pytest.param("flow: 2024\n", "'flow' must be a non-empty string", id="non_string_flow"),
             pytest.param(
                 "flow: market-ads\ndeployment: daily/replay\n",
                 "free of '/'",
@@ -435,7 +435,7 @@ class TestFlowAndDeploymentKeys:
                 pipeline: {PIPELINES}.OrdersPipeline
             """,
         )
-        with pytest.raises(ConfigError, match=r"'market-ads-daily'.*without 'deployment'"):
+        with pytest.raises(ConfigError, match=r"'market-ads-daily' names flow.*set 'deployment:'"):
             read_declarations(str(path))
 
     def test_an_etls_entry_keyed_by_its_flow_may_omit_deployment(
@@ -459,7 +459,7 @@ class TestFlowAndDeploymentKeys:
         path = write_yaml(
             "orders.yaml", f"flow: daily-orders\npipeline: {PIPELINES}.OrdersPipeline\n"
         )
-        with pytest.raises(ConfigError, match=r"'orders'.*without 'deployment'.*file name"):
+        with pytest.raises(ConfigError, match=r"'orders' names flow and deployment.*file name"):
             read_declarations(str(path))
 
     def test_an_etls_key_that_names_neither_the_deployment_nor_flow_slash_deployment_is_refused(
@@ -487,3 +487,36 @@ class TestFlowAndDeploymentKeys:
         )
         (declaration,) = read_declarations(str(path))
         assert declaration.identity == FlowIdentity.named("market-ads")
+
+    def test_an_etls_key_lost_behind_a_shared_flow_and_deployment_is_refused(
+        self, write_yaml: Callable[[str, str], Path]
+    ) -> None:
+        path = write_yaml(
+            "ads.yaml",
+            f"""\
+            etls:
+              foo:
+                flow: bar
+                deployment: bar
+                pipeline: {PIPELINES}.OrdersPipeline
+            """,
+        )
+        with pytest.raises(ConfigError, match=r"'foo' names flow and deployment 'bar'.*'etls' key"):
+            read_declarations(str(path))
+
+    def test_a_file_name_lost_behind_a_shared_flow_and_deployment_is_refused(
+        self, write_yaml: Callable[[str, str], Path]
+    ) -> None:
+        path = write_yaml(
+            "foo.yaml", f"flow: bar\ndeployment: bar\npipeline: {PIPELINES}.OrdersPipeline\n"
+        )
+        with pytest.raises(ConfigError, match=r"'foo' names flow and deployment 'bar'.*file name"):
+            read_declarations(str(path))
+
+    @pytest.mark.parametrize("etl", ["2024", "''", "[a, b]"])
+    def test_an_etl_key_that_is_not_a_non_empty_string_is_refused(
+        self, write_yaml: Callable[[str, str], Path], etl: str
+    ) -> None:
+        path = write_yaml("orders.yaml", f"etl: {etl}\npipeline: {PIPELINES}.OrdersPipeline\n")
+        with pytest.raises(ConfigError, match=r"'etl' must be a non-empty string"):
+            read_declarations(str(path))

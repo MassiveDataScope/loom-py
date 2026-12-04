@@ -134,10 +134,13 @@ def _bodies_in_file(uri: str) -> Iterator[tuple[str, _NameOrigin, Any]]:
         yield from ((str(name), _NameOrigin.ETLS_KEY, body) for name, body in entries.items())
         return
     if "pipeline" in document:
-        if document.get("etl"):
-            yield str(document["etl"]), _NameOrigin.ETL_KEY, document
+        stem = PurePosixPath(uri).stem
+        etl = document.get("etl")
+        if etl is None:
+            yield stem, _NameOrigin.FILE_NAME, document
         else:
-            yield PurePosixPath(uri).stem, _NameOrigin.FILE_NAME, document
+            _require_name("etl", etl, stem, uri)
+            yield etl, _NameOrigin.ETL_KEY, document
         return
     raise ConfigError(
         f"{uri}: declares neither 'etls' nor 'pipeline'; ETL declarations live in "
@@ -151,16 +154,17 @@ def _identity(name: str, origin: _NameOrigin, body: Any, uri: str) -> FlowIdenti
     ``name`` comes from *origin*: the ``etl:`` key, the file name or the
     ``etls:`` entry key. Without ``flow:`` it names both the flow and the
     deployment, as it always did. ``flow:`` and ``deployment:`` name a
-    deployment grouped under a flow; ``flow:`` alone must repeat ``name``,
-    and an ``etls:`` key next to both must be the deployment or
-    ``<flow>/<deployment>``, so the key never vanishes from every Prefect
-    name.
+    deployment grouped under a flow. So that ``name`` never vanishes from
+    every Prefect name, a flow and deployment that share a name must repeat
+    ``name``, and an ``etls:`` key next to a grouped pair must be the
+    deployment or ``<flow>/<deployment>``.
 
     Raises:
         ConfigError: When ``etl:`` comes with ``flow:`` or ``deployment:``,
-            ``deployment`` is set without ``flow``, ``flow`` alone differs from
-            ``name``, an ``etls:`` key matches neither the deployment nor
-            ``<flow>/<deployment>``, a name is not a string, the names break a rule of
+            ``deployment`` is set without ``flow``, a shared flow and
+            deployment name differs from ``name``, an ``etls:`` key matches
+            neither the deployment nor ``<flow>/<deployment>``, a name is not
+            a non-empty string, the names break a rule of
             :class:`~loom.prefect._meta.FlowIdentity`, or a classic name yields
             no Python identifier.
     """
@@ -169,10 +173,8 @@ def _identity(name: str, origin: _NameOrigin, body: Any, uri: str) -> FlowIdenti
     flow = body.get("flow")
     deployment = body.get("deployment")
     for key, value in (("flow", flow), ("deployment", deployment)):
-        if value is not None and not isinstance(value, str):
-            raise ConfigError(
-                f"{uri}: ETL {name!r}: {key!r} must be a string, not {type(value).__name__}"
-            )
+        if value is not None:
+            _require_name(key, value, name, uri)
     if origin is _NameOrigin.ETL_KEY and (flow is not None or deployment is not None):
         raise ConfigError(
             f"{uri}: 'etl' names both the flow and the deployment; "
@@ -184,16 +186,17 @@ def _identity(name: str, origin: _NameOrigin, body: Any, uri: str) -> FlowIdenti
                 f"{uri}: ETL {name!r}: 'deployment' requires 'flow', the flow it groups under"
             )
         return _classic_identity(name, uri)
-    if deployment is None and flow != name:
-        raise ConfigError(
-            f"{uri}: ETL {name!r} sets flow {flow!r} without 'deployment', so its {origin} "
-            f"would vanish from every name; set 'deployment:' to name this deployment of {flow!r}"
-        )
     try:
         identity = FlowIdentity.named(flow, deployment)
     except ValueError as exc:
         raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
     if identity.shares_name:
+        if flow != name:
+            raise ConfigError(
+                f"{uri}: ETL {name!r} names flow and deployment {flow!r}, so its {origin} "
+                f"would vanish from every name; set 'deployment:' to name this deployment "
+                f"of {flow!r}, or rename it {flow!r}"
+            )
         return _classic_identity(flow, uri)
     if origin is _NameOrigin.ETLS_KEY and name not in (identity.deployment, identity.label):
         raise ConfigError(
@@ -201,6 +204,12 @@ def _identity(name: str, origin: _NameOrigin, body: Any, uri: str) -> FlowIdenti
             f"from every name; key it {identity.deployment!r} or {identity.label!r}"
         )
     return identity
+
+
+def _require_name(key: str, value: object, name: str, uri: str) -> None:
+    """Refuse a naming key whose value is not a non-empty string."""
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{uri}: ETL {name!r}: {key!r} must be a non-empty string, got {value!r}")
 
 
 def _classic_identity(name: str, uri: str) -> FlowIdentity:

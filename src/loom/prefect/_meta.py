@@ -44,9 +44,10 @@ class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
     the flow name alone, as before deployments could differ.
 
     Building one directly checks only what Prefect needs of any name: not
-    empty and free of ``/``. A deployment loom builds comes from
-    :meth:`named`, which adds loom's rule for grouped deployments: names are
-    words of letters and digits joined by single hyphens. Without ``_`` they
+    empty and free of ``/``; it serves only to read or compare an identity.
+    To name a deployment of your own, use :meth:`named`, which adds loom's
+    rule for grouped deployments: names are words of letters and digits
+    joined by single hyphens. Without ``_`` they
     cannot contain ``__``, the separator of :attr:`key`, and without ``--``
     or a trailing hyphen the attribute maps back to one identity, so no two
     grouped identities share a key or an attribute. Classic names keep the
