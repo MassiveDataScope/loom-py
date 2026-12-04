@@ -16,6 +16,7 @@ from loom.core.response import Response
 from loom.core.stores.repository import CursorCodec, RepositoryBuildContext, repository_for
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy import build_sqlalchemy_repository_registration_module
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import RepositoryIntegrationHarness
 from tests.integration.fake_repo.product.jobs import GetProductIdByNameJob
 from tests.integration.fake_repo.product.model import Product
@@ -96,6 +97,7 @@ def _repo_module(
         integration_context.session_manager,
         (Product,),
         cursor_codec=CursorCodec(signing="ephemeral"),
+        repository_type=SQLAlchemyRepository,
     )
 
 
@@ -107,6 +109,7 @@ def _logical_repo_module(
         (),
         logical_models=(TaskView,),
         cursor_codec=CursorCodec(signing="ephemeral"),
+        repository_type=SQLAlchemyRepository,
     )
 
 
@@ -118,6 +121,7 @@ def _builder_logical_repo_module(
         (),
         logical_models=(BuilderTaskView,),
         cursor_codec=CursorCodec(signing="ephemeral"),
+        repository_type=SQLAlchemyRepository,
     )
 
     def register(container: LoomContainer) -> None:

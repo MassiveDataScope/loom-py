@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from loom.core.errors import InvalidValue
@@ -18,35 +18,36 @@ DefaultT = TypeVar("DefaultT", bound=type | None)
 class RepositoryBuildContext:
     """Context available to repository builders.
 
-    Carries the model being built and, optionally, the DI container.  Prefer
-    injecting infrastructure dependencies into your builder at construction
-    time (e.g. as dataclass fields) rather than resolving them here.  Access
-    ``container`` only when late resolution is unavoidable — for example,
-    when the dependency itself is registered after the builder is decorated.
+    Carries the model being built, the repository class to build and,
+    optionally, the DI container.  Prefer injecting infrastructure
+    dependencies into your builder at construction time (e.g. as dataclass
+    fields) rather than resolving them here.  Access ``container`` only when
+    late resolution is unavoidable — for example, when the dependency itself
+    is registered after the builder is decorated.
 
     Args:
         model: The Loom struct model whose repository is being built.
         container: The active DI container.  ``None`` in test harnesses that
             build repositories without a full container.
+        repository_type: The class to build: the store's repository class for
+            a default model, the registered class otherwise.
     """
 
     model: type[LoomStruct]
     container: LoomContainer | None = None
+    repository_type: type[Any] = field(kw_only=True)
 
 
-RepositoryBuilder = Callable[[RepositoryBuildContext], Any]
+class RepositoryBuilder(Protocol):
+    """Build the repository a binding serves.
 
-
-class DefaultRepositoryBuilder(Protocol):
-    """Global fallback strategy for building repositories.
-
-    Implement this protocol to swap the default store backend for all
-    models that have no explicit ``repository_for`` registration.  The
-    implementation receives infrastructure dependencies via its constructor
-    (injected by the DI module), not via the context.
+    The one construction path of every repository, default or registered.
+    A store builder receives its infrastructure through its constructor and
+    builds ``context.repository_type`` over it; a builder declared with
+    ``repository_for`` may build anything.
     """
 
-    def __call__(self, context: RepositoryBuildContext) -> Any: ...
+    def __call__(self, context: RepositoryBuildContext, /) -> Any: ...
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,26 @@ class RepositoryRegistration:
     model: type[LoomStruct]
     repository_type: type[Any]
     builder: RepositoryBuilder | None = None
+
+    def builder_for(
+        self, store_builder: RepositoryBuilder, store_repository_type: type[Any]
+    ) -> RepositoryBuilder:
+        """Choose the builder of this registration once, for the store that serves it.
+
+        Args:
+            store_builder: The builder of the store's repository family.
+            store_repository_type: The store's repository base class.
+
+        Returns:
+            The declared builder when there is one; else ``store_builder`` when
+            the registered class belongs to the store's family; else a builder
+            that calls the registered class with no arguments.
+        """
+        if self.builder is not None:
+            return self.builder
+        if issubclass(self.repository_type, store_repository_type):
+            return store_builder
+        return lambda context: context.repository_type()
 
     @staticmethod
     def repository_type_for(model: type[LoomStruct], default: DefaultT) -> type | DefaultT:

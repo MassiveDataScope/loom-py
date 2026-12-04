@@ -89,7 +89,7 @@ class MongoStorePlugin:
     """
 
     name: ClassVar[str] = "mongo"
-    repository_type: ClassVar[type[Any] | None] = MongoRepository
+    repository_type: ClassVar[type[Any]] = MongoRepository
 
     def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
         """Describe the store, resolving only its ``transactions`` key, never its connection."""
@@ -143,6 +143,7 @@ class MongoStorePlugin:
                     session_provider=sessions,
                     cursor_codec=cursor_codec,
                     store=spec.key,
+                    repository_type=self.repository_type,
                 ),
                 sessions,
             ),

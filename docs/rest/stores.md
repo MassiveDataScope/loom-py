@@ -117,12 +117,14 @@ first read of `spec.capabilities` with a `ConfigError` naming the backend and
 the missing method. The connection-only `clickhouse` kind supports none of
 the three.
 
+The backend, in `billing_ledger/backend.py`:
+
 ```python
-# billing_ledger/backend.py
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 import msgspec
@@ -131,11 +133,7 @@ from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ModelDeclaration
 from loom.core.stores import StorePluginContext, StoreWiring
 from loom.core.stores.catalog import MODELS_ONLY, StoreCapabilities, StoreSpec
-from loom.core.stores.repository import (
-    RepositoryBuildContext,
-    RepositoryRegistration,
-    RepositoryRegistrationModule,
-)
+from loom.core.stores.repository import RepositoryBuildContext, RepositoryRegistrationModule
 
 from billing_ledger.client import LedgerClient
 from billing_ledger.repository import RepositoryLedger
@@ -146,9 +144,17 @@ class _LedgerConfig(msgspec.Struct, kw_only=True):
     namespace: str = "orders"
 
 
+@dataclass(frozen=True)
+class LedgerRepositoryBuilder:
+    client: LedgerClient
+
+    def __call__(self, context: RepositoryBuildContext, /) -> Any:
+        return context.repository_type(self.client, context.model)
+
+
 class LedgerBackend:
     name: ClassVar[str] = "ledger"
-    repository_type: ClassVar[type[Any] | None] = RepositoryLedger
+    repository_type: ClassVar[type[Any]] = RepositoryLedger
 
     def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
         return MODELS_ONLY
@@ -156,25 +162,16 @@ class LedgerBackend:
     def build(
         self, ctx: ConfigContext, models: Sequence[type[BaseModel]], context: StorePluginContext
     ) -> StoreWiring:
-        # ConfigError when the store is missing, names another backend or is invalid.
         store = context.catalog.served_by(self.name, context.store)
         cfg = store.decode(_LedgerConfig)
         client = LedgerClient(cfg.url, cfg.namespace)
-
-        def build_registered(
-            build_context: RepositoryBuildContext, registration: RepositoryRegistration
-        ) -> Any:
-            if registration.builder is not None:
-                return registration.builder(build_context)
-            return registration.repository_type(client, build_context.model)
 
         return StoreWiring(
             uow_factory=None,
             repo_registration_module=RepositoryRegistrationModule.for_store(
                 models=models,
-                build_registered_repository=build_registered,
-                default_repository_type=RepositoryLedger,
-                default_builder=lambda build_context: RepositoryLedger(client, build_context.model),
+                builder=LedgerRepositoryBuilder(client),
+                repository_type=self.repository_type,
                 store=context.store,
             ),
             lifespan_init=lambda: _lifespan(client),
@@ -263,10 +260,27 @@ RepositoryCapabilities(LedgerRepository).standard_protocols()
 ```
 
 The CRUD gate still reads the backend's `repository_type` when you supply a
-custom `DefaultRepositoryBuilder`. Its repositories must support the declared
+custom `RepositoryBuilder`. Its repositories must support the declared
 capabilities. Register repositories explicitly when a model needs a different
-capability set. The registration module calls `default_builder` to construct
-repositories and takes the standard capability keys from `default_repository_type`.
+capability set. The registration module takes the standard capability keys
+from `repository_type` and builds every repository through one builder,
+chosen once per binding: a `repository_for(..., builder=...)` builder; else
+the store's builder for a model without registration and for a registered
+subclass of `repository_type`; else the registered class called with no
+arguments. The store's builder therefore builds `context.repository_type`,
+never a class of its own, so a registered `RepositoryLedger` subclass keeps
+its methods. A registered class outside the family that needs arguments
+declares `builder=`:
+
+```python
+from loom.core.stores.repository import repository_for
+
+
+@repository_for(Invoice, builder=lambda context: InvoiceArchive(context.model))
+class InvoiceArchive:
+    def __init__(self, model: type[Invoice]) -> None:
+        self.model = model
+```
 
 ### `BulkCreatable`
 

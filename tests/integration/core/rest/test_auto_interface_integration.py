@@ -145,6 +145,7 @@ def _build_logical_app(db_path: Path) -> FastAPI:
                 (),
                 logical_models=(TaskView,),
                 cursor_codec=CursorCodec(signing="ephemeral"),
+                repository_type=SQLAlchemyRepository,
             )
         ],
     )

@@ -21,13 +21,12 @@ from loom.core.stores.repository.registry import (
     get_repository_registration,
     repository_for,
 )
-from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 
 __all__ = [
     "RepositoryRegistration",
     "RepositoryToken",
-    "SQLAlchemyDefaultRepositoryBuilder",
+    "SQLAlchemyRepositoryBuilder",
     "build_sqlalchemy_repository_registration_module",
     "get_repository_registration",
     "repository_for",
@@ -35,14 +34,15 @@ __all__ = [
 
 
 @dataclass(frozen=True)
-class SQLAlchemyDefaultRepositoryBuilder:
-    """Default repository builder for SQLAlchemy-backed models.
+class SQLAlchemyRepositoryBuilder:
+    """Repository builder for SQLAlchemy-backed models.
 
-    A frozen dataclass that receives a ``SessionManager`` and a
-    ``CursorCodec`` at construction time — injected by the SQLAlchemy DI
-    module.  The bootstrap and any other infrastructure layer must not
-    construct this class directly; register it via the DI module so that
-    both singletons are shared across all repositories.
+    Builds ``context.repository_type`` over the shared ``SessionManager`` and
+    ``CursorCodec``: ``SQLAlchemyRepository`` for a default model, the
+    registered subclass otherwise.  The bootstrap and any other
+    infrastructure layer must not construct this class directly; register it
+    via the DI module so that both singletons are shared across all
+    repositories.
 
     Args:
         session_manager: Shared SQLAlchemy session manager.
@@ -55,13 +55,18 @@ class SQLAlchemyDefaultRepositoryBuilder:
     session_manager: SessionManager
     cursor_codec: CursorCodec
 
-    def __call__(self, context: RepositoryBuildContext) -> Any:
+    def __call__(self, context: RepositoryBuildContext, /) -> Any:
+        """Build ``context.repository_type`` for ``context.model``.
+
+        Raises:
+            InvalidType: When the model is not a persistible ``BaseModel``.
+        """
         if not issubclass(context.model, BaseModel):
             raise InvalidType(
-                f"SQLAlchemyDefaultRepositoryBuilder cannot build a repository "
+                f"SQLAlchemyRepositoryBuilder cannot build a repository "
                 f"for non-persistible type {context.model.__qualname__}"
             )
-        return SQLAlchemyRepository(
+        return context.repository_type(
             session_manager=self.session_manager,
             model=context.model,
             cursor_codec=self.cursor_codec,
@@ -82,12 +87,13 @@ def build_sqlalchemy_repository_registration_module(
     models: Sequence[type[BaseModel]],
     *,
     cursor_codec: CursorCodec,
+    repository_type: type[Any],
     logical_models: Sequence[type[Any]] = (),
 ) -> Callable[[LoomContainer], None]:
     """Build a DI module that registers model repositories and their capability bindings.
 
     The module self-declares its infrastructure dependencies: it registers
-    ``SessionManager``, ``CursorCodec`` and ``DefaultRepositoryBuilder`` in the
+    ``SessionManager``, ``CursorCodec`` and ``RepositoryBuilder`` in the
     container so that the bootstrap does not need to know about SQLAlchemy
     internals, and a service paginating by hand resolves the codec the
     repositories sign with. ``cursor_codec`` is the application's one codec: the
@@ -95,43 +101,23 @@ def build_sqlalchemy_repository_registration_module(
     ``builder`` builds its repository with that codec too: resolve
     ``CursorCodec`` from ``context.container``.
 
-    To swap the default builder, register your own under
-    ``store_binding(DefaultRepositoryBuilder, store)`` *before* loading this
-    module — the module will not overwrite an existing registration.
-    """
+    ``repository_type`` is the class default models are built as; the
+    store's builder also builds every registered subclass of it that declares
+    no ``builder``.
 
-    def _registered_builder(
-        context: RepositoryBuildContext,
-        registration: RepositoryRegistration,
-    ) -> Any:
-        if registration.builder is not None:
-            return registration.builder(context)
-        repository_type = registration.repository_type
-        if not isinstance(repository_type, type):
-            raise InvalidType(
-                "Repository registration for "
-                f"{registration.model.__qualname__} must use a class type."
-            )
-        if issubclass(repository_type, SQLAlchemyRepository):
-            if not issubclass(context.model, BaseModel):
-                raise InvalidType(
-                    f"{repository_type.__qualname__} requires BaseModel-compatible registrations."
-                )
-            return repository_type(
-                session_manager=session_manager,
-                model=context.model,
-                cursor_codec=cursor_codec,
-            )
-        return repository_type()
+    To swap the store's builder, register your own under
+    ``store_binding(RepositoryBuilder, store)`` *before* loading this
+    module — the module will not overwrite an existing registration. It then
+    builds the default and the registered repositories of the family.
+    """
 
     register = RepositoryRegistrationModule.for_store(
         models=models,
         explicit_models=logical_models,
-        build_registered_repository=_registered_builder,
-        default_repository_type=SQLAlchemyRepository,
-        default_builder=SQLAlchemyDefaultRepositoryBuilder(
+        builder=SQLAlchemyRepositoryBuilder(
             session_manager=session_manager, cursor_codec=cursor_codec
         ),
+        repository_type=repository_type,
         store=session_manager.store,
     )
 

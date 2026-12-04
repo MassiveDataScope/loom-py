@@ -141,7 +141,7 @@ caller believing its binding was in use; letting the caller's win would let a
 replacement `ElevationSink` leave elevated scopes set, or a replacement
 `SqlQueryService` miss `CallerBoundSql`, which is built from the framework's
 service. `JobService` stays overridable, and repositories are replaced through
-`repository_for` or a custom `DefaultRepositoryBuilder`.
+`repository_for` or a custom `RepositoryBuilder`.
 
 ## Consequences
 

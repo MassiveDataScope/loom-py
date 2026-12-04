@@ -25,7 +25,7 @@ from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from tests.helpers.dynamodb import MotoTable
 from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
 
-from .conftest import Product, ProductCreate, ProductUpdate
+from .doubles import Product, ProductCreate, ProductUpdate
 
 AUDIT = StoreKey("audit")
 

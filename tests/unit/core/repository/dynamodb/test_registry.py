@@ -1,40 +1,51 @@
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
-from loom.core.di.container import LoomContainer
-from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.repository import Creatable, DefaultRepositoryBuilder, Readable
-from loom.stores.dynamodb.registry import (
-    DynamoDBDefaultRepositoryBuilder,
-    build_dynamodb_repository_registration_module,
-)
+from loom.core.errors import InvalidType
+from loom.core.stores.repository import Creatable, Readable, RepositoryBuilder
+from loom.stores.dynamodb.registry import DynamoDBRepositoryBuilder
 from loom.stores.dynamodb.repository import DynamoDBRepository
-from tests.helpers.dynamodb import MotoTable
+from loom.testing import make
+from tests.unit.core._doubles import RepositoryRegistrationFactory
 
-from .conftest import Product, ProductCreate
-
-
-def _container(dynamodb: Any) -> LoomContainer:
-    container = LoomContainer()
-    module = build_dynamodb_repository_registration_module(
-        dynamodb, "products", (Product,), store=DEFAULT_STORE
-    )
-    module(container)
-    return container
+from .doubles import (
+    AcmeProductView,
+    AcmeProductViewRepository,
+    Product,
+    ProductCreate,
+    RegistryContainer,
+)
 
 
 class TestDynamoDBRegistry:
-    def test_module_registers_default_builder(self, products_table: MotoTable) -> None:
-        container = _container(products_table.client)
+    def test_module_registers_the_store_builder(
+        self, registry_container: RegistryContainer
+    ) -> None:
+        container = registry_container()
 
-        builder = container.resolve(DefaultRepositoryBuilder)
-        assert isinstance(builder, DynamoDBDefaultRepositoryBuilder)
+        builder = container.resolve(RepositoryBuilder)
+        assert isinstance(builder, DynamoDBRepositoryBuilder)
 
-    def test_module_registers_capability_bindings(self, products_table: MotoTable) -> None:
-        container = _container(products_table.client)
+    def test_registered_family_repository_over_a_non_persistible_model_is_refused(
+        self,
+        registry_container: RegistryContainer,
+        registered_repository: RepositoryRegistrationFactory,
+    ) -> None:
+        registered_repository(AcmeProductView, AcmeProductViewRepository)
+        container = registry_container((AcmeProductView,))
+
+        with pytest.raises(
+            InvalidType,
+            match="^DynamoDBRepositoryBuilder cannot build a repository "
+            "for non-persistible type AcmeProductView$",
+        ):
+            container.resolve_repo(AcmeProductView)
+
+    def test_module_registers_capability_bindings(
+        self, registry_container: RegistryContainer
+    ) -> None:
+        container = registry_container()
 
         repo = container.resolve(Readable[Product])
         assert isinstance(repo, DynamoDBRepository)
@@ -43,13 +54,13 @@ class TestDynamoDBRegistry:
     @pytest.mark.asyncio
     async def test_registered_repository_persists_through_dynamodb(
         self,
-        products_table: MotoTable,
+        registry_container: RegistryContainer,
     ) -> None:
-        container = _container(products_table.client)
+        container = registry_container()
 
         repo = container.resolve(Creatable[Product])
-        created = await repo.create(ProductCreate(id=1, name="Widget", price=2.5))
-        assert created == Product(id=1, name="Widget", price=2.5)
+        created = await repo.create(make(ProductCreate, id=1, name="Widget", price=2.5))
+        assert created == make(Product, id=1, name="Widget", price=2.5)
 
         reader = container.resolve(Readable[Product])
-        assert await reader.get_by_id(1) == Product(id=1, name="Widget", price=2.5)
+        assert await reader.get_by_id(1) == make(Product, id=1, name="Widget", price=2.5)

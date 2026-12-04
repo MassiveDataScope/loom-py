@@ -21,7 +21,7 @@ from tests.helpers.aws import REGION
 from tests.helpers.dynamodb import MotoTable
 from tests.helpers.persistence import build_backend
 
-from .conftest import Product
+from .doubles import Product
 
 _BLOCK_SECONDS = 0.2
 _REQUEST: contextvars.ContextVar[str] = contextvars.ContextVar("request", default="")

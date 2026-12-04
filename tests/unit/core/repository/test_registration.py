@@ -6,13 +6,15 @@ import pytest
 
 from loom.core.config import ConfigError
 from loom.core.di.container import LoomContainer
-from loom.core.errors import InvalidValue
+from loom.core.di.scope import Scope
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import BaseModel
 from loom.core.stores.catalog import DEFAULT_STORE, store_binding
 from loom.core.stores.repository import (
     BulkCreatable,
     Countable,
     Creatable,
+    CursorCodec,
     Deletable,
     FieldReadable,
     Listable,
@@ -26,14 +28,16 @@ from loom.core.stores.repository.registration import (
     RepositoryDecorator,
 )
 from loom.core.stores.repository.registry import (
-    DefaultRepositoryBuilder,
+    RepositoryBuilder,
     RepositoryRegistration,
     RepositoryToken,
 )
 from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.stores.sqlalchemy.registry import build_sqlalchemy_repository_registration_module
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import make
 from loom.testing.overrides import Override
+from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.repository._doubles import (
     ORDER_MODELS,
@@ -46,6 +50,8 @@ from tests.unit.core.repository._doubles import (
     Order,
     OrderAudit,
     OrderLookup,
+    OrderView,
+    OrderViewRepository,
     Product,
     Refund,
     RegisteredOrderRepository,
@@ -95,7 +101,8 @@ class TestRepositoryCapabilities:
 class TestRepositoryBindingSpec:
     def test_can_bind_the_same_spec_twice(self) -> None:
         container = LoomContainer()
-        spec = RepositoryBindingSpec.serving(Order, BulkOrderRepository)
+        metadata = make(RepositoryRegistration, model=Order, repository_type=BulkOrderRepository)
+        spec = RepositoryBindingSpec.serving(metadata)
         spec.bind(container, BulkOrderRepository)
         repository = container.resolve(Creatable[Order])
 
@@ -112,7 +119,7 @@ class TestRepositoryBindingSpec:
         with pytest.raises(ConfigError) as error:
             repository_container(
                 ORDER_MODELS,
-                default_repository_type=BulkOrderRepository,
+                repository_type=BulkOrderRepository,
                 container=container,
             )
 
@@ -148,7 +155,7 @@ class TestDefaultKeys:
     ) -> None:
         assert not default_order_bindings.is_registered(OrderLookup)
 
-    def test_derived_from_the_default_repository_type(
+    def test_derived_from_the_store_repository_type(
         self, bulk_order_bindings: LoomContainer
     ) -> None:
         assert bulk_order_bindings.is_registered(Creatable[Order])
@@ -156,7 +163,7 @@ class TestDefaultKeys:
         assert not bulk_order_bindings.is_registered(Listable[Order])
         assert not bulk_order_bindings.is_registered(Readable[Order])
 
-    def test_no_default_type_binds_no_capability(
+    def test_a_store_type_without_capabilities_binds_none(
         self, repository_container: RepositoryContainerFactory
     ) -> None:
         container = repository_container(ORDER_MODELS)
@@ -182,7 +189,7 @@ class TestProviderMemo:
         assert decorator.calls == 1
 
     def test_every_lookup_returns_the_instance_the_provider_built_once(
-        self, bulk_order_bindings: LoomContainer, bulk_order_builder: CountingBuilder
+        self, bulk_order_bindings: LoomContainer, builder: CountingBuilder
     ) -> None:
         catalog = RepositoryCatalog(bulk_order_bindings, ORDER_MODELS)
         primary = catalog[Order]
@@ -194,7 +201,7 @@ class TestProviderMemo:
             bulk_order_bindings.resolve(BulkCreatable[Order]),
             bulk_order_bindings.resolve_repo(Order),
             catalog.for_table("registration_orders"),
-            bulk_order_builder.instances,
+            builder.instances,
         ) == (id(primary), primary, primary, primary, primary, [primary])
 
 
@@ -239,6 +246,69 @@ class TestRepositoryRegistration:
         assert registered_repository(Order, BulkOrderRepository) is BulkOrderRepository
 
 
+class TestSQLAlchemyRegistration:
+    def test_registered_family_repository_over_a_non_persistible_model_names_the_builder(
+        self,
+        registered_repository: RepositoryRegistrationFactory,
+        session_manager_at: SessionManagerAt,
+    ) -> None:
+        registered_repository(OrderView, OrderViewRepository)
+        container = LoomContainer()
+        build_sqlalchemy_repository_registration_module(
+            session_manager_at(),
+            (),
+            cursor_codec=CursorCodec(signing="ephemeral"),
+            repository_type=SQLAlchemyRepository,
+            logical_models=(OrderView,),
+        )(container)
+
+        with pytest.raises(
+            InvalidType,
+            match="^SQLAlchemyRepositoryBuilder cannot build a repository "
+            "for non-persistible type OrderView$",
+        ):
+            container.resolve_repo(OrderView)
+
+
+class TestBuilderFor:
+    @pytest.mark.parametrize(
+        ("repository_type", "declared", "expected"),
+        [
+            pytest.param(
+                BulkOrderRepository, WrappedRepository, (WrappedRepository, {}), id="declared-wins"
+            ),
+            pytest.param(
+                RegisteredOrderRepository,
+                None,
+                (RegisteredOrderRepository, {Order: 1}),
+                id="family-class-uses-the-store-builder",
+            ),
+            pytest.param(
+                DefaultOrderRepository,
+                None,
+                (DefaultOrderRepository, {}),
+                id="other-class-is-built-with-no-arguments",
+            ),
+        ],
+    )
+    def test_chooses_the_declared_then_the_store_then_the_no_argument_builder(
+        self,
+        builder: CountingBuilder,
+        repository_type: type,
+        declared: RepositoryBuilder | None,
+        expected: tuple[type, dict[type, int]],
+    ) -> None:
+        registration = make(
+            RepositoryRegistration, model=Order, repository_type=repository_type, builder=declared
+        )
+        spec = RepositoryBindingSpec.serving(registration)
+        selected = registration.builder_for(builder, BulkOrderRepository)
+
+        repository = spec.provider(LoomContainer(), selected)()
+
+        assert (type(repository), dict(builder.builds)) == expected
+
+
 class TestRepositoryRegistrationModule:
     def test_unregistered_explicit_model_is_skipped(
         self, default_order_bindings: LoomContainer
@@ -250,7 +320,7 @@ class TestRepositoryRegistrationModule:
         self, repository_container: RepositoryContainerFactory, builder: CountingBuilder
     ) -> None:
         container = repository_container(
-            {DEFAULT_STORE: (UrgentOrder,)}, default_repository_type=DefaultOrderRepository
+            {DEFAULT_STORE: (UrgentOrder,)}, repository_type=DefaultOrderRepository
         )
 
         container.resolve_repo(UrgentOrder)
@@ -258,11 +328,30 @@ class TestRepositoryRegistrationModule:
         assert (builder.builds, set(container.bindings())) == (
             {UrgentOrder: 1},
             {
-                store_binding(DefaultRepositoryBuilder, DEFAULT_STORE),
+                store_binding(RepositoryBuilder, DEFAULT_STORE),
                 make(RepositoryToken, model=UrgentOrder),
                 Readable[UrgentOrder],
             },
         )
+
+    def test_a_store_builder_may_depend_on_a_key_registered_after_the_module(
+        self, repository_container: RepositoryContainerFactory, builder: CountingBuilder
+    ) -> None:
+        def factory(delegate: CountingBuilder) -> RepositoryBuilder:
+            return delegate
+
+        container = LoomContainer()
+        container.register(
+            store_binding(RepositoryBuilder, DEFAULT_STORE),
+            factory,
+            scope=Scope.APPLICATION,
+        )
+        repository_container(ORDER_MODELS, container=container)
+        container.register_instance(CountingBuilder, builder)
+
+        container.seal()
+
+        assert builder.builds == {Order: 1}
 
     def test_installs_standard_then_custom_aliases_in_declaration_order(
         self,
@@ -274,7 +363,7 @@ class TestRepositoryRegistrationModule:
         container = repository_container(ORDER_MODELS)
 
         assert tuple(container.bindings()) == (
-            store_binding(DefaultRepositoryBuilder, DEFAULT_STORE),
+            store_binding(RepositoryBuilder, DEFAULT_STORE),
             make(RepositoryToken, model=Order),
             Readable[Order],
             Creatable[Order],

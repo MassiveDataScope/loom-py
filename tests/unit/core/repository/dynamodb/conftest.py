@@ -1,30 +1,19 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Annotated, Any, NoReturn
+from typing import Any, NoReturn
 
 import pytest
 
-from loom.core.model import BaseModel, Field, Float, Integer, String
+from loom.core.di.container import LoomContainer
+from loom.core.model import LoomStruct
+from loom.core.stores.catalog import DEFAULT_STORE
+from loom.stores.dynamodb.registry import build_dynamodb_repository_registration_module
+from loom.stores.dynamodb.repository import DynamoDBRepository
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 
-
-class Product(BaseModel):
-    __tablename__ = "products"
-    id: Annotated[int, Integer, Field(primary_key=True)]
-    name: Annotated[str, String] = ""
-    price: Annotated[float, Float] = 0.0
-
-
-class ProductCreate(BaseModel):
-    id: Annotated[int, Integer, Field(primary_key=True)]
-    name: Annotated[str, String] = ""
-    price: Annotated[float, Float] = 0.0
-
-
-class ProductUpdate(BaseModel):
-    name: Annotated[str, String] = ""
+from .doubles import Product, RegistryContainer
 
 
 @pytest.fixture
@@ -58,3 +47,21 @@ def refusing_client(mocked_aws: None) -> Iterator[Any]:
         yield client
     finally:
         client.meta.events.unregister("before-call", refuse)
+
+
+@pytest.fixture
+def registry_container(products_table: MotoTable) -> RegistryContainer:
+    def build(logical_models: tuple[type[LoomStruct], ...] = ()) -> LoomContainer:
+        container = LoomContainer()
+        module = build_dynamodb_repository_registration_module(
+            products_table.client,
+            "products",
+            (Product,),
+            store=DEFAULT_STORE,
+            repository_type=DynamoDBRepository,
+            logical_models=logical_models,
+        )
+        module(container)
+        return container
+
+    return build

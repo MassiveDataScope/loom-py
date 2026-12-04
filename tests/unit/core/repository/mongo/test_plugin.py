@@ -30,9 +30,7 @@ from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 from tests.helpers.persistence import build_backend
 
 from ._fake import FakeMongoClient
-from .conftest import Article
-from .doubles import Counter
-from .test_repository import ArticleCreate
+from .doubles import Article, ArticleCreate, Counter
 
 _SRC = Path(__file__).resolve().parents[5] / "src"
 

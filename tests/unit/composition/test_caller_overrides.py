@@ -27,7 +27,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.job.job import Job
 from loom.core.observability.observability import Observability
 from loom.core.stores.catalog import StoreCatalog, StoreKey
-from loom.core.stores.repository import DefaultRepositoryBuilder
+from loom.core.stores.repository import RepositoryBuilder
 from loom.core.stores.sql import CallerBoundSql, SqlQueryService
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.registry import UseCaseRegistry
@@ -142,4 +142,4 @@ class TestCallerOverrides:
         manager = container.resolve(SessionManager)
         factory: Any = uow_factory(application)
         assert factory._session_manager is manager
-        assert container.resolve(DefaultRepositoryBuilder).session_manager is manager
+        assert container.resolve(RepositoryBuilder).session_manager is manager

@@ -32,6 +32,7 @@ from loom.core.use_case import Input
 from loom.core.use_case.markers import LoadById
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy import build_sqlalchemy_repository_registration_module
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from tests.helpers.persistence import open_session_manager_at
@@ -82,8 +83,9 @@ async def sa_env(tmp_path: Path):  # type: ignore[no-untyped-def]
     async with manager.engine.begin() as conn:
         await conn.run_sync(get_metadata().create_all)
 
+    codec = CursorCodec(signing="ephemeral")
     repo_module = build_sqlalchemy_repository_registration_module(
-        manager, (Product,), cursor_codec=CursorCodec(signing="ephemeral")
+        manager, (Product,), cursor_codec=codec, repository_type=SQLAlchemyRepository
     )
 
     try:

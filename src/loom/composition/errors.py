@@ -40,7 +40,7 @@ class CompositionErrorCode(IssueCode):
         Template(
             "DI module {component} binds {key}, which the framework registers itself. "
             "Remove the binding from the module; a module may override JobService and "
-            "repositories (repository_for, DefaultRepositoryBuilder), not this key.",
+            "repositories (repository_for, RepositoryBuilder), not this key.",
             field="{key}",
         ),
     )

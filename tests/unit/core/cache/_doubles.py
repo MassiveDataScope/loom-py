@@ -31,7 +31,6 @@ from loom.core.stores.repository import (
     PageResult,
     Repository,
     RepositoryBuildContext,
-    RepositoryRegistration,
 )
 from loom.core.stores.repository.capabilities import Listable, OnConflict, Readable
 from loom.core.stores.repository.query import (
@@ -761,20 +760,11 @@ class SpyBuilder:
     def __init__(self) -> None:
         self.built: list[Any] = []
 
-    def __call__(
-        self, context: RepositoryBuildContext, registration: RepositoryRegistration
-    ) -> Any:
-        rows = (
-            [make(AcmeCacheWidget, id=1, name="one")]
-            if registration.model is AcmeCacheWidget
-            else []
-        )
-        repository = registration.repository_type(rows)
+    def __call__(self, context: RepositoryBuildContext, /) -> Any:
+        rows = [make(AcmeCacheWidget, id=1, name="one")] if context.model is AcmeCacheWidget else []
+        repository = context.repository_type(rows)
         self.built.append(repository)
         return repository
-
-    def reject_default(self, context: RepositoryBuildContext) -> Any:
-        raise AssertionError(f"Expected an explicit repository for {context.model.__name__}")
 
 
 @cached

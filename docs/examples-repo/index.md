@@ -239,80 +239,94 @@ class GetTaskViewUseCase(UseCase[TaskView, TaskView | None, TaskViewRepo]):
 Use `LoomStruct` instead of `Response` when you want a logical type without
 REST-specific `camelCase` serialization.
 
-### Default repository builder and explicit builder override
+### Store repository builder and explicit builder override
 
-The framework now resolves the default repository through the
-`DefaultRepositoryBuilder` dependency. In the current SQLAlchemy stack, the
-bootstrap registers `SQLAlchemyDefaultRepositoryBuilder` as that default, and
-that builder keeps `SessionManager` inside the SQLAlchemy adapter layer.
+Every repository is built by one call, `builder(context)`. A model without
+`repository_for(...)` is built by its store's `RepositoryBuilder`, with
+`context.repository_type` set to the store's repository class. In the
+SQLAlchemy stack, the store module registers `SQLAlchemyRepositoryBuilder`
+as that builder, and that builder keeps `SessionManager` inside the
+SQLAlchemy adapter layer.
 
 This means:
 
 - the core registry no longer depends on SQLAlchemy constructor details
 - SQLAlchemy keeps `SessionManager` as an infrastructure concern
-- applications can replace the default builder without changing `UseCase`
+- applications can replace the store's builder without changing `UseCase`
 
-Conceptually, the current SQLAlchemy fallback is:
+Conceptually, the SQLAlchemy builder is:
 
 ```python
 from dataclasses import dataclass
 
-from loom.core.stores.repository import DefaultRepositoryBuilder, RepositoryBuildContext
-from loom.core.stores.repository import CursorCodec
-from loom.stores.sqlalchemy import SQLAlchemyRepository
+from loom.core.stores.repository import CursorCodec, RepositoryBuildContext
 from loom.stores.sqlalchemy.session_manager import SessionManager
 
 
 @dataclass(frozen=True)
-class SQLAlchemyDefaultRepositoryBuilder:
+class SQLAlchemyRepositoryBuilder:
     session_manager: SessionManager
     cursor_codec: CursorCodec
 
-    def __call__(self, context: RepositoryBuildContext) -> object:
-        return SQLAlchemyRepository(
+    def __call__(self, context: RepositoryBuildContext, /) -> object:
+        return context.repository_type(
             session_manager=self.session_manager,
             model=context.model,
             cursor_codec=self.cursor_codec,
         )
 ```
 
+`context.repository_type` is `SQLAlchemyRepository` for a model without a
+registration, and the registered class for a model registered with a
+subclass of it and no `builder=`: the same builder builds both.
+
 A builder that constructs a `SQLAlchemyRepository` or a `MongoRepository`
 itself passes the shared `CursorCodec`: resolve it from
 `context.container`, where the backend registers the one it built from
 `stores.settings.cursors`.
 
-An application that wants a different project-wide base repository can
-register another `DefaultRepositoryBuilder` implementation in the container.
+An application that wants to build the repositories of a store differently
+can register another `RepositoryBuilder` implementation in the container,
+before the store's module runs.
 
-That is the extension point for replacing the default backend globally. For
-example, an application can swap the SQLAlchemy fallback for its own base
-repository while keeping `UseCase[Model, Result]` unchanged:
+That is the extension point for replacing how a store builds its
+repositories. Building `context.repository_type` preserves methods on registered subclasses.
 
 ```python
 from dataclasses import dataclass
 
-from loom.core.stores.repository import DefaultRepositoryBuilder, RepositoryBuildContext
+from loom.core.di.scope import Scope
+from loom.core.stores.repository import CursorCodec, RepositoryBuildContext, RepositoryBuilder
+from loom.stores.sqlalchemy.session_manager import SessionManager
 
 
 @dataclass(frozen=True)
 class MyBaseRepositoryBuilder:
-    settings: AppSettings
+    session_manager: SessionManager
+    cursor_codec: CursorCodec
 
-    def __call__(self, context: RepositoryBuildContext) -> object:
-        return MyBaseRepository(model=context.model, settings=self.settings)
+    def __call__(self, context: RepositoryBuildContext, /) -> object:
+        return context.repository_type(
+            model=context.model,
+            session_manager=self.session_manager,
+            cursor_codec=self.cursor_codec,
+        )
 
 
-container.register_instance(
-    DefaultRepositoryBuilder,
-    MyBaseRepositoryBuilder(settings=settings),
-)
+container.register(RepositoryBuilder, MyBaseRepositoryBuilder, scope=Scope.APPLICATION)
 ```
 
-After that registration:
+A store other than `default` keys its builder
+`store_binding(RepositoryBuilder, store)`. For a named SQLAlchemy store, resolve
+its session manager under `store_binding(SessionManager, store)`. The container
+resolves the store builder when the repositories are built at seal, so the builder's
+dependencies can be registered after the store module. With the override in place:
 
-- every model without an explicit `repository_for(...)` uses `MyBaseRepository`
+- every model of the store without an explicit `repository_for(...)`, and
+  every registered subclass of the store's repository class without
+  `builder=`, is built by `MyBaseRepositoryBuilder`
 - `UseCase[Model, Result]` keeps working through `self.main_repo`
-- model-specific overrides still win when needed
+- a registration with `builder=` still wins
 
 For per-model overrides that need extra dependencies, use `builder=` on
 `repository_for(...)`:
@@ -363,14 +377,18 @@ container.register(
 )
 ```
 
-Resolution order is:
+Each binding's builder is chosen once, in this order:
 
-1. explicit `repository_for(..., builder=...)`
-2. explicit `repository_for(...)` by class
-3. `DefaultRepositoryBuilder`
+1. explicit `repository_for(..., builder=...)`: that builder
+2. explicit `repository_for(...)` of a subclass of the store's repository
+   class: the store's `RepositoryBuilder`
+3. explicit `repository_for(...)` of any other class: the class called with
+   no arguments, so a class that needs arguments declares `builder=`
+4. no registration: the store's `RepositoryBuilder`, building the store's
+   repository class
 
-Use the first two for per-model customization; use `DefaultRepositoryBuilder`
-to replace the project-wide backend.
+Use the first three for per-model customization; register a
+`RepositoryBuilder` to replace how a store builds its repositories.
 
 ---
 

@@ -13,7 +13,7 @@ from loom.core.stores.repository import Cursor, FilterGroup, FilterOp, FilterSpe
 from loom.core.stores.repository.query_compiler import QueryCompiler
 from loom.stores.mongo.query_compiler import MongoFilter, MongoQueryCompiler, MongoSort
 
-from .conftest import Article
+from .doubles import Article
 
 _REF = UUID("b7cdfa6d-0805-4c13-8071-af9317c08254")
 

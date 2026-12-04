@@ -51,8 +51,8 @@ def repository_module(
     return RepositoryRegistrationModule.for_store(
         models=(),
         explicit_models=tuple(model for model, _ in repositories),
-        build_registered_repository=builder,
-        default_builder=builder.reject_default,
+        builder=builder,
+        repository_type=object,
         store=DEFAULT_STORE,
     )
 
