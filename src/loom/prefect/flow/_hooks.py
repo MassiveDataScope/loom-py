@@ -10,6 +10,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.environment import resolve_environment
 from loom.core.logger import get_logger
 from loom.prefect._async import run_sync
+from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import get_run_summary
 from loom.prefect.notify import Notifier, NotifyEvent
 
@@ -39,18 +40,25 @@ def pause_schedule_on_failure(flow: Any, flow_run: Any, state: Any) -> None:  # 
 
 
 def make_notification_hooks(
-    flow_name: str,
+    identity: FlowIdentity,
     notifiers: Iterable[Notifier],
-) -> tuple[list[Any], list[Any]]:
-    """Return Prefect ``on_failure`` / ``on_completion`` hook lists."""
+) -> tuple[list[Any], list[Any], list[Any]]:
+    """Return Prefect ``on_failure`` / ``on_completion`` / ``on_crashed`` hook lists.
+
+    Prefect 3 runs ``on_crashed``, not ``on_failure``, for a crashed run;
+    each notifier reports ``Crashed`` as a failure. Hooks run inside the
+    flow process, so a crash that kills it (OOM, an ECS ``SIGKILL``) or
+    happens before the flow loads notifies nothing; that needs a Prefect
+    server automation on ``prefect.flow-run.Crashed``.
+    """
     notifiers_tuple = tuple(notifiers)
     if not notifiers_tuple:
-        return [], []
+        return [], [], []
 
     def _dispatch(state_name: str) -> Any:
         def _hook(flow: Any, flow_run: Any, state: Any) -> None:  # noqa: ARG001
             del flow  # NOSONAR S1172
-            event = _event_from_run(flow_name, flow_run, state, state_name)
+            event = _event_from_run(identity, flow_run, state, state_name)
             for n in notifiers_tuple:
                 try:
                     n.notify(event)
@@ -59,17 +67,19 @@ def make_notification_hooks(
 
         return _hook
 
-    return [_dispatch("Failed")], [_dispatch("Completed")]
+    return [_dispatch("Failed")], [_dispatch("Completed")], [_dispatch("Crashed")]
 
 
 def _event_from_run(
-    flow_name: str,
+    identity: FlowIdentity,
     flow_run: Any,
     state: Any,
     state_name: str,
 ) -> NotifyEvent:
     return NotifyEvent(
-        flow_name=flow_name,
+        flow_name=identity.flow,
+        deployment=None if identity.shares_name else identity.deployment,
+        label=identity.label,
         flow_run_name=getattr(flow_run, "name", "") or "",
         flow_run_url=_run_url(flow_run),
         state=state_name,

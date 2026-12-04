@@ -10,6 +10,7 @@ import msgspec
 
 from loom.etl.compiler import ETLCompiler
 from loom.etl.pipeline import ETLPipeline
+from loom.prefect._meta import FlowIdentity
 from loom.prefect.flow._assemble import assemble_flow, load_flow_settings
 from loom.prefect.flow._backfill_body import BackfillChunk, build_backfill_body
 from loom.prefect.flow._signature import synthesise_flow_signature
@@ -31,6 +32,7 @@ def backfill_flow(
     chunk: BackfillChunk = "day",
     storage_config_path: str = "/app/config.yaml",
     manifest_store: ManifestStore | None = None,
+    deployment: str | None = None,
 ) -> Any:
     """Build a Prefect flow that backfills a pipeline one chunk at a time.
 
@@ -48,7 +50,7 @@ def backfill_flow(
     ``start_from``) are assumed to be UTC.
 
     Args:
-        name: Logical flow name shown in the Prefect UI.
+        name: Prefect flow name shown in the UI.
         pipeline: ``ETLPipeline`` subclass to execute.
         params_type: ``msgspec.Struct`` whose fields become typed flow kwargs.
             Must carry the two window fields named below.
@@ -71,6 +73,10 @@ def backfill_flow(
             Each chunk gets its own correlation id so manifests never leak
             across chunks. Completed steps are NOT skipped on re-runs — the
             only resume mechanism is ``start_from``, at chunk granularity.
+        deployment: Prefect deployment name, for a backfill grouped under the
+            flow ``name`` next to its daily deployment. ``None`` names it
+            ``name``. Chunk correlation ids start with the identity's key, so
+            a backfill never shares a manifest with another deployment.
 
     Returns:
         A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
@@ -85,18 +91,20 @@ def backfill_flow(
 
     Raises:
         TypeError: When a process list is not ``list[str]``.
-        ValueError: When a process/step name does not exist in *pipeline*, and
-            at run time when ``start_from`` resolves to neither a datetime nor
-            a date.
+        ValueError: When a process/step name does not exist in *pipeline*, when
+            ``name`` and ``deployment`` break a rule of
+            :class:`~loom.prefect.FlowIdentity`, and at run
+            time when ``start_from`` resolves to neither a datetime nor a date.
     """
     settings = load_flow_settings(config_path)
+    identity = FlowIdentity.named(name, deployment)
 
     known = known_stage_names(ETLCompiler().compile(pipeline))
     validate_stage_names(per_chunk_processes, known, field="per_chunk_processes")
     validate_stage_names(finalize_processes, known, field="finalize_processes")
 
     flow_body = build_backfill_body(
-        flow_name=name,
+        identity=identity,
         pipeline=pipeline,
         params_type=params_type,
         per_chunk_processes=per_chunk_processes,
@@ -119,7 +127,7 @@ def backfill_flow(
         ],
     )
     return assemble_flow(
-        name=name,
+        identity=identity,
         body=flow_body,
         signature=signature,
         params_type=params_type,

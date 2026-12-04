@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from loom.core.model.redaction import Dsn
+from loom.prefect.notify._format import NotifyFilter
 from loom.prefect.notify._port import Notifier
 from loom.prefect.notify._slack import SlackNotifier
 from loom.prefect.notify._sns import SnsNotifier
@@ -17,9 +18,8 @@ def _build_slack(cfg: dict[str, Any]) -> Notifier | None:
         return None
     return SlackNotifier(
         webhook_url=Dsn(webhook),
-        on_failure=bool(cfg.get("on_failure", True)),
-        on_completion=bool(cfg.get("on_completion", False)),
         channel=cfg.get("channel"),
+        notify_filter=NotifyFilter.from_mapping(cfg),
     )
 
 
@@ -29,9 +29,8 @@ def _build_sns(cfg: dict[str, Any], aws: Mapping[str, Any] | None = None) -> Not
         return None
     return SnsNotifier(
         topic_arn=topic_arn,
-        on_failure=bool(cfg.get("on_failure", True)),
-        on_completion=bool(cfg.get("on_completion", False)),
         aws=aws,
+        notify_filter=NotifyFilter.from_mapping(cfg),
     )
 
 
@@ -55,8 +54,9 @@ def build_notifiers(
         Tuple of constructed notifiers.
 
     Raises:
-        ValueError: When an entry omits ``kind`` or references an unknown
-            notifier kind.
+        ValueError: When an entry omits ``kind``, references an unknown
+            notifier kind, or sets ``on_failure``, ``on_completion`` or
+            ``on_crashed`` to something other than a boolean.
     """
     if not block:
         return ()

@@ -1,7 +1,8 @@
 """Prefect entrypoint for ETLs declared in YAML.
 
 Prefect loads ``loom.prefect.deploy.entrypoint.<attribute>``, where
-``<attribute>`` is the ETL name with hyphens replaced by underscores, and gets
+``<attribute>`` is the ETL name with hyphens replaced by underscores (for a
+deployment not named after its flow, ``<flow>__<deployment>``), and gets
 the flow rebuilt from the declaration file named by ``LOOM_ETL_CONFIG``.
 Names starting with ``_`` raise ``AttributeError`` as in any module; a public
 name raises ``ConfigError`` when the variable is unset or the file declares no
@@ -29,7 +30,8 @@ def build_flow(declaration: EtlDeclaration) -> Any:
         attached.
     """
     return build_etl_flow(
-        name=declaration.name,
+        name=declaration.identity.flow,
+        deployment=declaration.identity.deployment,
         pipeline=declaration.pipeline,
         params_type=declaration.params_type,
         settings=declaration.settings,

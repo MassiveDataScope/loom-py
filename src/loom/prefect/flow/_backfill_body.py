@@ -20,6 +20,7 @@ from loom.core.environment import (
 )
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
+from loom.prefect._meta import FlowIdentity
 from loom.prefect._placeholders import resolve_placeholder
 from loom.prefect._summary import set_run_summary
 from loom.prefect.flow._common import prefect_flow_run_id, prefect_run_anchor
@@ -92,7 +93,7 @@ _CHUNK_ALGEBRA: dict[BackfillChunk, _ChunkAlgebra] = {
 
 def build_backfill_body(
     *,
-    flow_name: str,
+    identity: FlowIdentity,
     pipeline: type[ETLPipeline[Any]],
     params_type: type[msgspec.Struct],
     per_chunk_processes: list[str],
@@ -106,7 +107,8 @@ def build_backfill_body(
     """Return the ``_flow_body(**kwargs)`` callable bound to the factory state.
 
     Args:
-        flow_name: Logical flow name (used in correlation and run ids).
+        identity: Flow and deployment; :attr:`FlowIdentity.key` prefixes the
+            correlation and run ids, :attr:`FlowIdentity.label` the logs.
         pipeline: ``ETLPipeline`` subclass to execute.
         params_type: Struct used to decode the bound parameters.
         per_chunk_processes: Stage names run once per chunk window.
@@ -143,7 +145,7 @@ def build_backfill_body(
         windows = _chunk_windows(window_start, window_end, chunk, start_from)
 
         actual_path = loom_variable(STORAGE_CONFIG_VARIABLE) or storage_config_path
-        run_id_base = f"{flow_name}-{uuid4().hex[:8]}"
+        run_id_base = f"{identity.key}-{uuid4().hex[:8]}"
         for index, (chunk_start, chunk_end) in enumerate(windows, start=1):
             chunk_params = msgspec.structs.replace(
                 params, **{window_start_field: chunk_start, window_end_field: chunk_end}
@@ -151,7 +153,7 @@ def build_backfill_body(
             label = format(chunk_start, _CHUNK_ALGEBRA[chunk].label)
             _log.info(
                 "backfill %s env=%s chunk %d/%d window=[%s, %s)",
-                flow_name,
+                identity.label,
                 environment,
                 index,
                 len(windows),
@@ -163,7 +165,7 @@ def build_backfill_body(
                 pipeline,
                 chunk_params,
                 per_chunk_processes,
-                correlation_id=f"{flow_name}-{label}",
+                correlation_id=f"{identity.key}-{label}",
                 run_id=f"{run_id_base}-{label}",
                 flow_run_id=flow_run_id,
                 manifest_store=manifest_store,
@@ -174,20 +176,23 @@ def build_backfill_body(
             params, **{window_end_field: _floor_chunk(_now_utc(), chunk)}
         )
         _log.info(
-            "backfill %s env=%s finalize include=%s", flow_name, environment, finalize_processes
+            "backfill %s env=%s finalize include=%s",
+            identity.label,
+            environment,
+            finalize_processes,
         )
         _run_slice(
             actual_path,
             pipeline,
             finalize_params,
             finalize_processes,
-            correlation_id=f"{flow_name}-finalize",
+            correlation_id=f"{identity.key}-finalize",
             run_id=f"{run_id_base}-finalize",
             flow_run_id=flow_run_id,
             manifest_store=manifest_store,
             environment=environment,
         )
-        set_run_summary(_backfill_summary(flow_name, len(windows), chunk, finalize_processes))
+        set_run_summary(_backfill_summary(identity.label, len(windows), chunk, finalize_processes))
 
     return _flow_body
 
