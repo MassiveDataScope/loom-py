@@ -8,7 +8,7 @@ import msgspec
 
 from loom.core.errors import UnknownKey
 from loom.core.stores.repository import CursorCodec, get_repository_registration
-from loom.core.stores.repository.registry import RepositoryBuildContext, RepositoryRegistration
+from loom.core.stores.repository.registry import RepositoryBuildContext
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 
@@ -89,8 +89,10 @@ def build_repository_harness(
             if registration is not None and registration.builder is not None:
                 repository = registration.builder(RepositoryBuildContext(model=model))
             else:
-                repository_type = RepositoryRegistration.repository_type_for(
-                    model, SQLAlchemyRepository
+                repository_type = (
+                    registration.repository_type
+                    if registration is not None
+                    else SQLAlchemyRepository
                 )
                 repository = repository_type(
                     session_manager=session_manager, model=model, cursor_codec=cursor_codec

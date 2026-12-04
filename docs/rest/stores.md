@@ -128,10 +128,9 @@ from typing import Any, ClassVar
 import msgspec
 
 from loom.core.config import ConfigContext
-from loom.core.model import BaseModel
-from loom.core.model.introspection import get_id_attribute
+from loom.core.model import BaseModel, ModelDeclaration
 from loom.core.stores import StorePluginContext, StoreWiring
-from loom.core.stores.repository import RepositoryBuildContext, RepositoryRegistrationModule
+from loom.core.stores.repository import RepositoryRegistrationModule
 
 from billing_ledger.client import LedgerClient
 from billing_ledger.repository import RepositoryLedger
@@ -157,9 +156,11 @@ class LedgerBackend:
             uow_factory=None,
             repo_registration_module=RepositoryRegistrationModule.for_store(
                 models=models,
-                build_registered_repository=lambda context, registration: _build(client, context),
+                build_registered_repository=lambda ctx, registration: registration.repository_type(
+                    client, ctx.model
+                ),
                 default_repository_type=RepositoryLedger,
-                default_builder=lambda context: _build(client, context),
+                default_builder=lambda ctx: RepositoryLedger(client, ctx.model),
                 store=context.store,
             ),
             lifespan_init=lambda: _lifespan(client),
@@ -168,13 +169,9 @@ class LedgerBackend:
         )
 
 
-def _build(client: LedgerClient, context: RepositoryBuildContext) -> Any:
-    return RepositoryLedger(client, context.model)
-
-
 def _validate_identifiers(models: Sequence[type[BaseModel]]) -> None:
     for model in models:
-        get_id_attribute(model)  # a model without a primary key fails here, at startup
+        ModelDeclaration(model).id_attribute()
 
 
 @asynccontextmanager

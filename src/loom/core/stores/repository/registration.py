@@ -136,12 +136,16 @@ class RepositoryBindingSpec:
     registration: RepositoryRegistration | None = None
 
     @classmethod
-    def registered(cls, registration: RepositoryRegistration) -> RepositoryBindingSpec:
-        """Bind the declaring model and all capabilities of its registered class."""
-        model = registration.model
+    def serving(
+        cls,
+        model: type[LoomStruct],
+        repository_type: type,
+        registration: RepositoryRegistration | None = None,
+    ) -> RepositoryBindingSpec:
+        """Bind a model and all capabilities of the class that serves it."""
         return cls(
             binding_key=RepositoryToken(model),
-            capability_keys=RepositoryCapabilities(registration.repository_type).keys_for(model),
+            capability_keys=RepositoryCapabilities(repository_type).keys_for(model),
             registration=registration,
         )
 
@@ -228,10 +232,12 @@ class RepositoryRegistrationModule:
     ) -> RepositoryRegistrationModule:
         """Snapshot registered and default bindings before container installation."""
         specs: dict[type[LoomStruct], RepositoryBindingSpec] = {}
-        for model in set(explicit_models) | set(models):
+        for model in dict.fromkeys((*explicit_models, *models)):
             registration = get_repository_registration(model)
             if registration is not None:
-                specs[registration.model] = RepositoryBindingSpec.registered(registration)
+                specs[registration.model] = RepositoryBindingSpec.serving(
+                    registration.model, registration.repository_type, registration
+                )
 
         for model in models:
             if model not in specs:

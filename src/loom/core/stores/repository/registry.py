@@ -65,8 +65,8 @@ class RepositoryRegistration:
     repository_type: type[Any]
     builder: RepositoryBuilder | None = None
 
-    @classmethod
-    def repository_type_for(cls, model: type[LoomStruct], default: DefaultT) -> type | DefaultT:
+    @staticmethod
+    def repository_type_for(model: type[LoomStruct], default: DefaultT) -> type | DefaultT:
         """Resolve the repository class that serves a model in REST.
 
         A registration declared on the model takes precedence over the supplied default.

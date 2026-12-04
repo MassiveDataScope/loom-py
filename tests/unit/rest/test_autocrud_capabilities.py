@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import msgspec
@@ -23,7 +24,7 @@ from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.errors import UnsupportedQuery
+from loom.core.errors import InvalidUse, UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository import BulkCreatable, Creatable, Listable, OnConflict, Readable
@@ -38,11 +39,14 @@ from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
 from tests.unit.rest._composition import build_bootstrap as _build_bootstrap
 from tests.unit.rest._composition import store_context as _ctx
 from tests.unit.rest._fixture_app import write_project
+from tests.unit.rest.conftest import ListingProjectFactory
 
 _DYNAMODB_STORE = dynamodb_store("capability_records")
 _KEY_OPS = {CrudOp.GET, CrudOp.CREATE, CrudOp.UPDATE, CrudOp.DELETE}
@@ -234,6 +238,27 @@ class TestDefaultInclude:
 
 
 class TestExplicitInclude:
+    def test_registered_repository_wins_over_the_backend_default(
+        self, listing_project: ListingProjectFactory
+    ) -> None:
+        project = listing_project(ReadCreateRecord, SQLAlchemyStorePlugin())
+
+        with pytest.raises(InvalidUse, match="includes 'list' over ReadCreateRecord"):
+            FastAPIRuntime().recipe(project)
+
+    @pytest.mark.parametrize(
+        "model",
+        (ReadCreateRecord, CapabilityRecord),
+        ids=("registered", "unregistered"),
+    )
+    def test_backend_must_declare_a_repository_type(
+        self, listing_project: ListingProjectFactory, model: type[BaseModel]
+    ) -> None:
+        project = listing_project(model, SimpleNamespace(name="incomplete"))
+
+        with pytest.raises(AttributeError, match="repository_type"):
+            FastAPIRuntime().recipe(project)
+
     def test_absent_operation_names_model_op_and_backend(self, discover: Any) -> None:
         class RecordListing(RestInterface[CapabilityRecord]):
             prefix = "/records"

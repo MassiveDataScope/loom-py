@@ -12,8 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack
+from collections.abc import Callable
 from typing import Any
 
 import msgspec
@@ -28,7 +27,6 @@ from loom.core.cache import (
     cached_calls,
 )
 from loom.core.cache.calls import AsyncCallable, _ConfiguredCalls, _UnconfiguredCalls
-from loom.core.cache.decorators import cached
 from loom.core.cache.event import CacheEvent, CacheKey
 from loom.core.cache.keys import call_key
 from loom.core.cache.wiring import CacheGateways, cache_module, cache_module_for
@@ -36,16 +34,11 @@ from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.errors import InvalidType
 from loom.core.model.redaction import RedactedMap
-from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
-    RepositoryBuildContext,
     RepositoryDecorator,
-    RepositoryRegistration,
-    RepositoryRegistrationModule,
 )
 from loom.core.stores.repository.capabilities import Listable, Readable
 from tests.helpers.loggers import CapturedLog
-from tests.helpers.repository_registration import registered_repository
 
 from ._doubles import (
     MEMORY_BACKEND,
@@ -54,9 +47,9 @@ from ._doubles import (
     CachedWidgetRepository,
     CodeWidget,
     WidgetUpdate,
-    WritableRepository,
     enlisted_write,
 )
+from .conftest import PlainCodeWidgetRepository, ReadOnlyWidgetRepository, SpyBuilder
 
 
 def _backend(alias: str) -> Any:
@@ -65,30 +58,6 @@ def _backend(alias: str) -> Any:
 
 
 Module = Callable[[LoomContainer], None]
-
-
-class PlainCodeWidgetRepository(
-    WritableRepository[CodeWidget], Readable[CodeWidget], Listable[CodeWidget]
-):
-    """Unmarked double with the same capability keys as the cached one."""
-
-    def __init__(self, rows: Sequence[CodeWidget] = ()) -> None:
-        super().__init__(rows, CodeWidget)
-
-
-class _SpyBuilder:
-    """Repository builder that keeps every instance it built."""
-
-    def __init__(self) -> None:
-        self.built: list[Any] = []
-
-    def __call__(
-        self, context: RepositoryBuildContext, registration: RepositoryRegistration
-    ) -> Any:
-        rows = [AcmeCacheWidget(id=1, name="one")] if registration.model is AcmeCacheWidget else []
-        repository = registration.repository_type(rows)
-        self.built.append(repository)
-        return repository
 
 
 class _Tagged:
@@ -109,17 +78,6 @@ class _TaggingDecorator:
         return _Tagged(repository)
 
 
-@cached
-class ReadOnlyWidgetRepository:
-    """Marked double that only reads, so the wrapper would advertise writes it lacks."""
-
-    def __init__(self, rows: Sequence[AcmeCacheWidget] = ()) -> None:
-        self.rows = list(rows)
-
-    async def get_by_id(self, obj_id: int, profile: str = "default") -> AcmeCacheWidget | None:
-        return next((row for row in self.rows if row.id == obj_id), None)
-
-
 def _single_alias() -> CacheConfig:
     return CacheConfig(aiocache_config=RedactedMap({"default": dict(SERIALIZED_BACKEND)}))
 
@@ -132,29 +90,6 @@ def _two_aliases() -> CacheConfig:
             {"data": dict(SERIALIZED_BACKEND), "counters": dict(MEMORY_BACKEND)}
         ),
     )
-
-
-@pytest.fixture
-def builder() -> _SpyBuilder:
-    return _SpyBuilder()
-
-
-def _no_default_builder(context: RepositoryBuildContext) -> Any:
-    raise AssertionError("every model here has an explicit repository")
-
-
-@pytest.fixture
-def repository_module(builder: _SpyBuilder) -> Iterator[Module]:
-    with ExitStack() as stack:
-        stack.enter_context(registered_repository(AcmeCacheWidget, CachedWidgetRepository))
-        stack.enter_context(registered_repository(CodeWidget, PlainCodeWidgetRepository))
-        yield RepositoryRegistrationModule.for_store(
-            models=(),
-            explicit_models=(AcmeCacheWidget, CodeWidget),
-            build_registered_repository=builder,
-            default_builder=_no_default_builder,
-            store=DEFAULT_STORE,
-        )
 
 
 def _container(*modules: Module) -> LoomContainer:
@@ -245,38 +180,31 @@ class TestDecoration:
         assert list(gateways.named()) == [("data", gateways.data)]
 
 
+@pytest.mark.parametrize(
+    "repository_module",
+    [((AcmeCacheWidget, ReadOnlyWidgetRepository),)],
+    ids=("read-only",),
+    indirect=True,
+)
 class TestIncompleteRepository:
-    def test_refuses_a_marked_repository_that_cannot_be_delegated_to(self) -> None:
-        with registered_repository(AcmeCacheWidget, ReadOnlyWidgetRepository):
-            module = RepositoryRegistrationModule.for_store(
-                models=(),
-                explicit_models=(AcmeCacheWidget,),
-                build_registered_repository=_SpyBuilder(),
-                default_builder=_no_default_builder,
-                store=DEFAULT_STORE,
-            )
-            container = _container(module, cache_module(_single_alias()))
+    def test_a_wrapper_refuses_to_advertise_capabilities_the_repository_lacks(
+        self, repository_module: Module
+    ) -> None:
+        container = _container(repository_module, cache_module(_single_alias()))
 
-            with pytest.raises(InvalidType, match="ReadOnlyWidgetRepository") as info:
-                container.resolve_repo(AcmeCacheWidget)
+        with pytest.raises(InvalidType, match="ReadOnlyWidgetRepository") as info:
+            container.resolve_repo(AcmeCacheWidget)
 
         assert "create" in str(info.value)
         assert "list_paginated" in str(info.value)
 
-    def test_boot_validation_keeps_the_refusal_naming_the_offending_repository(self) -> None:
-        """``validate()`` chains the refusal, so the aborted boot still names the class."""
-        with registered_repository(AcmeCacheWidget, ReadOnlyWidgetRepository):
-            module = RepositoryRegistrationModule.for_store(
-                models=(),
-                explicit_models=(AcmeCacheWidget,),
-                build_registered_repository=_SpyBuilder(),
-                default_builder=_no_default_builder,
-                store=DEFAULT_STORE,
-            )
-            container = _container(module, cache_module(_single_alias()))
+    def test_boot_validation_keeps_the_refusal_naming_the_offending_repository(
+        self, repository_module: Module
+    ) -> None:
+        container = _container(repository_module, cache_module(_single_alias()))
 
-            with pytest.raises(ResolutionError) as info:
-                container.validate()
+        with pytest.raises(ResolutionError) as info:
+            container.validate()
 
         refusal = str(info.value.__cause__)
         assert "ReadOnlyWidgetRepository" in refusal
@@ -286,7 +214,7 @@ class TestIncompleteRepository:
 
 class TestInvalidationThroughTheContainer:
     async def test_the_second_read_is_served_from_the_cache(
-        self, repository_module: Module, builder: _SpyBuilder
+        self, repository_module: Module, builder: SpyBuilder
     ) -> None:
         container = _container(repository_module, cache_module(_two_aliases()))
         wrapped = container.resolve_repo(AcmeCacheWidget)
@@ -299,7 +227,7 @@ class TestInvalidationThroughTheContainer:
         assert inner.get_by_id_calls == 1
 
     async def test_a_committed_write_sends_the_next_read_through(
-        self, repository_module: Module, builder: _SpyBuilder
+        self, repository_module: Module, builder: SpyBuilder
     ) -> None:
         container = _container(repository_module, cache_module(_two_aliases()))
         wrapped = container.resolve_repo(AcmeCacheWidget)

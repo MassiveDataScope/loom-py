@@ -13,7 +13,7 @@ from loom.connections.aws import AwsClients
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.model import LoomStruct
 from loom.core.stores.repository.registration import RepositoryBindingSpec
-from loom.core.stores.repository.registry import RepositoryRegistration, RepositoryToken
+from loom.core.stores.repository.registry import RepositoryToken
 
 if TYPE_CHECKING:
     from loom.composition.application import Application
@@ -51,11 +51,8 @@ class Override:
         if self.kind is OverrideKind.INSTANCE:
             container.register_instance(self.key, self.value)
             return
-        spec = RepositoryBindingSpec.registered(
-            RepositoryRegistration(
-                model=cast(type[LoomStruct], self.key), repository_type=type(self.value)
-            )
-        )
+        model = cast(type[LoomStruct], self.key)
+        spec = RepositoryBindingSpec.serving(model, type(self.value))
         spec.bind(container, lambda: self.value)
 
     @contextmanager

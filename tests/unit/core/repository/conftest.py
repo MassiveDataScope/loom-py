@@ -1,4 +1,4 @@
-"""Fixtures of the repository catalog tests: two stores, one table name served by both."""
+"""Fixtures for repository catalogs and bindings."""
 
 from __future__ import annotations
 
@@ -6,21 +6,25 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Protocol
 
-import msgspec
 import pytest
+from typing_extensions import override
 
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, LoomStruct
+from loom.core.model.base import LoomStructMeta
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
-    OnConflict,
     Readable,
     RepositoryCatalog,
 )
 from loom.core.stores.repository.registration import RepositoryRegistrationModule
-from loom.core.stores.repository.registry import DefaultRepositoryBuilder, RepositoryBuildContext
+from loom.core.stores.repository.registry import (
+    DefaultRepositoryBuilder,
+    RepositoryBuildContext,
+)
+from tests.unit.core.conftest import RepositoryRegistrationFactory
 
 LEDGER = StoreKey("ledger")
 
@@ -67,10 +71,13 @@ class CountingBuilder:
     def __init__(self, repository_type: type = object) -> None:
         self.repository_type = repository_type
         self.builds: Counter[type] = Counter()
+        self.instances: list[object] = []
 
     def __call__(self, context: RepositoryBuildContext) -> object:
         self.builds[context.model] += 1
-        return self.repository_type()
+        instance = self.repository_type()
+        self.instances.append(instance)
+        return instance
 
 
 @pytest.fixture
@@ -139,11 +146,21 @@ def catalog(
     return RepositoryCatalog(container, served_models)
 
 
-class Order(BaseModel):
+class RegistrationModelMeta(LoomStructMeta):
+    """Give the two registration models distinct set buckets."""
+
+    @override
+    def __hash__(cls) -> int:
+        return 1 if cls.__base__ is BaseModel else 2
+
+
+class Order(BaseModel, metaclass=RegistrationModelMeta):
     __tablename__ = "registration_orders"
 
     id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=50)
+
+
+ORDER_MODELS = {DEFAULT_STORE: (Order,)}
 
 
 class UrgentOrder(Order):
@@ -159,28 +176,42 @@ class DefaultOrderRepository(Readable[Order], OrderLookup):
 
 
 class BulkOrderRepository(Creatable[Order], BulkCreatable[Order]):
-    async def create(self, data: msgspec.Struct) -> Order:  # pragma: no cover - never invoked
-        raise AssertionError("not exercised")
+    pass
 
-    async def create_many(
-        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
-    ) -> tuple[Order, ...]:  # pragma: no cover - never invoked
-        raise AssertionError("not exercised")
+
+class RegisteredOrderRepository(DefaultOrderRepository, BulkOrderRepository):
+    """Expose repeated custom protocol metadata to capability discovery."""
+
+    __orig_bases__ = (OrderLookup, OrderLookup)
+
+
+@pytest.fixture
+def registered_order(
+    registered_repository: RepositoryRegistrationFactory,
+) -> None:
+    registered_repository(Order, BulkOrderRepository)
 
 
 @pytest.fixture
 def default_order_bindings(repository_container: RepositoryContainerFactory) -> LoomContainer:
     return repository_container(
-        {DEFAULT_STORE: (Order,)},
+        ORDER_MODELS,
         explicit_models=(UrgentOrder,),
         default_repository_type=DefaultOrderRepository,
     )
 
 
 @pytest.fixture
-def bulk_order_bindings(repository_container: RepositoryContainerFactory) -> LoomContainer:
+def bulk_order_builder() -> CountingBuilder:
+    return CountingBuilder(BulkOrderRepository)
+
+
+@pytest.fixture
+def bulk_order_bindings(
+    repository_container: RepositoryContainerFactory, bulk_order_builder: CountingBuilder
+) -> LoomContainer:
     return repository_container(
-        {DEFAULT_STORE: (Order,)},
+        ORDER_MODELS,
         default_repository_type=BulkOrderRepository,
-        default_builder=CountingBuilder(BulkOrderRepository),
+        default_builder=bulk_order_builder,
     )

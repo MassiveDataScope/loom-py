@@ -393,7 +393,7 @@ class CachedWidgetRepository(
     """Writable double marked ``@cached`` that declares two standard capabilities.
 
     Registered with ``repository_for(AcmeCacheWidget)`` by the test that needs it (see
-    :func:`registered_repository`), so the registration module binds
+    ``registered_repository``), so the registration module binds
     ``Readable[AcmeCacheWidget]`` and ``Listable[AcmeCacheWidget]`` beside the primary key.
     """
 
