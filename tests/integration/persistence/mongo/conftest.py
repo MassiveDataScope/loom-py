@@ -32,7 +32,6 @@ from pymongo.errors import PyMongoError
 from loom.core.model import BaseModel, ModelDeclaration
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec
-from loom.core.stores.repository.registration import capabilities_of
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork
 from loom.testing import make
@@ -154,7 +153,7 @@ def case(
         name="mongo",
         repository_factory=open_repository,
         model=AcmeContractOrder,
-        capabilities=frozenset(capabilities_of(MongoRepository)),
+        capabilities=contract.STANDARD_CAPABILITIES[MongoRepository],
         transactions=True,
         unit_of_work=lambda _repository: MongoUnitOfWork(mongo_client, store=DEFAULT_STORE),
     )

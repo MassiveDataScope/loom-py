@@ -64,6 +64,16 @@ class RepositoryRegistration:
     repository_type: type[Any]
     builder: RepositoryBuilder | None = None
 
+    @classmethod
+    def repository_type_for(cls, model: type[LoomStruct], default: type | None) -> type | None:
+        """Resolve the repository class that serves a model in REST.
+
+        An explicit registration, including an inherited one, takes precedence
+        over the supplied default.
+        """
+        registration = get_repository_registration(model)
+        return registration.repository_type if registration is not None else default
+
 
 @dataclass(frozen=True)
 class RepositoryToken:
@@ -129,7 +139,7 @@ def repository_for(
             repository_type=repository_type,
             builder=builder,
         )
-        model.__loom_repository__ = registration  # type: ignore[attr-defined]
+        setattr(model, _LOOM_REPOSITORY_ATTR, registration)
         return repository_type
 
     return decorator

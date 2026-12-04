@@ -13,8 +13,8 @@ from loom.connections.aws import AwsClients
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.model import LoomStruct
 from loom.core.stores.repository.registration import (
-    capability_keys,
-    register_repository_binding,
+    RepositoryBindingSpec,
+    RepositoryCapabilities,
 )
 from loom.core.stores.repository.registry import (
     RepositoryToken,
@@ -56,14 +56,12 @@ class Override:
         if self.kind is OverrideKind.INSTANCE:
             container.register_instance(self.key, self.value)
             return
-        model = cast(type[LoomStruct], self.key)
-        register_repository_binding(
-            container=container,
-            model=model,
-            capability_keys=capability_keys(type(self.value), model),
-            binding_key=self.binding_key,
-            provider=lambda: self.value,
+        token = cast(RepositoryToken, self.binding_key)
+        spec = RepositoryBindingSpec(
+            binding_key=token,
+            capability_keys=RepositoryCapabilities(type(self.value)).keys_for(token.model),
         )
+        spec.bind(container, lambda: self.value)
 
     @contextmanager
     def apply(self, container: LoomContainer) -> Generator[None]:

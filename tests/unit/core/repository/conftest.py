@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Protocol
 
 import pytest
 
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.repository import RepositoryCatalog
-from loom.core.stores.repository.registration import build_repository_registration_module
-from loom.core.stores.repository.registry import RepositoryBuildContext
+from loom.core.stores.repository import Readable, RepositoryCatalog, RepositoryToken
+from loom.core.stores.repository.registration import RepositoryRegistrationModule
+from loom.core.stores.repository.registry import RepositoryBuildContext, repository_for
+from loom.testing import make
 
 LEDGER = StoreKey("ledger")
 
@@ -82,7 +84,7 @@ def container(
 ) -> LoomContainer:
     container = LoomContainer()
     for store, models in served_models.items():
-        build_repository_registration_module(
+        RepositoryRegistrationModule.for_store(
             models=models,
             build_registered_repository=lambda context, registration: object(),
             default_builder=builder,
@@ -96,3 +98,60 @@ def catalog(
     container: LoomContainer, served_models: dict[StoreKey, tuple[type[BaseModel], ...]]
 ) -> RepositoryCatalog:
     return RepositoryCatalog(container, served_models)
+
+
+class OrderSelection(BaseModel):
+    __tablename__ = "repository_selection_orders"
+
+    id: int = ColumnField(primary_key=True)
+
+
+@repository_for(OrderSelection)
+class OrderRepository:
+    pass
+
+
+class OrderLookup(Protocol):
+    def lookup(self) -> AcmeOrder | None: ...
+
+
+class DefaultOrderRepository(Readable[AcmeOrder], OrderLookup):
+    pass
+
+
+@pytest.fixture(
+    params=[
+        (OrderSelection, DefaultOrderRepository, OrderRepository),
+        (AcmeUnserved, DefaultOrderRepository, DefaultOrderRepository),
+        (AcmeUnserved, None, None),
+    ],
+    ids=["registered-wins", "backend-default", "no-default"],
+)
+def repository_type_case(
+    request: pytest.FixtureRequest,
+) -> tuple[type[BaseModel], type | None, type | None]:
+    return request.param
+
+
+@pytest.fixture
+def default_order_bindings(builder: CountingBuilder) -> LoomContainer:
+    container = LoomContainer()
+    RepositoryRegistrationModule.for_store(
+        models=(AcmeOrder,),
+        explicit_models=(AcmeUnserved,),
+        build_registered_repository=lambda context, registration: object(),
+        default_repository_type=DefaultOrderRepository,
+        default_builder=builder,
+        store=LEDGER,
+    )(container)
+    return container
+
+
+@pytest.fixture
+def order_lookup_key() -> type[OrderLookup]:
+    return OrderLookup
+
+
+@pytest.fixture
+def unregistered_explicit_token() -> RepositoryToken:
+    return make(RepositoryToken, model=AcmeUnserved)

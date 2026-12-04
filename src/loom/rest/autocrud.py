@@ -36,8 +36,8 @@ from loom.core.stores.repository.capabilities import (
     Updatable,
 )
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
-from loom.core.stores.repository.registration import capabilities_of
-from loom.core.stores.repository.registry import get_repository_registration
+from loom.core.stores.repository.registration import RepositoryCapabilities
+from loom.core.stores.repository.registry import RepositoryRegistration
 from loom.core.use_case.constants import KEY_SEPARATOR, CrudOp
 from loom.core.use_case.keys import get_use_case_key, set_use_case_key
 from loom.core.use_case.markers import Input
@@ -207,9 +207,9 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoCreate(UseCase[model, model]):  # type: ignore[valid-type]
-            async def execute(self, cmd: create_input = Input()) -> model:  # type: ignore[valid-type]
-                return cast(Any, await self.main_repo.create(cmd))  # type: ignore[no-any-return]
+        class AutoCreate(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+            async def execute(self, cmd: create_input = Input()) -> model:  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+                return await self.main_repo.create(cmd)  # type: ignore[no-any-return]
 
         AutoCreate.__name__ = f"AutoCreate{model.__name__}"
         AutoCreate.__qualname__ = f"AutoCreate{model.__name__}"
@@ -233,12 +233,12 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoGet(UseCase[model, model]):  # type: ignore[valid-type]
+        class AutoGet(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
             async def execute(
                 self,
                 id: id_type,  # pyright: ignore[reportInvalidTypeForm]
                 profile: str = "default",
-            ) -> model:  # type: ignore[valid-type]
+            ) -> model:  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
                 entity = await self.main_repo.get_by_id(coerce(id), profile=profile)
                 if entity is None:
                     raise NotFound(model.__name__, id=coerce(id))
@@ -259,12 +259,12 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoList(UseCase[model, model]):  # type: ignore[valid-type]
+        class AutoList(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
             async def execute(
                 self,
                 query: QuerySpec,
                 profile: str = "default",
-            ) -> PageResult[model] | CursorResult[model]:  # type: ignore[valid-type]
+            ) -> PageResult[model] | CursorResult[model]:  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
                 repo: Any = self.main_repo
                 return await repo.list_with_query(query, profile=profile)  # type: ignore[no-any-return]
 
@@ -292,12 +292,12 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoUpdate(UseCase[model, model]):  # type: ignore[valid-type]
+        class AutoUpdate(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
             async def execute(
                 self,
                 id: id_type,  # pyright: ignore[reportInvalidTypeForm]
-                cmd: update_input = Input(),  # type: ignore[valid-type]
-            ) -> model:  # type: ignore[valid-type]
+                cmd: update_input = Input(),  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+            ) -> model:  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
                 updated = await self.main_repo.update(coerce(id), cmd)
                 if updated is None:
                     raise NotFound(model.__name__, id=coerce(id))
@@ -325,7 +325,7 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoDelete(UseCase[model, model]):  # type: ignore[valid-type]
+        class AutoDelete(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
             async def execute(self, id: id_type) -> bool:  # pyright: ignore[reportInvalidTypeForm]
                 return await self.main_repo.delete(coerce(id))
 
@@ -377,17 +377,10 @@ class GeneratedCrud:
 
         Returns:
             The operations whose protocol in :data:`CRUD_OP_CAPABILITY` is in
-            ``capabilities_of(repository_type)``.
+            ``RepositoryCapabilities(repository_type).standard_protocols()``.
         """
-        capabilities = capabilities_of(repository_type)
+        capabilities = RepositoryCapabilities(repository_type).standard_protocols()
         return frozenset(op for op, proto in CRUD_OP_CAPABILITY.items() if proto in capabilities)
-
-    def registered_repository_type(self) -> type[Any] | None:
-        """Return the class an explicit ``repository_for`` registration names for *model*."""
-        registration = get_repository_registration(self._model)
-        if registration is None or not isinstance(registration.repository_type, type):
-            return None
-        return registration.repository_type
 
     def _supported_ops(self) -> tuple[CrudOp, ...]:
         """Return the CRUD ops to mount for *model* when ``include`` is empty.
@@ -401,7 +394,7 @@ class GeneratedCrud:
         Returns:
             The supported operations in :data:`CRUD_OP_CAPABILITY` order.
         """
-        repository_type = self.registered_repository_type()
+        repository_type = RepositoryRegistration.repository_type_for(self._model, default=None)
         supported = (
             frozenset(_ALL_OPS)
             if repository_type is None

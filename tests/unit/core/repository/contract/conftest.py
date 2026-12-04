@@ -35,7 +35,7 @@ from loom.core.model import (
 )
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec, FilterGroup, FilterOp, FilterSpec, SortSpec
-from loom.core.stores.repository.registration import capabilities_of
+from loom.core.stores.repository.registration import RepositoryCapabilities
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
@@ -53,6 +53,11 @@ from tests.helpers.persistence import open_session_manager_at
 from ..mongo._fake import FakeMongoClient
 
 _TABLE = "contract_orders"
+
+STANDARD_CAPABILITIES = {
+    backend: frozenset(make(RepositoryCapabilities, repository_type=backend).standard_protocols())
+    for backend in (InMemoryRepository, SQLAlchemyRepository, DynamoDBRepository, MongoRepository)
+}
 
 
 class OrderStatus(StrEnum):
@@ -405,7 +410,7 @@ def _in_memory_case() -> BackendCase:
         name="in-memory",
         repository_factory=_in_memory_repository,
         model=AcmeContractOrder,
-        capabilities=frozenset(capabilities_of(InMemoryRepository)),
+        capabilities=STANDARD_CAPABILITIES[InMemoryRepository],
         transactions=False,
         enforces_unique=True,
         composite_keys=True,
@@ -417,7 +422,7 @@ def _sqlalchemy_case() -> BackendCase:
         name="sqlalchemy",
         repository_factory=_sqlalchemy_repository,
         model=AcmeContractOrder,
-        capabilities=frozenset(capabilities_of(SQLAlchemyRepository)),
+        capabilities=STANDARD_CAPABILITIES[SQLAlchemyRepository],
         transactions=True,
         unit_of_work=lambda repository: SQLAlchemyUnitOfWork(repository.session_manager),
         fail_commit=_fail_sqlalchemy_commit,
@@ -431,7 +436,7 @@ def _dynamodb_case() -> BackendCase:
         name="dynamodb",
         repository_factory=_dynamodb_repository,
         model=AcmeContractOrder,
-        capabilities=frozenset(capabilities_of(DynamoDBRepository)),
+        capabilities=STANDARD_CAPABILITIES[DynamoDBRepository],
         transactions=False,
         unit_of_work=lambda _repository: DynamoDBUnitOfWork(),
         fixtures=("mocked_aws",),
@@ -444,7 +449,7 @@ def _mongo_case() -> BackendCase:
         name="mongo",
         repository_factory=_mongo_repository,
         model=AcmeContractOrder,
-        capabilities=frozenset(capabilities_of(MongoRepository)),
+        capabilities=STANDARD_CAPABILITIES[MongoRepository],
         transactions=False,
         unit_of_work=lambda _repository: NoOpMongoUnitOfWork(),
     )
@@ -455,7 +460,7 @@ def _mongo_transactional_case() -> BackendCase:
         name="mongo-transactional",
         repository_factory=_mongo_transactional_repository,
         model=AcmeContractOrder,
-        capabilities=frozenset(capabilities_of(MongoRepository)),
+        capabilities=STANDARD_CAPABILITIES[MongoRepository],
         transactions=True,
         unit_of_work=lambda repository: MongoUnitOfWork(
             cast(Any, mongo_client_of(repository)), store=DEFAULT_STORE

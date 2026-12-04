@@ -61,7 +61,7 @@
       "scope": "APPLICATION"
     },
     "RepositoryToken(model=<class 'tests.unit.composition.phases.components.AcmeRecord'>)": {
-      "provider": "_build_repository_provider.<locals>._provider",
+      "provider": "RepositoryBindingSpec.provider.<locals>.provide",
       "resolved": "SQLAlchemyRepository",
       "scope": "APPLICATION"
     },
@@ -96,42 +96,42 @@
       "scope": "APPLICATION"
     },
     "loom.core.stores.repository.capabilities.BulkCreatable[tests.unit.composition.phases.components.AcmeRecord]": {
-      "provider": "_build_repository_provider.<locals>._provider",
+      "provider": "RepositoryBindingSpec.provider.<locals>.provide",
       "resolved": "SQLAlchemyRepository",
       "scope": "APPLICATION"
     },
     "loom.core.stores.repository.capabilities.Countable[tests.unit.composition.phases.components.AcmeRecord]": {
-      "provider": "_build_repository_provider.<locals>._provider",
+      "provider": "RepositoryBindingSpec.provider.<locals>.provide",
       "resolved": "SQLAlchemyRepository",
       "scope": "APPLICATION"
     },
     "loom.core.stores.repository.capabilities.Creatable[tests.unit.composition.phases.components.AcmeRecord]": {
-      "provider": "_build_repository_provider.<locals>._provider",
+      "provider": "RepositoryBindingSpec.provider.<locals>.provide",
       "resolved": "SQLAlchemyRepository",
       "scope": "APPLICATION"
     },
     "loom.core.stores.repository.capabilities.Deletable[tests.unit.composition.phases.components.AcmeRecord]": {
-      "provider": "_build_repository_provider.<locals>._provider",
+      "provider": "RepositoryBindingSpec.provider.<locals>.provide",
       "resolved": "SQLAlchemyRepository",
       "scope": "APPLICATION"
     },
     "loom.core.stores.repository.capabilities.FieldReadable[tests.unit.composition.phases.components.AcmeRecord]": {
-      "provider": "_build_repository_provider.<locals>._provider",
+      "provider": "RepositoryBindingSpec.provider.<locals>.provide",
       "resolved": "SQLAlchemyRepository",
       "scope": "APPLICATION"
     },
     "loom.core.stores.repository.capabilities.Listable[tests.unit.composition.phases.components.AcmeRecord]": {
-      "provider": "_build_repository_provider.<locals>._provider",
+      "provider": "RepositoryBindingSpec.provider.<locals>.provide",
       "resolved": "SQLAlchemyRepository",
       "scope": "APPLICATION"
     },
     "loom.core.stores.repository.capabilities.Readable[tests.unit.composition.phases.components.AcmeRecord]": {
-      "provider": "_build_repository_provider.<locals>._provider",
+      "provider": "RepositoryBindingSpec.provider.<locals>.provide",
       "resolved": "SQLAlchemyRepository",
       "scope": "APPLICATION"
     },
     "loom.core.stores.repository.capabilities.Updatable[tests.unit.composition.phases.components.AcmeRecord]": {
-      "provider": "_build_repository_provider.<locals>._provider",
+      "provider": "RepositoryBindingSpec.provider.<locals>.provide",
       "resolved": "SQLAlchemyRepository",
       "scope": "APPLICATION"
     }

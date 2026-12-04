@@ -131,7 +131,7 @@ from loom.core.config import ConfigContext
 from loom.core.model import BaseModel
 from loom.core.model.introspection import get_id_attribute
 from loom.core.stores import StorePluginContext, StoreWiring
-from loom.core.stores.repository import RepositoryBuildContext, build_repository_registration_module
+from loom.core.stores.repository import RepositoryBuildContext, RepositoryRegistrationModule
 
 from billing_ledger.client import LedgerClient
 from billing_ledger.repository import RepositoryLedger
@@ -155,7 +155,7 @@ class LedgerBackend:
         client = LedgerClient(cfg.url, cfg.namespace)
         return StoreWiring(
             uow_factory=None,
-            repo_registration_module=build_repository_registration_module(
+            repo_registration_module=RepositoryRegistrationModule.for_store(
                 models=models,
                 build_registered_repository=lambda context, registration: _build(client, context),
                 default_repository_type=RepositoryLedger,
@@ -220,7 +220,7 @@ and the post-commit actions that run once it has closed.
 Repositories declare what they can do by inheriting capability protocols:
 `Readable` (by primary key), `FieldReadable` (by any field), `Creatable`,
 `BulkCreatable`, `Updatable`, `Deletable`, `Listable` and `Countable`
-(`loom.core.stores.repository`). `capabilities_of(repository_type)`
+(`loom.core.stores.repository`). `RepositoryCapabilities(repository_type).standard_protocols()`
 is the single detector — the registration module binds a DI key per declared
 protocol, and the auto-CRUD gate mounts one operation per protocol:
 
@@ -243,9 +243,9 @@ The gate looks at the class that will serve the model — the explicit
 - refuses an interface whose backend supports none of the five.
 
 ```python
-from loom.core.stores.repository.registration import capabilities_of
+from loom.core.stores.repository.registration import RepositoryCapabilities
 
-capabilities_of(LedgerRepository)  # (Readable, Creatable, BulkCreatable)
+RepositoryCapabilities(LedgerRepository).standard_protocols()  # (Readable, Creatable, BulkCreatable)
 ```
 
 Swapping the `DefaultRepositoryBuilder` does not move the gate: it keeps

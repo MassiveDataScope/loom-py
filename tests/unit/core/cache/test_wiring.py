@@ -41,7 +41,7 @@ from loom.core.stores.repository import (
     RepositoryBuildContext,
     RepositoryDecorator,
     RepositoryRegistration,
-    build_repository_registration_module,
+    RepositoryRegistrationModule,
 )
 from loom.core.stores.repository.capabilities import Listable, Readable
 from tests.helpers.loggers import CapturedLog
@@ -148,7 +148,7 @@ def repository_module(builder: _SpyBuilder) -> Iterator[Module]:
     with ExitStack() as stack:
         stack.enter_context(registered_repository(AcmeCacheWidget, CachedWidgetRepository))
         stack.enter_context(registered_repository(CodeWidget, PlainCodeWidgetRepository))
-        yield build_repository_registration_module(
+        yield RepositoryRegistrationModule.for_store(
             models=(),
             explicit_models=(AcmeCacheWidget, CodeWidget),
             build_registered_repository=builder,
@@ -248,7 +248,7 @@ class TestDecoration:
 class TestIncompleteRepository:
     def test_refuses_a_marked_repository_that_cannot_be_delegated_to(self) -> None:
         with registered_repository(AcmeCacheWidget, ReadOnlyWidgetRepository):
-            module = build_repository_registration_module(
+            module = RepositoryRegistrationModule.for_store(
                 models=(),
                 explicit_models=(AcmeCacheWidget,),
                 build_registered_repository=_SpyBuilder(),
@@ -266,7 +266,7 @@ class TestIncompleteRepository:
     def test_boot_validation_keeps_the_refusal_naming_the_offending_repository(self) -> None:
         """``validate()`` chains the refusal, so the aborted boot still names the class."""
         with registered_repository(AcmeCacheWidget, ReadOnlyWidgetRepository):
-            module = build_repository_registration_module(
+            module = RepositoryRegistrationModule.for_store(
                 models=(),
                 explicit_models=(AcmeCacheWidget,),
                 build_registered_repository=_SpyBuilder(),

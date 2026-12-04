@@ -26,9 +26,9 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.registration import (
+    RepositoryCapabilities,
     RepositoryDecorator,
-    build_repository_registration_module,
-    capabilities_of,
+    RepositoryRegistrationModule,
 )
 from loom.core.stores.repository.registry import (
     DefaultRepositoryBuilder,
@@ -38,6 +38,7 @@ from loom.core.stores.repository.registry import (
 )
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.testing import make
 from loom.testing.overrides import Override
 
 
@@ -70,7 +71,7 @@ def _unused_builder(
 
 def _container(default_repository_type: type | None) -> LoomContainer:
     container = LoomContainer()
-    build_repository_registration_module(
+    RepositoryRegistrationModule.for_store(
         models=(AcmeRegistrationWidget,),
         build_registered_repository=_unused_builder,
         default_repository_type=default_repository_type,
@@ -80,9 +81,10 @@ def _container(default_repository_type: type | None) -> LoomContainer:
     return container
 
 
-class TestCapabilitiesOf:
+class TestRepositoryCapabilities:
     def test_dynamodb_declares_only_the_key_operations(self) -> None:
-        assert set(capabilities_of(DynamoDBRepository)) == {
+        capabilities = make(RepositoryCapabilities, repository_type=DynamoDBRepository)
+        assert set(capabilities.standard_protocols()) == {
             Readable,
             Creatable,
             BulkCreatable,
@@ -91,10 +93,12 @@ class TestCapabilitiesOf:
         }
 
     def test_detects_bulk_creatable(self) -> None:
-        assert set(capabilities_of(_BulkWidgetRepository)) == {Creatable, BulkCreatable}
+        capabilities = make(RepositoryCapabilities, repository_type=_BulkWidgetRepository)
+        assert set(capabilities.standard_protocols()) == {Creatable, BulkCreatable}
 
     def test_keeps_the_declaration_order(self) -> None:
-        assert capabilities_of(SQLAlchemyRepository) == (
+        capabilities = make(RepositoryCapabilities, repository_type=SQLAlchemyRepository)
+        assert capabilities.standard_protocols() == (
             Readable,
             FieldReadable,
             Creatable,
@@ -107,6 +111,16 @@ class TestCapabilitiesOf:
 
 
 class TestDefaultKeys:
+    def test_default_repository_omits_custom_protocols(
+        self, default_order_bindings: LoomContainer, order_lookup_key: type
+    ) -> None:
+        assert not default_order_bindings.is_registered(order_lookup_key)
+
+    def test_unregistered_explicit_model_is_skipped(
+        self, default_order_bindings: LoomContainer, unregistered_explicit_token: RepositoryToken
+    ) -> None:
+        assert not default_order_bindings.is_registered(unregistered_explicit_token)
+
     def test_derived_from_the_default_repository_type(self) -> None:
         container = _container(_BulkWidgetRepository)
 
@@ -127,7 +141,7 @@ class TestDefaultKeys:
         container.register_instance(Creatable[AcmeRegistrationWidget], object())
 
         with pytest.raises(ConfigError, match="Override.repository"):
-            build_repository_registration_module(
+            RepositoryRegistrationModule.for_store(
                 models=(AcmeRegistrationWidget,),
                 build_registered_repository=_unused_builder,
                 default_repository_type=_BulkWidgetRepository,
@@ -222,7 +236,7 @@ class TestProviderMemo:
             return repository
 
         container = LoomContainer()
-        build_repository_registration_module(
+        RepositoryRegistrationModule.for_store(
             models=(AcmeRegistrationWidget,),
             build_registered_repository=_unused_builder,
             default_repository_type=_BulkWidgetRepository,
@@ -238,3 +252,14 @@ class TestProviderMemo:
         assert container.resolve_repo(AcmeRegistrationWidget) is primary
         assert catalog.for_table("registration_widgets_fixture") is primary
         assert built == [primary]
+
+
+class TestRepositoryRegistration:
+    def test_selects_the_registered_type_or_default(
+        self, repository_type_case: tuple[type[BaseModel], type | None, type | None]
+    ) -> None:
+        model, default, expected = repository_type_case
+
+        selected = RepositoryRegistration.repository_type_for(model, default)
+
+        assert selected is expected

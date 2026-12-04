@@ -11,9 +11,7 @@ from loom.core.model import BaseModel
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.repository import (
     RepositoryBuildContext,
-)
-from loom.core.stores.repository import (
-    build_repository_registration_module as build_main_repository_module,
+    RepositoryRegistrationModule,
 )
 from loom.core.stores.repository.registry import (
     RepositoryRegistration,
@@ -117,7 +115,7 @@ def build_dynamodb_repository_registration_module(
             )
         return repository_type()
 
-    return build_main_repository_module(
+    return RepositoryRegistrationModule.for_store(
         models=models,
         explicit_models=logical_models,
         build_registered_repository=_registered_builder,
