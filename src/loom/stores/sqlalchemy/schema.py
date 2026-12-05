@@ -47,7 +47,7 @@ from sqlalchemy.sql.naming import conv
 from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 
 from loom.core.config import ConfigError
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidValue
 from loom.core.model.audited import AuditedTable, AuditedTables
 from loom.core.model.enums import Cardinality, OnDelete, ServerDefault, ServerOnUpdate
 from loom.core.model.field import Field
@@ -67,6 +67,7 @@ from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
+from loom.stores.sqlalchemy.relations import ForeignKeyReference, RelationResolver
 from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY, GuardTable
 
 _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
@@ -174,7 +175,10 @@ class _Compilation:
     def compile_all(self, classes: tuple[type, ...]) -> None:
         ordered = _resolve_compile_closure(*classes)
         models_by_table = {
-            self._table_fullname(ModelDeclaration(cls).table_name): cls for cls in ordered
+            ForeignKeyReference.table_fullname(
+                ModelDeclaration(cls).table_name, self.metadata.schema
+            ): cls
+            for cls in ordered
         }
         for cls in ordered:
             self.compile_model(cls, models_by_table)
@@ -183,7 +187,7 @@ class _Compilation:
         for cls in dict.fromkeys(chain(self.pending, ordered)):
             hints = AnnotatedClass(cls).type_hints()
             steps[cls] = {
-                name: self._resolve_relation_target(cls, name, rel, hints.get(name))
+                name: RelationResolver(self, cls, name, rel, hints.get(name)).step()
                 for name, rel in ModelDeclaration(cls).relations.items()
             }
 
@@ -210,146 +214,6 @@ class _Compilation:
                     secondary=step.secondary_table,
                 ),
             )
-
-    def _table_fullname(self, table_name: str) -> str:
-        schema = self.metadata.schema
-        if schema and table_name and "." not in table_name:
-            return f"{schema}.{table_name}"
-        return table_name
-
-    def _foreign_key_parts(self, foreign_key: str) -> tuple[str, str]:
-        table_name, _, column = foreign_key.rpartition(".")
-        return self._table_fullname(table_name), column
-
-    def _resolve_relation_target(
-        self, struct_cls: type, name: str, rel: Relation, hint: Any
-    ) -> CoreRelationStep:
-        """Build the join shared by ORM and Core from the annotation or FK lookup."""
-        field = f"{struct_cls.__name__}.{name}"
-        target_model = Annotation(hint).model_type()
-        if target_model is not None:
-            declaration = ModelDeclaration(target_model)
-            if declaration.loom_model is not None and declaration.persistible_model is None:
-                raise InvalidType(
-                    f"{field} targets {target_model.__name__}, which has no table of its own; "
-                    "point the relation at the model with the table"
-                )
-            target_model = declaration.persistible_model
-
-        table_name, fk_col = self._foreign_key_parts(rel.foreign_key)
-        owner_pk = ModelDeclaration(struct_cls).id_attribute
-        secondary: Table | None = None
-        links: dict[str, tuple[str, str]] = {}
-        secondary_target_fk = None
-        many_to_many = rel.cardinality is Cardinality.MANY_TO_MANY
-        if target_model is not None and not many_to_many:
-            target_sa = self._annotated_relation_target(field, target_model, table_name, fk_col)
-        else:
-            if many_to_many:
-                secondary, links = self._secondary_links(struct_cls, rel.secondary, fk_col)
-                candidates = sorted(links)
-            else:
-                candidates = self._fk_candidates(table_name, fk_col)
-
-            if len(candidates) != 1 or (
-                target_model is not None
-                and self.compiled.get(target_model) is not self.tables[candidates[0]]
-            ):
-                target = f"{target_model.__name__} via " if target_model is not None else ""
-                secondary_ref = f" through {rel.secondary!r}" if rel.secondary else ""
-                guidance = "; write table.column" if not table_name and not rel.secondary else ""
-                raise InvalidType(
-                    f"{field} cannot resolve {target}{rel.foreign_key!r}{secondary_ref} "
-                    f"to one target table in this compilation; candidates: {candidates}{guidance}"
-                )
-            target_sa = self.tables[candidates[0]]
-        target_table: Table = target_sa.__table__
-        related_struct = target_sa.__struct_cls__
-        pk_col = owner_pk
-        if secondary is not None:
-            secondary_target_fk, pk_col = links[target_table.fullname]
-        elif rel.cardinality is Cardinality.MANY_TO_ONE:
-            pk_col = fk_col
-            owner_fk_col = next(
-                (
-                    col_name
-                    for col_name, info in ModelDeclaration(struct_cls).column_fields.items()
-                    if info.field.foreign_key is not None
-                    and self._foreign_key_parts(info.field.foreign_key)
-                    == (target_table.fullname, pk_col)
-                ),
-                None,
-            )
-            if owner_fk_col is None:
-                raise InvalidType(
-                    f"{field} has no column declaring foreign key {rel.foreign_key!r}"
-                )
-            fk_col = owner_fk_col
-
-        return CoreRelationStep(
-            attr=name,
-            cardinality=rel.cardinality,
-            target_table=target_table,
-            target_cols=tuple(
-                target_table.c[col]
-                for col in ModelDeclaration(related_struct).column_fields
-                if col in target_table.c
-            ),
-            related_struct=related_struct,
-            owner_pk_col=owner_pk,
-            fk_col=fk_col,
-            pk_col=pk_col,
-            secondary_table=secondary,
-            secondary_target_fk=secondary_target_fk,
-        )
-
-    def _annotated_relation_target(
-        self, field: str, model: type, table_name: str, column: str
-    ) -> Any:
-        target_sa = self.compiled.get(model)
-        target = f"{field} targets {model.__name__}"
-        if target_sa is None:
-            raise InvalidType(f"{target}, which is not compiled in this compilation")
-        table: Table = target_sa.__table__
-        if table_name and table_name != table.fullname:
-            raise InvalidType(f"{target} ({table.fullname}) but foreign key names {table_name}")
-        if column not in table.c:
-            raise InvalidType(f"{target} ({table.fullname}), which has no column {column!r}")
-        return target_sa
-
-    def _fk_candidates(self, table_name: str, column: str) -> list[str]:
-        if table_name:
-            sa_cls = self.tables.get(table_name)
-            if sa_cls is not None and column in sa_cls.__table__.c:
-                return [table_name]
-            return []
-        return sorted(
-            fullname for fullname, sa_cls in self.tables.items() if column in sa_cls.__table__.c
-        )
-
-    def _secondary_links(
-        self, struct_cls: type, name: str | None, owner_fk: str
-    ) -> tuple[Table | None, dict[str, tuple[str, str]]]:
-        secondary = self.metadata.tables.get(self._table_fullname(name)) if name else None
-        if secondary is None or owner_fk not in secondary.c:
-            return secondary, {}
-        owner: Table = self.compiled[struct_cls].__table__
-        owner_refs = {
-            self._foreign_key_parts(fk.target_fullname)[0]
-            for fk in secondary.c[owner_fk].foreign_keys
-        }
-        if owner.fullname not in owner_refs:
-            return secondary, {}
-
-        links = {}
-        for column in secondary.c:
-            if column.key == owner_fk:
-                continue
-            for fk in column.foreign_keys:
-                target, key = self._foreign_key_parts(fk.target_fullname)
-                if target in self.tables and key in self.tables[target].__table__.c:
-                    links[target] = column.key, key
-        return secondary, links
 
     def _target_model(self, table: str, models_by_table: Mapping[str, type]) -> type | None:
         model = models_by_table.get(table)
@@ -386,24 +250,26 @@ class _Compilation:
         boundary: ScopeColumn | None,
         models_by_table: Mapping[str, type],
     ) -> Any | None:
-        target_table, ref = self._foreign_key_parts(field.foreign_key or "")
-        target = self._target_model(target_table, models_by_table)
+        reference = ForeignKeyReference.parse(field.foreign_key or "", self.metadata.schema)
+        target = self._target_model(reference.table, models_by_table)
         if target is None:
             if boundary is not None:
                 raise InvalidValue(
-                    f"{ModelDeclaration(struct_cls).table_name}.{name} references {target_table}, "
-                    "which is not compiled with it; compile both models together so C6, C7 and C9 "
-                    "apply"
+                    f"{ModelDeclaration(struct_cls).table_name}.{name} references "
+                    f"{reference.table}, which is not compiled with it; "
+                    "compile both models together so C6, C7 and C9 apply"
                 )
             return None
         target_boundary = next((s for s in RowScope(target).columns() if s.is_boundary), None)
         if boundary is None:
-            _check_c7(struct_cls, target_table, target_boundary)
+            _check_c7(struct_cls, reference.table, target_boundary)
             return None
         if target_boundary is None:
             _check_c9(struct_cls, field.on_delete, target)
             return None
-        return _composite_fk(struct_cls, name, field, boundary, target, target_boundary, ref)
+        return _composite_fk(
+            struct_cls, name, field, boundary, target, target_boundary, reference.column
+        )
 
     def _compile_core_model(
         self, struct_cls: type, relation_steps: dict[str, CoreRelationStep]
