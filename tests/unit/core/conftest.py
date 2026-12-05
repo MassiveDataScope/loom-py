@@ -12,10 +12,12 @@ with nothing but the ``testing`` extra, and this conftest loads for it too.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import yaml
 
 from loom.core.model import LoomStruct
 from loom.core.stores.repository.registry import repository_for
@@ -24,6 +26,7 @@ from tests.unit.core._doubles import RepositoryRegistrationFactory
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.session_manager import SessionManager
+from tests.unit.core.locator_fixtures.cross_store import SQLITE_STORE
 
 SessionManagerFactory = Callable[[type], Awaitable["SessionManager"]]
 
@@ -177,3 +180,20 @@ def registered_repository() -> Iterator[RepositoryRegistrationFactory]:
             setattr(model, attribute, value)
         elif attribute in model.__dict__:
             delattr(model, attribute)
+
+
+@pytest.fixture
+def cross_store_config(tmp_path: Path) -> Path:
+    path = tmp_path / "loom.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "app": {
+                    "name": "fixture",
+                    "packages": ["tests.unit.core.locator_fixtures.cross_store"],
+                },
+                "stores": {"default": SQLITE_STORE, "audit": SQLITE_STORE.copy()},
+            }
+        )
+    )
+    return path

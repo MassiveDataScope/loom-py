@@ -9,12 +9,14 @@ import yaml
 from sqlalchemy import MetaData
 
 from loom.core.config.errors import ConfigError
+from loom.core.errors import InvalidType
 from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.event import StoresKey
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.rls import SchemaNames
+from tests.unit.core.locator_fixtures.cross_store import DEFAULT_STORE_RELATION_ERROR
 
 SCOPED_MODULE = "tests.integration.agnosticism.notes"
 PLAIN_MODULE = "tests.unit.core.locator_fixtures.plain"
@@ -467,6 +469,15 @@ class TestStoreSchemaMetadata:
         metadata = StoreSchema.from_config(path, store=StoreKey(store)).metadata
 
         assert set(metadata.tables) == tables
+
+    def test_refuses_to_include_a_related_table_from_another_store(
+        self, cross_store_config: Path
+    ) -> None:
+        with pytest.raises(
+            InvalidType,
+            match=DEFAULT_STORE_RELATION_ERROR,
+        ):
+            StoreSchema.from_config(cross_store_config)
 
     def test_an_undeclared_store_names_the_missing_section(self, three_stores_dir: Path) -> None:
         with pytest.raises(ConfigError, match=r"stores\.missing"):

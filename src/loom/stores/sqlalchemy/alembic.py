@@ -142,7 +142,7 @@ class StoreSchema:
         )
         if (name := schema.validated_name(spec.path)) is not None:
             metadata.info[SCHEMA_KEY] = name
-        compile_all(*models, metadata=metadata)
+        compile_all(*models, metadata=metadata, store=store)
         scoped = scoped_tables(metadata)
         audited = audited_tables(metadata)
         return cls(

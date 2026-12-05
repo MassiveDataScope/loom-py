@@ -284,6 +284,11 @@ class StoreCatalog:
         """
         return self.require(key, backend=backend, purpose=f"the {backend!r} backend")
 
+    @staticmethod
+    def declares_store(model: type) -> bool:
+        """Return whether a model explicitly declares a store key."""
+        return hasattr(model, _STORE_ATTRIBUTE)
+
     def models_by_store(
         self, models: Sequence[type[BaseModel]]
     ) -> dict[StoreKey, tuple[type[BaseModel], ...]]:

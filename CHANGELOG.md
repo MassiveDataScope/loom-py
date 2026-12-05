@@ -17,7 +17,7 @@
   **Migration:** Declare `__tablename__` on any subclass that must be a table.
   Declare `depends_on` explicitly for a non-Loom child.
 
-- **SQLAlchemy:** Store preparation raises `InvalidType` for relation or
+- **SQLAlchemy:** Store preparation and Alembic schema loading raise `InvalidType` for relation or
   projection dependencies assigned to another store. Direct compilation without
   a store key checks dependencies when both models declare their stores.
   A direct relation without a model annotation always needs `table.column`.
@@ -25,18 +25,25 @@
   with the annotated table. Schema-qualified names match the table's full name.
   A relation raises `InvalidType` when its target has no table of its own or its
   join cannot resolve in the compilation. Failed `compile_all` and `compile_model`
-  calls roll back the batch, leaving the previous compilation available.
-  ORM joins use the foreign-key columns selected for Core, including when two
-  child columns reference the same table. Many-to-many relations require the
+  calls roll back the batch, leaving the previous compilation available. Tables
+  and Core plans are validated before ORM mapping. Each batch owns its SQLAlchemy
+  registry and failed mappings are disposed through its public API. ORM mapping
+  errors surface during compilation. When `compile_all` adds relationships to a
+  columns-only `compile_model` mapping, it publishes a new mapper for that table.
+  Many-to-one relations raise `InvalidType` when multiple owner columns declare
+  the referenced foreign key. The error names the relation and candidate columns.
+  One-to-many joins use the foreign-key column named by the relation. Many-to-many relations require the
   association model among the roots, and their `foreign_key` names the association
   column that points at the owner. A link table with two target tables is refused
-  even when a relation annotation names one of them.
+  independently of which target models have been compiled. Multiple target
+  foreign-key columns on a link table also raise `InvalidType`.
   **Migration:** Keep related models in one store. Point a relation at the model
   with the table and build the event from the row. Type a direct relation or
   write `table.column`. Pass association models to compilation and name the
   owner-link column, either bare or qualified with the association table. Use
   a separate association table for each owner-to-target pair. After correcting a
-  failed declaration, retry the batch with the same metadata.
+  failed declaration, retry the batch with the same metadata. Use
+  `get_compiled` after `compile_all` to obtain the mapping with relationships.
 
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.

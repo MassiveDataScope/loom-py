@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import functools
 from collections import deque
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from itertools import chain
+from threading import RLock
 from typing import Any, Final, cast
 
 import msgspec
@@ -42,8 +42,8 @@ from sqlalchemy.dialects.postgresql import INET as PG_INET
 from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB
 from sqlalchemy.dialects.postgresql import TSVECTOR as PG_TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.orm import DeclarativeBase, mapped_column, relationship
 from sqlalchemy.orm import registry as sa_registry
+from sqlalchemy.orm import relationship
 from sqlalchemy.sql.naming import conv
 from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 
@@ -62,12 +62,11 @@ from loom.core.model.introspection import (
     RowScope,
 )
 from loom.core.model.privilege import READ_WRITE, Privilege
-from loom.core.model.relation import Relation
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
-from loom.core.stores.catalog import StoreKey, store_of
+from loom.core.stores.catalog import StoreCatalog, StoreKey, store_of
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
 from loom.stores.sqlalchemy.relations import ForeignKeyReference, RelationResolver
 from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY, GuardTable
@@ -107,100 +106,75 @@ _CARDINALITY_USELIST = {
 }
 
 
-class SABase(DeclarativeBase):
-    """Shared declarative base for all compiled SQLAlchemy models."""
-
-
-_registry: dict[type, Any] = {}
-_table_registry: dict[str, Any] = {}
-_core_registry: dict[type, CoreModel] = {}
-_pending_relations: dict[type, dict[str, Relation]] = {}
-
-
 @dataclass(slots=True)
 class _Compilation:
-    """Everything compiled into one ``MetaData``; the shared one is the default."""
+    """Published models and plans for one metadata, assembled in isolated batches."""
 
     metadata: MetaData
-    base: type[DeclarativeBase]
-    compiled: dict[type, Any]
-    tables: dict[str, Any]
-    core: dict[type, CoreModel]
-    pending: dict[type, dict[str, Relation]]
+    compiled: dict[type, Any] = field(default_factory=dict)
+    model_tables: dict[type, Table] = field(default_factory=dict)
+    models: dict[str, type] = field(default_factory=dict)
+    core: dict[type, CoreModel] = field(default_factory=dict)
     scoped: ScopedTables = field(default_factory=ScopedTables)
     audited: dict[tuple[str | None, str], AuditedTable] = field(default_factory=dict)
+    registries: list[sa_registry] = field(default_factory=list)
+    lock: RLock = field(default_factory=RLock)
 
     @contextmanager
-    def _batch(self) -> Generator[None, None, None]:
-        """Restore the previous compilation if registration, planning or attachment raises."""
-        registries: list[dict[Any, Any]] = [
-            self.compiled,
-            self.tables,
-            self.core,
-            self.pending,
-            self.audited,
-        ]
-        snapshots = [registry.copy() for registry in registries]
-        scoped = self.scoped
+    def _batch(self) -> Generator[_Compilation, None, None]:
+        candidate = replace(
+            self,
+            compiled=self.compiled.copy(),
+            model_tables=self.model_tables.copy(),
+            models=self.models.copy(),
+            core=self.core.copy(),
+            audited=self.audited.copy(),
+            registries=[],
+        )
         table_names = set(self.metadata.tables)
-        registry: Any = self.base.registry
-        managers = set(registry._managers)
-        new_mappers = registry._new_mappers
-        pending_properties = {
-            mapper: set(mapper._props)
-            for cls in self.pending
-            for mapper in (self.compiled[cls].__mapper__,)
-        }
         try:
-            yield
+            yield candidate
         except BaseException:
-            for mapper, properties in pending_properties.items():
-                additions = mapper._props.keys() - properties
-                if not additions:
-                    continue
-                for name in additions:
-                    prop = mapper._props.pop(name)
-                    for reverse in prop._reverse_property:
-                        reverse._reverse_property.discard(prop)
-                    mapper._init_properties.pop(name, None)
-                    if name in mapper.class_manager:
-                        mapper.class_manager.uninstrument_attribute(name)
-                mapper._expire_memoizations()
-            for manager in set(registry._managers) - managers:
-                del registry._managers[manager]
-                registry._dispose_manager_and_mapper(manager)
-            registry._new_mappers = new_mappers
-            removed = self.metadata.tables.keys() - table_names
-            for name in removed:
-                self.metadata.remove(self.metadata.tables[name])
-            if removed:
-                for table in self.metadata.tables.values():
-                    for foreign_key in table.foreign_keys:
-                        target = foreign_key.__dict__.get("column")
-                        if target is not None and target.table.key in removed:
-                            foreign_key.__dict__.pop("column")
-            for mapping, previous in zip(registries, snapshots, strict=True):
-                mapping.clear()
-                mapping.update(previous)
-            self.scoped = scoped
+            try:
+                candidate.dispose()
+            finally:
+                for name in self.metadata.tables.keys() - table_names:
+                    self.metadata.remove(self.metadata.tables[name])
             raise
+        self.compiled = candidate.compiled
+        self.model_tables = candidate.model_tables
+        self.models = candidate.models
+        self.core = candidate.core
+        self.scoped = candidate.scoped
+        self.audited = candidate.audited
+        self.registries.extend(candidate.registries)
+
+    def dispose(self) -> None:
+        for registry in reversed(self.registries):
+            registry.dispose()
 
     def compile_model(self, struct_cls: type) -> Any:
-        with self._batch():
-            return self._register_model(struct_cls, {})
-
-    def _register_model(self, struct_cls: type, models_by_table: Mapping[str, type]) -> Any:
-        if struct_cls in self.compiled:
+        with self.lock:
+            if struct_cls in self.compiled:
+                return self.compiled[struct_cls]
+            with self._batch() as candidate:
+                candidate._register_table(struct_cls, {})
+                candidate._map_models({struct_cls: {}})
             return self.compiled[struct_cls]
 
-        table_name = ModelDeclaration(struct_cls).table_name
+    def _register_table(self, struct_cls: type, models_by_table: Mapping[str, type]) -> None:
+        if struct_cls in self.model_tables:
+            return
+
+        declaration = ModelDeclaration(struct_cls)
+        table_name = declaration.table_name
         if "." in table_name:
             raise InvalidValue(
                 f"{struct_cls.__name__}: __tablename__ {table_name!r} is dotted, which names a "
                 "lake table and not a SQL table; use a simple __tablename__ and route the "
                 "lake table with an entry in storage.tables"
             )
-        column_fields = ModelDeclaration(struct_cls).column_fields
+        column_fields = declaration.column_fields
         _refuse_undeclared_column_types(struct_cls, column_fields)
         scopes = RowScope(struct_cls).columns()
         boundary = next((scope for scope in scopes if scope.is_boundary), None)
@@ -209,29 +183,20 @@ class _Compilation:
         )
         constraints += _declared_constraints(struct_cls, table_name)
         partition = ModelConstraints(struct_cls).partition()
-
-        attrs: dict[str, Any] = {
-            "__tablename__": table_name,
-            "__struct_cls__": struct_cls,
-        }
-        for name, field_info in column_fields.items():
-            attrs[name] = _build_mapped_column(
-                field_info, inline_foreign_key=name not in composite_columns
-            )
-        table_args: list[Any] = list(constraints)
-        if partition is not None:
-            table_args.append({"postgresql_partition_by": f"RANGE ({partition.column})"})
-        if table_args:
-            attrs["__table_args__"] = tuple(table_args)
-
-        sa_cls: Any = type(struct_cls.__name__ + "SA", (self.base,), attrs)
+        columns = [
+            self._column(name, info, composite_columns) for name, info in column_fields.items()
+        ]
+        options: dict[str, Any] = (
+            {"postgresql_partition_by": f"RANGE ({partition.column})"}
+            if partition is not None
+            else {}
+        )
+        table = Table(table_name, self.metadata, *columns, *constraints, **options)
         _check_declared_name_lengths(struct_cls, constraints)
-        _check_distinct_names(struct_cls, sa_cls.__table__)
-        self.compiled[struct_cls] = sa_cls
-        self.tables[sa_cls.__table__.fullname] = sa_cls
-        self.pending[struct_cls] = ModelDeclaration(struct_cls).relations
-        _register_protection(struct_cls, sa_cls.__table__, self, scopes, partition)
-        return sa_cls
+        _check_distinct_names(struct_cls, table)
+        self.model_tables[struct_cls] = table
+        self.models[table.fullname] = struct_cls
+        self._register_protection(struct_cls, table, scopes, partition)
 
     def compile_all(self, classes: tuple[type, ...], store: StoreKey | None) -> None:
         ordered = self._resolve_compile_closure(classes, store)
@@ -241,23 +206,50 @@ class _Compilation:
             ): cls
             for cls in ordered
         }
-        with self._batch():
+        with self.lock, self._batch() as candidate:
             for cls in ordered:
-                self._register_model(cls, models_by_table)
+                candidate._register_table(cls, models_by_table)
 
-            steps: dict[type, dict[str, CoreRelationStep]] = {}
-            for cls in dict.fromkeys(chain(self.pending, ordered)):
-                hints = AnnotatedClass(cls).type_hints()
-                steps[cls] = {
-                    name: RelationResolver(self, cls, name, rel, hints.get(name)).step()
-                    for name, rel in ModelDeclaration(cls).relations.items()
+            staged = (cls for cls in self.compiled if cls not in self.core)
+            steps = candidate._plan_models(dict.fromkeys(chain(staged, ordered)))
+            candidate._map_models(
+                {
+                    cls: relations
+                    for cls, relations in steps.items()
+                    if cls not in self.compiled or (cls not in self.core and relations)
                 }
+            )
 
-            for cls in ordered:
-                self._compile_core_model(cls, steps[cls])
-            for cls, relations in self.pending.items():
-                self._attach_relations(cls, relations, steps[cls])
-            self.pending.clear()
+    def _plan_models(self, models: dict[type, None]) -> dict[type, dict[str, CoreRelationStep]]:
+        steps: dict[type, dict[str, CoreRelationStep]] = {}
+        for cls in models:
+            hints = AnnotatedClass(cls).type_hints()
+            steps[cls] = {
+                name: RelationResolver(self, cls, name, rel, hints.get(name)).step()
+                for name, rel in ModelDeclaration(cls).relations.items()
+            }
+            self._compile_core_model(cls, steps[cls])
+        return steps
+
+    def _map_models(self, steps: dict[type, dict[str, CoreRelationStep]]) -> None:
+        if not steps:
+            return
+        registry = sa_registry(metadata=self.metadata)
+        self.registries.append(registry)
+        base = registry.generate_base()
+        for cls in steps:
+            self.compiled[cls] = type(
+                cls.__name__ + "SA",
+                (base,),
+                {
+                    "__table__": self.model_tables[cls],
+                    "__tablename__": self.model_tables[cls].name,
+                    "__struct_cls__": cls,
+                },
+            )
+        for cls, relations in steps.items():
+            self._attach_relations(cls, relations)
+        registry.configure(cascade=True)
 
     def _resolve_compile_closure(
         self, roots: tuple[type, ...], store: StoreKey | None
@@ -287,29 +279,29 @@ class _Compilation:
             for name, proj in declaration.projections.items()
         )
         owner_store = store
-        if owner_store is None and hasattr(struct_cls, "__store__"):
+        if owner_store is None and StoreCatalog.declares_store(struct_cls):
             owner_store = store_of(struct_cls)
 
         dependencies = set()
         for name, model in chain(relations, projections):
             if model is None or ModelDeclaration(model).persistible_model is None:
                 continue
-            if owner_store is not None and (store is not None or hasattr(model, "__store__")):
-                target_store = store_of(model)
-                if target_store != owner_store:
-                    raise InvalidType(
-                        f"{struct_cls.__name__}.{name} targets {model.__name__} in store "
-                        f"{target_store!r}, but the owner is in store {owner_store!r}"
-                    )
             dependencies.add(model)
+            if owner_store is None or (store is None and not StoreCatalog.declares_store(model)):
+                continue
+            target_store = store_of(model)
+            if target_store != owner_store:
+                raise InvalidType(
+                    f"{struct_cls.__name__}.{name} targets {model.__name__} in store "
+                    f"{target_store!r}, but the owner is in store {owner_store!r}"
+                )
         return frozenset(dependencies)
 
-    def _attach_relations(
-        self, struct_cls: type, relations: dict[str, Relation], steps: dict[str, CoreRelationStep]
-    ) -> None:
+    def _attach_relations(self, struct_cls: type, steps: dict[str, CoreRelationStep]) -> None:
         mapper = self.compiled[struct_cls].__mapper__
-        for name, rel in relations.items():
-            step = steps[name]
+        relations = ModelDeclaration(struct_cls).relations
+        for name, step in steps.items():
+            rel = relations[name]
             mapper.add_property(
                 name,
                 relationship(
@@ -329,7 +321,7 @@ class _Compilation:
                 step.secondary_table.c[step.fk_col],
                 step.secondary_table.c[step.secondary_target_fk],
             ]
-        owner: Table = self.compiled[struct_cls].__table__
+        owner = self.model_tables[struct_cls]
         if step.cardinality is Cardinality.MANY_TO_ONE:
             column, referenced = owner.c[step.fk_col], step.target_table.c[step.pk_col]
         else:
@@ -343,21 +335,14 @@ class _Compilation:
                 return list(fk.constraint.columns)
         return [column]
 
-    def _target_model(self, table: str, models_by_table: Mapping[str, type]) -> type | None:
-        model = models_by_table.get(table)
-        if model is not None:
-            return model
-        sa_cls = self.tables.get(table)
-        return getattr(sa_cls, "__struct_cls__", None)
-
     def _foreign_key_constraints(
         self,
         struct_cls: type,
         fields: dict[str, ColumnFieldInfo],
         boundary: ScopeColumn | None,
         models_by_table: Mapping[str, type],
-    ) -> tuple[list[Any], set[str]]:
-        constraints: list[Any] = []
+    ) -> tuple[list[Constraint | Index], set[str]]:
+        constraints: list[Constraint | Index] = []
         composite: set[str] = set()
         for name, info in fields.items():
             if info.field.foreign_key is None:
@@ -377,9 +362,9 @@ class _Compilation:
         field: Field,
         boundary: ScopeColumn | None,
         models_by_table: Mapping[str, type],
-    ) -> Any | None:
+    ) -> ForeignKeyConstraint | None:
         reference = ForeignKeyReference.parse(field.foreign_key or "", self.metadata.schema)
-        target = self._target_model(reference.table, models_by_table)
+        target = models_by_table.get(reference.table) or self.models.get(reference.table)
         if target is None:
             if boundary is not None:
                 raise InvalidValue(
@@ -402,7 +387,7 @@ class _Compilation:
     def _compile_core_model(
         self, struct_cls: type, relation_steps: dict[str, CoreRelationStep]
     ) -> None:
-        table: Table = self.compiled[struct_cls].__table__
+        table = self.model_tables[struct_cls]
         id_attr = ModelDeclaration(struct_cls).id_attribute
         column_fields = ModelDeclaration(struct_cls).column_fields
         relations = ModelDeclaration(struct_cls).relations
@@ -422,6 +407,47 @@ class _Compilation:
 
         self.core[struct_cls] = core_model
 
+    def _column(self, name: str, info: ColumnFieldInfo, composite_columns: set[str]) -> Column[Any]:
+        column = info.field
+        col_type = _build_sa_column_type(cast(ColumnType, info.column_type))
+        kwargs = _build_field_kwargs(column)
+        if column.foreign_key is None or name in composite_columns:
+            return Column(name, col_type, **kwargs)
+        on_delete = None if column.on_delete is None else column.on_delete.value
+        return Column(name, col_type, ForeignKey(column.foreign_key, ondelete=on_delete), **kwargs)
+
+    def _register_protection(
+        self, struct_cls: type, table: Table, scopes: tuple[ScopeColumn, ...], partition: Any
+    ) -> None:
+        """Record the scope and audit declarations for a table."""
+        scoped = None
+        if scopes:
+            scoped = ScopedTable(
+                schema=table.schema,
+                name=table.name,
+                scopes=scopes,
+                privileges=frozenset(getattr(struct_cls, "__scope_privileges__", READ_WRITE)),
+                partition_by=None if partition is None else partition.column,
+            )
+            self.scoped = self.scoped.with_table(scoped)
+        declaration = ModelDeclaration(struct_cls)
+        if declaration.is_audited:
+            try:
+                audited = AuditedTable.from_model(
+                    struct_cls,
+                    schema=table.schema,
+                    name=table.name,
+                    columns=(column.name for column in table.columns),
+                    key_columns=(column.name for column in table.primary_key.columns),
+                )
+            except ValueError as exc:
+                raise ConfigError(str(exc)) from exc
+            self.audited[(table.schema, table.name)] = audited
+        if (schema := self.metadata.info.get(SCHEMA_KEY)) is not None:
+            GuardTable.listen(
+                table, schema=schema, scoped=scoped, privileges=declaration.privileges
+            )
+
 
 _COMPILATION_KEY = "loom.compilation"
 _RULE_KEY = "loom.rule"
@@ -436,22 +462,16 @@ class _Keep(Enum):
 _KEEP_CONVENTION: Final = _Keep.CONVENTION
 
 
-@functools.cache
-def _shared() -> _Compilation:
-    return _Compilation(
-        SABase.metadata, SABase, _registry, _table_registry, _core_registry, _pending_relations
-    )
+_shared = _Compilation(MetaData())
 
 
 def _compilation_for(metadata: MetaData | None) -> _Compilation:
-    if metadata is None or metadata is SABase.metadata:
-        return _shared()
+    if metadata is None or metadata is _shared.metadata:
+        return _shared
     existing = metadata.info.get(_COMPILATION_KEY)
     if existing is None:
-        base = sa_registry(metadata=metadata).generate_base()
-        existing = _Compilation(metadata, base, {}, {}, {}, {})
-        metadata.info[_COMPILATION_KEY] = existing
-    return existing
+        existing = metadata.info.setdefault(_COMPILATION_KEY, _Compilation(metadata))
+    return cast(_Compilation, existing)
 
 
 def scoped_tables(metadata: MetaData | None = None) -> ScopedTables:
@@ -497,72 +517,13 @@ def _build_field_kwargs(field: Field) -> dict[str, Any]:
     return kwargs
 
 
-def _build_mapped_column(field_info: Any, *, inline_foreign_key: bool = True) -> Any:
-    column: Field = field_info.field
-    col_type = _build_sa_column_type(field_info.column_type)
-    kwargs = _build_field_kwargs(column)
-
-    if column.foreign_key is not None and inline_foreign_key:
-        fk_kwargs: dict[str, Any] = {}
-        if column.on_delete is not None:
-            fk_kwargs["ondelete"] = column.on_delete.value
-        return mapped_column(ForeignKey(column.foreign_key, **fk_kwargs), type_=col_type, **kwargs)
-
-    return mapped_column(col_type, **kwargs)
-
-
 def compile_model(struct_cls: type, *, metadata: MetaData | None = None) -> Any:
-    """Compile a loom ``BaseModel`` Struct into a SQLAlchemy declarative class."""
-    return _compilation_for(metadata).compile_model(struct_cls)
+    """Map a Loom model's columns as a SQLAlchemy declarative class.
 
-
-def _register_protection(
-    struct_cls: type,
-    table: Any,
-    comp: _Compilation,
-    scopes: tuple[Any, ...],
-    partition: Any,
-) -> None:
-    """Record what the guard protects on *table*: its scopes and its audit trigger."""
-    scoped = None
-    if scopes:
-        scoped = ScopedTable(
-            schema=table.schema,
-            name=table.name,
-            scopes=scopes,
-            privileges=frozenset(getattr(struct_cls, "__scope_privileges__", READ_WRITE)),
-            partition_by=None if partition is None else partition.column,
-        )
-        comp.scoped = comp.scoped.with_table(scoped)
-    if ModelDeclaration(struct_cls).is_audited:
-        comp.audited[(table.schema, table.name)] = _audited(struct_cls, table)
-    schema = comp.metadata.info.get(SCHEMA_KEY)
-    if schema is not None:
-        GuardTable.listen(
-            table,
-            schema=schema,
-            scoped=scoped,
-            privileges=ModelDeclaration(struct_cls).privileges,
-        )
-
-
-def _audited(struct_cls: type, table: Any) -> AuditedTable:
-    """Compile the audit declaration of *struct_cls* onto its *table*.
-
-    Raises:
-        ConfigError: When an excluded column does not exist, or an excluded or
-            secret column is part of the primary key.
+    Use :func:`compile_all` to compile relationships. When it adds relationships
+    for this model, :func:`get_compiled` returns the new mapping of the same table.
     """
-    try:
-        return AuditedTable.from_model(
-            struct_cls,
-            schema=table.schema,
-            name=table.name,
-            columns=(column.name for column in table.columns),
-            key_columns=(column.name for column in table.primary_key.columns),
-        )
-    except ValueError as exc:
-        raise ConfigError(str(exc)) from exc
+    return _compilation_for(metadata).compile_model(struct_cls)
 
 
 def _refuse_undeclared_column_types(
@@ -873,7 +834,8 @@ def compile_all(
     Store preparation supplies its catalog key and uses catalog ownership,
     including the default store for unassigned models. Direct calls without a
     key check ownership only between models with explicit store assignments.
-    A failed batch leaves the previous compilation in place.
+    Build tables and validate relation and projection plans before mapping a
+    batch. A failed batch leaves the previous compilation in place.
     """
     _compilation_for(metadata).compile_all(classes, store)
 
@@ -905,7 +867,7 @@ def get_metadata() -> MetaData:
     A composed store compiles into its own metadata instead, which its
     session manager carries (``SessionManager.metadata``).
     """
-    return SABase.metadata
+    return _shared.metadata
 
 
 def configured_naming_convention(
@@ -936,18 +898,20 @@ def reset_registry(
     alone. Without the argument the convention is left as it is; ``None``
     restores SQLAlchemy's default.
     """
-    _registry.clear()
-    _table_registry.clear()
-    _core_registry.clear()
-    _pending_relations.clear()
-    _shared().scoped = ScopedTables()
-    SABase.metadata.clear()
-    SABase.registry.dispose()
-    if naming_convention is _KEEP_CONVENTION:
-        return
-    SABase.metadata.naming_convention = (
-        dict(naming_convention) if naming_convention else DEFAULT_NAMING_CONVENTION
-    )
+    with _shared.lock:
+        _shared.dispose()
+        _shared.metadata.clear()
+        _shared.compiled.clear()
+        _shared.model_tables.clear()
+        _shared.models.clear()
+        _shared.core.clear()
+        _shared.scoped = ScopedTables()
+        _shared.audited.clear()
+        _shared.registries.clear()
+        if naming_convention is not _KEEP_CONVENTION:
+            _shared.metadata.naming_convention = (
+                dict(naming_convention) if naming_convention else DEFAULT_NAMING_CONVENTION
+            )
 
 
 def _refuse_composite_key_loads(struct_cls: type, plans: dict[str, CoreProfilePlan]) -> None:
