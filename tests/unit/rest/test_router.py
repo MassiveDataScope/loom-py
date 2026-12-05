@@ -178,6 +178,7 @@ class _FilterRow(BaseModel):
 
 class CompiledFilterUseCase(UseCase[_FilterRow, str]):
     allowed_fields: frozenset[str] = frozenset()
+    cursor_codec: CursorCodec
 
     def __init__(self) -> None:
         super().__init__()
@@ -193,15 +194,11 @@ class CompiledFilterUseCase(UseCase[_FilterRow, str]):
             self.allowed_fields,
             backend="sqlalchemy",
             model=_FilterRow,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=self.cursor_codec,
             scope="",
             columns={},
         )
         return str(compiler.compile_filter(query.filters))
-
-
-class IdOnlyFilterUseCase(CompiledFilterUseCase):
-    allowed_fields = frozenset({"id"})
 
 
 class _Tone(Enum):
@@ -794,8 +791,12 @@ class TestMountInterfacesPagination:
 
 class TestMountInterfacesFilters:
     def test_mount_interfaces_answers_400_when_the_repository_refuses_a_filter_field(
-        self,
+        self, ephemeral_cursor_codec: CursorCodec
     ) -> None:
+        class IdOnlyFilterUseCase(CompiledFilterUseCase):
+            allowed_fields = frozenset({"id"})
+            cursor_codec = ephemeral_cursor_codec
+
         class IFace(RestInterface[str]):
             prefix = "/rows"
             filterable = ALL

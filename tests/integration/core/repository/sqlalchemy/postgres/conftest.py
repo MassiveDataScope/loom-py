@@ -4,6 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
 from datetime import timedelta
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import text
@@ -11,9 +12,17 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from loom.core.cache import (
+    CacheConfig,
+    CachedRepository,
+    CacheGateway,
+    CacheStore,
+    GenerationalDependencyResolver,
+)
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import (
     CursorCodec,
+    Repository,
 )
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
@@ -253,3 +262,87 @@ async def sample_repository(
             await conn.run_sync(get_metadata().drop_all)
         await manager.close()
         reset_registry()
+
+
+@pytest.fixture
+async def cached_notes(
+    note_repository: NoteRepository,
+) -> AsyncIterator[CachedRepository[Note, Any, Any, int]]:
+    CacheGateway.configure(
+        {
+            "default": {"cache": "aiocache.SimpleMemoryCache"},
+            "cache_scope_data": {
+                "cache": "aiocache.SimpleMemoryCache",
+                "serializer": {"class": "loom.core.cache.serializer.MsgspecSerializer"},
+                "namespace": "cache_scope_data",
+            },
+            "cache_scope_counters": {
+                "cache": "aiocache.SimpleMemoryCache",
+                "namespace": "cache_scope_counters",
+            },
+        }
+    )
+    data = CacheGateway(alias="cache_scope_data")
+    counters = CacheGateway(alias="cache_scope_counters")
+    config = CacheConfig(
+        enabled=True,
+        aiocache_alias="cache_scope_data",
+        counter_alias="cache_scope_counters",
+        default_ttl=120,
+        default_list_ttl=60,
+    )
+    try:
+        yield CachedRepository(
+            repository=cast(Repository[Note, Any, Any, int], note_repository),
+            config=config,
+            cache=cast(CacheStore, data),
+            dependency_resolver=GenerationalDependencyResolver(cast(CacheStore, counters)),
+        )
+    finally:
+        await data.clear()
+        await counters.clear()
+        await data.close()
+        await counters.close()
+
+
+@pytest.fixture
+async def cached_readings(
+    reading_repository: SQLAlchemyRepository[Reading, int],
+) -> AsyncIterator[CachedRepository[Reading, Any, Any, int]]:
+    CacheGateway.configure(
+        {
+            "default": {"cache": "aiocache.SimpleMemoryCache"},
+            "cursor_scope_data": {
+                "cache": "aiocache.SimpleMemoryCache",
+                "serializer": {"class": "loom.core.cache.serializer.MsgspecSerializer"},
+                "namespace": "cursor_scope_data",
+            },
+            "cursor_scope_counters": {
+                "cache": "aiocache.SimpleMemoryCache",
+                "namespace": "cursor_scope_counters",
+            },
+        }
+    )
+    data, counters = (
+        CacheGateway(alias="cursor_scope_data"),
+        CacheGateway(alias="cursor_scope_counters"),
+    )
+    config = CacheConfig(
+        enabled=True,
+        aiocache_alias="cursor_scope_data",
+        counter_alias="cursor_scope_counters",
+        default_ttl=120,
+        default_list_ttl=60,
+    )
+    try:
+        yield CachedRepository(
+            repository=cast(Repository[Reading, Any, Any, int], reading_repository),
+            config=config,
+            cache=cast(CacheStore, data),
+            dependency_resolver=GenerationalDependencyResolver(cast(CacheStore, counters)),
+        )
+    finally:
+        await data.clear()
+        await counters.clear()
+        await data.close()
+        await counters.close()

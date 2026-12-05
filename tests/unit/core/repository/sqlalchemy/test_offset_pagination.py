@@ -1,21 +1,12 @@
 from __future__ import annotations
 
-import pytest
-
 from loom.core.stores.repository import CursorCodec, FilterParams, PageParams, QuerySpec, SortSpec
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
-from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
-from tests.unit.core.conftest import SessionManagerFactory
 
 from ._doubles import _OffsetRow
-
-
-@pytest.fixture
-async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
-    return await sqlite_manager_for(_OffsetRow)
 
 
 class TestPagePastTheEnd:

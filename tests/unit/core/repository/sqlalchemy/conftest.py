@@ -20,17 +20,22 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import record_mutation, transactional
+from loom.testing import make
+from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core.conftest import SessionManagerFactory
 
 from ...conftest import RecordingSession, RecordingSessionManager
 from ._doubles import (
     _RANKS,
+    AUDIT,
     _Asset,
+    _AuditRows,
     _Badge,
     _CreateRow,
     _Item,
     _OffsetRow,
     _Row,
+    _Stores,
 )
 
 
@@ -270,11 +275,16 @@ async def asset_repository(
 
 
 @pytest.fixture
+async def offset_session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
+    return await sqlite_manager_for(_OffsetRow)
+
+
+@pytest.fixture
 async def offset_repository(
-    session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+    offset_session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
 ) -> SQLAlchemyRepository[_OffsetRow, int]:
     repo: SQLAlchemyRepository[_OffsetRow, int] = SQLAlchemyRepository(
-        session_manager=session_manager,
+        session_manager=offset_session_manager,
         model=_OffsetRow,
         cursor_codec=ephemeral_cursor_codec,
     )
@@ -299,3 +309,13 @@ def badge_repository(
         model=_Badge,
         cursor_codec=ephemeral_cursor_codec,
     )
+
+
+@pytest.fixture
+def stores(session_manager_at: SessionManagerAt) -> _Stores:
+    return make(_Stores, default=session_manager_at(), audit=session_manager_at(store=AUDIT))
+
+
+@pytest.fixture
+async def audit_rows(stores: _Stores, ephemeral_cursor_codec: CursorCodec) -> _AuditRows:
+    return await _AuditRows.over(stores.audit, ephemeral_cursor_codec)

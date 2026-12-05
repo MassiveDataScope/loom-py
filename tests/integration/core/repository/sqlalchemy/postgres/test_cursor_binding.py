@@ -3,19 +3,14 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any
 
 import msgspec
 import pytest
 
 from loom.core.cache import (
-    CacheConfig,
     CachedRepository,
-    CacheGateway,
-    CacheStore,
-    GenerationalDependencyResolver,
 )
 from loom.core.errors import UnsupportedQuery
 from loom.core.stores.repository import (
@@ -23,7 +18,6 @@ from loom.core.stores.repository import (
     CursorResult,
     PaginationMode,
     QuerySpec,
-    Repository,
     SortSpec,
 )
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -55,49 +49,6 @@ async def _page(
 
 
 _AT = {"type": "datetime", "v": "2026-09-06T12:01:00+00:00"}
-
-
-@pytest.fixture
-async def cached(
-    reading_repository: SQLAlchemyRepository[Reading, int],
-) -> AsyncIterator[CachedRepository[Reading, Any, Any, int]]:
-    CacheGateway.configure(
-        {
-            "default": {"cache": "aiocache.SimpleMemoryCache"},
-            "cursor_scope_data": {
-                "cache": "aiocache.SimpleMemoryCache",
-                "serializer": {"class": "loom.core.cache.serializer.MsgspecSerializer"},
-                "namespace": "cursor_scope_data",
-            },
-            "cursor_scope_counters": {
-                "cache": "aiocache.SimpleMemoryCache",
-                "namespace": "cursor_scope_counters",
-            },
-        }
-    )
-    data, counters = (
-        CacheGateway(alias="cursor_scope_data"),
-        CacheGateway(alias="cursor_scope_counters"),
-    )
-    config = CacheConfig(
-        enabled=True,
-        aiocache_alias="cursor_scope_data",
-        counter_alias="cursor_scope_counters",
-        default_ttl=120,
-        default_list_ttl=60,
-    )
-    try:
-        yield CachedRepository(
-            repository=cast(Repository[Reading, Any, Any, int], reading_repository),
-            config=config,
-            cache=cast(CacheStore, data),
-            dependency_resolver=GenerationalDependencyResolver(cast(CacheStore, counters)),
-        )
-    finally:
-        await data.clear()
-        await counters.clear()
-        await data.close()
-        await counters.close()
 
 
 class TestCursorBinding:
@@ -180,14 +131,14 @@ class TestCursorBinding:
 
     async def test_a_cached_first_page_is_not_served_to_another_scope(
         self,
-        cached: CachedRepository[Reading, Any, Any, int],
+        cached_readings: CachedRepository[Reading, Any, Any, int],
     ) -> None:
         """Tokens are scope-bound, so the query cache key carries the scope too."""
         first_pages: dict[str, str | None] = {}
         for tenant in ("tenant-a", "tenant-b"):
             token = _tenant.set(tenant)
             try:
-                page = await cached.list_with_query(_QUERY)
+                page = await cached_readings.list_with_query(_QUERY)
                 assert isinstance(page, CursorResult)
                 first_pages[tenant] = page.next_cursor
             finally:
@@ -195,7 +146,7 @@ class TestCursorBinding:
         token = _tenant.set("tenant-b")
 
         try:
-            second = await cached.list_with_query(
+            second = await cached_readings.list_with_query(
                 make(
                     QuerySpec,
                     sort=_QUERY.sort,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
@@ -51,5 +52,20 @@ def registry_container(ephemeral_cursor_codec: CursorCodec) -> RegistryContainer
             logical_models=logical_models,
         )(container)
         return container
+
+    return build
+
+
+@pytest.fixture
+def repository_for_client(
+    ephemeral_cursor_codec: CursorCodec,
+) -> Callable[[FakeMongoClient], MongoRepository[Article, str]]:
+    def build(client: FakeMongoClient) -> MongoRepository[Article, str]:
+        return MongoRepository(
+            Article,
+            client.collection("articles"),
+            session_provider=MongoSessions(cast(Any, client), store=DEFAULT_STORE),
+            cursor_codec=ephemeral_cursor_codec,
+        )
 
     return build

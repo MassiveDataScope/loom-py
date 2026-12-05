@@ -10,12 +10,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import pytest
-from sqlalchemy import event, select, text
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
@@ -32,9 +30,8 @@ from loom.core.stores.repository import CursorCodec, PageParams
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
 from loom.stores.sqlalchemy.event import SqlalchemyEvent
-from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
-from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
@@ -44,30 +41,9 @@ from tests.helpers.elevation import declaring
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.persistence import SessionManagerAt
 
-from ._doubles import _Row
+from ._doubles import _COUNT, _INSERT, AUDIT, _AuditRows, _Row, _Stores
 
-AUDIT = StoreKey("audit")
 JOINED_AUDIT = Frame(DEFAULT_STORE, frozenset({AUDIT}))
-
-
-@dataclass(frozen=True)
-class _Stores:
-    default: SessionManager
-    audit: SessionManager
-
-    def coordinator(self, rollback_timeout: float = ROLLBACK_TIMEOUT_S) -> OrderedCommits:
-        return OrderedCommits(
-            {
-                DEFAULT_STORE: SQLAlchemyUnitOfWorkFactory(self.default),
-                AUDIT: SQLAlchemyUnitOfWorkFactory(self.audit),
-            },
-            rollback_timeout=rollback_timeout,
-        )
-
-
-@pytest.fixture
-def stores(session_manager_at: SessionManagerAt) -> _Stores:
-    return _Stores(default=session_manager_at(), audit=session_manager_at(store=AUDIT))
 
 
 def _handle(scope: InvocationScope, key: StoreKey) -> object:
@@ -283,43 +259,8 @@ class TestRepositoryWriteIntent:
         assert wrote is writes
 
 
-_INSERT = text("INSERT INTO store_session_rows (name) VALUES (:name)")
-_COUNT = text("SELECT count(*) FROM store_session_rows")
-
-
-class _AuditRows(SQLAlchemyRepository[_Row, int]):
-    @classmethod
-    async def over(cls, manager: SessionManager, codec: CursorCodec) -> _AuditRows:
-        """Create the rows table and bind its repository to the store."""
-        compile_all(_Row)
-        compiled = get_compiled(_Row)
-        assert compiled is not None
-        async with manager.engine.begin() as connection:
-            await connection.run_sync(compiled.metadata.create_all)
-        return cls(manager, _Row, cursor_codec=codec)
-
-    @with_session_scope(write=True)
-    async def insert_raw(self, session: AsyncSession, name: str) -> None:
-        await session.execute(_INSERT, {"name": name})
-
-    @with_session_scope(write=False)
-    async def count_raw(self, session: AsyncSession) -> int:
-        result = await session.execute(_COUNT)
-        return int(result.scalar_one())
-
-    @with_session_scope(write=False)
-    async def first_instance(self, session: AsyncSession) -> Any:
-        """An ORM instance, used once the session is gone."""
-        return (await session.execute(select(self._effective_sa_model))).scalars().first()
-
-
 class _InvocationFailed(Exception):
     pass
-
-
-@pytest.fixture
-async def audit_rows(stores: _Stores, ephemeral_cursor_codec: CursorCodec) -> _AuditRows:
-    return await _AuditRows.over(stores.audit, ephemeral_cursor_codec)
 
 
 class TestWithSessionScope:
