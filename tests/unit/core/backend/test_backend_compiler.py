@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Generator
 from datetime import date, time
 from decimal import Decimal
 from enum import Enum
@@ -29,9 +28,11 @@ from loom.stores.sqlalchemy.schema import (
     get_compiled,
     get_compiled_core,
     get_metadata,
-    reset_registry,
 )
+from loom.testing import make
 from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
+
+pytestmark = pytest.mark.usefixtures("_clean_registry")
 
 
 class AcmeCompilerProduct(BaseModel):
@@ -80,17 +81,16 @@ class _ProjectionNote(BaseModel):
     )
 
 
-# ---------------------------------------------------------------------------
-# Regression fixtures: fully-qualified FK format ("table.column") on ONE_TO_MANY
-# ---------------------------------------------------------------------------
-
-
 class _FqNote(BaseModel):
     """Child model whose FK column is 'record_id'."""
 
     __tablename__ = "fq_test_notes"
     id: int = ColumnField(primary_key=True, autoincrement=True)
     record_id: int = ColumnField(foreign_key="fq_test_records.id", on_delete=OnDelete.CASCADE)
+
+
+class _FqNoteEvent(_FqNote):
+    pass
 
 
 class _FqRecord(BaseModel):
@@ -100,7 +100,7 @@ class _FqRecord(BaseModel):
     id: int = ColumnField(primary_key=True, autoincrement=True)
     title: str = ColumnField(length=120)
     notes: list[_FqNote] = RelationField(
-        foreign_key="fq_test_notes.record_id",  # fully-qualified — the bug trigger
+        foreign_key="fq_test_notes.record_id",
         cardinality=Cardinality.ONE_TO_MANY,
         on_delete=OnDelete.CASCADE,
         profiles=("with_details",),
@@ -112,24 +112,32 @@ class _FqRecord(BaseModel):
     )
 
 
-class _Child(BaseModel):
+class _FqRecordWithEventProjection(_FqRecord):
+    __tablename__ = _FqRecord.__tablename__
+    has_event_notes: bool = ProjectionField(
+        loader=make(ExistsLoader, model=_FqNoteEvent, via="notes"),
+        default=False,
+    )
+
+
+class Child(BaseModel):
     __tablename__ = "children"
     id: int = ColumnField(primary_key=True)
     parent_id: int = ColumnField(foreign_key="parents.id")
 
 
-class _ChildEvent(_Child):
+class ChildEvent(Child):
     pass
 
 
-class _OtherChild(_Child):
+class OtherChild(Child):
     __tablename__ = "other_children"
 
 
-class _Parent(BaseModel):
+class Parent(BaseModel):
     __tablename__ = "parents"
     id: int = ColumnField(primary_key=True)
-    events: list[_ChildEvent] = RelationField(
+    events: list[ChildEvent] = RelationField(
         foreign_key="children.parent_id", cardinality=Cardinality.ONE_TO_MANY
     )
 
@@ -151,13 +159,6 @@ class _Shift(BaseModel):
     id: int = ColumnField(primary_key=True, autoincrement=True)
     day: date = ColumnField()
     starts_at: time = ColumnField()
-
-
-@pytest.fixture(autouse=True)
-def _clean_registry() -> Generator[None, None, None]:
-    reset_registry()
-    yield
-    reset_registry()
 
 
 class AcmeCompilerShade(Enum):
@@ -325,35 +326,150 @@ class TestCompileAll:
 
 
 class TestFqForeignKeyOtmCompilation:
-    """Regression: ONE_TO_MANY with fully-qualified FK format 'table.column'.
+    """Compile one-to-many targets from annotations and foreign keys."""
 
-    Before the fix, ``_find_target_sa_by_fk_column("fq_test_notes.record_id")``
-    searched ``table.c`` for the full string and found nothing, so:
-    - the SA relationship was never added to the mapper;
-    - the CoreRelationStep for 'notes' was never compiled;
-    - ``_resolve_projection_steps`` raised ValueError or fell back to a broken
-      memory loader at runtime.
-
-    After the fix the column name is normalised (``rsplit(".", 1)[-1]``) before
-    the ``table.c`` lookup, so both the SA mapper relationship and the
-    CoreRelationStep are built correctly.
-    """
-
-    def test_event_relation_targets_the_qualified_table_in_both_read_paths(self) -> None:
+    def test_refuses_a_relation_to_an_event_without_its_own_table(self) -> None:
         metadata = MetaData()
 
-        compile_all(_OtherChild, _Parent, _Child, metadata=metadata)
+        with pytest.raises(
+            InvalidType, match=r"Parent\.events targets ChildEvent, which has no table of its own"
+        ):
+            compile_all(OtherChild, Parent, metadata=metadata)
 
-        mapper = cast(Any, get_compiled(_Parent, metadata=metadata)).__mapper__
-        core = get_compiled_core(_Parent, metadata=metadata)
+        assert get_compiled(ChildEvent, metadata=metadata) is None
+
+    @pytest.mark.parametrize(
+        ("foreign_key", "match"),
+        [
+            pytest.param(
+                "parent_id",
+                r"ParentRow\.children.*'parent_id'.*\['children', 'other_children'\]"
+                r".*table\.column",
+                id="ambiguous",
+            ),
+            pytest.param(
+                "missing_id",
+                r"ParentRow\.children.*'missing_id'.*candidates: \[\].*table\.column",
+                id="no-column-match",
+            ),
+        ],
+    )
+    def test_refuses_an_unqualified_foreign_key_without_one_target(
+        self, foreign_key: str, match: str
+    ) -> None:
+        parent = self.parent_for(foreign_key)
+
+        with pytest.raises(InvalidType, match=match):
+            compile_all(OtherChild, Child, parent, metadata=MetaData())
+
+    def test_refuses_a_foreign_key_to_a_table_compiled_in_other_metadata(self) -> None:
+        compile_model(Child, metadata=MetaData())
+        parent = self.parent_for("children.parent_id")
+
+        with pytest.raises(
+            InvalidType, match=r"ParentRow\.children.*'children\.parent_id'.*candidates: \[\]"
+        ):
+            compile_all(OtherChild, parent, metadata=MetaData())
+
+    def test_refuses_an_annotated_target_compiled_only_in_other_metadata(self) -> None:
+        compile_model(Child, metadata=MetaData())
+        metadata = MetaData()
+        compile_model(self.parent_for("parent_id", list[Child]), metadata=metadata)
+
+        with pytest.raises(
+            InvalidType,
+            match=r"ParentRow\.children targets Child.*not compiled in this compilation",
+        ):
+            compile_all(OtherChild, metadata=metadata)
+
+    @pytest.mark.parametrize(
+        ("foreign_key", "match"),
+        [
+            pytest.param(
+                "warehouse.other_children.parent_id",
+                r"ParentRow\.children targets Child \(warehouse\.children\) but foreign key names "
+                r"warehouse\.other_children",
+                id="different-table",
+            ),
+            pytest.param(
+                "missing_id",
+                r"ParentRow\.children targets Child \(warehouse\.children\)"
+                r".*no column 'missing_id'",
+                id="missing-column",
+            ),
+        ],
+    )
+    def test_refuses_a_foreign_key_that_disagrees_with_the_annotated_target(
+        self, foreign_key: str, match: str
+    ) -> None:
+        parent = self.parent_for(foreign_key, list[Child])
+
+        with pytest.raises(InvalidType, match=match):
+            compile_all(OtherChild, parent, metadata=MetaData(schema="warehouse"))
+
+    @pytest.mark.parametrize(
+        ("foreign_key", "schema", "children", "expected", "annotation"),
+        [
+            (
+                "warehouse.children.parent_id",
+                "warehouse",
+                (OtherChild, Child),
+                "warehouse.children",
+                list[dict[str, object]],
+            ),
+            (
+                "children.parent_id",
+                "warehouse",
+                (OtherChild, Child),
+                "warehouse.children",
+                list[dict[str, object]],
+            ),
+            ("parent_id", None, (Child,), "children", list[dict[str, object]]),
+            ("parent_id", None, (OtherChild, Child), "children", list[Child]),
+        ],
+        ids=("schema-qualified", "default-schema", "single-column-match", "annotated-target"),
+    )
+    def test_resolves_the_same_foreign_key_target_in_both_read_paths(
+        self,
+        foreign_key: str,
+        schema: str | None,
+        children: tuple[type, ...],
+        expected: str,
+        annotation: Any,
+    ) -> None:
+        metadata = MetaData(schema=schema)
+        parent = self.parent_for(foreign_key, annotation)
+
+        compile_all(*children, parent, metadata=metadata)
+
+        mapper = cast(Any, get_compiled(parent, metadata=metadata)).__mapper__
+        core = get_compiled_core(parent, metadata=metadata)
         assert core is not None
         (step,) = core._get_plan("default").relation_steps
-        assert mapper.relationships["events"].mapper.local_table.name == "children"
-        assert step.target_table.name == "children"
-        assert get_compiled(_ChildEvent, metadata=metadata) is None
+        assert (
+            mapper.relationships["children"].mapper.local_table.fullname,
+            step.target_table.fullname,
+        ) == (expected, expected)
 
-    def test_compile_all_does_not_raise(self) -> None:
-        compile_all(_FqRecord, _FqNote)
+    @staticmethod
+    def parent_for(foreign_key: str, annotation: Any = list[dict[str, object]]) -> type[BaseModel]:
+        return type(
+            "ParentRow",
+            (BaseModel,),
+            {
+                "__tablename__": Parent.__tablename__,
+                "__annotations__": {"id": int, "children": annotation},
+                "id": ColumnField(primary_key=True),
+                "children": RelationField(
+                    foreign_key=foreign_key, cardinality=Cardinality.ONE_TO_MANY
+                ),
+            },
+        )
+
+    def test_projection_does_not_compile_the_tableless_event(self) -> None:
+        compile_all(_FqRecordWithEventProjection)
+
+        assert get_compiled(_FqNoteEvent) is None
 
     def test_sa_relationship_attached_to_mapper(self) -> None:
         compile_all(_FqRecord, _FqNote)

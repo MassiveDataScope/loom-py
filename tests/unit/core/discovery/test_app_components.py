@@ -16,9 +16,8 @@ _CONCRETE = {"execute": lambda self: None, "install": lambda self, container: No
 
 
 class TestFromClasses:
-    @pytest.mark.parametrize("model", [RecordWithoutTable], ids=["none-table"])
-    def test_ignores_models_without_their_own_table(self, model: type[BaseModel]) -> None:
-        components = AppComponents.from_classes([model])
+    def test_ignores_models_without_their_own_table(self) -> None:
+        components = AppComponents.from_classes([RecordWithoutTable])
 
         assert components.models == ()
 

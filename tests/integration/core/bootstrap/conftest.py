@@ -14,7 +14,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.persistence import open_session_manager_at
-from tests.integration.fake_repo.product.model import Product
+from tests.integration.fake_repo.product.model import PRODUCT_MODELS, Product
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ async def sa_env(
 ) -> AsyncIterator[tuple[SessionManager, Callable[[LoomContainer], None]]]:
     """Yield a (session_manager, repo_module) for SQLite in-memory tests."""
     reset_registry()
-    compile_all(Product)
+    compile_all(*PRODUCT_MODELS)
     db_path = tmp_path / "bootstrap_test.sqlite"
     database_url = f"sqlite+aiosqlite:///{db_path}"
 

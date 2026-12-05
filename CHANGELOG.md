@@ -12,13 +12,20 @@
   still gives an explicit builder precedence. Cache dependency inference requires
   a Loom model with its own string table name. A non-Loom class or a
   `LoomStruct` child declaring `__tablename__` no longer yields a tag.
-  A relation target that is a Loom model without its own table is omitted from
-  table compilation. The relation resolves through its foreign key, and a
-  table-qualified foreign key in that lookup resolves to the table it names.
+  Each SQLAlchemy relation must resolve to a table in its store's compilation.
+  A direct relation's annotated model identifies the table and its foreign key
+  must agree with that table. When only the foreign key identifies the target,
+  an ambiguous unqualified column raises `InvalidType`. Compilation also raises
+  `InvalidType` for a Loom target without its own table or an unresolvable target,
+  including a target in another store. A schema-qualified foreign key matches
+  the table's full name (`schema.table`).
   Duplicate-table checks use each model's own table name and refuse any model
   without one.
   **Migration:** Declare `__tablename__` on any subclass that must be a table.
-  Declare `depends_on` explicitly for a non-Loom child.
+  Declare `depends_on` explicitly for a non-Loom child. Point a relation at the
+  model with the table and build the event from the row. Write `table.column`
+  when the column is ambiguous and the relation type supplies no table. Keep
+  related models in one store.
 
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.

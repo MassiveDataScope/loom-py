@@ -31,6 +31,7 @@ from loom.core.stores.repository.query import (
 )
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
+from tests.unit.core._doubles import ExternalReview, StoredRecord
 from tests.unit.core.uow._coordinator_fakes import (
     NonTransactionalStore,
     StoreFactory,
@@ -286,11 +287,6 @@ class _RepoWithInvalidDependsOn(_FakeRepository):
     depends_on = ("invalid",)
 
 
-# ---------------------------------------------------------------------------
-# Auto-inferred depends_on fixtures (no explicit declaration)
-# ---------------------------------------------------------------------------
-
-
 class _AutoProductRepo(_FakeRepository):
     model = AutoProduct
 
@@ -500,14 +496,14 @@ class TestCachedRepository:
 
 class TestDependencySpecs:
     @pytest.mark.parametrize(
-        ("model", "table", "tags", "expected"),
+        ("model", "table_model", "tags", "expected"),
         [
-            pytest.param(ProductWithTablelessRelation, "event_records", (), 0, id="relation"),
-            pytest.param(ProductWithTablelessProjection, "event_records", (), 0, id="projection"),
-            pytest.param(ProductWithExternalRelation, "external_reviews", (), 0, id="non-loom"),
+            pytest.param(ProductWithTablelessRelation, StoredRecord, (), 0, id="relation"),
+            pytest.param(ProductWithTablelessProjection, StoredRecord, (), 0, id="projection"),
+            pytest.param(ProductWithExternalRelation, ExternalReview, (), 0, id="non-loom"),
             pytest.param(
                 ProductWithTablelessProjection,
-                "event_records",
+                StoredRecord,
                 ("event_summary:product_id:1",),
                 1,
                 id="explicit",
@@ -519,7 +515,7 @@ class TestDependencySpecs:
         self,
         cache_config: CacheConfig,
         model: type[AutoProduct],
-        table: str,
+        table_model: type[StoredRecord | ExternalReview],
         tags: tuple[str, ...],
         expected: int,
     ) -> None:
@@ -530,7 +526,14 @@ class TestDependencySpecs:
         await repository.create(make(CreateEntity, name="review"))
 
         await wrapped.on_transaction_committed(
-            (make(MutationEvent, entity=table, op="update", tags=frozenset(tags)),)
+            (
+                make(
+                    MutationEvent,
+                    entity=table_model.__tablename__,
+                    op="update",
+                    tags=frozenset(tags),
+                ),
+            )
         )
 
         assert (first, await wrapped.count_related_notes(1)) == (0, expected)
@@ -538,7 +541,6 @@ class TestDependencySpecs:
     def test_specs_keep_first_occurrence_in_repository_relation_projection_order(
         self, cache_config: CacheConfig
     ) -> None:
-        """Collect repository and model specs in order without duplicates."""
         repository = _AutoProductRepo()
         repository.model = ProductWithMatchingRelations
         repository.depends_on = ("products:id", "review_summary:product_id", "products:id")
@@ -556,11 +558,7 @@ class TestDependencySpecs:
         self, cache_config: CacheConfig
     ) -> None:
         repository = _RepoWithModelDependsOn()
-        cache = _MemoryCacheStore()
-        resolver = GenerationalDependencyResolver(cache)
-        wrapped = CachedRepository(
-            repository, config=cache_config, cache=cache, dependency_resolver=resolver
-        )
+        wrapped, _ = _wrap(repository, cache_config)
 
         specs = {(item.entity, item.fk_field) for item in wrapped._depends_on}
         assert specs == {
@@ -571,54 +569,32 @@ class TestDependencySpecs:
 
     def test_invalid_dependency_spec_fails_fast(self, cache_config: CacheConfig) -> None:
         repository = _RepoWithInvalidDependsOn()
-        cache = _MemoryCacheStore()
-        resolver = GenerationalDependencyResolver(cache)
-
         with pytest.raises(ValueError, match="dependency spec"):
-            CachedRepository(
-                repository, config=cache_config, cache=cache, dependency_resolver=resolver
-            )
+            _wrap(repository, cache_config)
 
     def test_otm_relation_dep_auto_inferred_when_depends_on_empty(
         self, cache_config: CacheConfig
     ) -> None:
-        """ONE_TO_MANY relation without explicit depends_on → spec auto-inferred."""
-        cache = _MemoryCacheStore()
-        resolver = GenerationalDependencyResolver(cache)
-        wrapped = CachedRepository(
-            _AutoProductRepo(), config=cache_config, cache=cache, dependency_resolver=resolver
-        )
+        wrapped, _ = _wrap(_AutoProductRepo(), cache_config)
 
         specs = {(d.entity, d.fk_field) for d in wrapped._depends_on}
         assert ("auto_reviews", "product_id") in specs
 
     def test_projection_dep_auto_inferred_via_loader_model(self, cache_config: CacheConfig) -> None:
-        """Projection with loader.model and no depends_on → auto-inferred from sibling relation."""
-        cache = _MemoryCacheStore()
-        resolver = GenerationalDependencyResolver(cache)
-        wrapped = CachedRepository(
-            _AutoProductRepo(), config=cache_config, cache=cache, dependency_resolver=resolver
-        )
+        wrapped, _ = _wrap(_AutoProductRepo(), cache_config)
 
         specs = {(d.entity, d.fk_field) for d in wrapped._depends_on}
-        # projection and relation share the same spec — deduplication keeps one entry
         assert ("auto_reviews", "product_id") in specs
 
     def test_fully_qualified_fk_normalised_in_auto_inferred_spec(
         self, cache_config: CacheConfig
     ) -> None:
-        """Fully-qualified FK ``table.column`` is normalised to bare column name."""
-        cache = _MemoryCacheStore()
-        resolver = GenerationalDependencyResolver(cache)
-        wrapped = CachedRepository(
-            _FqAutoParentRepo(), config=cache_config, cache=cache, dependency_resolver=resolver
-        )
+        wrapped, _ = _wrap(_FqAutoParentRepo(), cache_config)
 
         specs = {(d.entity, d.fk_field) for d in wrapped._depends_on}
         assert ("fq_auto_children", "parent_id") in specs
 
     def test_explicit_depends_on_wins_over_auto_inference(self, cache_config: CacheConfig) -> None:
-        """Explicit depends_on is used as-is; auto-inference is skipped for that field."""
         cache = _MemoryCacheStore()
         resolver = GenerationalDependencyResolver(cache)
         wrapped = CachedRepository(
@@ -774,12 +750,7 @@ class TestPostCommitDeferral:
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
         async with enlisted_write() as channel:
             created = await wrapped.create(CreateEntity(name="entity-1"))
-            # A second reader, mid-transaction: no bump has happened, exactly
-            # as if the write had not occurred.
             assert resolver.events == []
-
-        # The transaction commits: draining the channel is what a real commit
-        # does through the executor or ``@transactional``.
         await channel.drain(committed=True)
 
         assert resolver.events == [
@@ -803,20 +774,14 @@ class TestPostCommitDeferral:
         bump this wrapper queues must run first regardless of enqueue order.
         """
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
-        # Simulates inline job mode: the dispatch body reads the cache while
-        # the channel drains it, exactly as a real job handler would.
         generation_seen_by_dispatch: list[int] = []
         async with enlisted_write() as channel:
-            # The use case body dispatches a job first...
             channel.enqueue(
                 lambda: generation_seen_by_dispatch.append(_generation(wrapped, resolver))
             )
-            # ...then writes. The bump this call queues must still run first.
             await wrapped.create(CreateEntity(name="entity-1"))
 
         await channel.drain(committed=True)
-
-        # The dispatch, though queued first, ran after the invalidation.
         assert generation_seen_by_dispatch == [1]
 
     @pytest.mark.asyncio
@@ -824,8 +789,6 @@ class TestPostCommitDeferral:
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
         async with enlisted_write() as channel:
             await wrapped.create(CreateEntity(name="entity-1"))
-
-        # The transaction rolled back: the channel is discarded, not drained.
         channel.discard()
 
         assert resolver.events == []
@@ -856,7 +819,6 @@ class TestPostCommitDeferral:
         channel_token = PostCommitChannel.bind_channel(channel)
         try:
             await wrapped.create(CreateEntity(name="entity-1"))
-            # Bumped immediately, not queued on the bound-but-uncommitted channel.
             assert resolver.events != []
         finally:
             PostCommitChannel.reset_channel(channel_token)
@@ -1137,8 +1099,6 @@ class TestEntityScopeValidation:
 
         assert await env.wrapper.note_count(1) == 3
         assert env.repository.note_count_calls == 2
-        # Granularity (update(2) keeps note_count(1) warm) is covered by
-        # test_invalidation_granularity.py.
 
 
 @cached

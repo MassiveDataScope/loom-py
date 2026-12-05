@@ -8,7 +8,7 @@ RepositoryRegistrationFactory = Callable[[type[LoomStruct], type], type]
 
 
 class StoredRecord(BaseModel):
-    __tablename__ = "event_records"
+    __tablename__ = "stored_records"
 
     id: int = ColumnField(primary_key=True)
     label: str = "pending"
