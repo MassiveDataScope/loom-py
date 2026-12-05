@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from loom.core.errors import InvalidType, InvalidValue
-from loom.core.model import BaseModel, LoomStruct
+from loom.core.model import LoomStruct
+from loom.core.model.introspection import ModelDeclaration
 
 if TYPE_CHECKING:
     from loom.core.di.container import LoomContainer
@@ -87,7 +88,7 @@ class RepositoryRegistration:
         if self.builder is not None:
             return self.builder
         if issubclass(self.repository_type, store_repository_type):
-            if not issubclass(self.model, BaseModel):
+            if ModelDeclaration(self.model).persistible_model is None:
                 raise InvalidType(
                     f"{store_repository_type.__qualname__} cannot serve non-persistible type "
                     f"{self.model.__qualname__}"

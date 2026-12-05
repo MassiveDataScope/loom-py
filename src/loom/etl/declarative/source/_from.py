@@ -37,6 +37,7 @@ from typing import Any, Generic, TypeVar
 
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 from loom.core.model import BaseModel
+from loom.core.model.introspection import ModelDeclaration
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._read_options import ReadOptions
@@ -138,16 +139,16 @@ class FromTable:
 
             orders = FromTable("raw.orders").with_schema(OrderRow)
         """
-        schema_is_model = isinstance(schema, type) and issubclass(schema, BaseModel)
-        if self._model is not None and not schema_is_model:
+        model = ModelDeclaration(schema).loom_model if isinstance(schema, type) else None
+        if self._model is not None and model is None:
             raise InvalidUse(
                 f"FromTable({self._model.__name__}) takes its schema from the model, and "
                 "with_schema would drop it. Declare FromTable with the table reference to "
                 "read it with another schema."
             )
         new = _clone_slots(self, FromTable, FromTable.__slots__)
-        if schema_is_model:
-            object.__setattr__(new, "_model", schema)
+        if model is not None:
+            object.__setattr__(new, "_model", model)
         else:
             object.__setattr__(new, "_schema", resolve_schema(schema))
         return new

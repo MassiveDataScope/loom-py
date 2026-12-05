@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
+
 import pytest
 
 from loom.core.config import ConfigError
@@ -36,7 +38,7 @@ from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import make
 from loom.testing.overrides import Override
-from tests.unit.core._doubles import RepositoryRegistrationFactory
+from tests.unit.core._doubles import RecordEvent, RepositoryRegistrationFactory
 from tests.unit.core.repository._doubles import (
     ORDER_MODELS,
     BulkOrderRepository,
@@ -243,28 +245,38 @@ class TestRepositoryRegistration:
         assert registered_repository(Order, BulkOrderRepository) is BulkOrderRepository
 
     @pytest.mark.parametrize(
-        ("model", "repository_type", "declared", "expected"),
+        ("model", "repository_type", "declared", "outcome"),
         [
             pytest.param(
                 OrderView,
                 BulkOrderRepository,
                 WrappedRepository,
-                (WrappedRepository, {}),
+                nullcontext((WrappedRepository, {})),
                 id="declared-wins",
             ),
             pytest.param(
                 Order,
                 RegisteredOrderRepository,
                 None,
-                (RegisteredOrderRepository, {Order: 1}),
+                nullcontext((RegisteredOrderRepository, {Order: 1})),
                 id="family-class-uses-the-store-builder",
             ),
             pytest.param(
                 OrderView,
                 DefaultOrderRepository,
                 None,
-                (DefaultOrderRepository, {}),
+                nullcontext((DefaultOrderRepository, {})),
                 id="other-class-is-built-with-no-arguments",
+            ),
+            pytest.param(
+                RecordEvent,
+                RegisteredOrderRepository,
+                None,
+                pytest.raises(
+                    InvalidType,
+                    match="^BulkOrderRepository cannot serve non-persistible type RecordEvent$",
+                ),
+                id="store-builder-refuses-a-model-without-own-table",
             ),
         ],
     )
@@ -274,17 +286,17 @@ class TestRepositoryRegistration:
         model: type[LoomStruct],
         repository_type: type,
         declared: RepositoryBuilder | None,
-        expected: tuple[type, dict[type, int]],
+        outcome: AbstractContextManager[object],
     ) -> None:
         registration = make(
             RepositoryRegistration, model=model, repository_type=repository_type, builder=declared
         )
         spec = RepositoryBindingSpec.serving(registration)
-        selected = registration.builder_for(builder, BulkOrderRepository)
+        with outcome as expected:
+            selected = registration.builder_for(builder, BulkOrderRepository)
+            repository = spec.provider(LoomContainer(), selected)()
 
-        repository = spec.provider(LoomContainer(), selected)()
-
-        assert (type(repository), dict(builder.builds)) == expected
+            assert (type(repository), dict(builder.builds)) == expected
 
 
 class TestRepositoryRegistrationModule:

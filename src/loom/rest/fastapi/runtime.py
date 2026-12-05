@@ -40,7 +40,7 @@ from loom.core.introspection import (
     ContributorRef,
 )
 from loom.core.logger import LogRuntime
-from loom.core.model import BaseModel
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.core.stores import (
     SERVER_PROFILE,
@@ -146,9 +146,12 @@ def _fold_config_interfaces(
     known_models = set(models)
     for use_case in new_use_cases:
         model = use_case.main_repo_model()
-        if model is not None and issubclass(model, BaseModel) and model not in known_models:
-            models.append(model)
-            known_models.add(model)
+        if model is None:
+            continue
+        persistible = ModelDeclaration(model).persistible_model
+        if persistible is not None and persistible not in known_models:
+            models.append(persistible)
+            known_models.add(persistible)
     return discovered.with_changes(
         models=tuple(models),
         use_cases=discovered.use_cases + new_use_cases,

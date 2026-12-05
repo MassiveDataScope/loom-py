@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError
+from loom.core.errors import InvalidType
 from loom.core.model import BaseModel, ColumnField, Integer
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
@@ -222,14 +223,30 @@ class TestStoreCatalog:
         assert "AuditRecord" in str(error.value)
         assert "audit" in str(error.value)
 
-    def test_a_store_serving_one_table_from_two_models_is_refused(self) -> None:
+    @pytest.mark.parametrize(
+        "model, error, message",
+        [
+            pytest.param(
+                DefaultRecordCopy,
+                ConfigError,
+                r"twice: .*DefaultRecord and .*DefaultRecordCopy",
+                id="duplicate-table",
+            ),
+            pytest.param(
+                type("InheritedDefaultRecord", (DefaultRecord,), {}),
+                InvalidType,
+                r"^InheritedDefaultRecord does not declare __tablename__$",
+                id="inherited-table",
+            ),
+        ],
+    )
+    def test_invalid_store_table_assignments_are_refused(
+        self, model: type[BaseModel], error: type[Exception], message: str
+    ) -> None:
         catalog = StoreTestData().with_store("default", "sqlalchemy").catalog()
 
-        with pytest.raises(
-            ConfigError,
-            match=r"twice: .*DefaultRecord and .*DefaultRecordCopy",
-        ):
-            catalog.models_by_store([DefaultRecord, DefaultRecordCopy])
+        with pytest.raises(error, match=message):
+            catalog.models_by_store([DefaultRecord, model])
 
     def test_two_stores_may_serve_one_table_name(self) -> None:
         catalog = (

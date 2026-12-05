@@ -11,6 +11,7 @@ from loom.core.di.installer import Installer
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
 from loom.core.model import BaseModel
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.use_case.use_case import UseCase
 
 _KINDS: Final[tuple[type[Any], ...]] = (UseCase, Job, Installer, JobCallback)
@@ -45,7 +46,7 @@ class AppComponents:
         """Group concrete classes by component kind, keeping their order.
 
         A class belongs to the first kind it matches: model, use case, job,
-        installer, callback. A model declares its own ``__tablename__``.
+        installer, callback. A model declares its own string ``__tablename__``.
 
         Args:
             classes: Concrete classes to group; a repeated one is grouped once.
@@ -72,7 +73,7 @@ class AppComponents:
 
     @staticmethod
     def _kind_of(candidate: type[Any]) -> type[Any] | None:
-        if issubclass(candidate, BaseModel) and "__tablename__" in vars(candidate):
+        if ModelDeclaration(candidate).persistible_model is not None:
             return BaseModel
         return next((kind for kind in _KINDS if issubclass(candidate, kind)), None)
 

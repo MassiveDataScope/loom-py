@@ -5,6 +5,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import chain
 from typing import Any, Final, cast
 
 import msgspec
@@ -753,30 +754,19 @@ def _collect_direct_deps(struct_cls: type) -> frozenset[type]:
       ``ProductReview``. Lambda-wrapped forward references are resolved by
       calling the callable.
 
-    Pure ``dict`` annotations and non-``BaseModel`` types are ignored, so
+    Pure ``dict`` annotations and non-persistible types are ignored, so
     many-to-many relations typed as ``list[dict[str, Any]]`` produce no
     dependency.
     """
-    from loom.core.model.base import BaseModel
-
-    deps: set[type] = set()
-
     hints = AnnotatedClass(struct_cls).type_hints()
-
-    for rel_name in ModelDeclaration(struct_cls).relations:
-        hint = hints.get(rel_name)
-        if hint is None:
-            continue
-        model = Annotation(hint).model_type()
-        if model is not None and isinstance(model, type) and issubclass(model, BaseModel):
-            deps.add(model)
-
-    for proj in ModelDeclaration(struct_cls).projections.values():
-        model = _resolve_loader_model(proj.loader)
-        if model is not None and issubclass(model, BaseModel):
-            deps.add(model)
-
-    return frozenset(deps)
+    declaration = ModelDeclaration(struct_cls)
+    relations = (Annotation(hints.get(name)).model_type() for name in declaration.relations)
+    projections = (_resolve_loader_model(proj.loader) for proj in declaration.projections.values())
+    return frozenset(
+        model
+        for model in chain(relations, projections)
+        if model is not None and ModelDeclaration(model).persistible_model is not None
+    )
 
 
 def _topological_sort(

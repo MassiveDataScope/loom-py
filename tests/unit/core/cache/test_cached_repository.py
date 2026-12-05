@@ -22,7 +22,6 @@ from loom.core.cache.event import CacheEvent
 from loom.core.cache.keys import entity_key
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import InvalidType, InvalidValue, PostCommitError
-from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
 from loom.core.stores.repository import FilterParams, OnConflict, PageParams, PageResult, Repository
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import (
@@ -49,6 +48,16 @@ from ._doubles import (
     WidgetCreate,
     WidgetUpdate,
     WritableRepository,
+    _AutoProduct,
+    _Create,
+    _EntityModel,
+    _EntityOut,
+    _FqAutoParent,
+    _ModelWithDependsOn,
+    _ProductWithMatchingRelations,
+    _ProductWithTablelessProjection,
+    _ProductWithTablelessRelation,
+    _Update,
     enlisted_write,
     wrap_with_cache,
 )
@@ -157,38 +166,6 @@ class _FakeSessionManager:
 
     def session(self) -> _FakeSessionManager:
         return self
-
-
-class _EntityOut(msgspec.Struct):
-    id: int
-    name: str
-
-
-class _Create(msgspec.Struct):
-    name: str
-
-
-class _Update(msgspec.Struct, kw_only=True):
-    name: str | msgspec.UnsetType = msgspec.UNSET
-
-
-class _EntityModel:
-    __name__ = "EntityModel"
-
-
-class _ModelWithDependsOn(BaseModel):
-    __tablename__ = "products"
-    id: int = ColumnField(primary_key=True)
-    reviews: list[dict[str, Any]] = RelationField(
-        foreign_key="product_id",
-        cardinality=Cardinality.ONE_TO_MANY,
-        depends_on=("product_reviews:product_id",),
-    )
-    note_count: int = ProjectionField(
-        loader=None,
-        depends_on=("product_notes:product_id",),
-        default=0,
-    )
 
 
 @cached
@@ -313,75 +290,8 @@ class _RepoWithInvalidDependsOn(_FakeRepository):
 # ---------------------------------------------------------------------------
 
 
-class _AutoReview(BaseModel):
-    """Child model — used to resolve ONE_TO_MANY auto-inference."""
-
-    __tablename__ = "auto_reviews"
-    id: int = ColumnField(primary_key=True)
-    product_id: int = ColumnField(foreign_key="auto_products.id")
-
-
-class _FakeLoaderWithModel:
-    """Minimal loader stub that exposes a ``model`` attribute."""
-
-    def __init__(self, model: type) -> None:
-        self.model = model
-
-
-class _AutoProduct(BaseModel):
-    """Parent model — no explicit ``depends_on`` on any field."""
-
-    __tablename__ = "auto_products"
-    id: int = ColumnField(primary_key=True)
-    reviews: list[_AutoReview] = RelationField(
-        foreign_key="product_id",
-        cardinality=Cardinality.ONE_TO_MANY,
-        # depends_on intentionally omitted → should be auto-inferred
-    )
-    review_count: int = ProjectionField(
-        loader=_FakeLoaderWithModel(model=_AutoReview),
-        default=0,
-        # depends_on intentionally omitted → should be auto-inferred
-    )
-
-
 class _AutoProductRepo(_FakeRepository):
     model = _AutoProduct
-
-
-class _ProductWithMatchingRelations(_AutoProduct):
-    """Product whose projection can infer a dependency from two relations."""
-
-    reviews: list[_AutoReview] = RelationField(
-        foreign_key="auto_reviews.product_id",
-        cardinality=Cardinality.ONE_TO_MANY,
-        depends_on=("review_summary:product_id",),
-    )
-    alternate_reviews: list[_AutoReview] = RelationField(
-        foreign_key="alternate_id",
-        cardinality=Cardinality.ONE_TO_MANY,
-        depends_on=("alternate_summary:product_id",),
-    )
-
-
-class _FqAutoChild(BaseModel):
-    """Child model with fully-qualified FK string on the parent relation."""
-
-    __tablename__ = "fq_auto_children"
-    id: int = ColumnField(primary_key=True)
-    parent_id: int = ColumnField(foreign_key="fq_auto_parents.id")
-
-
-class _FqAutoParent(BaseModel):
-    """Parent model using fully-qualified FK format (``table.column``)."""
-
-    __tablename__ = "fq_auto_parents"
-    id: int = ColumnField(primary_key=True)
-    children: list[_FqAutoChild] = RelationField(
-        foreign_key="fq_auto_children.parent_id",  # fully-qualified
-        cardinality=Cardinality.ONE_TO_MANY,
-        # depends_on intentionally omitted
-    )
 
 
 class _FqAutoParentRepo(_FakeRepository):
@@ -588,6 +498,27 @@ class TestCachedRepository:
 
 
 class TestDependencySpecs:
+    @pytest.mark.parametrize(
+        ("model", "expected"),
+        [
+            pytest.param(_ProductWithTablelessRelation, [], id="relation"),
+            pytest.param(
+                _ProductWithTablelessProjection,
+                [("event_summary", "product_id")],
+                id="projection",
+            ),
+        ],
+    )
+    def test_inference_ignores_children_without_their_own_table(
+        self, cache_config: CacheConfig, model: type[_AutoProduct], expected: list[tuple[str, str]]
+    ) -> None:
+        repository = _AutoProductRepo()
+        repository.model = model
+
+        wrapped, _ = _wrap(repository, cache_config)
+
+        assert [(spec.entity, spec.fk_field) for spec in wrapped._depends_on] == expected
+
     def test_specs_keep_first_occurrence_in_repository_relation_projection_order(
         self, cache_config: CacheConfig
     ) -> None:

@@ -2,6 +2,17 @@
 
 ## 💥 Breaking
 
+- **model:** `ModelDeclaration.table_name` requires a string `__tablename__` in the
+  class's own body and raises `InvalidType` when it is missing or invalid.
+  `loom_model` identifies Loom models and `persistible_model` identifies those with
+  their own table. Classes without their own table are excluded from persistent
+  model discovery, SQLAlchemy table compilation and model lists folded from REST
+  config routes. Explicit SQLAlchemy compilation raises `InvalidType`. Repository
+  registration refuses those classes when selecting a store-family builder and
+  still gives an explicit builder precedence. Cache inference no longer adds
+  dependency tags from an inherited table. Duplicate-table checks use each
+  model's own table name and refuse any model without one.
+
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.
   **Migration:** Replace `build_repository_registration_module` with

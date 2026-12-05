@@ -11,7 +11,7 @@ from sqlalchemy import MetaData
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import (
     BaseModel,
     Cardinality,
@@ -30,6 +30,7 @@ from loom.stores.sqlalchemy.schema import (
     get_metadata,
     reset_registry,
 )
+from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
 
 
 class AcmeCompilerProduct(BaseModel):
@@ -224,6 +225,10 @@ class TestUndeclaredColumnTypes:
 
 
 class TestCompileModel:
+    def test_refuses_a_model_without_its_own_table(self) -> None:
+        with pytest.raises(InvalidType, match=RECORD_EVENT_TABLE_ERROR):
+            compile_model(RecordEvent, metadata=MetaData())
+
     def test_columns_and_pk(self) -> None:
         sa_cls = cast(Any, compile_model(AcmeCompilerProduct))
         table = sa_cls.__table__

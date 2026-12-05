@@ -170,13 +170,13 @@ class _CacheDependencies:
         combines it with the FK column name from ``rel.foreign_key``.
 
         Returns ``None`` when cardinality is not ONE_TO_MANY, when the child
-        type cannot be resolved, or when it has no ``__tablename__``.
+        type cannot be resolved, or when it is not persistible.
         """
         if rel.cardinality is not Cardinality.ONE_TO_MANY:
             return None
         hints = AnnotatedClass(self.model).type_hints()
         child_type = Annotation(hints.get(attr_name)).list_element_type()
-        if child_type is None or not hasattr(child_type, "__tablename__"):
+        if child_type is None:
             return None
         return self._spec(child_type, rel)
 
@@ -186,11 +186,11 @@ class _CacheDependencies:
         Looks up the ONE_TO_MANY relation on ``model`` whose child type matches
         the loader's ``model`` attribute, then reuses that relation's FK column.
 
-        Returns ``None`` when the loader has no ``model``, when no matching
-        ONE_TO_MANY relation is found, or when types are unresolvable.
+        Returns ``None`` when the loader names no persistible model or when
+        no matching ONE_TO_MANY relation can be resolved.
         """
         loader_model = resolve_model_reference(getattr(proj.loader, "model", None))
-        if loader_model is None or not hasattr(loader_model, "__tablename__"):
+        if loader_model is None:
             return None
         hints = AnnotatedClass(self.model).type_hints()
         for attr_name, rel in ModelDeclaration(self.model).relations.items():
@@ -201,9 +201,13 @@ class _CacheDependencies:
         return None
 
     @staticmethod
-    def _spec(child_type: type, relation: Relation) -> str:
+    def _spec(child_type: type, relation: Relation) -> str | None:
+        """Format the dependency tag when the child declares its own table."""
+        child = ModelDeclaration(child_type)
+        if child.persistible_model is None:
+            return None
         fk_col = relation.foreign_key.rsplit(".", 1)[-1]
-        return f"{cast(Any, child_type).__tablename__}:{fk_col}"
+        return f"{child.table_name}:{fk_col}"
 
 
 @dataclass(frozen=True, slots=True)

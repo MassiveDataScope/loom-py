@@ -10,11 +10,20 @@ from loom.core.job import Job, JobCallback
 from loom.core.model import BaseModel
 from loom.core.use_case.use_case import UseCase
 from loom.testing import make
+from tests.unit.core._doubles import RecordEvent, RecordWithoutTable
 
 _CONCRETE = {"execute": lambda self: None, "install": lambda self, container: None}
 
 
 class TestFromClasses:
+    @pytest.mark.parametrize(
+        "model", [RecordEvent, RecordWithoutTable], ids=["inherited-table", "none-table"]
+    )
+    def test_ignores_models_without_their_own_table(self, model: type[BaseModel]) -> None:
+        components = AppComponents.from_classes([model])
+
+        assert components.models == ()
+
     @pytest.mark.parametrize(
         ("first", "second", "field"),
         [

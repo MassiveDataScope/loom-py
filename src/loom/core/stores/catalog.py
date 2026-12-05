@@ -36,6 +36,7 @@ from loom.core.config import (
 from loom.core.config.loader import convert_section
 from loom.core.connections import ConnectionSettings
 from loom.core.model import BaseModel
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.plugins.entrypoints import registered_names
 from loom.core.stores.registry import (
     PLUGIN_ENTRY_POINT_GROUP,
@@ -327,12 +328,11 @@ def refuse_duplicate_tables(store: StoreKey, models: Sequence[type[BaseModel]]) 
 
     Raises:
         ConfigError: Naming the store, the table and both models.
+        InvalidType: A model does not declare its own table name.
     """
     by_table: dict[str, type[BaseModel]] = {}
     for model in models:
-        table = getattr(model, "__tablename__", None)
-        if table is None:
-            continue
+        table = ModelDeclaration(model).table_name
         previous = by_table.setdefault(table, model)
         if previous is not model:
             raise ConfigError(

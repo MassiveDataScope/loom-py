@@ -213,7 +213,8 @@ class LoomStructMeta(_StructMeta):
 class BaseModel(LoomStruct, metaclass=LoomStructMeta):  # type: ignore[metaclass]
     """Base for all loom domain models.
 
-    Subclasses must declare ``__tablename__`` and provide typed attributes.
+    A subclass with its own string ``__tablename__`` represents a table.
+    Without one, it is a plain Loom model with fields and metadata.
     Column metadata is optional via ``ColumnField(...)``. ``__store__`` names
     the store holding the model, ``default`` when left out
     (:func:`loom.core.stores.catalog.store_of`).

@@ -24,8 +24,9 @@ from loom.core.errors import UnsupportedBoundaryType
 from loom.core.execution import ExecutionBinding
 from loom.core.job.job import Job
 from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
-from loom.core.model import BaseModel, loom_type
+from loom.core.model import loom_type
 from loom.core.model.inference import resolve_type_hints
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import StoreKey, store_of
 from loom.core.stores.repository.capabilities import (
     BulkCreatable,
@@ -493,7 +494,9 @@ def _joined_stores(use_case_type: type[Compilable]) -> frozenset[StoreKey]:
         args = get_args(repository)
         model = args[0] if len(args) == 1 else None
         contract = get_origin(repository) in _REPOSITORY_CONTRACTS
-        if not (contract and isinstance(model, type) and issubclass(model, BaseModel)):
+        if not (
+            contract and isinstance(model, type) and ModelDeclaration(model).loom_model is not None
+        ):
             raise CompilationError(
                 f"{use_case_type.__qualname__}.__init__: {name}: Joined[{repository!r}] "
                 "must wrap a repository annotation naming its model, such as "
