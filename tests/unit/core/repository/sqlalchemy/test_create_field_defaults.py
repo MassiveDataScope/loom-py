@@ -34,12 +34,14 @@ class _UpdateAsset(Command, frozen=True):
 
 
 @pytest.fixture
-async def repo(sqlite_manager_for: SessionManagerFactory) -> SQLAlchemyRepository[_Asset, int]:
+async def repo(
+    sqlite_manager_for: SessionManagerFactory, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_Asset, int]:
     manager = await sqlite_manager_for(_Asset)
     return SQLAlchemyRepository(
         session_manager=manager,
         model=_Asset,
-        cursor_codec=CursorCodec(signing="ephemeral"),
+        cursor_codec=ephemeral_cursor_codec,
     )
 
 

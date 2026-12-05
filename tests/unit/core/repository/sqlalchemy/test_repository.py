@@ -24,11 +24,12 @@ class TestRepositorySessionScope:
         self,
         mock_session_manager: Any,
         dummy_model: type,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         repo: SQLAlchemyRepository[msgspec.Struct, int] = SQLAlchemyRepository(
             session_manager=cast(SessionManager, mock_session_manager),
             model=dummy_model,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         explicit_session = _session_of(mock_session_manager)
 
@@ -45,6 +46,7 @@ class TestWithSessionScopeDecorator:
         mock_session_manager: Any,
         session_double: RecordingSession,
         dummy_model: type,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         class _CustomRepo(SQLAlchemyRepository[msgspec.Struct, int]):
             @with_session_scope(write=True)
@@ -55,7 +57,7 @@ class TestWithSessionScopeDecorator:
         repo = _CustomRepo(
             session_manager=cast(SessionManager, mock_session_manager),
             model=dummy_model,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
 
         result = await repo.custom_operation(41)
@@ -68,6 +70,7 @@ class TestWithSessionScopeDecorator:
         self,
         mock_session_manager: Any,
         dummy_model: type,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         class _CustomRepo(SQLAlchemyRepository[msgspec.Struct, int]):
             @with_session_scope(write=True)
@@ -78,7 +81,7 @@ class TestWithSessionScopeDecorator:
         repo = _CustomRepo(
             session_manager=cast(SessionManager, mock_session_manager),
             model=dummy_model,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         explicit_session = _session_of(mock_session_manager)
 

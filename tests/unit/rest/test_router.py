@@ -1284,13 +1284,14 @@ class TestCreateFastApiApp:
 
     def test_create_fastapi_app_accepts_defaults(
         self,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
         result = _bootstrap(AcmePingUseCase)
-        result.container.register_instance(CursorCodec, CursorCodec(signing="ephemeral"))
+        result.container.register_instance(CursorCodec, ephemeral_cursor_codec)
         defaults = RestApiDefaults(pagination_mode=PaginationMode.CURSOR)
         app = create_fastapi_app(
             result,

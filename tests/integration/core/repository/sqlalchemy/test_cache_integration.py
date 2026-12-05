@@ -154,6 +154,7 @@ def cached_integration_repo(
 async def cached_dated_repo(
     integration_context: RepositoryIntegrationHarness,
     cache_gateways: _Gateways,
+    ephemeral_cursor_codec: CursorCodec,
 ) -> CachedRepository[DatedEvent, CreateDatedEvent, UpdateDatedEvent, date]:
     compile_all(DatedEvent)
     compiled = get_compiled(DatedEvent)
@@ -163,7 +164,7 @@ async def cached_dated_repo(
     repository: SQLAlchemyRepository[DatedEvent, date] = SQLAlchemyRepository(
         session_manager=integration_context.session_manager,
         model=DatedEvent,
-        cursor_codec=CursorCodec(signing="ephemeral"),
+        cursor_codec=ephemeral_cursor_codec,
     )
     return CachedRepository(
         repository=cast(

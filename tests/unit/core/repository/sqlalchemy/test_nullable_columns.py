@@ -34,11 +34,12 @@ class TestNullableColumns:
     async def test_an_optional_field_left_as_none_is_stored_and_read_back(
         self,
         session_manager: SessionManager,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         repo: SQLAlchemyRepository[_Gauge, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Gauge,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
 
         created = await repo.create(_CreateGauge(label="idle"))

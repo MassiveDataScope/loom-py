@@ -59,12 +59,14 @@ def shared_registry() -> Iterator[None]:
 
 class TestBinaryValueRoundTrip:
     @pytest.mark.usefixtures("shared_registry")
-    def test_bytes_reach_the_column_as_bytes_not_base64(self) -> None:
+    def test_bytes_reach_the_column_as_bytes_not_base64(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
         compile_all(Device)
         repository: SQLAlchemyRepository[Device, int] = SQLAlchemyRepository(
             session_manager=cast(Any, SimpleNamespace(metadata=get_metadata())),
             model=Device,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
 
         row = repository.create_object(DeviceInput(fingerprint=b"\x00\xff", address="10.0.0.1"))

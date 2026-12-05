@@ -252,9 +252,11 @@ class _RowUpdate(Command, frozen=True):
 
 
 @pytest.fixture
-async def rows(sqlite_manager_for: SessionManagerFactory) -> SQLAlchemyRepository[_Row, int]:
+async def rows(
+    sqlite_manager_for: SessionManagerFactory, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_Row, int]:
     manager = await sqlite_manager_for(_Row)
-    return SQLAlchemyRepository(manager, _Row, cursor_codec=CursorCodec(signing="ephemeral"))
+    return SQLAlchemyRepository(manager, _Row, cursor_codec=ephemeral_cursor_codec)
 
 
 _OPERATIONS = {

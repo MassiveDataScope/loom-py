@@ -214,12 +214,12 @@ def mixed_dependency_service(
 
 @pytest.fixture
 def repository_owner(
-    mock_session_manager: MockSessionManager, dummy_model: type
+    mock_session_manager: MockSessionManager, dummy_model: type, ephemeral_cursor_codec: CursorCodec
 ) -> RepositoryWithTransactionalMethod:
     return RepositoryWithTransactionalMethod(
         session_manager=cast(SessionManager, mock_session_manager),
         model=dummy_model,
-        cursor_codec=CursorCodec(signing="ephemeral"),
+        cursor_codec=ephemeral_cursor_codec,
     )
 
 

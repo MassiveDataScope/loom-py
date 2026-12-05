@@ -33,11 +33,13 @@ async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionM
 
 
 @pytest.fixture
-async def repository(session_manager: SessionManager) -> SQLAlchemyRepository[_Row, int]:
+async def repository(
+    session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_Row, int]:
     repo: SQLAlchemyRepository[_Row, int] = SQLAlchemyRepository(
         session_manager=session_manager,
         model=_Row,
-        cursor_codec=CursorCodec(signing="ephemeral"),
+        cursor_codec=ephemeral_cursor_codec,
     )
     await repo.create_many([_CreateRow(rank=rank) for rank in _RANKS])
     return repo
@@ -55,7 +57,7 @@ class TestPagePastTheEnd:
 
 
 class TestOffsetOrdering:
-    def test_offset_statement_orders_by_id_last(self) -> None:
+    def test_offset_statement_orders_by_id_last(self, ephemeral_cursor_codec: CursorCodec) -> None:
         """The id tie-breaker is pinned on the statement: sqlite's scan order hides its absence."""
         compile_all(_Row)
         sa_model = get_compiled(_Row)
@@ -66,7 +68,7 @@ class TestOffsetOrdering:
             frozenset(),
             backend="sqlalchemy",
             model=_Row,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
             scope="",
             columns={},
         )

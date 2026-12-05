@@ -68,9 +68,11 @@ async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
 
 
 @pytest.fixture
-def skus(manager: SessionManager) -> SQLAlchemyRepository[AcmeBulkSku, int]:
+def skus(
+    manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[AcmeBulkSku, int]:
     return SQLAlchemyRepository(
-        session_manager=manager, model=AcmeBulkSku, cursor_codec=CursorCodec(signing="ephemeral")
+        session_manager=manager, model=AcmeBulkSku, cursor_codec=ephemeral_cursor_codec
     )
 
 
@@ -109,12 +111,12 @@ def statements(manager: SessionManager) -> Iterator[list[str]]:
 class TestPostgresCreateManyOrder:
     @pytest.mark.parametrize("on_conflict", list(OnConflict))
     async def test_generated_and_explicit_keys_keep_input_order(
-        self, manager: SessionManager, on_conflict: OnConflict
+        self, manager: SessionManager, on_conflict: OnConflict, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         tags: SQLAlchemyRepository[AcmeBulkTag, UUID] = SQLAlchemyRepository(
             session_manager=manager,
             model=AcmeBulkTag,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         explicit = UUID(int=1)
 

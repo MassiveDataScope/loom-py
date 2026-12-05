@@ -108,15 +108,16 @@ class _Stores:
 
 
 @pytest.fixture
-async def stores(session_manager_at: SessionManagerAt) -> AsyncIterator[_Stores]:
+async def stores(
+    session_manager_at: SessionManagerAt, ephemeral_cursor_codec: CursorCodec
+) -> AsyncIterator[_Stores]:
     compile_all(_Order, _AuditEntry)
     default, audit = session_manager_at(), session_manager_at(store=AUDIT)
-    codec = CursorCodec(signing="ephemeral")
     pair = _Stores(
         default=default,
         audit=audit,
-        orders=SQLAlchemyRepository(default, _Order, cursor_codec=codec),
-        entries=SQLAlchemyRepository(audit, _AuditEntry, cursor_codec=codec),
+        orders=SQLAlchemyRepository(default, _Order, cursor_codec=ephemeral_cursor_codec),
+        entries=SQLAlchemyRepository(audit, _AuditEntry, cursor_codec=ephemeral_cursor_codec),
     )
     for model, manager in ((_Order, default), (_AuditEntry, audit)):
         compiled = get_compiled(model)
@@ -283,10 +284,10 @@ class TestUndeclaredWrite:
         assert len(stores.audit_writes()) == 1, "only the nested execution's insert is sent"
         assert await stores.entries.count() == 1, "the invocation rolled back the nested write"
 
-    async def test_a_session_handed_to_a_custom_write_is_checked_too(self, stores: _Stores) -> None:
-        entries = _MarkingEntries(
-            stores.audit, _AuditEntry, cursor_codec=CursorCodec(signing="ephemeral")
-        )
+    async def test_a_session_handed_to_a_custom_write_is_checked_too(
+        self, stores: _Stores, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        entries = _MarkingEntries(stores.audit, _AuditEntry, cursor_codec=ephemeral_cursor_codec)
         entries.ran = []
         use_case = _WriteAuditInItsOwnSession(stores, entries)
 

@@ -36,7 +36,9 @@ class CreateNamelessAsset(Command, frozen=True):
 
 
 @pytest.fixture
-async def repo(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[AcmeAsset, int]]:
+async def repo(
+    pg_admin_uri: str, ephemeral_cursor_codec: CursorCodec
+) -> AsyncIterator[SQLAlchemyRepository[AcmeAsset, int]]:
     reset_registry()
     compile_all(AcmeAsset)
     manager = open_session_manager_at(
@@ -49,7 +51,7 @@ async def repo(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[AcmeAsse
         yield SQLAlchemyRepository(
             session_manager=manager,
             model=AcmeAsset,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
     finally:
         async with manager.engine.begin() as conn:

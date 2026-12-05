@@ -316,10 +316,12 @@ class TestCallerScopedSessionProbe:
         async with factory.create():
             assert repository.has_caller_scoped_session() is False
 
-    async def test_a_repository_with_the_default_provider_never_reports_one(self) -> None:
+    async def test_a_repository_with_the_default_provider_never_reports_one(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
         client = FakeMongoClient()
         repository = MongoRepository(
-            Article, client.collection("articles"), cursor_codec=CursorCodec(signing="ephemeral")
+            Article, client.collection("articles"), cursor_codec=ephemeral_cursor_codec
         )
         factory = _transactional(client)
 

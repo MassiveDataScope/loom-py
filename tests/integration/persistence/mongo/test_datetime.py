@@ -39,12 +39,14 @@ class EventCreate(BaseModel):
 
 @pytest.fixture
 async def events(
-    mongo_client: AsyncMongoClient[Any], mongo_database: _SessionDatabase
+    mongo_client: AsyncMongoClient[Any],
+    mongo_database: _SessionDatabase,
+    ephemeral_cursor_codec: CursorCodec,
 ) -> MongoRepository[Event, str]:
     return MongoRepository(
         Event,
         mongo_client[mongo_database.name]["events"],
-        cursor_codec=CursorCodec(signing="ephemeral"),
+        cursor_codec=ephemeral_cursor_codec,
     )
 
 

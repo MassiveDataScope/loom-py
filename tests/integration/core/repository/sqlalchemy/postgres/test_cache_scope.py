@@ -113,7 +113,9 @@ async def _run_as_admin(uri: str, statements: tuple[str, ...]) -> None:
 
 
 @pytest.fixture
-async def repository(pg_admin_uri: str) -> AsyncIterator[NoteRepository]:
+async def repository(
+    pg_admin_uri: str, ephemeral_cursor_codec: CursorCodec
+) -> AsyncIterator[NoteRepository]:
     reset_registry()
     compile_all(Note)
     admin = create_async_engine(pg_admin_uri, poolclass=NullPool)
@@ -137,7 +139,7 @@ async def repository(pg_admin_uri: str) -> AsyncIterator[NoteRepository]:
     )
     try:
         yield NoteRepository(
-            session_manager=manager, model=Note, cursor_codec=CursorCodec(signing="ephemeral")
+            session_manager=manager, model=Note, cursor_codec=ephemeral_cursor_codec
         )
     finally:
         await manager.close()

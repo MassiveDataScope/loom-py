@@ -100,12 +100,12 @@ async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionM
 
 @pytest.fixture
 async def env(
-    session_manager: SessionManager, cache_config: CacheConfig
+    session_manager: SessionManager, cache_config: CacheConfig, ephemeral_cursor_codec: CursorCodec
 ) -> AsyncIterator[AcmeCompositeCacheEnv]:
     repository = _EntryRepository(
         session_manager=session_manager,
         model=AcmeCachedEntry,
-        cursor_codec=CursorCodec(signing="ephemeral"),
+        cursor_codec=ephemeral_cursor_codec,
     )
     await repository.create_many(
         [AcmeCreateEntry(account_id=account, id=ident, rank=ident) for account, ident in _KEYS]

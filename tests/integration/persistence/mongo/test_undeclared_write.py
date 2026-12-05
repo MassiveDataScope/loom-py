@@ -65,7 +65,7 @@ class _Audit:
 
 
 @pytest.fixture
-async def audit(mongo_database: Any) -> AsyncIterator[_Audit]:
+async def audit(mongo_database: Any, ephemeral_cursor_codec: CursorCodec) -> AsyncIterator[_Audit]:
     if mongo_database.skip_reason is not None:
         pytest.skip(mongo_database.skip_reason)
     commands = _Commands()
@@ -82,7 +82,7 @@ async def audit(mongo_database: Any) -> AsyncIterator[_Audit]:
         AcmeContractOrder,
         collection,
         session_provider=MongoSessions(client, AUDIT),
-        cursor_codec=CursorCodec(signing="ephemeral"),
+        cursor_codec=ephemeral_cursor_codec,
     )
     commands.names.clear()
     try:

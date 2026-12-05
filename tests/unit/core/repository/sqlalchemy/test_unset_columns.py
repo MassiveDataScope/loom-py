@@ -35,11 +35,13 @@ async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionM
 
 
 @pytest.fixture
-def repo(session_manager: SessionManager) -> SQLAlchemyRepository[_Badge, int]:
+def repo(
+    session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_Badge, int]:
     return SQLAlchemyRepository(
         session_manager=session_manager,
         model=_Badge,
-        cursor_codec=CursorCodec(signing="ephemeral"),
+        cursor_codec=ephemeral_cursor_codec,
     )
 
 

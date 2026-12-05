@@ -111,10 +111,10 @@ class TestCallerScopedSessionProbe:
     """The probe a wrapper reads before detaching a read into its own task."""
 
     async def test_it_reports_the_session_the_decorator_binds(
-        self, mock_session_manager: Any, dummy_model: type
+        self, mock_session_manager: Any, dummy_model: type, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         repository = SQLAlchemyRepository(
-            mock_session_manager, dummy_model, cursor_codec=CursorCodec(signing="ephemeral")
+            mock_session_manager, dummy_model, cursor_codec=ephemeral_cursor_codec
         )
         service = _ServiceProbingItsRepository(mock_session_manager, repository)
 
@@ -125,10 +125,10 @@ class TestCallerScopedSessionProbe:
         assert service.inside is True
 
     async def test_the_binding_does_not_leak_past_the_transaction(
-        self, mock_session_manager: Any, dummy_model: type
+        self, mock_session_manager: Any, dummy_model: type, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         repository = SQLAlchemyRepository(
-            mock_session_manager, dummy_model, cursor_codec=CursorCodec(signing="ephemeral")
+            mock_session_manager, dummy_model, cursor_codec=ephemeral_cursor_codec
         )
         service = _ServiceProbingItsRepository(mock_session_manager, repository)
 

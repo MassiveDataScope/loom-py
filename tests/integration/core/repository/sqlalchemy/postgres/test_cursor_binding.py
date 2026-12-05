@@ -60,7 +60,9 @@ def _scope_settings() -> Mapping[str, str]:
 
 
 @pytest.fixture
-async def repository(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[Reading, int]]:
+async def repository(
+    pg_admin_uri: str, ephemeral_cursor_codec: CursorCodec
+) -> AsyncIterator[SQLAlchemyRepository[Reading, int]]:
     reset_registry()
     compile_all(Reading)
     manager = open_session_manager_at(
@@ -72,7 +74,7 @@ async def repository(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[Re
         await conn.run_sync(get_metadata().drop_all)
         await conn.run_sync(get_metadata().create_all)
     repo: SQLAlchemyRepository[Reading, int] = SQLAlchemyRepository(
-        session_manager=manager, model=Reading, cursor_codec=CursorCodec(signing="ephemeral")
+        session_manager=manager, model=Reading, cursor_codec=ephemeral_cursor_codec
     )
     stamps = [_START + timedelta(minutes=minutes) for minutes in (5, 1, 3, 1, 4)]
     await repo.create_many([CreateReading(taken_at=stamp) for stamp in stamps])

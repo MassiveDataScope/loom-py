@@ -77,7 +77,9 @@ _SECOND = CreateSample(
 
 
 @pytest.fixture
-async def repo(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[Sample, int]]:
+async def repo(
+    pg_admin_uri: str, ephemeral_cursor_codec: CursorCodec
+) -> AsyncIterator[SQLAlchemyRepository[Sample, int]]:
     reset_registry()
     compile_all(Sample)
     manager = open_session_manager_at(
@@ -88,7 +90,7 @@ async def repo(pg_admin_uri: str) -> AsyncIterator[SQLAlchemyRepository[Sample, 
         await conn.run_sync(get_metadata().create_all)
     try:
         yield SQLAlchemyRepository(
-            session_manager=manager, model=Sample, cursor_codec=CursorCodec(signing="ephemeral")
+            session_manager=manager, model=Sample, cursor_codec=ephemeral_cursor_codec
         )
     finally:
         async with manager.engine.begin() as conn:
