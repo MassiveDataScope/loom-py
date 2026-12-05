@@ -154,7 +154,7 @@ class ModelKeys:
     def of(model: type) -> ModelKeys:
         """The keys of *model*, derived once from its declared columns."""
         key = ModelKeys.business_key(model)
-        columns = ModelDeclaration(model).column_fields()
+        columns = ModelDeclaration(model).column_fields
         if key is not None:
             return ModelKeys(key.fields, {})
         conflict = tuple(name for name, info in columns.items() if info.field.primary_key)
@@ -177,7 +177,7 @@ class ModelKeys:
         prefix = f"{model.__name__}: __business_key__"
         if not isinstance(key, BusinessKey):
             raise InvalidType(f"{prefix} must be a BusinessKey, got {key!r}")
-        known = ModelDeclaration(model).column_fields()
+        known = ModelDeclaration(model).column_fields
         for name in key.fields:
             info = known.get(name)
             if info is None:
@@ -209,7 +209,7 @@ class ModelKeys:
                 companion declares an automatic update.
             ConfigError: If a key field is set by the store after the insert.
         """
-        columns = ModelDeclaration(model).column_fields()
+        columns = ModelDeclaration(model).column_fields
         annotated = next(
             (name for name, info in columns.items() if info.derives_in_annotation), None
         )
@@ -267,7 +267,7 @@ class ModelKeys:
         """Refuse business-key fields that the store sets after the insert."""
         from loom.core.config.errors import ConfigError
 
-        fields = ModelDeclaration(model).column_fields()
+        fields = ModelDeclaration(model).column_fields
         for name in key.fields:
             info = fields.get(name)
             if info is None:
@@ -322,8 +322,9 @@ class ModelDeclaration:
                 merged.update(raw)
         return merged
 
+    @property
     def column_fields(self) -> dict[str, ColumnFieldInfo]:
-        """Extract column fields from a model class, minus relations and projections."""
+        """The model's column fields, excluding relations and projections."""
         return dict(self._column_fields(self.model))
 
     def column_field(self, name: str) -> ColumnFieldInfo | None:
@@ -335,7 +336,7 @@ class ModelDeclaration:
     def _column_fields(model: type) -> Mapping[str, ColumnFieldInfo]:
         declaration = ModelDeclaration(model)
         declared = declaration._inherited_metadata("__loom_columns__")
-        non_columns = set(declaration.relations()) | set(declaration.projections())
+        non_columns = set(declaration.relations) | set(declaration.projections)
         annotated = AnnotatedClass(model)
         return {
             source.name: ColumnFieldInfo.from_source(annotated, source, declared.get(source.name))
@@ -343,31 +344,36 @@ class ModelDeclaration:
             if source.name not in non_columns
         }
 
+    @property
     def relations(self) -> dict[str, Relation]:
-        """Return relations registered by ``LoomStructMeta``."""
+        """The relations registered by ``LoomStructMeta``."""
         return self._inherited_metadata("__loom_relations__")
 
+    @property
     def projections(self) -> dict[str, Projection]:
-        """Return projections registered by ``LoomStructMeta``."""
+        """The projections registered by ``LoomStructMeta``."""
         return self._inherited_metadata("__loom_projections__")
 
+    @property
     def id_attributes(self) -> tuple[str, ...]:
-        """Return the names of the primary-key fields, in declaration order.
+        """The names of the primary-key fields, in declaration order.
 
         Raises:
             InvalidValue: If the model declares no primary-key field.
         """
-        names = tuple(name for name, info in self.column_fields().items() if info.field.primary_key)
+        names = tuple(name for name, info in self.column_fields.items() if info.field.primary_key)
         if not names:
             raise InvalidValue(_NO_PRIMARY_KEY.format(model=self.model.__name__))
         return names
 
+    @property
     def id_attribute(self) -> str:
-        """Return the name of the first primary-key field."""
-        return self.id_attributes()[0]
+        """The name of the first primary-key field."""
+        return self.id_attributes[0]
 
+    @property
     def table_name(self) -> str:
-        """Return the ``__tablename__`` declared on the model."""
+        """The ``__tablename__`` declared on the model."""
         table = getattr(self.model, "__tablename__", None)
         if not isinstance(table, str):
             raise InvalidType(f"{self.model.__name__} does not declare __tablename__")
@@ -380,7 +386,7 @@ class ModelDeclaration:
             Mapping of column name to its annotation, in declaration order.
         """
         hints = get_type_hints(self.model)
-        return {name: hints[name] for name in self.column_fields()}
+        return {name: hints[name] for name in self.column_fields}
 
     def scalar_column_annotations(self) -> dict[str, Any]:
         """Return the annotation of each scalar column of *model*, ``Annotated`` metadata removed.
@@ -394,27 +400,30 @@ class ModelDeclaration:
         Returns:
             Mapping of column name to its annotation, in declaration order.
         """
-        fields = self.column_fields()
+        fields = self.column_fields
         return {
             name: annotation
             for name, annotation in self.column_annotations().items()
             if fields[name].kind not in _NON_SCALAR_KINDS
         }
 
+    @property
     def is_row_scoped(self) -> bool:
         """Whether the model carries the ``RowScoped`` marker."""
         return bool(getattr(self.model, "__row_scoped__", False))
 
+    @property
     def is_audited(self) -> bool:
         """Whether the model carries the ``Audited`` marker."""
         return bool(getattr(self.model, "__audited__", False))
 
+    @property
     def privileges(self) -> Mapping[str, frozenset[Privilege]]:
-        """Group privileges declared with ``__privileges__`` on an unscoped model."""
+        """The group privileges declared with ``__privileges__`` on an unscoped model."""
         raw = getattr(self.model, "__privileges__", None)
         if raw is None:
             return {}
-        if self.is_row_scoped():
+        if self.is_row_scoped:
             raise InvalidValue(f"{self.model.__name__}: __privileges__ is only for unscoped models")
         result: dict[str, frozenset[Privilege]] = {}
         for group, privileges in raw.items():
@@ -488,7 +497,7 @@ class ModelConstraints:
 
     def _declared_partial(self, kind: PartialKind) -> tuple[PartialIndex, ...]:
         raw = self._declared_mapping(kind)
-        known = ModelDeclaration(self.model).column_fields()
+        known = ModelDeclaration(self.model).column_fields
         return tuple(self._parsed_partial(kind, rule, entry, known) for rule, entry in raw.items())
 
     def _parsed_partial(
@@ -530,7 +539,7 @@ class ModelConstraints:
         if raw is None:
             return None
         prefix = f"{self.model.__name__}: {_PARTITION_ATTR}"
-        if not ModelDeclaration(self.model).is_row_scoped():
+        if not ModelDeclaration(self.model).is_row_scoped:
             raise InvalidValue(f"{prefix} is only for row-scoped models")
         if not isinstance(raw, tuple):
             raise InvalidType(f"{prefix} must be a tuple ('RANGE', <column>), got {raw!r}")
@@ -543,7 +552,7 @@ class ModelConstraints:
             raise InvalidValue(
                 f"{prefix} strategy {strategy!r} is not supported; only RANGE partitioning is"
             )
-        fields = ModelDeclaration(self.model).column_fields()
+        fields = ModelDeclaration(self.model).column_fields
         self._check_partition_column(prefix, column, fields)
         self._check_unique_keys_hold_partition_column(prefix, column, fields)
         return RangePartition(column=column)
@@ -594,7 +603,7 @@ class ModelConstraints:
 
     def _declared_column_tuples(self, attr: str) -> tuple[tuple[str, ...], ...]:
         declared = tuple(tuple(entry) for entry in getattr(self.model, attr, ()))
-        known = ModelDeclaration(self.model).column_fields()
+        known = ModelDeclaration(self.model).column_fields
         for entry in declared:
             for column in entry:
                 if column not in known:
@@ -615,8 +624,8 @@ class RowScope:
 
         Raises ``ValueError`` naming the rule, the model and the column.
         """
-        fields = ModelDeclaration(self.model).column_fields()
-        marked = ModelDeclaration(self.model).is_row_scoped()
+        fields = ModelDeclaration(self.model).column_fields
+        marked = ModelDeclaration(self.model).is_row_scoped
         scopes = tuple(
             ScopeColumn(
                 scope=info.field.scope, column=name, on=info.field.on, elevable=info.field.elevable

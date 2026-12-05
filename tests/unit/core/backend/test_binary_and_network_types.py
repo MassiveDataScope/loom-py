@@ -46,7 +46,7 @@ class TestBinaryAndNetworkTypes:
         assert "address INET NOT NULL" in ddl
 
     def test_a_bytes_annotation_is_inferred_as_bytes(self) -> None:
-        assert make(ModelDeclaration, model=Device).column_fields()["inferred"].column_type == Bytes
+        assert make(ModelDeclaration, model=Device).column_fields["inferred"].column_type == Bytes
 
 
 @pytest.fixture

@@ -64,7 +64,7 @@ class MongoRepositoryBuilder:
     def __call__(self, context: RepositoryBuildContext, /) -> Any:
         """Build ``context.repository_type`` for ``context.model``."""
         model = context.model
-        collection = self.collections.get(model.__name__, ModelDeclaration(model).table_name())
+        collection = self.collections.get(model.__name__, ModelDeclaration(model).table_name)
         return context.repository_type(
             model,
             self.database[collection],

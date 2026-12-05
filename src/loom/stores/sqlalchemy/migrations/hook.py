@@ -59,9 +59,9 @@ class _Rewriter:
     def __init__(self, schema: StoreSchema) -> None:
         self._scoped = schema.scoped.by_name
         self._privileges: dict[str, Mapping[str, frozenset[Privilege]]] = {
-            ModelDeclaration(model).table_name(): ModelDeclaration(model).privileges()
+            ModelDeclaration(model).table_name: ModelDeclaration(model).privileges
             for model in schema.models
-            if not ModelDeclaration(model).is_row_scoped() and ModelDeclaration(model).privileges()
+            if not ModelDeclaration(model).is_row_scoped and ModelDeclaration(model).privileges
         }
 
     def rewrite(

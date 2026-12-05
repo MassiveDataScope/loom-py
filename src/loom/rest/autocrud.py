@@ -119,7 +119,7 @@ class GeneratedCrud:
             Frozenset of field names that the server generates automatically.
         """
         excluded: set[str] = set()
-        for name, info in ModelDeclaration(self._model).column_fields().items():
+        for name, info in ModelDeclaration(self._model).column_fields.items():
             f = info.field
             if f.primary_key or f.key_fill is not None:
                 excluded.add(name)
@@ -138,7 +138,7 @@ class GeneratedCrud:
         """
         model = self._model
         excluded = self._server_generated_names()
-        writable_names = set(ModelDeclaration(model).column_fields().keys()) - excluded
+        writable_names = set(ModelDeclaration(model).column_fields.keys()) - excluded
         hints = get_type_hints(model)
         field_defs: list[tuple[str, Any, Any]] = []
         for field in msgspec.structs.fields(model):
@@ -175,7 +175,7 @@ class GeneratedCrud:
         """
         model = self._model
         excluded = self._server_generated_names()
-        writable_names = set(ModelDeclaration(model).column_fields().keys()) - excluded
+        writable_names = set(ModelDeclaration(model).column_fields.keys()) - excluded
         hints = get_type_hints(model)
         field_defs: list[tuple[str, Any, Any]] = [
             (name, hints[name] | msgspec.UnsetType, msgspec.UNSET)
@@ -407,7 +407,7 @@ class GeneratedCrud:
     def _composite_key(self) -> tuple[str, ...] | None:
         """Return the key columns of *model* when its primary key is composite, else ``None``."""
         try:
-            names = ModelDeclaration(self._model).id_attributes()
+            names = ModelDeclaration(self._model).id_attributes
         except ValueError:
             return None
         return names if len(names) > 1 else None

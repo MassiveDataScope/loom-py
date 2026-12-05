@@ -123,7 +123,7 @@ class _PrimaryKey(NamedTuple):
         when its annotation is not a plain class.
         """
         try:
-            attributes = ModelDeclaration(model).id_attributes()
+            attributes = ModelDeclaration(model).id_attributes
         except (TypeError, ValueError):
             return _FALLBACK_PRIMARY_KEY
         hints = AnnotatedClass(model).type_hints()
@@ -145,7 +145,7 @@ class _CacheDependencies:
     def specs(self) -> tuple[str, ...]:
         """Collect specs from relations, then projections, in declaration order."""
         specs: list[str] = []
-        for attr_name, rel in ModelDeclaration(self.model).relations().items():
+        for attr_name, rel in ModelDeclaration(self.model).relations.items():
             if rel.depends_on:
                 specs.extend(rel.depends_on)
             else:
@@ -153,7 +153,7 @@ class _CacheDependencies:
                 if inferred is not None:
                     specs.append(inferred)
 
-        for proj in ModelDeclaration(self.model).projections().values():
+        for proj in ModelDeclaration(self.model).projections.values():
             if proj.depends_on:
                 specs.extend(proj.depends_on)
             else:
@@ -193,7 +193,7 @@ class _CacheDependencies:
         if loader_model is None or not hasattr(loader_model, "__tablename__"):
             return None
         hints = AnnotatedClass(self.model).type_hints()
-        for attr_name, rel in ModelDeclaration(self.model).relations().items():
+        for attr_name, rel in ModelDeclaration(self.model).relations.items():
             if rel.cardinality is not Cardinality.ONE_TO_MANY:
                 continue
             if Annotation(hints.get(attr_name)).list_element_type() is loader_model:

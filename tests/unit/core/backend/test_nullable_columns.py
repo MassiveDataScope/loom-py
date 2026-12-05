@@ -76,7 +76,7 @@ class TestNullableAnnotationShape:
         ],
     )
     def test_the_annotation_shape_decides_the_nullability(self, name: str, nullable: bool) -> None:
-        assert make(ModelDeclaration, model=Shapes).column_fields()[name].field.nullable is nullable
+        assert make(ModelDeclaration, model=Shapes).column_fields[name].field.nullable is nullable
 
 
 def _ddl(dialect: Dialect) -> str:
@@ -122,7 +122,7 @@ class TestOptionalNullColumns:
         assert "\tid BIGSERIAL NOT NULL" in _ddl(PGDialect())
 
     def test_the_resolved_field_carries_the_nullability(self) -> None:
-        fields = make(ModelDeclaration, model=Reading).column_fields()
+        fields = make(ModelDeclaration, model=Reading).column_fields
 
         assert {name: info.field.nullable for name, info in fields.items()} == {
             "required": False,

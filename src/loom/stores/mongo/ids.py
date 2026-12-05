@@ -118,7 +118,7 @@ def validate_id_field(model: type) -> ColumnFieldInfo:
             key is annotated with a type other than ``str`` or ``UUID``,
             which could not hold the id the policy generates.
     """
-    for info in ModelDeclaration(model).column_fields().values():
+    for info in ModelDeclaration(model).column_fields.values():
         if not info.field.primary_key:
             continue
         _reject_autoincrement(model, info)

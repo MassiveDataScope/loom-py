@@ -157,26 +157,28 @@
   - `EnsureRangePartitionsOp.interval` and `DetachRangePartitionsOp.interval` now hold a `PartitionInterval`. Its repr is, for example, `<PartitionInterval.DAY: 'day'>`. String equality and rendered migration code are unchanged.
   - `range_partitions(...)` → `PartitionRange.from_date_range(...)`. `partition_name(...)` → `PartitionRange.name_for(...)`. Pass a `PartitionInterval` to `name_for`. Direct strings raise `AttributeError`. Parse interval text at the caller with `PartitionInterval.parse(text)`.
   - `audited_table(model, ...)` → `AuditedTable.from_model(model, ...)`.
-  - `is_audited(model)` → `ModelDeclaration(model).is_audited()`.
+  - `is_audited(model)` → `ModelDeclaration(model).is_audited`.
 - **rest:** `loom.rest` imports no web framework and no extra, so `import loom.rest`, `loom.rest.errors` and every `loom.celery` module load with FastAPI and Starlette absent. `HttpErrorMapper.to_http(error)` is `HttpErrorMapper.response_for(error)`, which returns the framework-neutral `HttpErrorResponse` instead of an `HTTPException`; the reply gains `fields`, the typed and public detail fields as ordered `(key, value)` pairs, a shallow snapshot of field bindings taken when the error is mapped, and one `detail()` builds every error detail; `HttpErrorResponse` raises `ValueError` on construction when a field uses a reserved detail key. The mapper logs a conflicting `public_detail()` declaration and returns a fixed 500. `HttpErrorMapper.http_exception_of(response)` is `response.to_exception(HTTPException)`, the only conversion to `HTTPException`. Removed with no alias or replacement: `loom.rest.dispatcher` with `RestUseCaseDispatcher` and its `error_mapper=` hook (a custom mapper is no longer pluggable; the generated routes are the REST entry point), and `loom.core.transport` with `UseCaseDispatcher` and `ExecutionRequest`. `PydanticCommandParser` is no longer re-exported from `loom.rest`; import it from `loom.rest.parser`. `loom.rest.fastapi.response.created_response(created)` is `MsgspecJSONResponse.from_created(created)`. The private `loom.rest.fastapi._errors.internal_error_response()` is now the public `MsgspecJSONResponse.internal_error()`. Public detail fields are materialized before the mapper computes headers. The status, headers, detail key order and key objects, causes and wire bytes of every error are unchanged; the one disclosed difference is trace timing: the active trace id is now read when the detail is built, after `public_detail()` runs, so an application `public_detail()` that changes the trace id is seen in the reply (it was read before). The `app.rest` deploy checks (`loom check --deploy`) no longer need FastAPI installed: a declared `app.rest` is checked instead of failing on a missing `loom-kernel[rest]`.
 
-- **model:** Replace these removed exports from `loom.core.model` with methods on their owners:
+- **model:** Read `ModelDeclaration` metadata as properties by dropping the call parentheses.
+  The examples below show the property names and replacements for the removed
+  `loom.core.model` exports.
   - `business_key_of` → `ModelKeys.business_key(model)`
   - `declared_checks` → `ModelConstraints(model).checks()`
   - `declared_indexes` → `ModelConstraints(model).indexes()`
   - `declared_partial_indexes` → `ModelConstraints(model).partial_indexes()`
   - `declared_partial_unique` → `ModelConstraints(model).partial_unique()`
   - `declared_partition` → `ModelConstraints(model).partition()`
-  - `declared_privileges` → `ModelDeclaration(model).privileges()`
+  - `declared_privileges` → `ModelDeclaration(model).privileges`
   - `declared_unique` → `ModelConstraints(model).unique()`
   - `derived_key_of` → `ModelKeys.derived_key(model)`
-  - `get_column_fields` → `ModelDeclaration(model).column_fields()`
-  - `get_id_attribute` → `ModelDeclaration(model).id_attribute()`
-  - `get_id_attributes` → `ModelDeclaration(model).id_attributes()`
-  - `get_projections` → `ModelDeclaration(model).projections()`
-  - `get_relations` → `ModelDeclaration(model).relations()`
-  - `get_table_name` → `ModelDeclaration(model).table_name()`
-  - `is_row_scoped` → `ModelDeclaration(model).is_row_scoped()`
+  - `get_column_fields` → `ModelDeclaration(model).column_fields`
+  - `get_id_attribute` → `ModelDeclaration(model).id_attribute`
+  - `get_id_attributes` → `ModelDeclaration(model).id_attributes`
+  - `get_projections` → `ModelDeclaration(model).projections`
+  - `get_relations` → `ModelDeclaration(model).relations`
+  - `get_table_name` → `ModelDeclaration(model).table_name`
+  - `is_row_scoped` → `ModelDeclaration(model).is_row_scoped`
   - `scope_columns` → `RowScope(model).columns()`
   - `verify_keys` → `ModelKeys.verify(model, rows)`
 - **model (fields):** Replace `loom.core.model.field.column_field` with `ColumnField`.

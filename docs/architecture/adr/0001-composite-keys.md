@@ -81,7 +81,7 @@ Rejected: one path segment holding an encoded key (untyped parts, custom codec,
 ### Internal design
 
 - `primary_key_of(obj, names)` in `core/model/introspection.py`, next to
-  `ModelDeclaration(model).id_attributes()`: a scalar for one column, a tuple in declaration order for
+  `ModelDeclaration(model).id_attributes`: a scalar for one column, a tuple in declaration order for
   several. Consumers: repository mixins, projection runtime, auto-CRUD.
 - `stores/sqlalchemy/core_model.py`: relation steps carry tuples of column names and
   group by tuple; row-value `tuple_(...).in_()` for several columns, `col.in_()`

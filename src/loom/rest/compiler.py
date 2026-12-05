@@ -495,7 +495,7 @@ class _ColumnPolicy:
         """Primary-key columns, the order the route applies when the client names none."""
         if self.model is None or not self.takes_query_spec:
             return ()
-        fields = ModelDeclaration(self.model).column_fields()
+        fields = ModelDeclaration(self.model).column_fields
         return tuple(name for name, info in fields.items() if info.field.primary_key)
 
     def _declaration(

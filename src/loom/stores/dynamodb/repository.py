@@ -113,7 +113,7 @@ class DynamoDBRepository(
         self._id_attr = single_id_attribute(
             model, why_single="the repository keys each item by one partition key"
         )
-        self._column_fields = frozenset(ModelDeclaration(model).column_fields().keys())
+        self._column_fields = frozenset(ModelDeclaration(model).column_fields.keys())
         self._stamps = ServerStamps.of(model)
         self._serializer = TypeSerializer()
         self._deserializer = TypeDeserializer()
@@ -131,7 +131,7 @@ class DynamoDBRepository(
         Distinct from ``table_name``: several models may share one DynamoDB
         table, but each keeps its own cache namespace.
         """
-        return ModelDeclaration(self._model).table_name()
+        return ModelDeclaration(self._model).table_name
 
     async def get_by_id(self, obj_id: IdT, profile: str = "default") -> OutputT | None:
         """Fetch one entity by its partition key via ``GetItem``."""

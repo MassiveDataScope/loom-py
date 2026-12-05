@@ -315,10 +315,10 @@ def _global_privileges(acl: Acl, schema: StoreSchema, bootstrap: BootstrapConfig
     groups = {"readers": bootstrap.names.readers, "writers": bootstrap.names.writers}
     findings: list[Finding] = []
     for model in schema.models:
-        if ModelDeclaration(model).is_row_scoped():
+        if ModelDeclaration(model).is_row_scoped:
             continue
-        table = ModelDeclaration(model).table_name()
-        declared = ModelDeclaration(model).privileges()
+        table = ModelDeclaration(model).table_name
+        declared = ModelDeclaration(model).privileges
         for group, role in groups.items():
             wanted = {p.value for p in declared.get(group, frozenset())}
             actual = acl[table].get(role, set())
