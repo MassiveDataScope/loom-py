@@ -14,6 +14,7 @@ from loom.core.stores.catalog import (
     store_of,
 )
 from tests.helpers.store_test_data import StoreTestData
+from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
 
 
 class DefaultRecord(BaseModel):
@@ -223,30 +224,20 @@ class TestStoreCatalog:
         assert "AuditRecord" in str(error.value)
         assert "audit" in str(error.value)
 
-    @pytest.mark.parametrize(
-        "model, error, message",
-        [
-            pytest.param(
-                DefaultRecordCopy,
-                ConfigError,
-                r"twice: .*DefaultRecord and .*DefaultRecordCopy",
-                id="duplicate-table",
-            ),
-            pytest.param(
-                type("InheritedDefaultRecord", (DefaultRecord,), {}),
-                InvalidType,
-                r"^InheritedDefaultRecord does not declare __tablename__$",
-                id="inherited-table",
-            ),
-        ],
-    )
-    def test_invalid_store_table_assignments_are_refused(
-        self, model: type[BaseModel], error: type[Exception], message: str
-    ) -> None:
+    def test_a_store_serving_one_table_from_two_models_is_refused(self) -> None:
         catalog = StoreTestData().with_store("default", "sqlalchemy").catalog()
 
-        with pytest.raises(error, match=message):
-            catalog.models_by_store([DefaultRecord, model])
+        with pytest.raises(
+            ConfigError,
+            match=r"twice: .*DefaultRecord and .*DefaultRecordCopy",
+        ):
+            catalog.models_by_store([DefaultRecord, DefaultRecordCopy])
+
+    def test_a_model_without_its_own_table_is_refused(self) -> None:
+        catalog = load_catalog(ConfigContext.from_dict({}))
+
+        with pytest.raises(InvalidType, match=RECORD_EVENT_TABLE_ERROR):
+            catalog.models_by_store([RecordEvent])
 
     def test_two_stores_may_serve_one_table_name(self) -> None:
         catalog = (

@@ -27,6 +27,7 @@ from loom.stores.sqlalchemy.schema import (
     compile_all,
     compile_model,
     get_compiled,
+    get_compiled_core,
     get_metadata,
     reset_registry,
 )
@@ -108,6 +109,28 @@ class _FqRecord(BaseModel):
         loader=ExistsLoader(model=_FqNote),
         profiles=("default", "with_details"),
         default=False,
+    )
+
+
+class _Child(BaseModel):
+    __tablename__ = "children"
+    id: int = ColumnField(primary_key=True)
+    parent_id: int = ColumnField(foreign_key="parents.id")
+
+
+class _ChildEvent(_Child):
+    pass
+
+
+class _OtherChild(_Child):
+    __tablename__ = "other_children"
+
+
+class _Parent(BaseModel):
+    __tablename__ = "parents"
+    id: int = ColumnField(primary_key=True)
+    events: list[_ChildEvent] = RelationField(
+        foreign_key="children.parent_id", cardinality=Cardinality.ONE_TO_MANY
     )
 
 
@@ -316,6 +339,19 @@ class TestFqForeignKeyOtmCompilation:
     CoreRelationStep are built correctly.
     """
 
+    def test_event_relation_targets_the_qualified_table_in_both_read_paths(self) -> None:
+        metadata = MetaData()
+
+        compile_all(_OtherChild, _Parent, _Child, metadata=metadata)
+
+        mapper = cast(Any, get_compiled(_Parent, metadata=metadata)).__mapper__
+        core = get_compiled_core(_Parent, metadata=metadata)
+        assert core is not None
+        (step,) = core._get_plan("default").relation_steps
+        assert mapper.relationships["events"].mapper.local_table.name == "children"
+        assert step.target_table.name == "children"
+        assert get_compiled(_ChildEvent, metadata=metadata) is None
+
     def test_compile_all_does_not_raise(self) -> None:
         compile_all(_FqRecord, _FqNote)
 
@@ -326,8 +362,6 @@ class TestFqForeignKeyOtmCompilation:
         assert hasattr(sa_record, "notes")
 
     def test_notes_core_relation_step_compiled(self) -> None:
-        from loom.stores.sqlalchemy.schema import get_compiled_core
-
         compile_all(_FqRecord, _FqNote)
         core = get_compiled_core(_FqRecord)
         assert core is not None
@@ -336,8 +370,6 @@ class TestFqForeignKeyOtmCompilation:
 
     def test_fk_col_is_bare_column_name(self) -> None:
         """CoreRelationStep.fk_col must be 'record_id', not 'fq_test_notes.record_id'."""
-        from loom.stores.sqlalchemy.schema import get_compiled_core
-
         compile_all(_FqRecord, _FqNote)
         core = get_compiled_core(_FqRecord)
         assert core is not None
@@ -348,8 +380,6 @@ class TestFqForeignKeyOtmCompilation:
 
     def test_has_notes_uses_sql_path_in_default_profile(self) -> None:
         """In 'default' profile 'notes' is not loaded → SQL path (prefer_memory=False) expected."""
-        from loom.stores.sqlalchemy.schema import get_compiled_core
-
         compile_all(_FqRecord, _FqNote)
         core = get_compiled_core(_FqRecord)
         assert core is not None
@@ -362,8 +392,6 @@ class TestFqForeignKeyOtmCompilation:
 
     def test_has_notes_uses_memory_path_in_with_details_profile(self) -> None:
         """In 'with_details' profile 'notes' IS loaded → memory path expected."""
-        from loom.stores.sqlalchemy.schema import get_compiled_core
-
         compile_all(_FqRecord, _FqNote)
         core = get_compiled_core(_FqRecord)
         assert core is not None

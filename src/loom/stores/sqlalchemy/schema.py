@@ -676,16 +676,15 @@ def _fk_col_name(foreign_key: str) -> str:
 
 
 def _find_target_sa_by_fk_column(foreign_key: str, comp: _Compilation) -> Any:
-    """For ONE_TO_MANY: the FK column lives on the target table.
+    """Find a compiled target whose table contains the relation's FK column.
 
-    Accepts both short (``"record_id"``) and fully-qualified
-    (``"bench_notes.record_id"``) forms — the column name is normalised
-    before the ``table.c`` lookup so either format finds the right class.
+    A qualified FK restricts the search to the named table. An unqualified
+    FK selects the first compiled table containing the column.
     """
-    col_name = _fk_col_name(foreign_key)
-    for _struct_cls, sa_cls in comp.compiled.items():
+    table_name, qualifier, col_name = foreign_key.rpartition(".")
+    for sa_cls in comp.compiled.values():
         table = getattr(sa_cls, "__table__", None)
-        if table is None:
+        if table is None or (qualifier and table.name != table_name):
             continue
         if col_name in table.c:
             return sa_cls
@@ -741,7 +740,7 @@ def _resolve_loader_model(loader: Any) -> type | None:
 
 
 def _collect_direct_deps(struct_cls: type) -> frozenset[type]:
-    """Return all ``BaseModel`` types that *struct_cls* references directly.
+    """Return the persistible models that *struct_cls* references directly.
 
     Scans two sources:
 

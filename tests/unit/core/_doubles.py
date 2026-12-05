@@ -7,20 +7,24 @@ from loom.core.model import BaseModel, ColumnField, LoomStruct
 RepositoryRegistrationFactory = Callable[[type[LoomStruct], type], type]
 
 
-class EventRecord(BaseModel):
+class StoredRecord(BaseModel):
     __tablename__ = "event_records"
 
     id: int = ColumnField(primary_key=True)
     label: str = "pending"
 
 
-class RecordEvent(EventRecord, kw_only=True):
+class RecordEvent(StoredRecord, kw_only=True):
     event_id: int
     occurred_at: str
 
 
-class RecordWithoutTable(EventRecord):
+class RecordWithoutTable(StoredRecord):
     __tablename__ = None
+
+
+class ExternalReview:
+    __tablename__ = "external_reviews"
 
 
 RECORD_EVENT_TABLE_ERROR = r"^RecordEvent does not declare __tablename__$"

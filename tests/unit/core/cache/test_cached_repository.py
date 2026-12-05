@@ -39,25 +39,26 @@ from tests.unit.core.uow._coordinator_fakes import (
 
 from ._doubles import (
     AcmeCacheWidget,
+    AutoProduct,
     CachedEnv,
     CodeWidget,
     CountingCacheStore,
     CountingRepository,
+    CreateEntity,
     DateWidget,
+    EntityModel,
+    EntityOut,
+    FqAutoParent,
+    ModelWithDependsOn,
+    ProductWithExternalRelation,
+    ProductWithMatchingRelations,
+    ProductWithTablelessProjection,
+    ProductWithTablelessRelation,
+    UpdateEntity,
     UuidWidget,
     WidgetCreate,
     WidgetUpdate,
     WritableRepository,
-    _AutoProduct,
-    _Create,
-    _EntityModel,
-    _EntityOut,
-    _FqAutoParent,
-    _ModelWithDependsOn,
-    _ProductWithMatchingRelations,
-    _ProductWithTablelessProjection,
-    _ProductWithTablelessRelation,
-    _Update,
     enlisted_write,
     wrap_with_cache,
 )
@@ -169,22 +170,22 @@ class _FakeSessionManager:
 
 
 @cached
-class _FakeRepository(Repository[_EntityOut, _Create, _Update, int]):
-    model: type[Any] = _EntityModel
-    output_type = _EntityOut
+class _FakeRepository(Repository[EntityOut, CreateEntity, UpdateEntity, int]):
+    model: type[Any] = EntityModel
+    output_type = EntityOut
 
     def __init__(self) -> None:
-        self.storage: dict[int, _EntityOut] = {}
+        self.storage: dict[int, EntityOut] = {}
         self.get_calls = 0
         self.list_calls = 0
         self.query_calls = 0
         self.custom_calls = 0
         self.session_manager = _FakeSessionManager()
 
-    def to_output_from_payload(self, payload: dict[str, Any]) -> _EntityOut:
-        return _EntityOut(**payload)
+    def to_output_from_payload(self, payload: dict[str, Any]) -> EntityOut:
+        return EntityOut(**payload)
 
-    async def get_by_id(self, obj_id: int, profile: str = "default") -> _EntityOut | None:
+    async def get_by_id(self, obj_id: int, profile: str = "default") -> EntityOut | None:
         _ = profile
         self.get_calls += 1
         return self.storage.get(obj_id)
@@ -194,7 +195,7 @@ class _FakeRepository(Repository[_EntityOut, _Create, _Update, int]):
         field: str,
         value: Any,
         profile: str = "default",
-    ) -> _EntityOut | None:
+    ) -> EntityOut | None:
         _ = profile
         if field == "id":
             candidate = self.storage.get(int(value))
@@ -219,7 +220,7 @@ class _FakeRepository(Repository[_EntityOut, _Create, _Update, int]):
         page_params: PageParams,
         filter_params: FilterParams | None = None,
         profile: str = "default",
-    ) -> PageResult[_EntityOut]:
+    ) -> PageResult[EntityOut]:
         _ = filter_params
         _ = profile
         self.list_calls += 1
@@ -233,7 +234,7 @@ class _FakeRepository(Repository[_EntityOut, _Create, _Update, int]):
         self,
         query: QuerySpec,
         profile: str = "default",
-    ) -> PageResult[_EntityOut] | CursorResult[_EntityOut]:
+    ) -> PageResult[EntityOut] | CursorResult[EntityOut]:
         _ = profile
         self.query_calls += 1
         if query.pagination == PaginationMode.CURSOR:
@@ -242,19 +243,19 @@ class _FakeRepository(Repository[_EntityOut, _Create, _Update, int]):
         page = make(PageParams, page=query.page, limit=query.limit)
         return await self.list_paginated(page, profile=profile)
 
-    async def create(self, data: _Create) -> _EntityOut:
+    async def create(self, data: CreateEntity) -> EntityOut:
         new_id = len(self.storage) + 1
-        out = _EntityOut(id=new_id, name=data.name)
+        out = EntityOut(id=new_id, name=data.name)
         self.storage[new_id] = out
         return out
 
-    async def update(self, obj_id: int, data: _Update) -> _EntityOut | None:
+    async def update(self, obj_id: int, data: UpdateEntity) -> EntityOut | None:
         existing = self.storage.get(obj_id)
         if existing is None:
             return None
         fields = msgspec.to_builtins(data)
         next_name = fields.get("name", existing.name)
-        updated = _EntityOut(id=obj_id, name=next_name)
+        updated = EntityOut(id=obj_id, name=next_name)
         self.storage[obj_id] = updated
         return updated
 
@@ -277,7 +278,7 @@ class _FakeRepository(Repository[_EntityOut, _Create, _Update, int]):
 
 
 class _RepoWithModelDependsOn(_FakeRepository):
-    model = _ModelWithDependsOn
+    model = ModelWithDependsOn
     depends_on = ("products:id",)
 
 
@@ -291,17 +292,17 @@ class _RepoWithInvalidDependsOn(_FakeRepository):
 
 
 class _AutoProductRepo(_FakeRepository):
-    model = _AutoProduct
+    model = AutoProduct
 
 
 class _FqAutoParentRepo(_FakeRepository):
-    model = _FqAutoParent
+    model = FqAutoParent
 
 
 @pytest.fixture
 def wrapped_repository(
     cache_config: CacheConfig,
-) -> CachedRepository[_EntityOut, _Create, _Update, int]:
+) -> CachedRepository[EntityOut, CreateEntity, UpdateEntity, int]:
     repository = _FakeRepository()
     cache = _MemoryCacheStore()
     resolver = GenerationalDependencyResolver(cache)
@@ -319,9 +320,9 @@ class TestCachedRepository:
     @pytest.mark.asyncio
     async def test_get_by_id_uses_cache_aside(
         self,
-        wrapped_repository: CachedRepository[_EntityOut, _Create, _Update, int],
+        wrapped_repository: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     ) -> None:
-        created = await wrapped_repository.create(_Create(name="entity-1"))
+        created = await wrapped_repository.create(CreateEntity(name="entity-1"))
 
         loaded_1 = await wrapped_repository.get_by_id(created.id)
         loaded_2 = await wrapped_repository.get_by_id(created.id)
@@ -339,7 +340,7 @@ class TestCachedRepository:
         self, cache_config: CacheConfig, caplog: pytest.LogCaptureFixture
     ) -> None:
         repository = _FakeRepository()
-        repository.storage[864209731] = make(_EntityOut, id=864209731)
+        repository.storage[864209731] = make(EntityOut, id=864209731)
         wrapped, _ = _wrap(repository, cache_config)
 
         await wrapped.get_by_id(864209731)
@@ -355,7 +356,7 @@ class TestCachedRepository:
         started, gate = asyncio.Event(), asyncio.Event()
 
         class _FailingLater(_FakeRepository):
-            async def get_by_id(self, obj_id: int, profile: str = "default") -> _EntityOut | None:
+            async def get_by_id(self, obj_id: int, profile: str = "default") -> EntityOut | None:
                 started.set()
                 await gate.wait()
                 raise RuntimeError("store down")
@@ -376,10 +377,10 @@ class TestCachedRepository:
     @pytest.mark.asyncio
     async def test_custom_method_cache_for_developer_function(
         self,
-        wrapped_repository: CachedRepository[_EntityOut, _Create, _Update, int],
+        wrapped_repository: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     ) -> None:
-        await wrapped_repository.create(_Create(name="alpha"))
-        await wrapped_repository.create(_Create(name="beta"))
+        await wrapped_repository.create(CreateEntity(name="alpha"))
+        await wrapped_repository.create(CreateEntity(name="beta"))
 
         result_1 = await wrapped_repository.find_names("a")
         result_2 = await wrapped_repository.find_names("a")
@@ -393,9 +394,9 @@ class TestCachedRepository:
     @pytest.mark.asyncio
     async def test_delete_invalidates_entity_cache(
         self,
-        wrapped_repository: CachedRepository[_EntityOut, _Create, _Update, int],
+        wrapped_repository: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     ) -> None:
-        created = await wrapped_repository.create(_Create(name="entity-1"))
+        created = await wrapped_repository.create(CreateEntity(name="entity-1"))
         _ = await wrapped_repository.get_by_id(created.id)
         _ = await wrapped_repository.get_by_id(created.id)
 
@@ -411,9 +412,9 @@ class TestCachedRepository:
     @pytest.mark.asyncio
     async def test_custom_method_cache_is_invalidated_by_external_event(
         self,
-        wrapped_repository: CachedRepository[_EntityOut, _Create, _Update, int],
+        wrapped_repository: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     ) -> None:
-        _ = await wrapped_repository.create(_Create(name="entity-1"))
+        _ = await wrapped_repository.create(CreateEntity(name="entity-1"))
 
         first = await wrapped_repository.count_related_notes(1)
         second = await wrapped_repository.count_related_notes(1)
@@ -438,9 +439,9 @@ class TestCachedRepository:
     @pytest.mark.asyncio
     async def test_custom_method_cache_is_invalidated_by_a_create_event_for_its_id(
         self,
-        wrapped_repository: CachedRepository[_EntityOut, _Create, _Update, int],
+        wrapped_repository: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     ) -> None:
-        _ = await wrapped_repository.create(_Create(name="entity-1"))
+        _ = await wrapped_repository.create(CreateEntity(name="entity-1"))
         first = await wrapped_repository.count_related_notes(1)
 
         await wrapped_repository.on_transaction_committed(
@@ -462,10 +463,10 @@ class TestCachedRepository:
     @pytest.mark.asyncio
     async def test_list_with_query_offset_uses_cache_aside(
         self,
-        wrapped_repository: CachedRepository[_EntityOut, _Create, _Update, int],
+        wrapped_repository: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     ) -> None:
-        await wrapped_repository.create(_Create(name="a"))
-        await wrapped_repository.create(_Create(name="b"))
+        await wrapped_repository.create(CreateEntity(name="a"))
+        await wrapped_repository.create(CreateEntity(name="b"))
         query = make(QuerySpec, page=1, limit=1, pagination=PaginationMode.OFFSET)
 
         first = await wrapped_repository.list_with_query(query)
@@ -480,10 +481,10 @@ class TestCachedRepository:
     @pytest.mark.asyncio
     async def test_list_with_query_cursor_caches_only_first_page(
         self,
-        wrapped_repository: CachedRepository[_EntityOut, _Create, _Update, int],
+        wrapped_repository: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     ) -> None:
-        await wrapped_repository.create(_Create(name="a"))
-        await wrapped_repository.create(_Create(name="b"))
+        await wrapped_repository.create(CreateEntity(name="a"))
+        await wrapped_repository.create(CreateEntity(name="b"))
         first_page = make(QuerySpec, limit=1, pagination=PaginationMode.CURSOR)
         next_page = make(QuerySpec, limit=1, pagination=PaginationMode.CURSOR, cursor="cursor-2")
 
@@ -499,32 +500,47 @@ class TestCachedRepository:
 
 class TestDependencySpecs:
     @pytest.mark.parametrize(
-        ("model", "expected"),
+        ("model", "table", "tags", "expected"),
         [
-            pytest.param(_ProductWithTablelessRelation, [], id="relation"),
+            pytest.param(ProductWithTablelessRelation, "event_records", (), 0, id="relation"),
+            pytest.param(ProductWithTablelessProjection, "event_records", (), 0, id="projection"),
+            pytest.param(ProductWithExternalRelation, "external_reviews", (), 0, id="non-loom"),
             pytest.param(
-                _ProductWithTablelessProjection,
-                [("event_summary", "product_id")],
-                id="projection",
+                ProductWithTablelessProjection,
+                "event_records",
+                ("event_summary:product_id:1",),
+                1,
+                id="explicit",
             ),
         ],
     )
-    def test_inference_ignores_children_without_their_own_table(
-        self, cache_config: CacheConfig, model: type[_AutoProduct], expected: list[tuple[str, str]]
+    @pytest.mark.asyncio
+    async def test_only_eligible_dependencies_invalidate_a_cached_read(
+        self,
+        cache_config: CacheConfig,
+        model: type[AutoProduct],
+        table: str,
+        tags: tuple[str, ...],
+        expected: int,
     ) -> None:
         repository = _AutoProductRepo()
         repository.model = model
-
         wrapped, _ = _wrap(repository, cache_config)
+        first = await wrapped.count_related_notes(1)
+        await repository.create(make(CreateEntity, name="review"))
 
-        assert [(spec.entity, spec.fk_field) for spec in wrapped._depends_on] == expected
+        await wrapped.on_transaction_committed(
+            (make(MutationEvent, entity=table, op="update", tags=frozenset(tags)),)
+        )
+
+        assert (first, await wrapped.count_related_notes(1)) == (0, expected)
 
     def test_specs_keep_first_occurrence_in_repository_relation_projection_order(
         self, cache_config: CacheConfig
     ) -> None:
         """Collect repository and model specs in order without duplicates."""
         repository = _AutoProductRepo()
-        repository.model = _ProductWithMatchingRelations
+        repository.model = ProductWithMatchingRelations
         repository.depends_on = ("products:id", "review_summary:product_id", "products:id")
 
         wrapped, _ = _wrap(repository, cache_config)
@@ -612,7 +628,6 @@ class TestDependencySpecs:
             dependency_resolver=resolver,
         )
 
-        # explicit specs from _ModelWithDependsOn and the repo-level depends_on
         specs = {(d.entity, d.fk_field) for d in wrapped._depends_on}
         assert ("product_reviews", "product_id") in specs
         assert ("product_notes", "product_id") in specs
@@ -629,12 +644,12 @@ class _BulkFakeRepository(_FakeRepository):
 
     async def create_many(
         self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
-    ) -> tuple[_EntityOut, ...]:
+    ) -> tuple[EntityOut, ...]:
         names = [str(msgspec.to_builtins(item)["name"]) for item in data]
         if on_conflict is OnConflict.IGNORE:
             held = {row.name for row in self.storage.values()}
             names = [name for name in names if name not in held]
-        return tuple([await self.create(_Create(name=name)) for name in names])
+        return tuple([await self.create(CreateEntity(name=name)) for name in names])
 
 
 class _RecordingResolver(GenerationalDependencyResolver):
@@ -649,7 +664,7 @@ class _RecordingResolver(GenerationalDependencyResolver):
 
 def _wrap(
     repository: _FakeRepository, cache_config: CacheConfig
-) -> tuple[CachedRepository[_EntityOut, _Create, _Update, int], _RecordingResolver]:
+) -> tuple[CachedRepository[EntityOut, CreateEntity, UpdateEntity, int], _RecordingResolver]:
     cache = _MemoryCacheStore()
     resolver = _RecordingResolver(cache)
     wrapped = CachedRepository(
@@ -666,7 +681,7 @@ class TestCreateMany:
         wrapped, resolver = _wrap(_BulkFakeRepository(), cache_config)
 
         created = await wrapped.create_many(
-            [_Create(name="a"), _CreateWithNote(name="b", note="n")]
+            [CreateEntity(name="a"), _CreateWithNote(name="b", note="n")]
         )
 
         assert [row.name for row in created] == ["a", "b"]
@@ -691,11 +706,11 @@ class TestCreateMany:
         self, cache_config: CacheConfig
     ) -> None:
         wrapped, resolver = _wrap(_BulkFakeRepository(), cache_config)
-        await wrapped.create_many([_Create(name="a")])
+        await wrapped.create_many([CreateEntity(name="a")])
         resolver.events.clear()
 
         created = await wrapped.create_many(
-            [_Create(name="a"), _Create(name="b")], on_conflict=OnConflict.IGNORE
+            [CreateEntity(name="a"), CreateEntity(name="b")], on_conflict=OnConflict.IGNORE
         )
 
         assert [row.name for row in created] == ["b"]
@@ -706,10 +721,10 @@ class TestCreateMany:
         self, cache_config: CacheConfig
     ) -> None:
         wrapped, resolver = _wrap(_BulkFakeRepository(), cache_config)
-        await wrapped.create_many([_Create(name="a")])
+        await wrapped.create_many([CreateEntity(name="a")])
         resolver.events.clear()
 
-        created = await wrapped.create_many([_Create(name="a")], on_conflict=OnConflict.IGNORE)
+        created = await wrapped.create_many([CreateEntity(name="a")], on_conflict=OnConflict.IGNORE)
 
         assert created == ()
         assert resolver.events == []
@@ -726,7 +741,7 @@ class TestCreateMany:
 
 
 def _generation(
-    wrapped: CachedRepository[_EntityOut, _Create, _Update, int],
+    wrapped: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     resolver: GenerationalDependencyResolver,
 ) -> int:
     """Read the raw generation counter of the wrapped entity's ``:list`` tag.
@@ -758,7 +773,7 @@ class TestPostCommitDeferral:
         """The regression: a concurrent reader must not see the bump before commit."""
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
         async with enlisted_write() as channel:
-            created = await wrapped.create(_Create(name="entity-1"))
+            created = await wrapped.create(CreateEntity(name="entity-1"))
             # A second reader, mid-transaction: no bump has happened, exactly
             # as if the write had not occurred.
             assert resolver.events == []
@@ -797,7 +812,7 @@ class TestPostCommitDeferral:
                 lambda: generation_seen_by_dispatch.append(_generation(wrapped, resolver))
             )
             # ...then writes. The bump this call queues must still run first.
-            await wrapped.create(_Create(name="entity-1"))
+            await wrapped.create(CreateEntity(name="entity-1"))
 
         await channel.drain(committed=True)
 
@@ -808,7 +823,7 @@ class TestPostCommitDeferral:
     async def test_rollback_publishes_no_bump_at_all(self, cache_config: CacheConfig) -> None:
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
         async with enlisted_write() as channel:
-            await wrapped.create(_Create(name="entity-1"))
+            await wrapped.create(CreateEntity(name="entity-1"))
 
         # The transaction rolled back: the channel is discarded, not drained.
         channel.discard()
@@ -819,7 +834,7 @@ class TestPostCommitDeferral:
     async def test_create_with_no_transaction_bumps_inline(self, cache_config: CacheConfig) -> None:
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
 
-        await wrapped.create(_Create(name="entity-1"))
+        await wrapped.create(CreateEntity(name="entity-1"))
 
         assert resolver.events != []
 
@@ -840,7 +855,7 @@ class TestPostCommitDeferral:
         channel = PostCommitChannel()
         channel_token = PostCommitChannel.bind_channel(channel)
         try:
-            await wrapped.create(_Create(name="entity-1"))
+            await wrapped.create(CreateEntity(name="entity-1"))
             # Bumped immediately, not queued on the bound-but-uncommitted channel.
             assert resolver.events != []
         finally:
@@ -858,7 +873,7 @@ class TestPostCommitDeferral:
         """T099 P4: a deferred bump would be discarded with the failed invocation."""
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
         async with enlisted_write(store_type) as channel:
-            await wrapped.create(_Create(name="entity-1"))
+            await wrapped.create(CreateEntity(name="entity-1"))
         channel.discard()
 
         assert resolver.events != []
@@ -866,10 +881,10 @@ class TestPostCommitDeferral:
     @pytest.mark.asyncio
     async def test_update_with_no_transaction_bumps_inline(self, cache_config: CacheConfig) -> None:
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
-        created = await wrapped.create(_Create(name="entity-1"))
+        created = await wrapped.create(CreateEntity(name="entity-1"))
         resolver.events.clear()
 
-        await wrapped.update(created.id, _Update(name="entity-1-renamed"))
+        await wrapped.update(created.id, UpdateEntity(name="entity-1-renamed"))
 
         assert resolver.events == [
             MutationEvent(
@@ -883,7 +898,7 @@ class TestPostCommitDeferral:
     @pytest.mark.asyncio
     async def test_delete_with_no_transaction_bumps_inline(self, cache_config: CacheConfig) -> None:
         wrapped, resolver = _wrap(_FakeRepository(), cache_config)
-        created = await wrapped.create(_Create(name="entity-1"))
+        created = await wrapped.create(CreateEntity(name="entity-1"))
         resolver.events.clear()
 
         await wrapped.delete(created.id)
@@ -898,7 +913,7 @@ class TestPostCommitDeferral:
     ) -> None:
         wrapped, resolver = _wrap(_BulkFakeRepository(), cache_config)
 
-        await wrapped.create_many([_Create(name="a")])
+        await wrapped.create_many([CreateEntity(name="a")])
 
         assert resolver.events == [
             MutationEvent(
@@ -915,7 +930,7 @@ class TestPostCommitDeferral:
     ) -> None:
         wrapped, resolver = _wrap(_BulkFakeRepository(), cache_config)
         async with enlisted_write() as channel:
-            await wrapped.create_many([_Create(name="a")])
+            await wrapped.create_many([CreateEntity(name="a")])
             assert resolver.events == []
 
         await channel.drain(committed=True)
@@ -935,7 +950,7 @@ class TestPostCommitDeferral:
 
         resolver.bump_from_events = _boom  # type: ignore[method-assign]
         async with enlisted_write() as channel:
-            await wrapped.create(make(_Create))
+            await wrapped.create(make(CreateEntity))
 
         with caplog.at_level("ERROR"), pytest.raises(PostCommitError) as excinfo:
             await channel.drain(committed=True)
@@ -1082,7 +1097,7 @@ class TestEntityScopeValidation:
     @pytest.mark.asyncio
     async def test_none_raises_even_when_the_key_type_is_unresolvable(
         self,
-        wrapped_repository: CachedRepository[_EntityOut, _Create, _Update, int],
+        wrapped_repository: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     ) -> None:
         unresolvable_id = cast(int, None)
 
@@ -1096,7 +1111,7 @@ class TestEntityScopeValidation:
     @pytest.mark.asyncio
     async def test_model_without_primary_key_accepts_any_id(
         self,
-        wrapped_repository: CachedRepository[_EntityOut, _Create, _Update, int],
+        wrapped_repository: CachedRepository[EntityOut, CreateEntity, UpdateEntity, int],
     ) -> None:
         repo = wrapped_repository._repository
         assert isinstance(repo, _FakeRepository)
@@ -1130,7 +1145,7 @@ class TestEntityScopeValidation:
 class _ReadOnlyRepository:
     """Marked double that only reads, so the wrapper would advertise writes it lacks."""
 
-    async def get_by_id(self, obj_id: int, profile: str = "default") -> _EntityOut | None:
+    async def get_by_id(self, obj_id: int, profile: str = "default") -> EntityOut | None:
         return None
 
 
@@ -1215,21 +1230,21 @@ class _CountedModelReads(_FakeRepository):
     @property
     def model(self) -> type:
         self.reads += 1
-        return _EntityModel
+        return EntityModel
 
     @cache_query()
-    async def first(self) -> _EntityOut | None:
+    async def first(self) -> EntityOut | None:
         return None
 
     @cache_query()
-    async def second(self) -> _EntityOut | None:
+    async def second(self) -> EntityOut | None:
         return None
 
 
 class _OneCachedRead(_CountedModelReads):
     """The same repository with one of its reads left out of the cache."""
 
-    async def second(self) -> _EntityOut | None:
+    async def second(self) -> EntityOut | None:
         return None
 
 
@@ -1311,7 +1326,7 @@ class TestWrappingRefusalOrder:
         """Report the earliest refusal when several inputs are invalid."""
         repository = _InvalidWrapperInput()
         vars(repository).update(
-            model=None if "model" in invalid_inputs else _EntityModel,
+            model=None if "model" in invalid_inputs else EntityModel,
             depends_on=("invalid",) if "dependencies" in invalid_inputs else (),
             count=None if "methods" in invalid_inputs else repository.count,
         )

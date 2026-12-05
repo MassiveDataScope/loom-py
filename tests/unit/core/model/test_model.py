@@ -21,9 +21,10 @@ from loom.core.model import (
 from loom.testing import make
 from tests.unit.core._doubles import (
     RECORD_EVENT_TABLE_ERROR,
-    EventRecord,
+    ExternalReview,
     RecordEvent,
     RecordWithoutTable,
+    StoredRecord,
 )
 
 
@@ -66,9 +67,10 @@ class TestModelIntrospection:
     @pytest.mark.parametrize(
         ("model", "loom_model", "persistible_model"),
         [
-            pytest.param(EventRecord, EventRecord, EventRecord, id="own-table"),
+            pytest.param(StoredRecord, StoredRecord, StoredRecord, id="own-table"),
             pytest.param(RecordEvent, RecordEvent, None, id="inherited-table"),
             pytest.param(RecordWithoutTable, RecordWithoutTable, None, id="none-table"),
+            pytest.param(ExternalReview, None, None, id="non-loom-with-table"),
             pytest.param(LoomStruct, None, None, id="loom-struct"),
             pytest.param(TimestampedModel, TimestampedModel, None, id="timestamped-model"),
         ],
@@ -123,7 +125,8 @@ class TestRecordEvent:
 
         round_trip = msgspec.json.decode(msgspec.json.encode(event), type=RecordEvent)
 
-        assert round_trip == event
+        decoded = (round_trip, round_trip.label, round_trip.event_id, round_trip.occurred_at)
+        assert decoded == (event, "pending", 19, "2026-12-05")
 
     def test_make_generates_the_inherited_id(self) -> None:
         event = make(RecordEvent)

@@ -9,9 +9,16 @@
   model discovery, SQLAlchemy table compilation and model lists folded from REST
   config routes. Explicit SQLAlchemy compilation raises `InvalidType`. Repository
   registration refuses those classes when selecting a store-family builder and
-  still gives an explicit builder precedence. Cache inference no longer adds
-  dependency tags from an inherited table. Duplicate-table checks use each
-  model's own table name and refuse any model without one.
+  still gives an explicit builder precedence. Cache dependency inference requires
+  a Loom model with its own string table name. A non-Loom class or a
+  `LoomStruct` child declaring `__tablename__` no longer yields a tag.
+  A relation target that is a Loom model without its own table is omitted from
+  table compilation. The relation resolves through its foreign key, and a
+  table-qualified foreign key in that lookup resolves to the table it names.
+  Duplicate-table checks use each model's own table name and refuse any model
+  without one.
+  **Migration:** Declare `__tablename__` on any subclass that must be a table.
+  Declare `depends_on` explicitly for a non-Loom child.
 
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.
