@@ -71,7 +71,11 @@ class _BoundPostInit(_PostInit):
 
 
 class _RedactingStructMeta(msgspec.StructMeta):
-    """Install the redaction check on every frozen struct."""
+    """Keep redaction active through struct inheritance.
+
+    Inherited Loom hooks check the concrete instance before running its
+    validator. A foreign hook can shadow them through multiple inheritance.
+    """
 
     def __new__(
         cls,
@@ -81,11 +85,29 @@ class _RedactingStructMeta(msgspec.StructMeta):
         **kwargs: Any,
     ) -> _RedactingStructMeta:
         user_post_init = namespace.get("__post_init__")
-        if user_post_init is None:
-            namespace["__post_init__"] = ensure_redacted
-        else:
+        if user_post_init is not None:
             namespace["__post_init__"] = _CheckedPostInit(user_post_init)
+        elif "__post_init__" in namespace or not cls._inherits_loom_hook(bases):
+            namespace["__post_init__"] = ensure_redacted
         return super().__new__(cls, name, bases, namespace, **kwargs)
+
+    @staticmethod
+    def _inherits_loom_hook(bases: tuple[type, ...]) -> bool:
+        """Whether every inherited ``__post_init__`` is one this metaclass installed.
+
+        Inheriting it keeps the ancestor's validation, and the redaction check runs
+        on the concrete instance. A foreign hook could shadow it, so the class then
+        gets the redaction-only hook.
+        """
+        hooks = [
+            vars(ancestor)["__post_init__"]
+            for base in bases
+            for ancestor in base.__mro__
+            if "__post_init__" in vars(ancestor)
+        ]
+        return bool(hooks) and all(
+            hook is ensure_redacted or isinstance(hook, _CheckedPostInit) for hook in hooks
+        )
 
 
 class _MaskedDisplay:

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from typing import override
+
 import msgspec
 import pytest
 
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import LoomFrozenStruct, StrictStruct
 from loom.core.model.redaction import Secret
+from loom.testing import make
 
 
 class Quote(StrictStruct):
@@ -21,6 +24,40 @@ class Child(Quote):
 
 class Open(StrictStruct, forbid_unknown_fields=False):
     row_id: int
+
+
+class Order(StrictStruct):
+    quantity: int = 1
+    checks: list[str] = msgspec.field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.quantity < 1:
+            raise InvalidValue("quantity must be positive")
+        self.checks.append("order")
+
+
+class DraftOrder(Order):
+    token: Secret[str] | None = None
+
+
+class SavedDraft(DraftOrder):
+    pass
+
+
+class CheckedDraft(DraftOrder):
+    @override
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.checks.append("checked draft")
+
+
+class DraftMixin:
+    def __post_init__(self) -> None:
+        pass
+
+
+class MixedDraft(DraftMixin, DraftOrder):
+    pass
 
 
 class TestStrictStructRuntime:
@@ -50,6 +87,27 @@ class TestStrictStructRuntime:
 
             class Mutable(StrictStruct, frozen=False):  # type: ignore[misc]  # pyright: ignore[reportGeneralTypeIssues]
                 a: int
+
+    @pytest.mark.parametrize(
+        "model",
+        [pytest.param(DraftOrder, id="child"), pytest.param(SavedDraft, id="grandchild")],
+    )
+    def test_inherited_post_init_validates_quantity(self, model: type[DraftOrder]) -> None:
+        with pytest.raises(InvalidValue, match="^quantity must be positive$"):
+            make(model, quantity=0)
+
+    @pytest.mark.parametrize(
+        "model",
+        [pytest.param(DraftOrder, id="inherited_hook"), pytest.param(MixedDraft, id="mixin")],
+    )
+    def test_post_init_checks_redaction_of_new_fields(self, model: type[DraftOrder]) -> None:
+        with pytest.raises(InvalidType, match="^token must be Secret$"):
+            make(model, token="plain")
+
+    def test_super_calls_the_parent_post_init_through_an_inheriting_class(self) -> None:
+        draft = make(CheckedDraft, checks=[])
+
+        assert draft.checks == ["order", "checked draft"]
 
 
 class _Plain(msgspec.Struct, frozen=True):

@@ -354,6 +354,9 @@
 
 ## 🐛 Fixes
 
+- **model:** frozen struct subclasses without their own `__post_init__` run inherited
+  Loom validation, including redaction checks on fields added by the subclass.
+
 - **rest:** a Lambda function serving generated CRUD routes on DynamoDB can start when another
   function serves a sibling interface over the same model, including a hand-declared generated list route.
 
