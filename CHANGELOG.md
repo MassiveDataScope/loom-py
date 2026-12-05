@@ -42,12 +42,12 @@
   when multiple owner columns declare the referenced foreign key. The error names
   the candidate columns and suggests declaring the owner column directly.
   ORM, Core and SQL projection loaders use every resolved join column, including
-  the tenant column on scoped relations. Flush raises `InvalidValue` when an
-  assigned relationship crosses scopes, including scope-only relationships
-  and collections through a scoped association table. Relationship writes
-  preserve all scope columns. Scope-only relationships and relationships
-  through scoped association tables are read-only. Write scoped association
-  rows through their association model. Core follows the referenced unique owner column
+  the tenant column on scoped relations. An assigned relationship that crosses
+  scopes raises `InvalidValue` during flush and rolls back the transaction.
+  Relationship writes preserve all scope columns. Scope-only relationships and
+  many-to-many collections through scoped association tables are read-only.
+  Editing those collections raises `InvalidUse` and names the association model
+  to write through. Core follows the referenced unique owner column
   for one-to-one, one-to-many and many-to-many reads. SQL projections follow the
   same alternate keys, association links and named owner foreign keys.
   Self-referential many-to-one relationships load the parent, and self-referential

@@ -51,6 +51,7 @@ class CoreRelationStep:
     join_columns: tuple[tuple[Column[Any], Column[Any]], ...]
     secondary_table: Table | None = None
     secondary_join_columns: tuple[tuple[Column[Any], Column[Any]], ...] = ()
+    secondary_model: type | None = None
 
     @property
     def uselist(self) -> bool:
@@ -58,11 +59,21 @@ class CoreRelationStep:
         return self.cardinality in _USELIST_CARDINALITIES
 
     @property
+    def foreign_key_table(self) -> Table:
+        """Table that holds the foreign columns of the primary join."""
+        if self.secondary_table is not None:
+            return self.secondary_table
+        return (self.owner_table, self.target_table)[self._foreign_key_side]
+
+    @property
     def foreign_key_columns(self) -> tuple[Column[Any], ...]:
         """Foreign columns on the selected constraints for ORM relationship mapping."""
-        if self.cardinality is Cardinality.MANY_TO_ONE:
-            return tuple(owner for owner, _ in self.join_columns)
-        return tuple(remote for _, remote in self.join_columns)
+        side = self._foreign_key_side
+        return tuple(pair[side] for pair in self.join_columns)
+
+    @property
+    def _foreign_key_side(self) -> int:
+        return 0 if self.cardinality is Cardinality.MANY_TO_ONE else 1
 
     def owner_key(self, row: Any) -> tuple[Any, ...]:
         """Read the owner-side join key from a selected row."""

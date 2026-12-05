@@ -9,7 +9,7 @@ from sqlalchemy import and_, event, inspect
 from sqlalchemy.orm import foreign, relationship
 from sqlalchemy.orm.attributes import flag_dirty
 
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 from loom.core.model.enums import Cardinality
 from loom.core.model.inference import Annotation
 from loom.core.model.introspection import ModelDeclaration
@@ -56,7 +56,7 @@ class ForeignKeyReference:
 class _RelationJoin:
     target: type
     columns: tuple[tuple[Column[Any], Column[Any]], ...]
-    secondary: Table | None = None
+    secondary_model: type | None = None
     secondary_columns: tuple[tuple[Column[Any], Column[Any]], ...] = ()
 
 
@@ -80,6 +80,7 @@ class RelationResolver:
         )
         table = self.compilation.model_tables[join.target]
         fields = ModelDeclaration(join.target).column_fields
+        association = join.secondary_model
         return CoreRelationStep(
             attr=self.name,
             cardinality=self.relation.cardinality,
@@ -89,8 +90,9 @@ class RelationResolver:
             related_struct=join.target,
             owner_pk_col=ModelDeclaration(self.owner).id_attribute,
             join_columns=join.columns,
-            secondary_table=join.secondary,
+            secondary_table=self.compilation.model_tables[association] if association else None,
             secondary_join_columns=join.secondary_columns,
+            secondary_model=association,
         )
 
     @property
@@ -185,9 +187,12 @@ class RelationResolver:
         return target
 
     def _through_secondary(self, model: type | None) -> _RelationJoin:
-        secondary = self._secondary_table()
+        association = self._secondary_model()
+        secondary = self.compilation.model_tables[association]
         owner_pairs = self._secondary_owner_pairs(secondary)
-        target_fk, reference = self._secondary_target_reference(secondary, owner_pairs[0][0].key)
+        target_fk, reference = self._secondary_target_reference(
+            association, secondary, owner_pairs[0][0].key
+        )
         target = self._compiled_secondary_target(secondary, reference)
         if model is not None and model is not target:
             raise InvalidType(
@@ -197,16 +202,15 @@ class RelationResolver:
         return _RelationJoin(
             target,
             tuple((local, link) for link, local in owner_pairs),
-            secondary,
+            association,
             self._constraint_pairs(
                 secondary.c[target_fk], self.compilation.model_tables[target], reference.column
             ),
         )
 
     def _secondary_target_reference(
-        self, secondary: Table, owner_fk: str
+        self, model: type, secondary: Table, owner_fk: str
     ) -> tuple[str, ForeignKeyReference]:
-        model = self.compilation.models[secondary.fullname]
         links = [
             (name, ForeignKeyReference.parse(foreign_key, self._schema))
             for name, info in ModelDeclaration(model).column_fields.items()
@@ -245,7 +249,7 @@ class RelationResolver:
             )
         return target
 
-    def _secondary_table(self) -> Table:
+    def _secondary_model(self) -> type:
         name = self.relation.secondary
         if not name:
             raise InvalidType(f"{self._field} must declare secondary for a many-to-many relation")
@@ -255,7 +259,7 @@ class RelationResolver:
             raise InvalidType(
                 f"{self._field} cannot find secondary {fullname!r}; pass the association model"
             )
-        return self.compilation.model_tables[model]
+        return model
 
     def _secondary_owner_pairs(
         self, secondary: Table
@@ -322,10 +326,7 @@ class RelationMapping:
     def relationship_for(self, target: type) -> RelationshipProperty[Any]:
         """Build the ORM relation using the same joins as the Core reader."""
         step = self.step
-        foreign_columns = set(step.foreign_key_columns)
-        scope_columns = self._scope_columns()
-        writable = foreign_columns - scope_columns
-        viewonly = not writable or bool(step.secondary_table is not None and scope_columns)
+        primaryjoin, viewonly = self._primary_join()
         rel = self.declaration
         return relationship(
             target,
@@ -333,7 +334,7 @@ class RelationMapping:
             uselist=step.uselist,
             info={"profiles": rel.profiles, "depends_on": rel.depends_on},
             back_populates=rel.back_populates,
-            primaryjoin=self._primary_join(writable or foreign_columns),
+            primaryjoin=primaryjoin,
             secondary=step.secondary_table,
             secondaryjoin=self._secondary_join(),
             remote_side=self._remote_side(),
@@ -358,14 +359,7 @@ class RelationMapping:
         )
 
     def _scope_columns(self) -> set[Column[Any]]:
-        step = self.step
-        table = step.secondary_table
-        if table is None:
-            table = (
-                step.owner_table
-                if step.cardinality is Cardinality.MANY_TO_ONE
-                else step.target_table
-            )
+        table = self.step.foreign_key_table
         scoped = self.scoped.get((table.schema, table.name))
         if scoped is None:
             return set()
@@ -379,21 +373,27 @@ class RelationMapping:
 
     def _remote_side(self) -> tuple[Column[Any], ...]:
         step = self.step
-        if step.cardinality is Cardinality.MANY_TO_ONE and step.owner_table is step.target_table:
+        if step.cardinality is Cardinality.MANY_TO_ONE:
             return tuple(remote for _, remote in step.join_columns)
         return ()
 
-    def _primary_join(self, foreign_columns: set[Column[Any]]) -> ColumnElement[bool]:
+    def _primary_join(self) -> tuple[ColumnElement[bool], bool]:
         step = self.step
+        scope_columns = self._scope_columns()
         if step.secondary_table is not None:
-            return and_(*(owner == link for owner, link in step.join_columns))
-        return and_(
+            join = and_(*(owner == link for owner, link in step.join_columns))
+            return join, bool(scope_columns)
+        foreign_columns = set(step.foreign_key_columns)
+        writable = foreign_columns - scope_columns
+        annotated = writable or foreign_columns
+        join = and_(
             *(
-                (foreign(owner) if owner in foreign_columns else owner)
-                == (foreign(target) if target in foreign_columns else target)
+                (foreign(owner) if owner in annotated else owner)
+                == (foreign(target) if target in annotated else target)
                 for owner, target in step.join_columns
             )
         )
+        return join, not writable
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,19 +410,35 @@ class ModelRelations:
             step = mapping.step
             relation = mapping.relationship_for(targets[step.related_struct])
             self.mapper.add_property(step.attr, relation)
-            if pairs := mapping.scope_pairs():
+            pairs = mapping.scope_pairs()
+            if pairs:
                 scoped[step.attr] = pairs
-                if relation.viewonly:
-                    self._track_read_only_edits(step)
+            if relation.viewonly and (pairs or step.secondary_model is not None):
+                self._listen_for_read_only_edits(step)
         if scoped:
             self._listen_for_writes(scoped)
 
-    def _track_read_only_edits(self, step: CoreRelationStep) -> None:
-        """Schedule a mapper flush for edits that SQLAlchemy treats as read-only."""
+    def _listen_for_read_only_edits(self, step: CoreRelationStep) -> None:
+        """Refuse scoped association edits and track scope-only edits for flush."""
         attribute = getattr(self.mapper.class_, step.attr)
-        event.listen(
-            attribute, "append" if step.uselist else "set", lambda owner, *_: flag_dirty(owner)
+        association = step.secondary_model
+        if association is None:
+            event.listen(
+                attribute, "append" if step.uselist else "set", lambda owner, *_: flag_dirty(owner)
+            )
+            return
+
+        owner_name = self.mapper.class_.__struct_cls__.__name__
+        message = (
+            f"{owner_name}.{step.attr} is read-only. To edit it, "
+            f"write {association.__name__} rows instead."
         )
+
+        def refuse(*_: object) -> None:
+            raise InvalidUse(message)
+
+        for operation in ("append", "remove", "bulk_replace"):
+            event.listen(attribute, operation, refuse)
 
     def _listen_for_writes(
         self, scoped: dict[str, tuple[tuple[Column[Any], Column[Any]], ...]]

@@ -424,6 +424,23 @@ class ScopedMembership(BaseModel, RowScoped):
     customer_id: int = ColumnField(Integer, primary_key=True, foreign_key="scoped_customers.id")
 
 
+class Group(BaseModel):
+    __tablename__ = "groups"
+    id: int = ColumnField(Integer, primary_key=True)
+    members: list[ScopedCustomer] = RelationField(
+        foreign_key="group_id",
+        cardinality=Cardinality.MANY_TO_MANY,
+        secondary="group_memberships",
+    )
+
+
+class GroupMembership(BaseModel, RowScoped):
+    __tablename__ = "group_memberships"
+    tenant: int = ScopedField(Integer, primary_key=True, scope="tenant")
+    group_id: int = ColumnField(Integer, primary_key=True, foreign_key="groups.id")
+    customer_id: int = ColumnField(Integer, primary_key=True, foreign_key="scoped_customers.id")
+
+
 class UnrelatedBase(DeclarativeBase):
     pass
 

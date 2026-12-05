@@ -2,20 +2,21 @@
 
 from collections.abc import AsyncIterator, Generator
 from functools import partial
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import ForeignKeyConstraint, MetaData, event
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.orm import Mapper, ORMExecuteState
+from sqlalchemy.orm import Mapper, ORMExecuteState, selectinload
 from sqlalchemy.sql import Select
-from sqlalchemy.util import OrderedSet
 
 from loom.core.errors import InvalidUse
 from loom.stores.sqlalchemy.core_model import CoreModel
 from loom.stores.sqlalchemy.schema import (
     compile_all,
     compile_model,
+    get_compiled,
     get_compiled_core,
     get_metadata,
     reset_registry,
@@ -252,7 +253,7 @@ async def memberships(seeded_relations: _doubles.SeededRelations) -> None:
         [
             (_doubles.ScopedGroup, {"tenant": 1, "code": 29}),
             (_doubles.ScopedGroup, {"tenant": 2, "code": 29}),
-            (_doubles.ScopedCustomer, {"tenant": 1, "id": 5}),
+            (_doubles.ScopedCustomer, {"tenant": 1, "id": 7}),
             (_doubles.ScopedCustomer, {"tenant": 2, "id": 5}),
             (_doubles.ScopedCustomer, {"tenant": 2, "id": 7}),
             (_doubles.ScopedMembership, {"tenant": 2, "group_code": 29, "customer_id": 7}),
@@ -262,11 +263,27 @@ async def memberships(seeded_relations: _doubles.SeededRelations) -> None:
 
 
 @pytest.fixture
+async def scoped_group_with_members(memberships: None, relation_session: AsyncSession) -> Any:
+    groups = cast(Any, get_compiled(_doubles.ScopedGroup))
+    return await relation_session.get(groups, 2, options=[selectinload(groups.members)])
+
+
+@pytest.fixture
+async def unscoped_group(seeded_relations: _doubles.SeededRelations) -> None:
+    await seeded_relations.seed(
+        _doubles.Group,
+        [
+            (_doubles.Group, {"id": 29}),
+            (_doubles.ScopedCustomer, {"tenant": 3, "id": 11}),
+        ],
+        _doubles.GroupMembership,
+    )
+
+
+@pytest.fixture
 def request_with_two_approver_constraints() -> type:
     compile_model(_doubles.Customer)
     mapped = compile_model(_doubles.Request)
     table = mapped.__table__
     table.append_constraint(ForeignKeyConstraint(["approver_id"], ["customers.alternate_id"]))
-    column = table.c.approver_id
-    column.foreign_keys = OrderedSet(sorted(column.foreign_keys, key=lambda fk: fk.target_fullname))
     return _doubles.Request
