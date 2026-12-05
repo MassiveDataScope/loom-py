@@ -12,6 +12,7 @@ Every one of them shows secret-named entries of its fields as ``***``.
 from __future__ import annotations
 
 from collections.abc import Callable
+from inspect import getattr_static
 from reprlib import recursive_repr
 from typing import Any, ClassVar, dataclass_transform
 
@@ -70,8 +71,26 @@ class _BoundPostInit(_PostInit):
         self._run(self._instance)
 
 
+class _InheritedPostInit:
+    """Resolve the inherited hook during class creation.
+
+    Python calls ``__set_name__`` once the MRO is available and before msgspec
+    captures ``__post_init__`` for construction and decoding.
+    """
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        delattr(owner, name)
+        hook = getattr_static(owner, name, None)
+        if hook is not ensure_redacted and not isinstance(hook, _CheckedPostInit):
+            setattr(owner, name, ensure_redacted)
+
+
 class _RedactingStructMeta(msgspec.StructMeta):
-    """Install the redaction check on every frozen struct."""
+    """Keep redaction active through struct inheritance.
+
+    Inherited Loom hooks check the concrete instance before running its
+    validator. A foreign hook can shadow them through multiple inheritance.
+    """
 
     def __new__(
         cls,
@@ -81,10 +100,12 @@ class _RedactingStructMeta(msgspec.StructMeta):
         **kwargs: Any,
     ) -> _RedactingStructMeta:
         user_post_init = namespace.get("__post_init__")
-        if user_post_init is None:
+        if user_post_init is not None:
+            namespace["__post_init__"] = _CheckedPostInit(user_post_init)
+        elif "__post_init__" in namespace:
             namespace["__post_init__"] = ensure_redacted
         else:
-            namespace["__post_init__"] = _CheckedPostInit(user_post_init)
+            namespace["__post_init__"] = _InheritedPostInit()
         return super().__new__(cls, name, bases, namespace, **kwargs)
 
 
