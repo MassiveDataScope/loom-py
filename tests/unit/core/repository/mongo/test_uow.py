@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -50,15 +51,6 @@ def _sessions(client: FakeMongoClient) -> MongoSessions:
     return MongoSessions(cast(AsyncMongoClient[Any], client), store=DEFAULT_STORE)
 
 
-def _repository(client: FakeMongoClient) -> MongoRepository[Article, str]:
-    return MongoRepository(
-        Article,
-        client.collection("articles"),
-        session_provider=_sessions(client),
-        cursor_codec=CursorCodec(signing="ephemeral"),
-    )
-
-
 class TestWithoutTransactions:
     async def test_opens_no_session(self) -> None:
         client = FakeMongoClient()
@@ -70,10 +62,12 @@ class TestWithoutTransactions:
         assert client.sessions == []
         assert client.committed == 0
 
-    async def test_repository_writes_without_a_session(self) -> None:
+    async def test_repository_writes_without_a_session(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         client = FakeMongoClient()
         factory = MongoUnitOfWorkFactory.without_transactions()
-        repository = _repository(client)
+        repository = repository_for_client(client)
 
         async with factory.create():
             await repository.create(ArticleCreate(slug="a", title="A"))
@@ -131,19 +125,23 @@ class TestTransactional:
         assert client.sessions[0].ended is True
         assert current_scope() is None
 
-    async def test_repository_call_inside_the_unit_of_work_uses_its_session(self) -> None:
+    async def test_repository_call_inside_the_unit_of_work_uses_its_session(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         client = FakeMongoClient()
-        repository = _repository(client)
+        repository = repository_for_client(client)
 
         async with _transactional(client).create():
             await repository.create(ArticleCreate(slug="a", title="A"))
 
         assert client.collection("articles").last_session is client.sessions[0]
 
-    async def test_second_write_failing_hides_the_first(self) -> None:
+    async def test_second_write_failing_hides_the_first(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         """US2 s4: two writes, the second fails, neither is visible."""
         client = FakeMongoClient()
-        repository = _repository(client)
+        repository = repository_for_client(client)
         uow = _transactional(client).create()
         payload = ArticleCreate(slug="a", title="A")
         error = _WriteFailed()
@@ -296,9 +294,11 @@ class TestCallerScopedSessionProbe:
     caller's teardown and holds writes nobody else may see.
     """
 
-    async def test_it_reports_the_session_the_unit_of_work_publishes(self) -> None:
+    async def test_it_reports_the_session_the_unit_of_work_publishes(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         client = FakeMongoClient()
-        repository = _repository(client)
+        repository = repository_for_client(client)
         factory = _transactional(client)
 
         assert repository.has_caller_scoped_session() is False
@@ -308,18 +308,22 @@ class TestCallerScopedSessionProbe:
 
         assert repository.has_caller_scoped_session() is False
 
-    async def test_without_transactions_no_session_is_reported(self) -> None:
+    async def test_without_transactions_no_session_is_reported(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         client = FakeMongoClient()
-        repository = _repository(client)
+        repository = repository_for_client(client)
         factory = MongoUnitOfWorkFactory.without_transactions()
 
         async with factory.create():
             assert repository.has_caller_scoped_session() is False
 
-    async def test_a_repository_with_the_default_provider_never_reports_one(self) -> None:
+    async def test_a_repository_with_the_default_provider_never_reports_one(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
         client = FakeMongoClient()
         repository = MongoRepository(
-            Article, client.collection("articles"), cursor_codec=CursorCodec(signing="ephemeral")
+            Article, client.collection("articles"), cursor_codec=ephemeral_cursor_codec
         )
         factory = _transactional(client)
 

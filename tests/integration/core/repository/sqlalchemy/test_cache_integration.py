@@ -3,7 +3,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import AsyncGenerator, Sequence
 from datetime import date, timedelta
-from typing import Any, NamedTuple, cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -16,12 +16,8 @@ from loom.core.cache import (
     GenerationalDependencyResolver,
 )
 from loom.core.cache.keys import entity_key
-from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnField
-from loom.core.stores.repository import CursorCodec, PageParams, Repository
+from loom.core.stores.repository import PageParams, Repository
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.testing import RepositoryIntegrationHarness, ScenarioDict, make
@@ -29,36 +25,7 @@ from tests.integration.fake_repo.product.model import Product
 from tests.integration.fake_repo.product.review.schemas import CreateProductReview
 from tests.integration.fake_repo.product.schemas import CreateProduct, UpdateProduct
 
-
-class _Gateways(NamedTuple):
-    # ``CacheGateway`` overloads ``get_value`` while ``CacheStore`` declares it
-    # once, so a type checker does not see the gateway as a structural match.
-    # It is one at runtime; the cast keeps the fixture honest about that.
-    data: CacheStore
-    counters: CacheStore
-    config: CacheConfig
-
-
-class DatedEvent(BaseModel):
-    """Model whose primary key msgpack renders as a string."""
-
-    __tablename__ = "dated_events"
-
-    id: date = ColumnField(primary_key=True)
-    label: str = ColumnField(length=32)
-
-
-class CreateDatedEvent(Command, frozen=True):
-    """Creation payload for :class:`DatedEvent`."""
-
-    id: date
-    label: str
-
-
-class UpdateDatedEvent(Command, frozen=True):
-    """Update payload for :class:`DatedEvent`."""
-
-    label: str
+from ._doubles import CreateDatedEvent, DatedEvent, UpdateDatedEvent, _Gateways
 
 
 @pytest.fixture
@@ -143,31 +110,6 @@ def cached_integration_repo(
         repository=cast(
             Repository[Product, CreateProduct, UpdateProduct, int],
             integration_context.product.repository,
-        ),
-        config=cache_gateways.config,
-        cache=cache_gateways.data,
-        dependency_resolver=GenerationalDependencyResolver(cache_gateways.counters),
-    )
-
-
-@pytest.fixture
-async def cached_dated_repo(
-    integration_context: RepositoryIntegrationHarness,
-    cache_gateways: _Gateways,
-) -> CachedRepository[DatedEvent, CreateDatedEvent, UpdateDatedEvent, date]:
-    compile_all(DatedEvent)
-    compiled = get_compiled(DatedEvent)
-    assert compiled is not None
-    async with integration_context.session_manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
-    repository: SQLAlchemyRepository[DatedEvent, date] = SQLAlchemyRepository(
-        session_manager=integration_context.session_manager,
-        model=DatedEvent,
-        cursor_codec=CursorCodec(signing="ephemeral"),
-    )
-    return CachedRepository(
-        repository=cast(
-            Repository[DatedEvent, CreateDatedEvent, UpdateDatedEvent, date], repository
         ),
         config=cache_gateways.config,
         cache=cache_gateways.data,

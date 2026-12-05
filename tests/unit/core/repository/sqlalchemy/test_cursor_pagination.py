@@ -144,10 +144,9 @@ class TestRejectedTokens:
         assert "sort" in excinfo.value.reason
 
     async def test_token_signed_by_another_process(
-        self, repository: SQLAlchemyRepository[_Row, int]
+        self, repository: SQLAlchemyRepository[_Row, int], ephemeral_cursor_codec: CursorCodec
     ) -> None:
-        other = CursorCodec(signing="ephemeral")
-        token = other.encode(
+        token = ephemeral_cursor_codec.encode(
             Cursor(backend="sqlalchemy", keys=(3,), tie_breaker=1),
             model=f"{_Row.__module__}._Row",
             query=self._query(),

@@ -6,24 +6,14 @@ The audit client's command listener sees every command sent through it.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from uuid import uuid4
 
 import pytest
 from pymongo import AsyncMongoClient
-from pymongo.monitoring import (
-    CommandFailedEvent,
-    CommandListener,
-    CommandStartedEvent,
-    CommandSucceededEvent,
-)
 
 from loom.core.errors import ForeignSessionError, UndeclaredStoreWrite
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.repository import CursorCodec
+from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.abc import UowEvent
 from loom.core.stores.uow.coordinator import (
     InvocationOutcome,
@@ -32,63 +22,12 @@ from loom.core.stores.uow.coordinator import (
     StoreOutcome,
 )
 from loom.core.stores.uow.scope import Frame, invocation
-from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
-from tests.unit.core.repository.contract.conftest import AcmeContractOrder, CreateOrder, OrderStatus
+from tests.unit.core.repository.contract.conftest import CreateOrder, OrderStatus
+
+from ._doubles import AUDIT, _Audit
 
 pytestmark = [pytest.mark.integration, pytest.mark.mongo, pytest.mark.timeout(60)]
-
-AUDIT = StoreKey("audit")
-
-
-class _Commands(CommandListener):
-    """Names of the commands a client started, in order."""
-
-    def __init__(self) -> None:
-        self.names: list[str] = []
-
-    def started(self, event: CommandStartedEvent) -> None:
-        self.names.append(event.command_name)
-
-    def succeeded(self, event: CommandSucceededEvent) -> None:
-        del event
-
-    def failed(self, event: CommandFailedEvent) -> None:
-        del event
-
-
-@dataclass
-class _Audit:
-    client: AsyncMongoClient[Any]
-    commands: _Commands
-    orders: MongoRepository[AcmeContractOrder, int]
-
-
-@pytest.fixture
-async def audit(mongo_database: Any) -> AsyncIterator[_Audit]:
-    if mongo_database.skip_reason is not None:
-        pytest.skip(mongo_database.skip_reason)
-    commands = _Commands()
-    client: AsyncMongoClient[Any] = AsyncMongoClient(
-        mongo_database.uri,
-        tz_aware=True,
-        serverSelectionTimeoutMS=2_000,
-        event_listeners=[commands],
-    )
-    collection = client[mongo_database.name][f"audit_{uuid4().hex}"]
-    # A transaction cannot create the collection implicitly on 4.2.
-    await collection.database.create_collection(collection.name)
-    orders = MongoRepository(
-        AcmeContractOrder,
-        collection,
-        session_provider=MongoSessions(client, AUDIT),
-        cursor_codec=CursorCodec(signing="ephemeral"),
-    )
-    commands.names.clear()
-    try:
-        yield _Audit(client, commands, orders)
-    finally:
-        await client.close()
 
 
 def _coordinator(default: AsyncMongoClient[Any], audit: _Audit) -> OrderedCommits:

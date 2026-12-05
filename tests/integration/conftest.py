@@ -16,7 +16,9 @@ from tests.integration.fake_repo.product.review.model import ProductReview
 
 
 @pytest.fixture
-async def integration_context(tmp_path: Path) -> AsyncGenerator[RepositoryIntegrationHarness, None]:
+async def integration_context(
+    tmp_path: Path, ephemeral_cursor_codec: CursorCodec
+) -> AsyncGenerator[RepositoryIntegrationHarness, None]:
     reset_registry()
     compile_all(Category, ProductReview, ProductCategoryLink, Product)
 
@@ -27,7 +29,7 @@ async def integration_context(tmp_path: Path) -> AsyncGenerator[RepositoryIntegr
 
     integration_context = build_repository_harness(
         session_manager=manager,
-        cursor_codec=CursorCodec(signing="ephemeral"),
+        cursor_codec=ephemeral_cursor_codec,
         models={
             "product": Product,
             "category": Category,

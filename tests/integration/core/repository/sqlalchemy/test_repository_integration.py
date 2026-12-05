@@ -271,12 +271,13 @@ class TestRepositorySQLAlchemyIntegration:
         self,
         integration_context: RepositoryIntegrationHarness,
         scenario_catalog_with_price_20: ScenarioDict,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         await integration_context.load(scenario_catalog_with_price_20)
         custom_repo = _CustomProductRepository(
             session_manager=integration_context.session_manager,
             model=Product,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
 
         ids = await custom_repo.list_ids_with_price_gt(min_price=15.0)

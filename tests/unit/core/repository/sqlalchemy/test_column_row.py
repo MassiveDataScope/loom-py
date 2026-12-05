@@ -87,13 +87,15 @@ def _reading(**overrides: Any) -> _Reading:
 
 
 class TestColumnRow:
-    def test_the_repository_write_path_and_to_column_row_give_the_same_column_values(self) -> None:
+    def test_the_repository_write_path_and_to_column_row_give_the_same_column_values(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
         compile_all(_Station)
         compiled = cast(Any, get_compiled(_Station))
         repository: SQLAlchemyRepository[_Station, int] = SQLAlchemyRepository(
             session_manager=cast(Any, SimpleNamespace(metadata=get_metadata())),
             model=_Station,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         station = _Station(
             id=1, mode=_Mode.MANUAL, origin=_Point(x=3, taken_at=_TAKEN_AT), opens_at=time(8, 30)

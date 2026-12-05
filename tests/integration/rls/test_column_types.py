@@ -24,7 +24,7 @@ FINGERPRINT = b"\x00\xffloom\x80"
 
 class TestColumnTypes:
     async def test_bytes_and_inet_values_are_written_and_read_back_by_their_owner_only(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         database = await scoped_database(devices.SCHEMA)
         application = application_for(devices, database, tmp_path)
@@ -40,7 +40,7 @@ class TestColumnTypes:
         repository: SQLAlchemyRepository[devices.Device, tuple[int, str]] = SQLAlchemyRepository(
             session_manager=manager,
             model=devices.Device,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         identity = set_identity(Identity(subject=OWNER))
         try:
