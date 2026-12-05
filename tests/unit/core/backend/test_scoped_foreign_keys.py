@@ -55,6 +55,15 @@ class TestScopedForeignKeys:
             (["key", "holder_id"], ["holders.key", "holders.id"])
         ]
 
+    def test_schema_qualified_scope_constraints_find_the_target_model(self) -> None:
+        metadata = MetaData(schema="warehouse")
+
+        compile_all(AcmeScopedItem, Holder, metadata=metadata)
+
+        assert _fk_pairs(metadata, "warehouse.items") == [
+            (["key", "holder_id"], ["holders.key", "holders.id"])
+        ]
+
     def test_c6_the_compiled_fk_keeps_the_declared_cascade(self) -> None:
         metadata = MetaData()
 

@@ -14,13 +14,24 @@ from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.environment import Environment
-from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
+from loom.core.errors import InvalidType
+from loom.core.model import (
+    BaseModel,
+    Cardinality,
+    ColumnField,
+    ProjectionField,
+    RelationField,
+    RowScoped,
+    ScopedField,
+)
 from loom.core.model.types import Integer
+from loom.core.projection.loaders import ExistsLoader
 from loom.core.stores import StoreWiring
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, load_catalog
 from loom.core.stores.profile import SERVER_PROFILE, StorePluginContext
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.testing import make
 
 _AUDIT = StoreKey("audit")
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
@@ -31,6 +42,32 @@ class _Entry(BaseModel, RowScoped):
 
     holder: int = ScopedField(Integer, primary_key=True, scope="holder")
     id: int = ColumnField(Integer, primary_key=True)
+
+
+class Remote(BaseModel):
+    __store__ = "audit"
+    __tablename__ = "remote_children"
+    id: int = ColumnField(primary_key=True)
+    parent_id: int = ColumnField(foreign_key="parents.id")
+
+
+class Local(BaseModel):
+    __store__ = "main"
+    __tablename__ = "parents"
+    id: int = ColumnField(primary_key=True)
+    children: list[Remote] = RelationField(
+        foreign_key="parent_id", cardinality=Cardinality.ONE_TO_MANY
+    )
+
+
+class LocalProjection(BaseModel):
+    __store__ = "main"
+    __tablename__ = "local_projections"
+    id: int = ColumnField(primary_key=True)
+    children: list[dict[str, object]] = RelationField(
+        foreign_key="remote_children.parent_id", cardinality=Cardinality.ONE_TO_MANY
+    )
+    has_children: bool = ProjectionField(loader=make(ExistsLoader, model=Remote), default=False)
 
 
 class _Labels:
@@ -73,6 +110,26 @@ def _build(
 
 
 class TestBackendStores:
+    @pytest.mark.parametrize(
+        ("local", "field"),
+        [
+            pytest.param(Local, "Local.children", id="relation"),
+            pytest.param(LocalProjection, "LocalProjection.has_children", id="projection"),
+        ],
+    )
+    def test_preparation_refuses_dependencies_in_another_catalog_store(
+        self, local: type[BaseModel], field: str
+    ) -> None:
+        sqlite = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}
+        ctx = _context(main=sqlite, audit=sqlite)
+        main = StoreKey("main")
+        groups = load_catalog(ctx).models_by_store((Remote, local))
+        _build(ctx, _AUDIT, *groups[_AUDIT]).prepare_models(groups[_AUDIT])
+        wiring = _build(ctx, main, *groups[main])
+
+        with pytest.raises(InvalidType, match=rf"{field}.*Remote.*'audit'.*'main'"):
+            wiring.prepare_models(groups[main])
+
     def test_it_reads_the_section_of_the_store_it_serves(self) -> None:
         ctx = _context(
             default={"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},

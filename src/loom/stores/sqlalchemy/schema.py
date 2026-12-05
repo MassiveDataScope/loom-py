@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import functools
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from itertools import chain
@@ -47,7 +48,7 @@ from sqlalchemy.sql.naming import conv
 from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 
 from loom.core.config import ConfigError
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.audited import AuditedTable, AuditedTables
 from loom.core.model.enums import Cardinality, OnDelete, ServerDefault, ServerOnUpdate
 from loom.core.model.field import Field
@@ -66,6 +67,7 @@ from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
+from loom.core.stores.catalog import StoreKey, store_of
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
 from loom.stores.sqlalchemy.relations import ForeignKeyReference, RelationResolver
 from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY, GuardTable
@@ -120,7 +122,7 @@ class _Compilation:
     """Everything compiled into one ``MetaData``; the shared one is the default."""
 
     metadata: MetaData
-    base: type
+    base: type[DeclarativeBase]
     compiled: dict[type, Any]
     tables: dict[str, Any]
     core: dict[type, CoreModel]
@@ -128,7 +130,66 @@ class _Compilation:
     scoped: ScopedTables = field(default_factory=ScopedTables)
     audited: dict[tuple[str | None, str], AuditedTable] = field(default_factory=dict)
 
-    def compile_model(self, struct_cls: type, models_by_table: Mapping[str, type]) -> Any:
+    @contextmanager
+    def _batch(self) -> Generator[None, None, None]:
+        """Restore the previous compilation if registration, planning or attachment raises."""
+        registries: list[dict[Any, Any]] = [
+            self.compiled,
+            self.tables,
+            self.core,
+            self.pending,
+            self.audited,
+        ]
+        snapshots = [registry.copy() for registry in registries]
+        scoped = self.scoped
+        table_names = set(self.metadata.tables)
+        registry: Any = self.base.registry
+        managers = set(registry._managers)
+        new_mappers = registry._new_mappers
+        pending_properties = {
+            mapper: set(mapper._props)
+            for cls in self.pending
+            for mapper in (self.compiled[cls].__mapper__,)
+        }
+        try:
+            yield
+        except BaseException:
+            for mapper, properties in pending_properties.items():
+                additions = mapper._props.keys() - properties
+                if not additions:
+                    continue
+                for name in additions:
+                    prop = mapper._props.pop(name)
+                    for reverse in prop._reverse_property:
+                        reverse._reverse_property.discard(prop)
+                    mapper._init_properties.pop(name, None)
+                    if name in mapper.class_manager:
+                        mapper.class_manager.uninstrument_attribute(name)
+                mapper._expire_memoizations()
+            for manager in set(registry._managers) - managers:
+                del registry._managers[manager]
+                registry._dispose_manager_and_mapper(manager)
+            registry._new_mappers = new_mappers
+            removed = self.metadata.tables.keys() - table_names
+            for name in removed:
+                self.metadata.remove(self.metadata.tables[name])
+            if removed:
+                for table in self.metadata.tables.values():
+                    for foreign_key in table.foreign_keys:
+                        target = foreign_key.__dict__.get("column")
+                        if target is not None and target.table.key in removed:
+                            foreign_key.__dict__.pop("column")
+            for mapping, previous in zip(registries, snapshots, strict=True):
+                mapping.clear()
+                mapping.update(previous)
+            self.scoped = scoped
+            raise
+
+    def compile_model(self, struct_cls: type) -> Any:
+        with self._batch():
+            return self._register_model(struct_cls, {})
+
+    def _register_model(self, struct_cls: type, models_by_table: Mapping[str, type]) -> Any:
         if struct_cls in self.compiled:
             return self.compiled[struct_cls]
 
@@ -172,30 +233,76 @@ class _Compilation:
         _register_protection(struct_cls, sa_cls.__table__, self, scopes, partition)
         return sa_cls
 
-    def compile_all(self, classes: tuple[type, ...]) -> None:
-        ordered = _resolve_compile_closure(*classes)
+    def compile_all(self, classes: tuple[type, ...], store: StoreKey | None) -> None:
+        ordered = self._resolve_compile_closure(classes, store)
         models_by_table = {
             ForeignKeyReference.table_fullname(
                 ModelDeclaration(cls).table_name, self.metadata.schema
             ): cls
             for cls in ordered
         }
-        for cls in ordered:
-            self.compile_model(cls, models_by_table)
+        with self._batch():
+            for cls in ordered:
+                self._register_model(cls, models_by_table)
 
-        steps: dict[type, dict[str, CoreRelationStep]] = {}
-        for cls in dict.fromkeys(chain(self.pending, ordered)):
-            hints = AnnotatedClass(cls).type_hints()
-            steps[cls] = {
-                name: RelationResolver(self, cls, name, rel, hints.get(name)).step()
-                for name, rel in ModelDeclaration(cls).relations.items()
-            }
+            steps: dict[type, dict[str, CoreRelationStep]] = {}
+            for cls in dict.fromkeys(chain(self.pending, ordered)):
+                hints = AnnotatedClass(cls).type_hints()
+                steps[cls] = {
+                    name: RelationResolver(self, cls, name, rel, hints.get(name)).step()
+                    for name, rel in ModelDeclaration(cls).relations.items()
+                }
 
-        for cls, relations in self.pending.items():
-            self._attach_relations(cls, relations, steps[cls])
-        self.pending.clear()
-        for cls in ordered:
-            self._compile_core_model(cls, steps[cls])
+            for cls in ordered:
+                self._compile_core_model(cls, steps[cls])
+            for cls, relations in self.pending.items():
+                self._attach_relations(cls, relations, steps[cls])
+            self.pending.clear()
+
+    def _resolve_compile_closure(
+        self, roots: tuple[type, ...], store: StoreKey | None
+    ) -> tuple[type, ...]:
+        """Visit relation and projection dependencies before their owners."""
+        all_deps: dict[type, frozenset[type]] = {}
+        queue: deque[type] = deque(roots)
+
+        while queue:
+            cls = queue.popleft()
+            if cls in all_deps:
+                continue
+            direct = self._collect_direct_deps(cls, store)
+            all_deps[cls] = direct
+            queue.extend(dep for dep in direct if dep not in all_deps)
+
+        return tuple(_topological_sort(list(all_deps), all_deps))
+
+    def _collect_direct_deps(self, struct_cls: type, store: StoreKey | None) -> frozenset[type]:
+        hints = AnnotatedClass(struct_cls).type_hints()
+        declaration = ModelDeclaration(struct_cls)
+        relations = (
+            (name, Annotation(hints.get(name)).model_type()) for name in declaration.relations
+        )
+        projections = (
+            (name, _resolve_loader_model(proj.loader))
+            for name, proj in declaration.projections.items()
+        )
+        owner_store = store
+        if owner_store is None and hasattr(struct_cls, "__store__"):
+            owner_store = store_of(struct_cls)
+
+        dependencies = set()
+        for name, model in chain(relations, projections):
+            if model is None or ModelDeclaration(model).persistible_model is None:
+                continue
+            if owner_store is not None and (store is not None or hasattr(model, "__store__")):
+                target_store = store_of(model)
+                if target_store != owner_store:
+                    raise InvalidType(
+                        f"{struct_cls.__name__}.{name} targets {model.__name__} in store "
+                        f"{target_store!r}, but the owner is in store {owner_store!r}"
+                    )
+            dependencies.add(model)
+        return frozenset(dependencies)
 
     def _attach_relations(
         self, struct_cls: type, relations: dict[str, Relation], steps: dict[str, CoreRelationStep]
@@ -212,8 +319,29 @@ class _Compilation:
                     info={"profiles": rel.profiles, "depends_on": rel.depends_on},
                     back_populates=rel.back_populates,
                     secondary=step.secondary_table,
+                    foreign_keys=self._relation_foreign_keys(struct_cls, step),
                 ),
             )
+
+    def _relation_foreign_keys(self, struct_cls: type, step: CoreRelationStep) -> list[Column[Any]]:
+        if step.secondary_table is not None and step.secondary_target_fk is not None:
+            return [
+                step.secondary_table.c[step.fk_col],
+                step.secondary_table.c[step.secondary_target_fk],
+            ]
+        owner: Table = self.compiled[struct_cls].__table__
+        if step.cardinality is Cardinality.MANY_TO_ONE:
+            column, referenced = owner.c[step.fk_col], step.target_table.c[step.pk_col]
+        else:
+            column, referenced = step.target_table.c[step.fk_col], owner.c[step.pk_col]
+        reference = ForeignKeyReference(referenced.table.fullname, referenced.key)
+        for fk in column.foreign_keys:
+            if (
+                fk.constraint is not None
+                and ForeignKeyReference.parse(fk.target_fullname, self.metadata.schema) == reference
+            ):
+                return list(fk.constraint.columns)
+        return [column]
 
     def _target_model(self, table: str, models_by_table: Mapping[str, type]) -> type | None:
         model = models_by_table.get(table)
@@ -385,7 +513,7 @@ def _build_mapped_column(field_info: Any, *, inline_foreign_key: bool = True) ->
 
 def compile_model(struct_cls: type, *, metadata: MetaData | None = None) -> Any:
     """Compile a loom ``BaseModel`` Struct into a SQLAlchemy declarative class."""
-    return _compilation_for(metadata).compile_model(struct_cls, {})
+    return _compilation_for(metadata).compile_model(struct_cls)
 
 
 def _register_protection(
@@ -675,35 +803,6 @@ def _resolve_loader_model(loader: Any) -> type | None:
     return resolve_model_reference(loader.model)
 
 
-def _collect_direct_deps(struct_cls: type) -> frozenset[type]:
-    """Return the persistible models that *struct_cls* references directly.
-
-    Scans two sources:
-
-    * **Relation annotations** — ``reviews: list[ProductReview]`` yields
-      ``ProductReview``.  The annotation is unwrapped through
-      :meth:`~loom.core.model.inference.Annotation.model_type` so
-      ``list[X]``, ``X | UnsetType``, etc. all resolve to ``X``.
-
-    * **Projection loaders** — ``CountLoader(model=ProductReview)`` yields
-      ``ProductReview``. Lambda-wrapped forward references are resolved by
-      calling the callable.
-
-    Pure ``dict`` annotations and non-persistible types are ignored, so
-    many-to-many relations typed as ``list[dict[str, Any]]`` produce no
-    dependency.
-    """
-    hints = AnnotatedClass(struct_cls).type_hints()
-    declaration = ModelDeclaration(struct_cls)
-    relations = (Annotation(hints.get(name)).model_type() for name in declaration.relations)
-    projections = (_resolve_loader_model(proj.loader) for proj in declaration.projections.values())
-    return frozenset(
-        model
-        for model in chain(relations, projections)
-        if model is not None and ModelDeclaration(model).persistible_model is not None
-    )
-
-
 def _topological_sort(
     models: list[type],
     deps: dict[type, frozenset[type]],
@@ -762,68 +861,21 @@ def _release_in_dependency_order(
     return result
 
 
-def _resolve_compile_closure(*roots: type) -> tuple[type, ...]:
-    """BFS from *roots* to collect all transitive model dependencies.
+def compile_all(
+    *classes: type, metadata: MetaData | None = None, store: StoreKey | None = None
+) -> None:
+    """Compile a batch of models, relationships and Core plans in one metadata.
 
-    Follows relation annotations and projection loader ``model=`` references
-    recursively. Return the discovered models in topological order, with
-    dependencies before dependants.
+    Discover same-store dependencies from relation annotations and projection
+    loaders. Pass many-to-many association models explicitly. A direct relation
+    without a model annotation needs a foreign key of the form ``table.column``.
 
-    Args:
-        *roots: Explicitly requested model classes.
-
-    Returns:
-        Tuple of all models (roots + transitive deps) in compilation order.
+    Store preparation supplies its catalog key and uses catalog ownership,
+    including the default store for unassigned models. Direct calls without a
+    key check ownership only between models with explicit store assignments.
+    A failed batch leaves the previous compilation in place.
     """
-    seen: set[type] = set()
-    all_deps: dict[type, frozenset[type]] = {}
-    queue: deque[type] = deque(roots)
-
-    while queue:
-        cls = queue.popleft()
-        if cls in seen:
-            continue
-        seen.add(cls)
-        direct = _collect_direct_deps(cls)
-        all_deps[cls] = direct
-        for dep in direct:
-            if dep not in seen:
-                queue.append(dep)
-
-    ordered = _topological_sort(list(all_deps.keys()), all_deps)
-    return tuple(ordered)
-
-
-def compile_all(*classes: type, metadata: MetaData | None = None) -> None:
-    """Batch-compile multiple model classes, resolve relationships, build Core artifacts.
-
-    Automatically discovers and compiles all transitive model dependencies
-    found via relation type annotations and projection loader ``model=``
-    references.  Passing only the root models is sufficient — related models
-    do not need to be listed explicitly.
-
-    A direct relation's annotated model identifies its table. Otherwise the
-    foreign key must identify exactly one table in this metadata, through
-    the secondary table for many-to-many relations. Qualified foreign keys
-    use the table's full name, with the metadata schema as the default.
-    Models without their own tables are excluded from dependency discovery.
-
-    Raises:
-        InvalidType: If a relation fails to resolve to one table in this
-            compilation or its foreign key disagrees with that table.
-
-    Args:
-        *classes: Root model classes to compile.  Transitive dependencies
-            are resolved automatically.
-
-    A model named by a relation annotation, such as ``Product.reviews:
-    list[ProductReview]``, is compiled with the root that names it.
-
-    Example::
-
-        compile_all(Product)
-    """
-    _compilation_for(metadata).compile_all(classes)
+    _compilation_for(metadata).compile_all(classes, store)
 
 
 def get_compiled(struct_cls: type, *, metadata: MetaData | None = None) -> type | None:

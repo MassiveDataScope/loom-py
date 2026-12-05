@@ -43,6 +43,15 @@ class ForeignKeyReference:
 
 
 @dataclass(frozen=True, slots=True)
+class _RelationJoin:
+    target: Any
+    fk_col: str
+    pk_col: str
+    secondary: Table | None = None
+    secondary_target_fk: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RelationResolver:
     """Resolve one declared relation within one SQLAlchemy compilation."""
 
@@ -55,18 +64,13 @@ class RelationResolver:
     def step(self) -> CoreRelationStep:
         """Build the join shared by ORM mapping and Core reads."""
         model = self._persistible_target()
-        reference = self.foreign_key
-        owner_pk = ModelDeclaration(self.owner).id_attribute
-        fk_col, pk_col = reference.column, owner_pk
-        secondary = target_fk = None
-        if self.relation.cardinality is Cardinality.MANY_TO_MANY:
-            target, secondary, target_fk, pk_col = self._through_secondary(model)
-        else:
-            target = self._direct_target(model)
-            if self.relation.cardinality is Cardinality.MANY_TO_ONE:
-                fk_col, pk_col = self._many_to_one_columns(target.__table__, reference.column)
-        table: Table = target.__table__
-        related_struct: type = target.__struct_cls__
+        join = (
+            self._through_secondary(model)
+            if self.relation.cardinality is Cardinality.MANY_TO_MANY
+            else self._direct_join(model)
+        )
+        table: Table = join.target.__table__
+        related_struct: type = join.target.__struct_cls__
         fields = ModelDeclaration(related_struct).column_fields
         return CoreRelationStep(
             attr=self.name,
@@ -74,22 +78,21 @@ class RelationResolver:
             target_table=table,
             target_cols=tuple(table.c[col] for col in fields if col in table.c),
             related_struct=related_struct,
-            owner_pk_col=owner_pk,
-            fk_col=fk_col,
-            pk_col=pk_col,
-            secondary_table=secondary,
-            secondary_target_fk=target_fk,
+            owner_pk_col=self._owner_pk,
+            fk_col=join.fk_col,
+            pk_col=join.pk_col,
+            secondary_table=join.secondary,
+            secondary_target_fk=join.secondary_target_fk,
         )
 
     @property
-    def foreign_key(self) -> ForeignKeyReference:
+    def _foreign_key(self) -> ForeignKeyReference:
         """The relation's foreign key, resolved in the compilation schema."""
         return ForeignKeyReference.parse(self.relation.foreign_key, self._schema)
 
     @property
-    def annotated_model(self) -> type | None:
-        """The model the relation's annotation names, if any."""
-        return Annotation(self.hint).model_type()
+    def _owner_pk(self) -> str:
+        return ModelDeclaration(self.owner).id_attribute
 
     @property
     def _field(self) -> str:
@@ -100,7 +103,7 @@ class RelationResolver:
         return self.compilation.metadata.schema
 
     def _persistible_target(self) -> type | None:
-        model = self.annotated_model
+        model = Annotation(self.hint).model_type()
         if model is None:
             return None
         declaration = ModelDeclaration(model)
@@ -111,13 +114,16 @@ class RelationResolver:
             )
         return declaration.persistible_model
 
-    def _direct_target(self, model: type | None) -> Any:
-        if model is not None:
-            return self._annotated_target(model)
-        return self._foreign_key_target()
+    def _direct_join(self, model: type | None) -> _RelationJoin:
+        target = self._annotated_target(model) if model is not None else self._foreign_key_target()
+        column = self._foreign_key.column
+        if self.relation.cardinality is Cardinality.MANY_TO_ONE:
+            fk_col, pk_col = self._many_to_one_columns(target.__table__, column)
+            return _RelationJoin(target, fk_col, pk_col)
+        return _RelationJoin(target, column, self._owner_pk)
 
     def _annotated_target(self, model: type) -> Any:
-        reference = self.foreign_key
+        reference = self._foreign_key
         target_sa = self.compilation.compiled.get(model)
         target = f"{self._field} targets {model.__name__}"
         if target_sa is None:
@@ -134,73 +140,82 @@ class RelationResolver:
         return target_sa
 
     def _foreign_key_target(self) -> Any:
-        reference = self.foreign_key
-        tables = self.compilation.tables
-        if reference.qualified:
-            target = tables.get(reference.table)
-            candidates = []
-            if target is not None and reference.column in target.__table__.c:
-                candidates.append(reference.table)
-        else:
-            candidates = sorted(
-                name for name, target in tables.items() if reference.column in target.__table__.c
-            )
-        return self._single_target(candidates)
-
-    def _through_secondary(self, model: type | None) -> tuple[Any, Table | None, str, str]:
-        name = self.relation.secondary
-        secondary = (
-            self.compilation.metadata.tables.get(
-                ForeignKeyReference.table_fullname(name, self._schema)
-            )
-            if name
-            else None
-        )
-        links = self._secondary_links(secondary, self.foreign_key.column)
-        target = self._single_target(sorted(links), model)
-        secondary_target_fk, pk_col = links[target.__table__.fullname]
-        return target, secondary, secondary_target_fk, pk_col
-
-    def _secondary_links(
-        self, secondary: Table | None, owner_fk: str
-    ) -> dict[str, tuple[str, str]]:
-        if secondary is None or owner_fk not in secondary.c:
-            return {}
-        owner: Table = self.compilation.compiled[self.owner].__table__
-        owner_refs = {
-            ForeignKeyReference.parse(fk.target_fullname, self._schema).table
-            for fk in secondary.c[owner_fk].foreign_keys
-        }
-        if owner.fullname not in owner_refs:
-            return {}
-
-        links = {}
-        tables = self.compilation.tables
-        for column in secondary.c:
-            if column.key == owner_fk:
-                continue
-            for fk in column.foreign_keys:
-                reference = ForeignKeyReference.parse(fk.target_fullname, self._schema)
-                target = tables.get(reference.table)
-                if target is not None and reference.column in target.__table__.c:
-                    links[reference.table] = column.key, reference.column
-        return links
-
-    def _single_target(self, candidates: list[str], model: type | None = None) -> Any:
-        reference = self.foreign_key
-        tables = self.compilation.tables
-        if len(candidates) != 1 or (
-            model is not None and self.compilation.compiled.get(model) is not tables[candidates[0]]
-        ):
-            target = f"{model.__name__} via " if model is not None else ""
-            name = self.relation.secondary
-            secondary = f" through {name!r}" if name else ""
-            guidance = "; write table.column" if not reference.qualified and not name else ""
+        reference = self._foreign_key
+        if not reference.qualified:
             raise InvalidType(
-                f"{self._field} cannot resolve {target}{self.relation.foreign_key!r}{secondary} "
-                f"to one target table in this compilation; candidates: {candidates}{guidance}"
+                f"{self._field} has unqualified foreign key {self.relation.foreign_key!r}; "
+                "write table.column or type the relation"
             )
-        return tables[candidates[0]]
+        target = self.compilation.tables.get(reference.table)
+        if target is None or reference.column not in target.__table__.c:
+            raise InvalidType(
+                f"{self._field} cannot resolve {self.relation.foreign_key!r} "
+                "to a column in this compilation"
+            )
+        return target
+
+    def _through_secondary(self, model: type | None) -> _RelationJoin:
+        secondary = self._secondary_table()
+        owner_fk = self._secondary_owner_column(secondary)
+        links = self._secondary_links(secondary, owner_fk)
+        if not links:
+            raise InvalidType(f"{self._field} has no target through {secondary.fullname!r}")
+        if len(links) > 1:
+            raise InvalidType(
+                f"{self._field} has targets {sorted(links)} through {secondary.fullname!r}; "
+                "use an association table that links the owner to one target table"
+            )
+        target_table, (target_fk, pk_col) = next(iter(links.items()))
+        target = self.compilation.tables[target_table]
+        if model is not None and self.compilation.compiled.get(model) is not target:
+            raise InvalidType(
+                f"{self._field} targets {model.__name__}, "
+                f"but {secondary.fullname!r} links to {target_table!r}"
+            )
+        return _RelationJoin(target, owner_fk, pk_col, secondary, target_fk)
+
+    def _secondary_table(self) -> Table:
+        name = self.relation.secondary
+        if not name:
+            raise InvalidType(f"{self._field} must declare secondary for a many-to-many relation")
+        fullname = ForeignKeyReference.table_fullname(name, self._schema)
+        secondary = self.compilation.metadata.tables.get(fullname)
+        if secondary is None:
+            raise InvalidType(
+                f"{self._field} cannot find secondary {fullname!r}; pass the association model"
+            )
+        return secondary
+
+    def _secondary_owner_column(self, secondary: Table) -> str:
+        reference = self._foreign_key
+        if reference.qualified and reference.table != secondary.fullname:
+            raise InvalidType(
+                f"{self._field} foreign key {self.relation.foreign_key!r} "
+                f"must name a column on {secondary.fullname!r}"
+            )
+        owner: Table = self.compilation.compiled[self.owner].__table__
+        column = secondary.c.get(reference.column)
+        if column is None or not any(
+            ForeignKeyReference.parse(fk.target_fullname, self._schema).table == owner.fullname
+            for fk in column.foreign_keys
+        ):
+            raise InvalidType(
+                f"{self._field} needs {secondary.fullname}.{reference.column} "
+                f"to reference {owner.fullname}"
+            )
+        return reference.column
+
+    def _secondary_links(self, secondary: Table, owner_fk: str) -> dict[str, tuple[str, str]]:
+        links = {}
+        foreign_keys = (fk for column in secondary.c for fk in column.foreign_keys)
+        for fk in foreign_keys:
+            if fk.parent.key == owner_fk:
+                continue
+            reference = ForeignKeyReference.parse(fk.target_fullname, self._schema)
+            target = self.compilation.tables.get(reference.table)
+            if target is not None and reference.column in target.__table__.c:
+                links[reference.table] = fk.parent.key, reference.column
+        return links
 
     def _many_to_one_columns(self, target: Table, target_col: str) -> tuple[str, str]:
         target_key = ForeignKeyReference(target.fullname, target_col)

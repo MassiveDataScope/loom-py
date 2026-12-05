@@ -12,20 +12,31 @@
   still gives an explicit builder precedence. Cache dependency inference requires
   a Loom model with its own string table name. A non-Loom class or a
   `LoomStruct` child declaring `__tablename__` no longer yields a tag.
-  Each SQLAlchemy relation must resolve to a table in its store's compilation.
-  A direct relation's annotated model identifies the table and its foreign key
-  must agree with that table. When only the foreign key identifies the target,
-  an ambiguous unqualified column raises `InvalidType`. Compilation also raises
-  `InvalidType` for a Loom target without its own table or an unresolvable target,
-  including a target in another store. A schema-qualified foreign key matches
-  the table's full name (`schema.table`).
   Duplicate-table checks use each model's own table name and refuse any model
   without one.
   **Migration:** Declare `__tablename__` on any subclass that must be a table.
-  Declare `depends_on` explicitly for a non-Loom child. Point a relation at the
-  model with the table and build the event from the row. Write `table.column`
-  when the column is ambiguous and the relation type supplies no table. Keep
-  related models in one store.
+  Declare `depends_on` explicitly for a non-Loom child.
+
+- **SQLAlchemy:** Store preparation raises `InvalidType` for relation or
+  projection dependencies assigned to another store. Direct compilation without
+  a store key checks dependencies when both models declare their stores.
+  A direct relation without a model annotation always needs `table.column`.
+  Typed relations accept a bare column and require a qualified name to agree
+  with the annotated table. Schema-qualified names match the table's full name.
+  A relation raises `InvalidType` when its target has no table of its own or its
+  join cannot resolve in the compilation. Failed `compile_all` and `compile_model`
+  calls roll back the batch, leaving the previous compilation available.
+  ORM joins use the foreign-key columns selected for Core, including when two
+  child columns reference the same table. Many-to-many relations require the
+  association model among the roots, and their `foreign_key` names the association
+  column that points at the owner. A link table with two target tables is refused
+  even when a relation annotation names one of them.
+  **Migration:** Keep related models in one store. Point a relation at the model
+  with the table and build the event from the row. Type a direct relation or
+  write `table.column`. Pass association models to compilation and name the
+  owner-link column, either bare or qualified with the association table. Use
+  a separate association table for each owner-to-target pair. After correcting a
+  failed declaration, retry the batch with the same metadata.
 
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.

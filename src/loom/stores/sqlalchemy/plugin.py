@@ -143,7 +143,7 @@ class _Store:
         """
         if not models:
             _logger.warning(SqlalchemyEvent.NO_MODELS_DISCOVERED, extra={StoresKey.STORE: self.key})
-        compile_all(*models, metadata=self.session_manager.metadata)
+        compile_all(*models, metadata=self.session_manager.metadata, store=self.key)
         if self.settings is None:
             return
         self.settings.attach(scoped_tables(self.session_manager.metadata))

@@ -71,8 +71,8 @@ class Ticket(BaseModel):
 
 
 _SEED = (
-    "INSERT INTO loom_it_pl_customers VALUES (1, 'acme'), (2, 'globex')",
-    "INSERT INTO loom_it_pl_tickets VALUES (1, 't1', 1), (2, 't2', 2)",
+    "INSERT INTO loom_it_pl_customers VALUES (31, 'acme'), (42, 'globex')",
+    "INSERT INTO loom_it_pl_tickets VALUES (1, 't1', 31), (2, 't2', 42)",
     "INSERT INTO loom_it_pl_comments VALUES (1, 1, 'c1'), (2, 1, 'c2'), (3, 2, 'c3')",
     "INSERT INTO loom_it_pl_watchers VALUES (1, 1, 'ann')",
 )

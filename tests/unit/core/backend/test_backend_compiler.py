@@ -10,17 +10,21 @@ from sqlalchemy import MetaData
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateTable
 
+from loom.core.config import ConfigError
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import (
+    Audited,
     BaseModel,
     Cardinality,
     ColumnField,
     OnDelete,
     ProjectionField,
     RelationField,
+    RowScoped,
+    ScopedField,
     TimestampedModel,
 )
-from loom.core.model.types import Numeric, String
+from loom.core.model.types import Integer, Numeric, String
 from loom.core.projection.loaders import ExistsLoader
 from loom.stores.sqlalchemy.schema import (
     compile_all,
@@ -28,9 +32,11 @@ from loom.stores.sqlalchemy.schema import (
     get_compiled,
     get_compiled_core,
     get_metadata,
+    scoped_tables,
 )
 from loom.testing import make
 from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
+from tests.unit.core.backend.conftest import Child, ChildEvent, OtherChild, Parent, ParentFactory
 
 pytestmark = pytest.mark.usefixtures("_clean_registry")
 
@@ -42,7 +48,7 @@ class AcmeCompilerProduct(BaseModel):
     price: float = ColumnField()
 
     reviews: list[dict[str, object]] = RelationField(
-        foreign_key="product_id",
+        foreign_key="test_reviews.product_id",
         cardinality=Cardinality.ONE_TO_MANY,
         on_delete=OnDelete.CASCADE,
         profiles=("with_details",),
@@ -61,7 +67,7 @@ class _ProjectionParent(BaseModel):
     __tablename__ = "test_projection_parent"
     id: int = ColumnField(primary_key=True, autoincrement=True)
     notes: list[dict[str, object]] = RelationField(
-        foreign_key="parent_id",
+        foreign_key="test_projection_note.parent_id",
         cardinality=Cardinality.ONE_TO_MANY,
         on_delete=OnDelete.CASCADE,
         profiles=("with_details",),
@@ -120,26 +126,49 @@ class _FqRecordWithEventProjection(_FqRecord):
     )
 
 
-class Child(BaseModel):
-    __tablename__ = "children"
+class RequestedChild(Child):
+    __tablename__ = "requested_children"
+    approver_id: int = ColumnField(foreign_key="parents.id")
+
+
+class ChildLink(BaseModel):
+    __tablename__ = "child_links"
     id: int = ColumnField(primary_key=True)
-    parent_id: int = ColumnField(foreign_key="parents.id")
+    owner_id: int = ColumnField(foreign_key="parents.id")
+    child_id: int = ColumnField(foreign_key="children.id")
 
 
-class ChildEvent(Child):
-    pass
+class ExtraTargetLink(ChildLink):
+    __tablename__ = ChildLink.__tablename__
+    alternate_id: int = ColumnField(foreign_key="other_children.id")
 
 
-class OtherChild(Child):
-    __tablename__ = "other_children"
+class WrongOwnerLink(ChildLink):
+    __tablename__ = ChildLink.__tablename__
+    owner_id: int = ColumnField(foreign_key="other_children.id")
 
 
-class Parent(BaseModel):
-    __tablename__ = "parents"
+class MissingTargetColumnLink(ChildLink):
+    __tablename__ = ChildLink.__tablename__
+    child_id: int = ColumnField(foreign_key="children.missing_id")
+
+
+class Customer(BaseModel):
+    __tablename__ = "customers"
     id: int = ColumnField(primary_key=True)
-    events: list[ChildEvent] = RelationField(
-        foreign_key="children.parent_id", cardinality=Cardinality.ONE_TO_MANY
+
+
+class Receipt(BaseModel):
+    __tablename__ = "receipts"
+    id: int = ColumnField(primary_key=True)
+    customer: Customer | None = RelationField(
+        foreign_key="customers.id", cardinality=Cardinality.MANY_TO_ONE
     )
+
+
+class CustomerReceipt(Receipt):
+    __tablename__ = Receipt.__tablename__
+    customer_id: int = ColumnField(foreign_key="customers.id")
 
 
 class _AuditEntity(TimestampedModel):
@@ -253,6 +282,19 @@ class TestCompileModel:
         with pytest.raises(InvalidType, match=RECORD_EVENT_TABLE_ERROR):
             compile_model(RecordEvent, metadata=MetaData())
 
+    def test_invalid_audit_declaration_does_not_publish_row_scope(self) -> None:
+        class InvalidAudit(BaseModel, RowScoped, Audited):
+            __tablename__ = "invalid_audit"
+            __audit_exclude__ = frozenset({"missing"})
+            tenant: int = ScopedField(Integer, primary_key=True, scope="tenant")
+
+        metadata = MetaData()
+
+        with pytest.raises(ConfigError, match="excludes unknown columns"):
+            compile_model(InvalidAudit, metadata=metadata)
+
+        assert scoped_tables(metadata).names == frozenset()
+
     def test_columns_and_pk(self) -> None:
         sa_cls = cast(Any, compile_model(AcmeCompilerProduct))
         table = sa_cls.__table__
@@ -325,56 +367,70 @@ class TestCompileAll:
         assert get_compiled(AcmeCompilerProduct) is None
 
 
-class TestFqForeignKeyOtmCompilation:
-    """Compile one-to-many targets from annotations and foreign keys."""
+class TestCompilationRollback:
+    def test_refused_batch_does_not_register_its_parent(self, refused_batch: MetaData) -> None:
+        assert get_compiled(Parent, metadata=refused_batch) is None
 
+    def test_refused_batch_keeps_only_previous_tables(self, refused_batch: MetaData) -> None:
+        assert tuple(refused_batch.tables) == ("children",)
+
+    def test_previous_mapper_still_works(self, refused_batch: MetaData) -> None:
+        child = cast(Any, get_compiled(Child, metadata=refused_batch))
+
+        assert child(id=17).id == 17
+
+    def test_unrelated_core_can_compile_after_a_refusal(self, refused_batch: MetaData) -> None:
+        compile_all(_Shift, metadata=refused_batch)
+
+        core = get_compiled_core(_Shift, metadata=refused_batch)
+        assert core.select().get_final_froms()[0].name == "test_shifts"
+
+
+class TestRelationCompilation:
     def test_refuses_a_relation_to_an_event_without_its_own_table(self) -> None:
-        metadata = MetaData()
-
         with pytest.raises(
             InvalidType, match=r"Parent\.events targets ChildEvent, which has no table of its own"
         ):
-            compile_all(OtherChild, Parent, metadata=metadata)
-
-        assert get_compiled(ChildEvent, metadata=metadata) is None
+            compile_all(OtherChild, Parent, metadata=MetaData())
 
     @pytest.mark.parametrize(
-        ("foreign_key", "match"),
+        ("foreign_key", "children"),
         [
-            pytest.param(
-                "parent_id",
-                r"ParentRow\.children.*'parent_id'.*\['children', 'other_children'\]"
-                r".*table\.column",
-                id="ambiguous",
-            ),
-            pytest.param(
-                "missing_id",
-                r"ParentRow\.children.*'missing_id'.*candidates: \[\].*table\.column",
-                id="no-column-match",
-            ),
+            pytest.param("parent_id", (OtherChild, Child), id="ambiguous"),
+            pytest.param("missing_id", (OtherChild, Child), id="no-column-match"),
+            pytest.param("parent_id", (Child,), id="single-column-match"),
         ],
     )
-    def test_refuses_an_unqualified_foreign_key_without_one_target(
-        self, foreign_key: str, match: str
+    def test_refuses_an_unqualified_foreign_key_without_an_annotation(
+        self, parent_for: ParentFactory, foreign_key: str, children: tuple[type, ...]
     ) -> None:
-        parent = self.parent_for(foreign_key)
-
-        with pytest.raises(InvalidType, match=match):
-            compile_all(OtherChild, Child, parent, metadata=MetaData())
-
-    def test_refuses_a_foreign_key_to_a_table_compiled_in_other_metadata(self) -> None:
-        compile_model(Child, metadata=MetaData())
-        parent = self.parent_for("children.parent_id")
+        parent = parent_for(foreign_key)
 
         with pytest.raises(
-            InvalidType, match=r"ParentRow\.children.*'children\.parent_id'.*candidates: \[\]"
+            InvalidType, match=r"ParentRow\.children.*write table\.column or type the relation"
         ):
-            compile_all(OtherChild, parent, metadata=MetaData())
+            compile_all(*children, parent, metadata=MetaData())
 
-    def test_refuses_an_annotated_target_compiled_only_in_other_metadata(self) -> None:
-        compile_model(Child, metadata=MetaData())
+    @pytest.mark.parametrize(
+        ("foreign_key", "children"),
+        [
+            pytest.param("children.parent_id", (OtherChild,), id="missing-table"),
+            pytest.param("children.missing_id", (Child,), id="missing-column"),
+        ],
+    )
+    def test_refuses_a_qualified_foreign_key_without_a_matching_column(
+        self, parent_for: ParentFactory, foreign_key: str, children: tuple[type, ...]
+    ) -> None:
+        parent = parent_for(foreign_key)
+
+        with pytest.raises(InvalidType, match=rf"ParentRow\.children.*'{foreign_key}'"):
+            compile_all(*children, parent, metadata=MetaData())
+
+    def test_refuses_a_pending_relation_whose_target_is_absent(
+        self, parent_for: ParentFactory
+    ) -> None:
         metadata = MetaData()
-        compile_model(self.parent_for("parent_id", list[Child]), metadata=metadata)
+        compile_model(parent_for("parent_id", list[Child]), metadata=metadata)
 
         with pytest.raises(
             InvalidType,
@@ -400,71 +456,203 @@ class TestFqForeignKeyOtmCompilation:
         ],
     )
     def test_refuses_a_foreign_key_that_disagrees_with_the_annotated_target(
-        self, foreign_key: str, match: str
+        self, parent_for: ParentFactory, foreign_key: str, match: str
     ) -> None:
-        parent = self.parent_for(foreign_key, list[Child])
+        parent = parent_for(foreign_key, list[Child])
 
         with pytest.raises(InvalidType, match=match):
             compile_all(OtherChild, parent, metadata=MetaData(schema="warehouse"))
 
     @pytest.mark.parametrize(
-        ("foreign_key", "schema", "children", "expected", "annotation"),
+        ("foreign_key", "schema", "annotation", "expected"),
         [
-            (
+            pytest.param(
                 "warehouse.children.parent_id",
                 "warehouse",
-                (OtherChild, Child),
-                "warehouse.children",
                 list[dict[str, object]],
+                "warehouse.children",
+                id="schema-qualified",
             ),
-            (
+            pytest.param(
                 "children.parent_id",
                 "warehouse",
-                (OtherChild, Child),
-                "warehouse.children",
                 list[dict[str, object]],
+                "warehouse.children",
+                id="default-schema",
             ),
-            ("parent_id", None, (Child,), "children", list[dict[str, object]]),
-            ("parent_id", None, (OtherChild, Child), "children", list[Child]),
+            pytest.param("parent_id", None, list[Child], "children", id="annotated-target"),
         ],
-        ids=("schema-qualified", "default-schema", "single-column-match", "annotated-target"),
     )
     def test_resolves_the_same_foreign_key_target_in_both_read_paths(
         self,
+        parent_for: ParentFactory,
         foreign_key: str,
         schema: str | None,
-        children: tuple[type, ...],
-        expected: str,
         annotation: Any,
+        expected: str,
     ) -> None:
         metadata = MetaData(schema=schema)
-        parent = self.parent_for(foreign_key, annotation)
+        parent = parent_for(foreign_key, annotation)
 
-        compile_all(*children, parent, metadata=metadata)
+        compile_all(OtherChild, Child, parent, metadata=metadata)
 
         mapper = cast(Any, get_compiled(parent, metadata=metadata)).__mapper__
-        core = get_compiled_core(parent, metadata=metadata)
-        assert core is not None
-        (step,) = core._get_plan("default").relation_steps
+        (step,) = get_compiled_core(parent, metadata=metadata)._get_plan("default").relation_steps
         assert (
             mapper.relationships["children"].mapper.local_table.fullname,
             step.target_table.fullname,
         ) == (expected, expected)
 
-    @staticmethod
-    def parent_for(foreign_key: str, annotation: Any = list[dict[str, object]]) -> type[BaseModel]:
-        return type(
-            "ParentRow",
-            (BaseModel,),
-            {
-                "__tablename__": Parent.__tablename__,
-                "__annotations__": {"id": int, "children": annotation},
-                "id": ColumnField(primary_key=True),
-                "children": RelationField(
-                    foreign_key=foreign_key, cardinality=Cardinality.ONE_TO_MANY
-                ),
-            },
+    def test_both_read_paths_select_the_declared_column_when_two_foreign_keys_exist(
+        self, parent_for: ParentFactory
+    ) -> None:
+        metadata = MetaData()
+        parent = parent_for("parent_id", list[RequestedChild])
+
+        compile_all(parent, metadata=metadata)
+
+        mapper = cast(Any, get_compiled(parent, metadata=metadata)).__mapper__
+        (step,) = get_compiled_core(parent, metadata=metadata)._get_plan("default").relation_steps
+        assert (
+            {remote.key for _, remote in mapper.relationships["children"].local_remote_pairs},
+            step.fk_col,
+        ) == ({"parent_id"}, "parent_id")
+
+    def test_many_to_one_requires_an_owner_column_referencing_the_target(self) -> None:
+        with pytest.raises(InvalidType, match=r"Receipt\.customer has no column declaring"):
+            compile_all(Receipt, metadata=MetaData())
+
+    def test_many_to_one_matches_an_owner_foreign_key_in_the_default_schema(self) -> None:
+        metadata = MetaData(schema="warehouse")
+
+        compile_all(CustomerReceipt, metadata=metadata)
+
+        core = get_compiled_core(CustomerReceipt, metadata=metadata)
+        (step,) = core._get_plan("default").relation_steps
+        assert (step.target_table.fullname, step.fk_col, step.pk_col) == (
+            "warehouse.customers",
+            "customer_id",
+            "id",
         )
+
+    @pytest.mark.parametrize(
+        ("link", "foreign_key", "annotation", "secondary", "match"),
+        [
+            pytest.param(
+                ChildLink,
+                "owner_id",
+                list[OtherChild],
+                "child_links",
+                r"children.*OtherChild.*children",
+                id="typed-target-disagrees",
+            ),
+            pytest.param(
+                ExtraTargetLink,
+                "owner_id",
+                list[Child],
+                "child_links",
+                r"children.*\['children', 'other_children'\].*one target",
+                id="two-targets",
+            ),
+            pytest.param(
+                WrongOwnerLink,
+                "owner_id",
+                list[Child],
+                "child_links",
+                r"children.*owner_id.*parents",
+                id="wrong-owner",
+            ),
+            pytest.param(
+                ChildLink,
+                "missing_id",
+                list[Child],
+                "child_links",
+                r"children.*missing_id.*parents",
+                id="missing-owner-column",
+            ),
+            pytest.param(
+                ChildLink,
+                "parents.owner_id",
+                list[Child],
+                "child_links",
+                r"children.*parents.owner_id.*child_links",
+                id="wrong-fk-table",
+            ),
+            pytest.param(
+                ChildLink,
+                "owner_id",
+                list[ChildEvent],
+                "child_links",
+                r"children targets ChildEvent, which has no table of its own",
+                id="tableless-target",
+            ),
+            pytest.param(
+                MissingTargetColumnLink,
+                "owner_id",
+                list[Child],
+                "child_links",
+                r"children.*no target",
+                id="missing-target-column",
+            ),
+            pytest.param(
+                ChildLink,
+                "owner_id",
+                list[Child],
+                None,
+                r"children.*declare secondary",
+                id="missing-secondary",
+            ),
+        ],
+    )
+    def test_refuses_an_invalid_many_to_many_link(
+        self,
+        parent_for: ParentFactory,
+        link: type,
+        foreign_key: str,
+        annotation: Any,
+        secondary: str | None,
+        match: str,
+    ) -> None:
+        parent = parent_for(
+            foreign_key, annotation, cardinality=Cardinality.MANY_TO_MANY, secondary=secondary
+        )
+
+        with pytest.raises(InvalidType, match=match):
+            compile_all(link, Child, OtherChild, parent, metadata=MetaData())
+
+    def test_many_to_many_needs_its_association_model(self, parent_for: ParentFactory) -> None:
+        parent = parent_for(
+            "owner_id",
+            list[Child],
+            cardinality=Cardinality.MANY_TO_MANY,
+            secondary="child_links",
+        )
+
+        with pytest.raises(
+            InvalidType, match=r"children.*'child_links'.*pass the association model"
+        ):
+            compile_all(parent, metadata=MetaData())
+
+    def test_many_to_many_resolves_its_link_in_the_default_schema(
+        self, parent_for: ParentFactory
+    ) -> None:
+        metadata = MetaData(schema="warehouse")
+        parent = parent_for(
+            "warehouse.child_links.owner_id",
+            list[Child],
+            cardinality=Cardinality.MANY_TO_MANY,
+            secondary="child_links",
+        )
+
+        compile_all(ChildLink, parent, metadata=metadata)
+
+        mapper = cast(Any, get_compiled(parent, metadata=metadata)).__mapper__
+        core = get_compiled_core(parent, metadata=metadata)
+        (step,) = core._get_plan("default").relation_steps
+        assert (
+            mapper.relationships["children"].secondary.fullname,
+            step.target_table.fullname,
+        ) == ("warehouse.child_links", "warehouse.children")
 
     def test_projection_does_not_compile_the_tableless_event(self) -> None:
         compile_all(_FqRecordWithEventProjection)

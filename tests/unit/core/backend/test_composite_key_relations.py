@@ -50,7 +50,7 @@ class AcmeCompositeParent(BaseModel):
     account_id: int = ColumnField(primary_key=True)
     id: int = ColumnField(primary_key=True, unique=True)
     children: list[dict[str, object]] = RelationField(
-        foreign_key="parent_id", cardinality=Cardinality.ONE_TO_MANY, profiles=("kids",)
+        foreign_key="ck_children.parent_id", cardinality=Cardinality.ONE_TO_MANY, profiles=("kids",)
     )
 
 
@@ -83,7 +83,7 @@ class _Author(BaseModel):
     __tablename__ = "ck_authors"
     id: int = ColumnField(primary_key=True)
     books: list[dict[str, object]] = RelationField(
-        foreign_key="author_id", cardinality=Cardinality.ONE_TO_MANY
+        foreign_key="ck_books.author_id", cardinality=Cardinality.ONE_TO_MANY
     )
 
 

@@ -161,7 +161,7 @@ class _Ticket(BaseModel):
         foreign_key="typed_customers.id", cardinality=Cardinality.MANY_TO_ONE
     )
     tags: list[dict[str, Any]] = RelationField(
-        foreign_key="ticket_id",
+        foreign_key="typed_tags.ticket_id",
         cardinality=Cardinality.ONE_TO_MANY,
         profiles=("with_tags",),
         depends_on=("typed_tags:ticket_id",),
