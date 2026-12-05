@@ -12,6 +12,7 @@ Every one of them shows secret-named entries of its fields as ``***``.
 from __future__ import annotations
 
 from collections.abc import Callable
+from inspect import getattr_static
 from reprlib import recursive_repr
 from typing import Any, ClassVar, dataclass_transform
 
@@ -70,6 +71,20 @@ class _BoundPostInit(_PostInit):
         self._run(self._instance)
 
 
+class _InheritedPostInit:
+    """Resolve the inherited hook during class creation.
+
+    Python calls ``__set_name__`` once the MRO is available and before msgspec
+    captures ``__post_init__`` for construction and decoding.
+    """
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        delattr(owner, name)
+        hook = getattr_static(owner, name, None)
+        if hook is not ensure_redacted and not isinstance(hook, _CheckedPostInit):
+            setattr(owner, name, ensure_redacted)
+
+
 class _RedactingStructMeta(msgspec.StructMeta):
     """Keep redaction active through struct inheritance.
 
@@ -87,34 +102,11 @@ class _RedactingStructMeta(msgspec.StructMeta):
         user_post_init = namespace.get("__post_init__")
         if user_post_init is not None:
             namespace["__post_init__"] = _CheckedPostInit(user_post_init)
-        elif "__post_init__" in namespace or not cls._inherits_loom_hook(bases):
+        elif "__post_init__" in namespace:
             namespace["__post_init__"] = ensure_redacted
+        else:
+            namespace["__post_init__"] = _InheritedPostInit()
         return super().__new__(cls, name, bases, namespace, **kwargs)
-
-    @staticmethod
-    def _inherits_loom_hook(bases: tuple[type, ...]) -> bool:
-        """Check whether the first ``__post_init__`` in the C3 merge is a Loom hook.
-
-        Each pending sequence contains the classes it still requires in order.
-        Only a head absent from every tail can be next in the MRO. If no head
-        qualifies, class creation itself will report the inconsistent hierarchy.
-        """
-        pending = [base.__mro__ for base in bases]
-        if bases:
-            pending.append(bases)
-
-        while pending:
-            tails = {id(ancestor) for order in pending for ancestor in order[1:]}
-            head = next((order[0] for order in pending if id(order[0]) not in tails), None)
-            if head is None:
-                return False
-            if "__post_init__" in vars(head):
-                hook = vars(head)["__post_init__"]
-                return hook is ensure_redacted or isinstance(hook, _CheckedPostInit)
-
-            pending = [order[1:] if order[0] is head else order for order in pending]
-            pending = [order for order in pending if order]
-        return False
 
 
 class _MaskedDisplay:

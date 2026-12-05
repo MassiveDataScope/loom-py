@@ -3,8 +3,8 @@
 ## 💥 Breaking
 
 - **model:** Frozen struct subclasses with no `__post_init__` declaration inherit the
-  hook that wins Python's method resolution order when that hook is a Loom hook.
-  A winning foreign hook or the absence of an inherited hook uses Loom's redaction-only
+  hook Python lookup selects when it is a Loom hook.
+  When lookup selects a foreign hook or finds no hook, Loom uses its redaction-only
   fallback. Inherited Loom hooks check redaction on the concrete subclass. Constructors
   and decoders can now reject previously accepted input through an ancestor's validator.
   **Migration:** Supply values that satisfy inherited validators when constructing or decoding a subclass.
