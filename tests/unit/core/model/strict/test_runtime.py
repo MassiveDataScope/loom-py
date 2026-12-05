@@ -12,6 +12,8 @@ from loom.core.model import LoomFrozenStruct, StrictStruct
 from loom.core.model.redaction import Secret
 from loom.testing import make
 
+_QUANTITY_ERROR = "^quantity must be positive$"
+
 
 class Quote(StrictStruct):
     amount_cents: int
@@ -60,6 +62,10 @@ class MixedDraft(DraftMixin, DraftOrder):
     pass
 
 
+class ParentFirstDraft(DraftOrder, DraftMixin):
+    pass
+
+
 class TestStrictStructRuntime:
     def test_strict_struct_is_frozen_keyword_only_closed_and_redacted(self) -> None:
         with pytest.raises(msgspec.ValidationError, match="unknown field"):
@@ -90,15 +96,31 @@ class TestStrictStructRuntime:
 
     @pytest.mark.parametrize(
         "model",
-        [pytest.param(DraftOrder, id="child"), pytest.param(SavedDraft, id="grandchild")],
+        [
+            pytest.param(DraftOrder, id="child"),
+            pytest.param(SavedDraft, id="grandchild"),
+            pytest.param(ParentFirstDraft, id="parent_first"),
+        ],
     )
     def test_inherited_post_init_validates_quantity(self, model: type[DraftOrder]) -> None:
-        with pytest.raises(InvalidValue, match="^quantity must be positive$"):
+        with pytest.raises(InvalidValue, match=_QUANTITY_ERROR):
             make(model, quantity=0)
+
+    def test_parent_first_post_init_validates_decoded_quantity(self) -> None:
+        with pytest.raises(msgspec.ValidationError, match=_QUANTITY_ERROR) as wrapped:
+            msgspec.json.decode(b'{"quantity": 0}', type=ParentFirstDraft)
+
+        assert isinstance(wrapped.value.__cause__, InvalidValue)
+
+    def test_mixin_first_post_init_skips_parent_validation(self) -> None:
+        draft = make(MixedDraft, quantity=0)
+
+        assert draft.quantity == 0
 
     @pytest.mark.parametrize(
         "model",
-        [pytest.param(DraftOrder, id="inherited_hook"), pytest.param(MixedDraft, id="mixin")],
+        (DraftOrder, MixedDraft, ParentFirstDraft),
+        ids=("inherited_hook", "mixin_first", "parent_first"),
     )
     def test_post_init_checks_redaction_of_new_fields(self, model: type[DraftOrder]) -> None:
         with pytest.raises(InvalidType, match="^token must be Secret$"):

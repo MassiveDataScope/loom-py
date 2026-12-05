@@ -2,6 +2,13 @@
 
 ## 💥 Breaking
 
+- **model:** Frozen struct subclasses with no `__post_init__` declaration inherit the
+  hook that wins Python's method resolution order when that hook is a Loom hook.
+  A winning foreign hook or the absence of an inherited hook uses Loom's redaction-only
+  fallback. Inherited Loom hooks check redaction on the concrete subclass. Constructors
+  and decoders can now reject previously accepted input through an ancestor's validator.
+  **Migration:** Supply values that satisfy inherited validators when constructing or decoding a subclass.
+
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.
   **Migration:** Replace `build_repository_registration_module` with
@@ -353,9 +360,6 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
-
-- **model:** frozen struct subclasses without their own `__post_init__` run inherited
-  Loom validation, including redaction checks on fields added by the subclass.
 
 - **rest:** a Lambda function serving generated CRUD routes on DynamoDB can start when another
   function serves a sibling interface over the same model, including a hand-declared generated list route.

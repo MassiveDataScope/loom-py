@@ -93,21 +93,28 @@ class _RedactingStructMeta(msgspec.StructMeta):
 
     @staticmethod
     def _inherits_loom_hook(bases: tuple[type, ...]) -> bool:
-        """Whether every inherited ``__post_init__`` is one this metaclass installed.
+        """Check whether the first ``__post_init__`` in the C3 merge is a Loom hook.
 
-        Inheriting it keeps the ancestor's validation, and the redaction check runs
-        on the concrete instance. A foreign hook could shadow it, so the class then
-        gets the redaction-only hook.
+        Each pending sequence contains the classes it still requires in order.
+        Only a head absent from every tail can be next in the MRO. If no head
+        qualifies, class creation itself will report the inconsistent hierarchy.
         """
-        hooks = [
-            vars(ancestor)["__post_init__"]
-            for base in bases
-            for ancestor in base.__mro__
-            if "__post_init__" in vars(ancestor)
-        ]
-        return bool(hooks) and all(
-            hook is ensure_redacted or isinstance(hook, _CheckedPostInit) for hook in hooks
-        )
+        pending = [base.__mro__ for base in bases]
+        if bases:
+            pending.append(bases)
+
+        while pending:
+            tails = {id(ancestor) for order in pending for ancestor in order[1:]}
+            head = next((order[0] for order in pending if id(order[0]) not in tails), None)
+            if head is None:
+                return False
+            if "__post_init__" in vars(head):
+                hook = vars(head)["__post_init__"]
+                return hook is ensure_redacted or isinstance(hook, _CheckedPostInit)
+
+            pending = [order[1:] if order[0] is head else order for order in pending]
+            pending = [order for order in pending if order]
+        return False
 
 
 class _MaskedDisplay:
