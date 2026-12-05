@@ -3,16 +3,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from loom.core.errors import InvalidType
+from sqlalchemy import and_, event, inspect
+from sqlalchemy.orm import Session, foreign, relationship
+
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.enums import Cardinality
 from loom.core.model.inference import Annotation
 from loom.core.model.introspection import ModelDeclaration
 from loom.stores.sqlalchemy.core_model import CoreRelationStep
 
 if TYPE_CHECKING:
-    from sqlalchemy import Column, Table
+    from sqlalchemy import Column, ColumnElement, Table
+    from sqlalchemy.orm import Mapper
 
     from loom.core.model.relation import Relation
+    from loom.core.model.scoped import ScopedTables
     from loom.stores.sqlalchemy.schema import _Compilation
 
 
@@ -76,7 +81,7 @@ class RelationResolver:
             target_table=table,
             target_cols=tuple(table.c[col] for col in fields if col in table.c),
             related_struct=join.target,
-            owner_pk_col=self._owner_pk,
+            owner_pk_col=ModelDeclaration(self.owner).id_attribute,
             join_columns=join.columns,
             secondary_table=join.secondary,
             secondary_join_columns=join.secondary_columns,
@@ -86,10 +91,6 @@ class RelationResolver:
     def _foreign_key(self) -> ForeignKeyReference:
         """The relation's foreign key, resolved in the compilation schema."""
         return ForeignKeyReference.parse(self.relation.foreign_key, self._schema)
-
-    @property
-    def _owner_pk(self) -> str:
-        return ModelDeclaration(self.owner).id_attribute
 
     @property
     def _field(self) -> str:
@@ -120,7 +121,11 @@ class RelationResolver:
             local, remote = self._many_to_one_columns(table)
             return _RelationJoin(target, self._constraint_pairs(owner.c[local], table, remote))
         foreign = table.c[column]
-        pairs = self._constraint_pairs(foreign, owner) or ((foreign, owner.c[self._owner_pk]),)
+        pairs = self._constraint_pairs(foreign, owner)
+        if not pairs:
+            raise InvalidType(
+                f"{self._field} needs {table.fullname}.{column} to reference {owner.fullname}"
+            )
         return _RelationJoin(target, tuple((local, remote) for remote, local in pairs))
 
     def _constraint_pairs(
@@ -176,7 +181,31 @@ class RelationResolver:
     def _through_secondary(self, model: type | None) -> _RelationJoin:
         secondary = self._secondary_table()
         owner_pairs = self._secondary_owner_pairs(secondary)
-        links = self._secondary_links(secondary, owner_pairs[0][0].key)
+        target_fk, reference = self._secondary_target_reference(secondary, owner_pairs[0][0].key)
+        target = self._compiled_secondary_target(secondary, reference)
+        if model is not None and model is not target:
+            raise InvalidType(
+                f"{self._field} targets {model.__name__}, "
+                f"but {secondary.fullname!r} links to {reference.table!r}"
+            )
+        return _RelationJoin(
+            target,
+            tuple((local, link) for link, local in owner_pairs),
+            secondary,
+            self._constraint_pairs(
+                secondary.c[target_fk], self.compilation.model_tables[target], reference.column
+            ),
+        )
+
+    def _secondary_target_reference(
+        self, secondary: Table, owner_fk: str
+    ) -> tuple[str, ForeignKeyReference]:
+        model = self.compilation.models[secondary.fullname]
+        links = [
+            (name, ForeignKeyReference.parse(foreign_key, self._schema))
+            for name, info in ModelDeclaration(model).column_fields.items()
+            if name != owner_fk and (foreign_key := info.field.foreign_key) is not None
+        ]
         tables = {reference.table for _, reference in links}
         if len(tables) > 1:
             raise InvalidType(
@@ -193,7 +222,9 @@ class RelationResolver:
             raise InvalidType(
                 f"{self._field} declares no target foreign key on {secondary.fullname!r}"
             )
-        ((target_fk, reference),) = links
+        return links[0]
+
+    def _compiled_secondary_target(self, secondary: Table, reference: ForeignKeyReference) -> type:
         target = self.compilation.models.get(reference.table)
         if target is None:
             raise InvalidType(
@@ -206,17 +237,7 @@ class RelationResolver:
                 f"{self._field} target table {reference.table!r} through {secondary.fullname!r} "
                 f"has no column {reference.column!r}"
             )
-        if model is not None and model is not target:
-            raise InvalidType(
-                f"{self._field} targets {model.__name__}, "
-                f"but {secondary.fullname!r} links to {reference.table!r}"
-            )
-        return _RelationJoin(
-            target,
-            tuple((local, link) for link, local in owner_pairs),
-            secondary,
-            self._constraint_pairs(secondary.c[target_fk], table, reference.column),
-        )
+        return target
 
     def _secondary_table(self) -> Table:
         name = self.relation.secondary
@@ -249,21 +270,11 @@ class RelationResolver:
             )
         return pairs
 
-    def _secondary_links(
-        self, secondary: Table, owner_fk: str
-    ) -> list[tuple[str, ForeignKeyReference]]:
-        model = self.compilation.models[secondary.fullname]
-        return [
-            (name, ForeignKeyReference.parse(foreign_key, self._schema))
-            for name, info in ModelDeclaration(model).column_fields.items()
-            if name != owner_fk and (foreign_key := info.field.foreign_key) is not None
-        ]
-
     def _many_to_one_columns(self, target: Table) -> tuple[str, str]:
         reference = self._foreign_key
-        fields = ModelDeclaration(self.owner).column_fields
         if not reference.qualified:
             return reference.column, self._owner_column_target(target, reference.column)
+        fields = ModelDeclaration(self.owner).column_fields
         candidates = [
             name
             for name, info in fields.items()
@@ -292,3 +303,131 @@ class RelationResolver:
                 f"to {target.fullname!r}"
             )
         return reference.column
+
+
+_SCOPE_PAIRS = "loom_scope_pairs"
+
+
+@dataclass(frozen=True, slots=True)
+class RelationMapping:
+    """Map a directed join and protect scope columns from relationship writes."""
+
+    step: CoreRelationStep
+    declaration: Relation
+    scoped: ScopedTables
+
+    def attach(self, mapper: Mapper[Any], target: type) -> None:
+        """Map the resolved join and register scope validation where needed."""
+        step = self.step
+        scope_pairs = self._scope_pairs
+        foreign_columns = set(step.foreign_key_columns)
+        writable = foreign_columns.difference(scope_pairs)
+        viewonly = not writable
+        rel = self.declaration
+        info: dict[str, Any] = {"profiles": rel.profiles, "depends_on": rel.depends_on}
+        if scope_pairs and writable:
+            info[_SCOPE_PAIRS] = tuple(scope_pairs.values())
+        mapper.add_property(
+            step.attr,
+            relationship(
+                target,
+                lazy="noload",
+                uselist=step.uselist,
+                info=info,
+                back_populates=rel.back_populates,
+                primaryjoin=self._primary_join(writable or foreign_columns),
+                secondary=step.secondary_table,
+                secondaryjoin=self._secondary_join,
+                foreign_keys=step.foreign_key_columns if step.secondary_table is not None else (),
+                remote_side=self._remote_side,
+                viewonly=viewonly,
+            ),
+        )
+        if viewonly:
+            attribute = getattr(mapper.class_, step.attr)
+            event.listen(attribute, "append" if step.uselist else "set", self._validate_assignment)
+
+    @property
+    def _secondary_join(self) -> ColumnElement[bool] | None:
+        if self.step.secondary_table is None:
+            return None
+        return and_(*(link == target for link, target in self.step.secondary_join_columns))
+
+    @property
+    def _scope_pairs(self) -> dict[Column[Any], tuple[Column[Any], Column[Any]]]:
+        step = self.step
+        if step.secondary_table is not None:
+            return {}
+        foreign_columns = step.foreign_key_columns
+        table = foreign_columns[0].table
+        scoped = self.scoped.get((table.schema, table.name))
+        if scoped is None:
+            return {}
+        scope_names = {scope.column for scope in scoped.scopes}
+        return {
+            column: pair
+            for column, pair in zip(foreign_columns, step.join_columns, strict=True)
+            if column.key in scope_names
+        }
+
+    @property
+    def _remote_side(self) -> tuple[Column[Any], ...]:
+        step = self.step
+        if (
+            step.cardinality is Cardinality.MANY_TO_ONE
+            and step.join_columns[0][0].table is step.target_table
+        ):
+            return tuple(remote for _, remote in step.join_columns)
+        return ()
+
+    def _primary_join(self, foreign_columns: set[Column[Any]]) -> ColumnElement[bool]:
+        step = self.step
+        if step.secondary_table is not None:
+            return and_(*(owner == link for owner, link in step.join_columns))
+        return and_(
+            *(
+                (foreign(owner) if owner in foreign_columns else owner)
+                == (foreign(target) if target in foreign_columns else target)
+                for owner, target in step.join_columns
+            )
+        )
+
+    def _validate_assignment(self, owner: Any, target: Any, *event_args: Any) -> None:
+        if target is not None:
+            self._require_matching_scope(
+                owner, target, self.step.attr, tuple(self._scope_pairs.values())
+            )
+
+    @staticmethod
+    def validate_pending_scopes(session: Session, flush_context: Any, instances: Any) -> None:
+        """Reject assigned relations that disagree with the foreign row's scope."""
+        for owner in session.new.union(session.dirty):
+            state = inspect(owner)
+            for relationship_property in state.mapper.relationships:
+                pairs = relationship_property.info.get(_SCOPE_PAIRS)
+                if not pairs:
+                    continue
+                for target in state.attrs[relationship_property.key].history.added:
+                    if target is not None:
+                        RelationMapping._require_matching_scope(
+                            owner, target, relationship_property.key, pairs
+                        )
+
+    @staticmethod
+    def _require_matching_scope(
+        owner: Any,
+        target: Any,
+        name: str,
+        pairs: tuple[tuple[Column[Any], Column[Any]], ...],
+    ) -> None:
+        for local, remote in pairs:
+            owner_scope = getattr(owner, local.key)
+            target_scope = getattr(target, remote.key)
+            if owner_scope != target_scope:
+                raise InvalidValue(
+                    f"{owner.__struct_cls__.__name__}.{name}: "
+                    f"owner scope {owner_scope!r} differs from target scope {target_scope!r}"
+                )
+
+
+event.listen(Session, "before_flush", RelationMapping.validate_pending_scopes)

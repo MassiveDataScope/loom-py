@@ -41,11 +41,17 @@
   Many-to-one relations declared with a qualified destination raise `InvalidType`
   when multiple owner columns declare the referenced foreign key. The error names
   the candidate columns and suggests declaring the owner column directly.
-  ORM and Core use every join column in a composite foreign key, including the
-  tenant column on scoped relations. Core also follows the actual referenced
-  owner column when one-to-many or many-to-many foreign keys point to a unique
-  owner column.
-  One-to-many joins use the foreign-key column named by the relation. Many-to-many relations require the
+  ORM, Core and SQL projection loaders use every resolved join column, including
+  the tenant column on scoped relations. Relationship assignment preserves the
+  foreign row's scope and raises `InvalidValue` when the assigned scopes differ.
+  A direct relationship that joins solely on scope columns is read-only and
+  checks scope at assignment. Core follows the referenced unique owner column
+  for one-to-one, one-to-many and many-to-many reads. SQL projections follow the
+  same alternate keys, association links and named owner foreign keys.
+  Self-referential many-to-one relationships load the parent, and self-referential
+  many-to-many relationships use both directed joins through the association table.
+  One-to-one and one-to-many relations raise `InvalidType` when the named target
+  column does not reference the owner. Many-to-many relations require the
   association model among the roots, and their `foreign_key` names the association
   column that points at the owner. A link table with two target tables is refused
   independently of which target models have been compiled. Multiple target

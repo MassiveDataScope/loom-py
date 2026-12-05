@@ -11,9 +11,8 @@ from collections import defaultdict
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, Select, Table, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.selectable import FromClause
 
 from loom.core.errors import InternalError
 from loom.core.projection.loaders import (
@@ -22,6 +21,7 @@ from loom.core.projection.loaders import (
     JoinFieldsLoader,
     is_projection_descriptor,
 )
+from loom.stores.sqlalchemy.core_model import CoreRelationStep
 
 
 class ProjectionLoader(Protocol):
@@ -42,26 +42,67 @@ class ProjectionLoader(Protocol):
         ...
 
 
+class SqlProjection:
+    """Select target rows through the compiled relation, keyed by owner identity."""
+
+    __slots__ = ("_step",)
+
+    def __init__(self, step: CoreRelationStep) -> None:
+        self._step = step
+
+    def build_loader(self, loader: Any) -> Any:
+        """Build a SQL loader for a registered descriptor and pass custom loaders through."""
+        for klass in type(loader).__mro__:
+            factory = _SQL_LOADER_FACTORIES.get(klass)
+            if factory is not None:
+                return factory(loader, self)
+        if is_projection_descriptor(loader):
+            raise InternalError(
+                f"Projection descriptor {type(loader).__name__} has no SQL-path loader "
+                "factory registered; add one to _SQL_LOADER_FACTORIES in "
+                "loom.stores.sqlalchemy.loaders."
+            )
+        return loader
+
+    @property
+    def target_table(self) -> Table:
+        """The target supplying the projected fields."""
+        return self._step.target_table
+
+    def select(
+        self, parent_ids: Sequence[object], *values: ColumnElement[Any]
+    ) -> Select[*tuple[Any, ...]]:
+        """Filter the resolved join by owner identity and return the selected values."""
+        step = self._step
+        owner = step.join_columns[0][0].table.alias()
+        owner_id = owner.c[step.owner_pk_col]
+        destination = (
+            step.secondary_table if step.secondary_table is not None else step.target_table
+        )
+        joined = owner.join(
+            destination,
+            and_(*(owner.c[local.key] == remote for local, remote in step.join_columns)),
+        )
+        if step.secondary_table is not None:
+            joined = step.join_target(joined)
+        return select(owner_id, *values).select_from(joined).where(owner_id.in_(parent_ids))
+
+
 class _SqlCountLoader:
     """SQL loader that counts related rows per parent id."""
 
-    __slots__ = ("_table", "_fk_col")
+    __slots__ = ("_projection",)
 
-    def __init__(self, descriptor: CountLoader, table: FromClause, fk_col: str) -> None:
-        self._table = table
-        self._fk_col = fk_col
+    def __init__(self, projection: SqlProjection) -> None:
+        self._projection = projection
 
     async def load_many(
         self, session: AsyncSession, parent_ids: Sequence[object]
     ) -> dict[object, int]:
         if not parent_ids:
             return {}
-        fk_column = self._table.c[self._fk_col]
-        stmt = (
-            select(fk_column, func.count().label("count"))
-            .where(fk_column.in_(list(parent_ids)))
-            .group_by(fk_column)
-        )
+        stmt = self._projection.select(parent_ids, func.count().label("count"))
+        stmt = stmt.group_by(stmt.selected_columns[0])
         rows = await session.execute(stmt)
         return {row[0]: int(row[1]) for row in rows.all()}
 
@@ -69,42 +110,36 @@ class _SqlCountLoader:
 class _SqlExistsLoader:
     """SQL loader that checks existence of related rows per parent id."""
 
-    __slots__ = ("_table", "_fk_col")
+    __slots__ = ("_projection",)
 
-    def __init__(self, descriptor: ExistsLoader, table: FromClause, fk_col: str) -> None:
-        self._table = table
-        self._fk_col = fk_col
+    def __init__(self, projection: SqlProjection) -> None:
+        self._projection = projection
 
     async def load_many(
         self, session: AsyncSession, parent_ids: Sequence[object]
     ) -> dict[object, bool]:
         if not parent_ids:
             return {}
-        fk_column = self._table.c[self._fk_col]
-        stmt = select(fk_column).where(fk_column.in_(list(parent_ids))).distinct()
-        rows = await session.execute(stmt)
+        rows = await session.execute(self._projection.select(parent_ids).distinct())
         return {row[0]: True for row in rows.all()}
 
 
 class _SqlJoinFieldsLoader:
     """SQL loader that fetches selected columns from a related table, grouped by parent."""
 
-    __slots__ = ("_table", "_fk_col", "_value_columns")
+    __slots__ = ("_projection", "_value_columns")
 
-    def __init__(self, descriptor: JoinFieldsLoader, table: FromClause, fk_col: str) -> None:
-        self._table = table
-        self._fk_col = fk_col
-        self._value_columns = descriptor.value_columns
+    def __init__(self, projection: SqlProjection, value_columns: tuple[str, ...]) -> None:
+        self._projection = projection
+        self._value_columns = value_columns
 
     async def load_many(
         self, session: AsyncSession, parent_ids: Sequence[object]
     ) -> dict[object, list[dict[str, Any]]]:
         if not parent_ids:
             return {}
-        fk_column = self._table.c[self._fk_col]
-        selected = [fk_column] + [self._table.c[col] for col in self._value_columns]
-        stmt = select(*selected).where(fk_column.in_(list(parent_ids)))
-        rows = await session.execute(stmt)
+        selected = [self._projection.target_table.c[col] for col in self._value_columns]
+        rows = await session.execute(self._projection.select(parent_ids, *selected))
         grouped: dict[object, list[dict[str, Any]]] = defaultdict(list)
         for row in rows.all():
             parent_id = row[0]
@@ -113,46 +148,13 @@ class _SqlJoinFieldsLoader:
         return dict(grouped)
 
 
-_SqlLoaderFactory = Callable[[Any, FromClause, str], Any]
+_SqlLoaderFactory = Callable[[Any, SqlProjection], Any]
 
 _SQL_LOADER_FACTORIES: dict[type, _SqlLoaderFactory] = {
-    CountLoader: _SqlCountLoader,
-    ExistsLoader: _SqlExistsLoader,
-    JoinFieldsLoader: _SqlJoinFieldsLoader,
+    CountLoader: lambda _descriptor, projection: _SqlCountLoader(projection),
+    ExistsLoader: lambda _descriptor, projection: _SqlExistsLoader(projection),
+    JoinFieldsLoader: lambda descriptor, projection: _SqlJoinFieldsLoader(
+        projection, descriptor.value_columns
+    ),
 }
 """SQL-path counterpart of every projection descriptor."""
-
-
-def _find_sql_loader_factory(loader_type: type) -> _SqlLoaderFactory | None:
-    """Look up the factory for *loader_type*, honouring descriptor subclasses."""
-    for klass in loader_type.__mro__:
-        factory = _SQL_LOADER_FACTORIES.get(klass)
-        if factory is not None:
-            return factory
-    return None
-
-
-def build_sql_loader(loader: Any, rel_step: Any) -> Any:
-    """Create an SQL-path loader from a public descriptor and a compiled relation step.
-
-    Args:
-        loader: A projection loader descriptor, or any custom loader.
-        rel_step: A ``CoreRelationStep`` providing ``target_table`` and ``fk_col``.
-
-    Returns:
-        The SQL loader built by the matching factory, or ``loader`` unchanged
-        when it is a custom loader.
-
-    Raises:
-        InternalError: When *loader* is a registered descriptor with no SQL-path factory.
-    """
-    factory = _find_sql_loader_factory(type(loader))
-    if factory is not None:
-        return factory(loader, rel_step.target_table, rel_step.fk_col)
-    if is_projection_descriptor(loader):
-        raise InternalError(
-            f"Projection descriptor {type(loader).__name__} has no SQL-path loader "
-            "factory registered; add one to _SQL_LOADER_FACTORIES in "
-            "loom.stores.sqlalchemy.loaders."
-        )
-    return loader

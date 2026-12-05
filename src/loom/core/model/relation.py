@@ -38,7 +38,10 @@ def RelationField(
     For a typed many-to-one relation, a bare ``foreign_key`` names a column on
     the owner. Its ``ColumnField(foreign_key=...)`` specifies the destination.
     A qualified ``table.column`` names the destination and requires exactly one
-    matching foreign-key column on the owner.
+    matching foreign-key column on the owner. For one-to-one and one-to-many
+    relations, it names the foreign-key column on the target. For many-to-many
+    relations, it names the column on the secondary table that references the
+    owner. These column names can be qualified with their table.
     """
     return cast(
         Any,

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from inspect import getattr_static
 from itertools import chain
 from typing import Any, Final, cast
 
@@ -42,7 +43,6 @@ from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB
 from sqlalchemy.dialects.postgresql import TSVECTOR as PG_TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import registry as sa_registry
-from sqlalchemy.orm import relationship
 from sqlalchemy.sql.naming import conv
 from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 
@@ -61,13 +61,22 @@ from loom.core.model.introspection import (
     RowScope,
 )
 from loom.core.model.privilege import READ_WRITE, Privilege
+from loom.core.model.projection import Projection
+from loom.core.model.relation import Relation
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.model.types import ColumnKind, ColumnType
+from loom.core.projection.loaders import (
+    ProjectionDescriptor,
+    build_memory_loader,
+    find_relation_name_for_loader,
+    is_projection_descriptor,
+)
 from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
 from loom.core.stores.catalog import StoreCatalog, StoreKey, store_of
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
-from loom.stores.sqlalchemy.relations import ForeignKeyReference, RelationResolver
+from loom.stores.sqlalchemy.loaders import SqlProjection
+from loom.stores.sqlalchemy.relations import ForeignKeyReference, RelationMapping, RelationResolver
 from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY, GuardTable
 
 _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
@@ -232,16 +241,15 @@ class _Compilation:
             staged = self._staged_models()
             requested = dict.fromkeys(ordered)
             steps = candidate._plan_models(staged | requested)
+            mappings = {
+                cls: relations
+                for cls, relations in steps.items()
+                if cls not in self.compiled or (cls in staged and relations)
+            }
             for cls, relations in steps.items():
-                if cls in requested or relations:
+                if cls in requested or cls in mappings:
                     candidate._compile_core_model(cls, relations)
-            candidate._map_models(
-                {
-                    cls: relations
-                    for cls, relations in steps.items()
-                    if cls not in self.compiled or (cls in staged and relations)
-                }
-            )
+            candidate._map_models(mappings)
 
     def _staged_models(self) -> dict[type, None]:
         """Columns-only mappings awaiting a Core plan, in publication order."""
@@ -327,19 +335,8 @@ class _Compilation:
         mapper = self.compiled[struct_cls].__mapper__
         relations = ModelDeclaration(struct_cls).relations
         for name, step in steps.items():
-            rel = relations[name]
-            mapper.add_property(
-                name,
-                relationship(
-                    self.compiled[step.related_struct],
-                    lazy="noload",
-                    uselist=step.uselist,
-                    info={"profiles": rel.profiles, "depends_on": rel.depends_on},
-                    back_populates=rel.back_populates,
-                    secondary=step.secondary_table,
-                    foreign_keys=step.foreign_key_columns(),
-                ),
-            )
+            mapping = RelationMapping(step, relations[name], self.scoped)
+            mapping.attach(mapper, self.compiled[step.related_struct])
 
     def _foreign_key_constraints(
         self,
@@ -394,21 +391,13 @@ class _Compilation:
         self, struct_cls: type, relation_steps: dict[str, CoreRelationStep]
     ) -> None:
         table = self.model_tables[struct_cls]
-        id_attr = ModelDeclaration(struct_cls).id_attribute
-        column_fields = ModelDeclaration(struct_cls).column_fields
-        relations = ModelDeclaration(struct_cls).relations
-        projections = ModelDeclaration(struct_cls).projections
+        declaration = ModelDeclaration(struct_cls)
+        column_fields = declaration.column_fields
+        columns = tuple(table.c[name] for name in column_fields if name in table.c)
+        profiles = _ProfileCompilation(struct_cls, columns, relation_steps).plans()
 
-        all_columns = tuple(table.c[name] for name in column_fields if name in table.c)
-
-        profiles = _collect_profiles(relations, projections)
-        profile_plans = _build_profile_plans(
-            profiles, all_columns, id_attr, relations, relation_steps, projections, struct_cls
-        )
-        _refuse_composite_key_loads(struct_cls, profile_plans)
-
-        core_model = CoreModel(struct_cls, table, id_attr, profile_plans)
-        for name, col in zip(column_fields, all_columns, strict=False):
+        core_model = CoreModel(struct_cls, table, declaration.id_attribute, profiles)
+        for name, col in zip(column_fields, columns, strict=False):
             setattr(core_model, name, col)
 
         self.core[struct_cls] = core_model
@@ -907,213 +896,104 @@ def reset_registry(
     _shared.reset(naming_convention)
 
 
-def _refuse_composite_key_loads(struct_cls: type, plans: dict[str, CoreProfilePlan]) -> None:
-    """Refuse relations and backend projections on a model with a composite primary key.
+@dataclass(frozen=True, slots=True)
+class _ProfileCompilation:
+    """Compile the selected relations and projections for each SQL read profile."""
 
-    The core loaders match loaded rows to their owner by ``CoreProfilePlan.id_attr``,
-    the first primary-key column, so on a composite key they attach rows to the
-    wrong owner.
-    """
-    key = ModelDeclaration(struct_cls).id_attributes
-    if len(key) == 1:
-        return
-    loads = _fields_loaded_by_key(plans)
-    if loads:
-        raise InvalidValue(
-            f"{struct_cls.__name__} has the composite primary key ({', '.join(key)}); the "
-            f"backend loads {', '.join(loads)} by its first key column only, so drop "
-            "them from the model and load them by hand"
-        )
+    struct_cls: type
+    columns: tuple[Column[Any], ...]
+    relation_steps: dict[str, CoreRelationStep]
 
+    def plans(self) -> dict[str, CoreProfilePlan]:
+        declaration = ModelDeclaration(self.struct_cls)
+        relations = declaration.relations
+        projections = declaration.projections
+        profiles = {"default"}
+        members: Iterator[Relation | Projection] = chain(relations.values(), projections.values())
+        for member in members:
+            profiles.update(member.profiles)
 
-def _fields_loaded_by_key(plans: dict[str, CoreProfilePlan]) -> list[str]:
-    relations = {step.attr for plan in plans.values() for step in plan.relation_steps}
-    projections = {
-        step.name
-        for plan in plans.values()
-        for level in plan.projection_plan.levels
-        for step in level
-        if not step.prefer_memory
-    }
-    return sorted(relations | projections)
+        plans = {}
+        for profile in profiles:
+            profile_steps = tuple(
+                self.relation_steps[name]
+                for name, rel in relations.items()
+                if profile in rel.profiles
+            )
+            loaded_relations = frozenset(step.attr for step in profile_steps)
+            projection_steps = {
+                name: self._projection_step(name, projection, loaded_relations)
+                for name, projection in projections.items()
+                if profile in projection.profiles
+            }
+            plans[profile] = CoreProfilePlan(
+                columns=self.columns,
+                relation_steps=profile_steps,
+                projection_plan=build_projection_plan_from_steps(projection_steps),
+                id_attr=declaration.id_attribute,
+            )
+        self._refuse_composite_key_loads(declaration.id_attributes, plans)
+        return plans
 
+    def _refuse_composite_key_loads(
+        self, key: tuple[str, ...], plans: dict[str, CoreProfilePlan]
+    ) -> None:
+        if len(key) == 1:
+            return
 
-def _collect_profiles(
-    relations: dict[str, Any],
-    projections: dict[str, Any],
-) -> set[str]:
-    profiles: set[str] = {"default"}
-    for rel in relations.values():
-        profiles.update(rel.profiles)
-    for proj in projections.values():
-        profiles.update(proj.profiles)
-    return profiles
-
-
-def _build_profile_plans(
-    profiles: set[str],
-    all_columns: tuple[Any, ...],
-    id_attr: str,
-    relations: dict[str, Any],
-    relation_steps: dict[str, CoreRelationStep],
-    projections: dict[str, Any],
-    struct_cls: type,
-) -> dict[str, CoreProfilePlan]:
-    plans: dict[str, CoreProfilePlan] = {}
-    for profile in profiles:
-        profile_steps = tuple(
-            relation_steps[name] for name, rel in relations.items() if profile in rel.profiles
-        )
-        profile_relation_names = frozenset(step.attr for step in profile_steps)
-        profile_projections = {
-            name: proj for name, proj in projections.items() if profile in proj.profiles
+        relations = {step.attr for plan in plans.values() for step in plan.relation_steps}
+        projections = {
+            step.name
+            for plan in plans.values()
+            for level in plan.projection_plan.levels
+            for step in level
+            if not step.prefer_memory
         }
-        resolved_steps = _resolve_projection_steps(
-            profile_projections, profile_relation_names, relation_steps, struct_cls
+        loads = sorted(relations | projections)
+        if loads:
+            raise InvalidValue(
+                f"{self.struct_cls.__name__} has the composite primary key ({', '.join(key)}); the "
+                f"backend loads {', '.join(loads)} by its first key column only, so drop "
+                "them from the model and load them by hand"
+            )
+
+    def _projection_step(
+        self, name: str, projection: Projection, loaded_relations: frozenset[str]
+    ) -> ProjectionStep:
+        loader = projection.loader
+        if is_projection_descriptor(loader):
+            loader, prefer_memory = self._descriptor_loader(name, loader, loaded_relations)
+        else:
+            prefer_memory = callable(getattr_static(loader, "load_from_object", None))
+
+        return ProjectionStep(
+            name=name, projection=projection, prefer_memory=prefer_memory, loader=loader
         )
-        plans[profile] = CoreProfilePlan(
-            columns=all_columns,
-            relation_steps=profile_steps,
-            projection_plan=build_projection_plan_from_steps(resolved_steps),
-            id_attr=id_attr,
-        )
-    return plans
 
+    def _descriptor_loader(
+        self, name: str, loader: ProjectionDescriptor, loaded_relations: frozenset[str]
+    ) -> tuple[Any, bool]:
+        step = self._relation_for_loader(loader)
+        if step is not None:
+            if step.attr in loaded_relations:
+                return build_memory_loader(loader, step.attr), True
+            return SqlProjection(step).build_loader(loader), False
 
-def _custom_loader_prefers_memory(loader: Any) -> bool:
-    """Return True if the custom loader implements the memory-path protocol.
-
-    Checks for a callable ``load_from_object`` attribute without triggering
-    descriptors, using ``inspect.getattr_static``.
-
-    Args:
-        loader: Any projection loader object.
-
-    Returns:
-        ``True`` when ``loader.load_from_object`` exists and is callable.
-    """
-    import inspect as _inspect
-
-    try:
-        return callable(_inspect.getattr_static(loader, "load_from_object"))
-    except AttributeError:
-        return False
-
-
-def _resolve_descriptor_loader(
-    name: str,
-    loader: Any,
-    profile_relation_names: frozenset[str],
-    all_relation_steps: dict[str, CoreRelationStep],
-    struct_cls: type,
-) -> tuple[Any, bool]:
-    """Resolve a public loader descriptor to ``(loader, prefer_memory)``.
-
-    Picks memory-path when the target relation is loaded in the active profile,
-    SQL-path when it is not.  Falls back to memory-path via type-hint scanning
-    when the related model has not been compiled yet.
-
-    Args:
-        name: Projection field name (used in error messages).
-        loader: A registered projection loader descriptor.
-        profile_relation_names: Relation attributes loaded in the current profile.
-        all_relation_steps: All compiled relation steps for the parent model.
-        struct_cls: Parent model class (used for type-hint fallback).
-
-    Returns:
-        ``(resolved_loader, prefer_memory)`` tuple.
-
-    Raises:
-        InvalidValue: When no matching relation is found via compiled steps or type hints.
-    """
-    from loom.core.projection.loaders import build_memory_loader, find_relation_name_for_loader
-    from loom.stores.sqlalchemy.loaders import build_sql_loader
-
-    rel_step = _find_relation_for_loader(loader, all_relation_steps)
-    if rel_step is None:
-        rel_name = find_relation_name_for_loader(loader, struct_cls)
-        if rel_name is None:
+        relation = find_relation_name_for_loader(loader, self.struct_cls)
+        if relation is None:
             raise InvalidValue(
                 f"Projection '{name}': no relation found for "
                 f"{type(loader).__name__}(model={loader.model.__name__}) "
-                f"on {struct_cls.__name__}. "
+                f"on {self.struct_cls.__name__}. "
                 "Ensure the model has a relation typed with the target class."
             )
-        return build_memory_loader(loader, rel_name), True
+        return build_memory_loader(loader, relation), True
 
-    if rel_step.attr in profile_relation_names:
-        return build_memory_loader(loader, rel_step.attr), True
-
-    return build_sql_loader(loader, rel_step), False
-
-
-def _resolve_projection_steps(
-    projections: dict[str, Any],
-    profile_relation_names: frozenset[str],
-    all_relation_steps: dict[str, CoreRelationStep],
-    struct_cls: type,
-) -> dict[str, ProjectionStep]:
-    """Resolve each projection to a ``ProjectionStep`` with the right loader strategy.
-
-    For a registered loader descriptor the compiler picks between memory-path
-    (when the target relation is loaded in this profile) and SQL-path (when it is
-    not).  Custom loaders are auto-detected via capability inspection
-    (``load_from_object`` vs ``load_many``).
-
-    Args:
-        projections: Profile-filtered projection metadata.
-        profile_relation_names: Relation attribute names loaded in this profile.
-        all_relation_steps: Compiled relation steps for all relations on the model.
-        struct_cls: Parent model class.
-
-    Returns:
-        Mapping of field name to resolved :class:`ProjectionStep`.
-
-    Raises:
-        InvalidValue: If a descriptor loader cannot be matched to a relation step.
-    """
-    from loom.core.projection.loaders import is_projection_descriptor
-
-    steps: dict[str, ProjectionStep] = {}
-    for name, proj in projections.items():
-        loader = proj.loader
-        if is_projection_descriptor(loader):
-            resolved_loader, prefer_memory = _resolve_descriptor_loader(
-                name, loader, profile_relation_names, all_relation_steps, struct_cls
-            )
-        else:
-            resolved_loader, prefer_memory = loader, _custom_loader_prefers_memory(loader)
-
-        steps[name] = ProjectionStep(
-            name=name,
-            projection=proj,
-            prefer_memory=prefer_memory,
-            loader=resolved_loader,
+    def _relation_for_loader(self, loader: ProjectionDescriptor) -> CoreRelationStep | None:
+        via = getattr(loader, "via", None)
+        if via is not None:
+            return self.relation_steps.get(via)
+        model = loader.model
+        return next(
+            (step for step in self.relation_steps.values() if step.related_struct is model), None
         )
-    return steps
-
-
-def _find_relation_for_loader(
-    loader: Any,
-    all_relation_steps: dict[str, CoreRelationStep],
-) -> CoreRelationStep | None:
-    """Find the compiled relation step matching a public loader descriptor.
-
-    Uses ``loader.via`` if provided, otherwise matches by ``related_struct``.
-
-    Args:
-        loader: A registered projection loader descriptor.
-        all_relation_steps: All compiled relation steps for the parent model.
-
-    Returns:
-        Matching :class:`CoreRelationStep`, or ``None`` if not found.
-    """
-    via = getattr(loader, "via", None)
-    if via is not None:
-        return all_relation_steps.get(via)
-
-    target_model = loader.model
-    for step in all_relation_steps.values():
-        if step.related_struct is target_model:
-            return step
-    return None

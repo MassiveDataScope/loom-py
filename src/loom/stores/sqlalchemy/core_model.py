@@ -23,7 +23,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Column, Select, Table, and_, select, tuple_
+from sqlalchemy import Column, ColumnElement, FromClause, Join, Select, Table, and_, select, tuple_
+from sqlalchemy.engine import MappingResult
 
 from loom.core.errors import UnknownKey
 from loom.core.model.convert import to_struct
@@ -56,10 +57,6 @@ class CoreRelationStep:
         return self.cardinality in _USELIST_CARDINALITIES
 
     @property
-    def fk_col(self) -> str:
-        """Name of the declared foreign-key column used by scalar projection loaders."""
-        return self.foreign_key_columns()[0].key
-
     def foreign_key_columns(self) -> tuple[Column[Any], ...]:
         """Foreign columns on the selected constraints for ORM relationship mapping."""
         if self.cardinality is Cardinality.MANY_TO_ONE:
@@ -68,50 +65,56 @@ class CoreRelationStep:
             link for link, _ in self.secondary_join_columns
         )
 
-    async def fetch(self, session: AsyncSession, owners: Sequence[Any]) -> dict[Any, Any]:
-        """Load the selected relations, indexed by owner identity."""
-        local_columns, remote_columns = zip(*self.join_columns, strict=True)
-        owner_keys = {}
-        for row in owners:
-            key = tuple(row[column.key] for column in local_columns)
-            if None not in key:
-                owner_keys[row[self.owner_pk_col]] = key
-        if not owner_keys:
+    def owner_key(self, row: Any) -> tuple[Any, ...]:
+        """Read the owner-side join key from a selected row."""
+        return tuple(row[column.key] for column, _ in self.join_columns)
+
+    def join_target(self, source: FromClause) -> Join:
+        """Join the source to the target using the resolved secondary pairs."""
+        return source.join(
+            self.target_table,
+            and_(*(link == target for link, target in self.secondary_join_columns)),
+        )
+
+    async def fetch(
+        self, session: AsyncSession, owners: Sequence[Any]
+    ) -> dict[tuple[Any, ...], Any]:
+        """Load related rows keyed by the resolved join columns."""
+        keys = {key for row in owners if None not in (key := self.owner_key(row))}
+        if not keys:
             return {}
 
+        stmt, row_keys = self._select_related()
+        rows = await session.execute(stmt.where(self._target_predicate(keys)))
+        return self._index_related(rows.mappings(), row_keys)
+
+    def _select_related(self) -> tuple[Select[*tuple[Any, ...]], tuple[ColumnElement[Any], ...]]:
+        remote_columns = tuple(remote for _, remote in self.join_columns)
         stmt = select(*self.target_cols)
         if self.secondary_table is None:
-            row_keys: tuple[Any, ...] = tuple(column.key for column in remote_columns)
-        else:
-            labels = tuple(
-                column.label(f"_loom_owner_key_{index}")
-                for index, column in enumerate(remote_columns)
-            )
-            stmt = stmt.add_columns(*labels).join(
-                self.secondary_table,
-                and_(*(link == target for link, target in self.secondary_join_columns)),
-            )
-            row_keys = labels
+            return stmt, remote_columns
 
-        keys = set(owner_keys.values())
-        predicate = (
-            remote_columns[0].in_({key[0] for key in keys})
-            if len(remote_columns) == 1
-            else tuple_(*remote_columns).in_(keys)
-        )
-        result = await session.execute(stmt.where(predicate))
-        if self.uselist:
-            grouped: dict[tuple[Any, ...], list[Any]] = {}
-            for row in result.mappings():
-                key = tuple(row[column] for column in row_keys)
-                grouped.setdefault(key, []).append(self._build_related(row))
-            return {owner: grouped[key] for owner, key in owner_keys.items() if key in grouped}
+        labels = tuple(column.label(None) for column in remote_columns)
+        return stmt.add_columns(*labels).select_from(self.join_target(self.secondary_table)), labels
 
-        related = {
-            tuple(row[column] for column in row_keys): self._build_related(row)
-            for row in result.mappings()
-        }
-        return {owner: related.get(key) for owner, key in owner_keys.items()}
+    def _target_predicate(self, keys: set[tuple[Any, ...]]) -> ColumnElement[bool]:
+        remote_columns = tuple(remote for _, remote in self.join_columns)
+        if len(remote_columns) == 1:
+            return remote_columns[0].in_({key[0] for key in keys})
+        return tuple_(*remote_columns).in_(keys)
+
+    def _index_related(
+        self, rows: MappingResult, row_keys: tuple[ColumnElement[Any], ...]
+    ) -> dict[tuple[Any, ...], Any]:
+        if not self.uselist:
+            return {
+                tuple(row[column] for column in row_keys): self._build_related(row) for row in rows
+            }
+        grouped: dict[tuple[Any, ...], Any] = {}
+        for row in rows:
+            key = tuple(row[column] for column in row_keys)
+            grouped.setdefault(key, []).append(self._build_related(row))
+        return grouped
 
     def _build_related(self, row: Any) -> Any:
         return self.related_struct(**{col.key: row[col.key] for col in self.target_cols})
@@ -281,7 +284,7 @@ class CoreModel:
         row_relations = [
             {
                 step.attr: relation_data[step.attr].get(
-                    row[plan.id_attr], [] if step.uselist else None
+                    step.owner_key(row), [] if step.uselist else None
                 )
                 for step in plan.relation_steps
             }
