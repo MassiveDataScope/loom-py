@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Column, Select, Table, select
+from sqlalchemy import Column, Select, Table, and_, select, tuple_
 
 from loom.core.errors import UnknownKey
 from loom.core.model.convert import to_struct
@@ -33,42 +33,88 @@ from loom.core.projection.plan import ProjectionPlan, execute_projection_plan
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-_LOOM_OWNER_PK = "_loom_owner_pk"
-
 _USELIST_CARDINALITIES = frozenset({Cardinality.ONE_TO_MANY, Cardinality.MANY_TO_MANY})
 
 
 @dataclass(frozen=True, slots=True)
 class CoreRelationStep:
-    """Compiled batch-load descriptor for one relation in a Core read profile.
-
-    Field semantics per cardinality:
-
-    * ``ONE_TO_MANY`` / ``ONE_TO_ONE``:
-      ``fk_col`` = FK column on the *target* table (e.g. ``"bench_record_id"``).
-      ``pk_col`` = PK column on the *owner* table (e.g. ``"id"``).
-
-    * ``MANY_TO_ONE``:
-      ``fk_col`` = FK column on the *owner* row (e.g. ``"category_id"``).
-      ``pk_col`` = PK column on the *target* table (e.g. ``"id"``).
-
-    * ``MANY_TO_MANY``:
-      ``fk_col`` = owner FK column in the secondary table.
-      ``pk_col`` = target column the secondary table's FK references (a key
-      or unique column).
-      ``secondary_table`` / ``secondary_target_fk`` required.
-    """
+    """Join columns in owner-to-target order, through a secondary table when present."""
 
     attr: str
     cardinality: Cardinality
     target_table: Table
-    target_cols: tuple[Column, ...]  # type: ignore[type-arg]
+    target_cols: tuple[Column[Any], ...]
     related_struct: type
     owner_pk_col: str
-    fk_col: str
-    pk_col: str
+    join_columns: tuple[tuple[Column[Any], Column[Any]], ...]
     secondary_table: Table | None = None
-    secondary_target_fk: str | None = None
+    secondary_join_columns: tuple[tuple[Column[Any], Column[Any]], ...] = ()
+
+    @property
+    def uselist(self) -> bool:
+        """Whether the relation returns a collection."""
+        return self.cardinality in _USELIST_CARDINALITIES
+
+    @property
+    def fk_col(self) -> str:
+        """Name of the declared foreign-key column used by scalar projection loaders."""
+        return self.foreign_key_columns()[0].key
+
+    def foreign_key_columns(self) -> tuple[Column[Any], ...]:
+        """Foreign columns on the selected constraints for ORM relationship mapping."""
+        if self.cardinality is Cardinality.MANY_TO_ONE:
+            return tuple(owner for owner, _ in self.join_columns)
+        return tuple(remote for _, remote in self.join_columns) + tuple(
+            link for link, _ in self.secondary_join_columns
+        )
+
+    async def fetch(self, session: AsyncSession, owners: Sequence[Any]) -> dict[Any, Any]:
+        """Load the selected relations, indexed by owner identity."""
+        local_columns, remote_columns = zip(*self.join_columns, strict=True)
+        owner_keys = {}
+        for row in owners:
+            key = tuple(row[column.key] for column in local_columns)
+            if None not in key:
+                owner_keys[row[self.owner_pk_col]] = key
+        if not owner_keys:
+            return {}
+
+        stmt = select(*self.target_cols)
+        if self.secondary_table is None:
+            row_keys: tuple[Any, ...] = tuple(column.key for column in remote_columns)
+        else:
+            labels = tuple(
+                column.label(f"_loom_owner_key_{index}")
+                for index, column in enumerate(remote_columns)
+            )
+            stmt = stmt.add_columns(*labels).join(
+                self.secondary_table,
+                and_(*(link == target for link, target in self.secondary_join_columns)),
+            )
+            row_keys = labels
+
+        keys = set(owner_keys.values())
+        predicate = (
+            remote_columns[0].in_({key[0] for key in keys})
+            if len(remote_columns) == 1
+            else tuple_(*remote_columns).in_(keys)
+        )
+        result = await session.execute(stmt.where(predicate))
+        if self.uselist:
+            grouped: dict[tuple[Any, ...], list[Any]] = {}
+            for row in result.mappings():
+                key = tuple(row[column] for column in row_keys)
+                grouped.setdefault(key, []).append(self._build_related(row))
+            return {owner: grouped[key] for owner, key in owner_keys.items() if key in grouped}
+
+        related = {
+            tuple(row[column] for column in row_keys): self._build_related(row)
+            for row in result.mappings()
+        }
+        return {owner: related.get(key) for owner, key in owner_keys.items()}
+
+    def _build_related(self, row: Any) -> Any:
+        return self.related_struct(**{col.key: row[col.key] for col in self.target_cols})
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,8 +277,20 @@ class CoreModel:
         rows: list[Any],
         plan: CoreProfilePlan,
     ) -> list[Any]:
-        relation_data = await _load_relations(session, plan.relation_steps, rows)
-        adapters = [_make_adapter(row, plan, relation_data) for row in rows]
+        relation_data = {step.attr: await step.fetch(session, rows) for step in plan.relation_steps}
+        row_relations = [
+            {
+                step.attr: relation_data[step.attr].get(
+                    row[plan.id_attr], [] if step.uselist else None
+                )
+                for step in plan.relation_steps
+            }
+            for row in rows
+        ]
+        adapters = [
+            _CoreEntityAdapter(row, relations)
+            for row, relations in zip(rows, row_relations, strict=True)
+        ]
         projection_values = await execute_projection_plan(
             plan.projection_plan,
             objs=adapters,
@@ -240,149 +298,8 @@ class CoreModel:
             backend_context=session,
         )
         return [
-            _build_struct(self._struct_cls, row, i, plan, relation_data, projection_values)
-            for i, row in enumerate(rows)
+            to_struct(
+                self._struct_cls, {**dict(row), **relations, **projection_values.get(index, {})}
+            )
+            for index, (row, relations) in enumerate(zip(rows, row_relations, strict=True))
         ]
-
-
-async def _load_relations(
-    session: AsyncSession,
-    steps: tuple[CoreRelationStep, ...],
-    rows: list[Any],
-) -> dict[str, dict[Any, Any]]:
-    return {step.attr: await _fetch_relation_batch(session, step, rows) for step in steps}
-
-
-def _make_adapter(
-    row: Any,
-    plan: CoreProfilePlan,
-    relation_data: dict[str, dict[Any, Any]],
-) -> _CoreEntityAdapter:
-    owner_pk = row[plan.id_attr]
-    relations = {
-        step.attr: relation_data[step.attr].get(
-            owner_pk, [] if step.cardinality in _USELIST_CARDINALITIES else None
-        )
-        for step in plan.relation_steps
-    }
-    return _CoreEntityAdapter(row, relations)
-
-
-def _build_struct(
-    struct_cls: type,
-    row: Any,
-    index: int,
-    plan: CoreProfilePlan,
-    relation_data: dict[str, dict[Any, Any]],
-    projection_values: dict[int, dict[str, Any]],
-) -> Any:
-    owner_pk = row[plan.id_attr]
-    relation_kwargs = {
-        step.attr: relation_data[step.attr].get(
-            owner_pk, [] if step.cardinality in _USELIST_CARDINALITIES else None
-        )
-        for step in plan.relation_steps
-    }
-    return to_struct(
-        struct_cls, {**dict(row), **relation_kwargs, **projection_values.get(index, {})}
-    )
-
-
-async def _fetch_relation_batch(
-    session: AsyncSession,
-    step: CoreRelationStep,
-    parent_rows: list[Any],
-) -> dict[Any, Any]:
-    fetcher = _RELATION_FETCHERS.get(step.cardinality)
-    if fetcher is None:
-        return {}
-    result: dict[Any, Any] = await fetcher(session, step, parent_rows)
-    return result
-
-
-async def _fetch_one_to_many(
-    session: AsyncSession,
-    step: CoreRelationStep,
-    parent_rows: Sequence[Any],
-) -> dict[Any, list[Any]]:
-    """Batch-load ONE_TO_MANY: dict[owner_pk → list[Struct]]."""
-    parent_ids = list({row[step.owner_pk_col] for row in parent_rows})
-    fk_col = step.target_table.c[step.fk_col]
-    stmt = select(*step.target_cols).where(fk_col.in_(parent_ids))
-    result = await session.execute(stmt)
-    by_parent: dict[Any, list[Any]] = {}
-    for row in result.mappings():
-        key = row[step.fk_col]
-        by_parent.setdefault(key, []).append(_build_related(step, row))
-    return by_parent
-
-
-async def _fetch_one_to_one(
-    session: AsyncSession,
-    step: CoreRelationStep,
-    parent_rows: Sequence[Any],
-) -> dict[Any, Any]:
-    """Batch-load ONE_TO_ONE: dict[owner_pk → Struct | None]."""
-    parent_ids = list({row[step.owner_pk_col] for row in parent_rows})
-    fk_col = step.target_table.c[step.fk_col]
-    stmt = select(*step.target_cols).where(fk_col.in_(parent_ids))
-    result = await session.execute(stmt)
-    return {row[step.fk_col]: _build_related(step, row) for row in result.mappings()}
-
-
-async def _fetch_many_to_one(
-    session: AsyncSession,
-    step: CoreRelationStep,
-    parent_rows: Sequence[Any],
-) -> dict[Any, Any]:
-    """Batch-load MANY_TO_ONE: dict[owner_pk → Struct | None]."""
-    owner_to_fk = {
-        row[step.owner_pk_col]: row[step.fk_col]
-        for row in parent_rows
-        if row[step.fk_col] is not None
-    }
-    if not owner_to_fk:
-        return {}
-    fk_values = list(set(owner_to_fk.values()))
-    pk_col = step.target_table.c[step.pk_col]
-    stmt = select(*step.target_cols).where(pk_col.in_(fk_values))
-    result = await session.execute(stmt)
-    fk_to_related = {row[step.pk_col]: _build_related(step, row) for row in result.mappings()}
-    return {owner_pk: fk_to_related.get(fk_val) for owner_pk, fk_val in owner_to_fk.items()}
-
-
-async def _fetch_many_to_many(
-    session: AsyncSession,
-    step: CoreRelationStep,
-    parent_rows: Sequence[Any],
-) -> dict[Any, list[Any]]:
-    """Batch-load MANY_TO_MANY: dict[owner_pk → list[Struct]]."""
-    if step.secondary_table is None or step.secondary_target_fk is None:
-        return {}
-    parent_ids = list({row[step.owner_pk_col] for row in parent_rows})
-    owner_fk = step.secondary_table.c[step.fk_col]
-    target_fk = step.secondary_table.c[step.secondary_target_fk]
-    target_pk = step.target_table.c[step.pk_col]
-    stmt = (
-        select(*step.target_cols, owner_fk.label(_LOOM_OWNER_PK))
-        .join(step.secondary_table, target_fk == target_pk)
-        .where(owner_fk.in_(parent_ids))
-    )
-    result = await session.execute(stmt)
-    by_parent: dict[Any, list[Any]] = {}
-    for row in result.mappings():
-        key = row[_LOOM_OWNER_PK]
-        by_parent.setdefault(key, []).append(_build_related(step, row))
-    return by_parent
-
-
-def _build_related(step: CoreRelationStep, row: Any) -> Any:
-    return step.related_struct(**{col.key: row[col.key] for col in step.target_cols})
-
-
-_RELATION_FETCHERS: dict[Cardinality, Any] = {
-    Cardinality.ONE_TO_MANY: _fetch_one_to_many,
-    Cardinality.ONE_TO_ONE: _fetch_one_to_one,
-    Cardinality.MANY_TO_ONE: _fetch_many_to_one,
-    Cardinality.MANY_TO_MANY: _fetch_many_to_many,
-}

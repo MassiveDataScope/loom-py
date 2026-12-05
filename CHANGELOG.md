@@ -21,25 +21,42 @@
   projection dependencies assigned to another store. Direct compilation without
   a store key checks dependencies when both models declare their stores.
   A direct relation without a model annotation always needs `table.column`.
-  Typed relations accept a bare column and require a qualified name to agree
-  with the annotated table. Schema-qualified names match the table's full name.
+  Typed relations accept a bare column. For many-to-one it names a column on
+  the owner and that column's `ColumnField` foreign key supplies the target.
+  It raises `InvalidType` if the owner column is absent or has no foreign key to
+  the annotated table. A qualified name must agree with the annotated table.
+  Schema-qualified names match the table's full name.
   A relation raises `InvalidType` when its target has no table of its own or its
   join cannot resolve in the compilation. Failed `compile_all` and `compile_model`
-  calls roll back the batch, leaving the previous compilation available. Tables
+  calls roll back the batch, leaving the previous compilation available. A
+  surviving SQLAlchemy foreign key can refer to a removed table until the
+  corrected batch is retried. Reentrant compilation or reset on the same metadata
+  raises `InvalidUse`. Tables
   and Core plans are validated before ORM mapping. Each batch owns its SQLAlchemy
   registry and failed mappings are disposed through its public API. ORM mapping
   errors surface during compilation. When `compile_all` adds relationships to a
   columns-only `compile_model` mapping, it publishes a new mapper for that table.
-  Many-to-one relations raise `InvalidType` when multiple owner columns declare
-  the referenced foreign key. The error names the relation and candidate columns.
+  An unrelated batch keeps a columns-only mapping staged when it has no
+  relationships. An explicit `compile_all(Model)` publishes its Core plan.
+  Many-to-one relations declared with a qualified destination raise `InvalidType`
+  when multiple owner columns declare the referenced foreign key. The error names
+  the candidate columns and suggests declaring the owner column directly.
+  ORM and Core use every join column in a composite foreign key, including the
+  tenant column on scoped relations. Core also follows the actual referenced
+  owner column when one-to-many or many-to-many foreign keys point to a unique
+  owner column.
   One-to-many joins use the foreign-key column named by the relation. Many-to-many relations require the
   association model among the roots, and their `foreign_key` names the association
   column that points at the owner. A link table with two target tables is refused
   independently of which target models have been compiled. Multiple target
-  foreign-key columns on a link table also raise `InvalidType`.
+  foreign-key columns on a link table also raise `InvalidType`. A missing target
+  foreign key, an uncompiled target table, and a missing target column report
+  distinct errors. Reset disposes dependent mappings before their target mappings.
   **Migration:** Keep related models in one store. Point a relation at the model
   with the table and build the event from the row. Type a direct relation or
-  write `table.column`. Pass association models to compilation and name the
+  write `table.column`. When several owner columns reference the same destination,
+  set `foreign_key` to the bare owner column on each many-to-one relation.
+  Pass association models to compilation and name the
   owner-link column, either bare or qualified with the association table. Use
   a separate association table for each owner-to-target pair. After correcting a
   failed declaration, retry the batch with the same metadata. Use

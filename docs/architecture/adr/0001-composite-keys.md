@@ -31,7 +31,18 @@ Three existing defects were found while designing this:
 
 ## Decision
 
+The scoped many-to-one case in defect 1 now uses the full foreign-key
+constraint in both ORM and Core reads. The remaining composite-owner work
+described below is proposed.
+
 ### DSL
+
+For a typed many-to-one relation, set `foreign_key="approver_id"` to name
+the owner column directly. Its `ColumnField(foreign_key="people.id")`
+determines the destination. A relation with `foreign_key="people.id"`
+works when exactly one owner column points to that destination. When both
+`requester_id` and `approver_id` point there, use the bare owner column on
+each relation.
 
 No new argument for relations. The same declarations compile and load
 correctly; loom reads the join columns from the `ForeignKeyConstraint` it

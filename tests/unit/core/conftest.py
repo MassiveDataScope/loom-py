@@ -5,8 +5,8 @@ through a session manager, so the controllable session and the manager that
 records its scope exits live here, once, for both subtrees. The repository and
 cache suites open real in-memory SQLite managers through one factory.
 
-SQLAlchemy is imported only inside that factory: CI runs ``tests/unit/core/model``
-with nothing but the ``testing`` extra, and this conftest loads for it too.
+The SQLite factory loads SQLAlchemy on demand so the model suite can use
+this conftest with only the ``testing`` extra.
 """
 
 from __future__ import annotations
@@ -23,10 +23,10 @@ from loom.core.model import LoomStruct
 from loom.core.stores.repository.registry import repository_for
 from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core._doubles import RepositoryRegistrationFactory
+from tests.unit.core.locator_fixtures.cross_store import SQLITE_STORE
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.session_manager import SessionManager
-from tests.unit.core.locator_fixtures.cross_store import SQLITE_STORE
 
 SessionManagerFactory = Callable[[type], Awaitable["SessionManager"]]
 

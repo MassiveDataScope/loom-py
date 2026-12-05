@@ -3,17 +3,20 @@ from __future__ import annotations
 from datetime import date, time
 from decimal import Decimal
 from enum import Enum
+from functools import partial
 from typing import Annotated, Any, Literal, cast
 
 import pytest
 from sqlalchemy import MetaData, create_engine, inspect, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import InvalidRequestError
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.schema import CreateTable
+from sqlalchemy.sql import Select
 
 from loom.core.config import ConfigError
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 from loom.core.model import (
     Audited,
     BaseModel,
@@ -35,6 +38,7 @@ from loom.stores.sqlalchemy.schema import (
     get_compiled,
     get_compiled_core,
     get_metadata,
+    reset_registry,
     scoped_tables,
 )
 from loom.testing import make
@@ -139,10 +143,14 @@ class RequestedChild(Child):
     approver_id: int = ColumnField(foreign_key="parents.id")
 
 
-class ChildLink(BaseModel):
+class OwnerOnlyLink(BaseModel):
     __tablename__ = "child_links"
     id: int = ColumnField(primary_key=True)
     owner_id: int = ColumnField(foreign_key="parents.id")
+
+
+class ChildLink(OwnerOnlyLink):
+    __tablename__ = OwnerOnlyLink.__tablename__
     child_id: int = ColumnField(foreign_key="children.id")
 
 
@@ -183,6 +191,58 @@ class AmbiguousReceipt(Receipt):
     __tablename__ = Receipt.__tablename__
     customer_id: int = ColumnField(foreign_key="customers.id")
     alternate_id: int = ColumnField(foreign_key="customers.id")
+
+
+class AssignedItem(BaseModel):
+    __tablename__ = "assigned_items"
+    id: int = ColumnField(primary_key=True)
+    owner_code: int = ColumnField(foreign_key="assignments.code")
+
+
+class Assignment(BaseModel):
+    __tablename__ = "assignments"
+    id: int = ColumnField(primary_key=True)
+    code: int = ColumnField(unique=True)
+    items: list[AssignedItem] = RelationField(
+        foreign_key="assigned_items.owner_code", cardinality=Cardinality.ONE_TO_MANY
+    )
+    linked_items: list[AssignedItem] = RelationField(
+        foreign_key="owner_code",
+        cardinality=Cardinality.MANY_TO_MANY,
+        secondary="assignment_links",
+    )
+
+
+class AssignmentLink(BaseModel):
+    __tablename__ = "assignment_links"
+    id: int = ColumnField(primary_key=True)
+    owner_code: int = ColumnField(foreign_key="assignments.code")
+    item_id: int = ColumnField(foreign_key="assigned_items.id")
+
+
+class Request(BaseModel):
+    __tablename__ = "requests"
+    id: int = ColumnField(primary_key=True)
+    requester_id: int = ColumnField(foreign_key="customers.id")
+    approver_id: int = ColumnField(foreign_key="customers.id")
+    requester: Customer | None = RelationField(
+        foreign_key="requester_id", cardinality=Cardinality.MANY_TO_ONE
+    )
+    approver: Customer | None = RelationField(
+        foreign_key="approver_id", cardinality=Cardinality.MANY_TO_ONE
+    )
+
+
+class RequestWithoutApproverFK(Request):
+    __tablename__ = Request.__tablename__
+    approver_id: int = ColumnField()
+
+
+class RequestWithoutApproverColumn(Request):
+    __tablename__ = Request.__tablename__
+    approver: Customer | None = RelationField(
+        foreign_key="missing_id", cardinality=Cardinality.MANY_TO_ONE
+    )
 
 
 class ScopedCustomer(BaseModel, RowScoped, Audited):
@@ -395,50 +455,103 @@ class TestCompileAll:
     def test_unknown_returns_none(self) -> None:
         assert get_compiled(AcmeCompilerProduct) is None
 
+    def test_unrelated_batch_keeps_a_columns_only_mapping_staged(self) -> None:
+        columns_only = compile_model(Child)
+
+        compile_all(_Shift)
+
+        assert get_compiled(Child) is columns_only
+        assert get_compiled_core(Child) is None
+
+    def test_an_explicit_batch_publishes_core_for_a_columns_only_model(self) -> None:
+        compile_model(Child)
+
+        compile_all(Child)
+
+        assert get_compiled_core(Child) is not None
+
+    @pytest.mark.parametrize(
+        "reenter_compilation",
+        [
+            pytest.param(partial(compile_all, OtherChild), id="compile-all"),
+            pytest.param(partial(compile_model, OtherChild), id="compile-model"),
+            pytest.param(reset_registry, id="reset"),
+        ],
+        indirect=True,
+    )
+    @pytest.mark.usefixtures("reenter_compilation")
+    def test_rejects_reentrant_changes_to_the_same_metadata(self) -> None:
+        with pytest.raises(InvalidUse, match="A compilation is already in progress"):
+            compile_all(Child)
+
+
+class TestResetRegistry:
+    def test_disposes_a_dependent_batch_before_its_target(self, parent_for: ParentFactory) -> None:
+        child = compile_model(Child)
+        parent_model = parent_for("children.parent_id")
+        compile_all(parent_model)
+        parent = get_compiled(parent_model)
+
+        reset_registry()
+
+        assert inspect(parent, raiseerr=False) is None
+        assert inspect(child, raiseerr=False) is None
+
 
 class TestCompilationRollback:
-    @pytest.mark.filterwarnings("error::sqlalchemy.exc.SAWarning")
-    @pytest.mark.parametrize(
-        ("phase", "error", "message", "created"),
-        [
-            pytest.param("table", InvalidRequestError, r"Table 'parents' is already defined", 0),
-            pytest.param("validation", InvalidType, r"Parent\.events targets ChildEvent", 0),
-            pytest.param("mapping", InvalidRequestError, r"has no property 'missing'", 4),
-        ],
-        ids=["table", "validation", "mapping"],
-    )
-    def test_a_corrected_batch_joins_on_the_same_metadata(
-        self,
-        parent_for: ParentFactory,
-        mapped_classes: list[type],
-        phase: str,
-        error: type[Exception],
-        message: str,
-        created: int,
+    def test_rolls_back_when_table_construction_fails(
+        self, compilation_metadata: MetaData, parent_for: ParentFactory, mapped_classes: list[type]
     ) -> None:
-        metadata = MetaData()
-        compile_all(Child, metadata=metadata)
-        child = cast(Any, get_compiled(Child, metadata=metadata))
-        mapped_classes.clear()
-        rejected = {
-            "table": (Parent, parent_for("children.parent_id")),
-            "validation": (Parent,),
-            "mapping": (parent_for("children.parent_id", back_populates="missing"),),
-        }
+        conflicting_parent = parent_for("children.parent_id")
+        child = cast(Any, get_compiled(Child, metadata=compilation_metadata))
 
-        with pytest.raises(error, match=message):
-            compile_all(ScopedCustomer, _Shift, OtherChild, *rejected[phase], metadata=metadata)
+        with pytest.raises(InvalidRequestError, match=r"Table 'parents' is already defined"):
+            compile_all(
+                ScopedCustomer,
+                _Shift,
+                OtherChild,
+                Parent,
+                conflicting_parent,
+                metadata=compilation_metadata,
+            )
 
-        failed_state = (
-            tuple(metadata.tables),
-            get_compiled(Parent, metadata=metadata),
-            get_compiled(OtherChild, metadata=metadata),
-            get_compiled_core(_Shift, metadata=metadata),
-            audited_tables(metadata),
-            scoped_tables(metadata).names,
-            len(mapped_classes),
-            any(inspect(mapped, raiseerr=False) is not None for mapped in mapped_classes),
-        )
+        assert not mapped_classes
+        self._assert_retry_joins(compilation_metadata, child, parent_for)
+
+    def test_rolls_back_when_relation_validation_fails(
+        self, compilation_metadata: MetaData, parent_for: ParentFactory, mapped_classes: list[type]
+    ) -> None:
+        child = cast(Any, get_compiled(Child, metadata=compilation_metadata))
+
+        with pytest.raises(InvalidType, match=r"Parent\.events targets ChildEvent"):
+            compile_all(ScopedCustomer, _Shift, OtherChild, Parent, metadata=compilation_metadata)
+
+        assert not mapped_classes
+        self._assert_retry_joins(compilation_metadata, child, parent_for)
+
+    @pytest.mark.filterwarnings("error::sqlalchemy.exc.SAWarning")
+    def test_rolls_back_when_mapper_configuration_fails(
+        self, compilation_metadata: MetaData, parent_for: ParentFactory, mapped_classes: list[type]
+    ) -> None:
+        rejected = parent_for("children.parent_id", back_populates="missing")
+        child = cast(Any, get_compiled(Child, metadata=compilation_metadata))
+
+        with pytest.raises(InvalidRequestError, match=r"has no property 'missing'"):
+            compile_all(ScopedCustomer, _Shift, OtherChild, rejected, metadata=compilation_metadata)
+
+        assert len(mapped_classes) == 4
+        assert all(inspect(mapped, raiseerr=False) is None for mapped in mapped_classes)
+        self._assert_retry_joins(compilation_metadata, child, parent_for)
+
+    def _assert_retry_joins(
+        self, metadata: MetaData, child: Any, parent_for: ParentFactory
+    ) -> None:
+        assert tuple(metadata.tables) == ("children",)
+        assert get_compiled(Parent, metadata=metadata) is None
+        assert get_compiled(OtherChild, metadata=metadata) is None
+        assert get_compiled_core(_Shift, metadata=metadata) is None
+        assert audited_tables(metadata) == {}
+        assert scoped_tables(metadata).names == frozenset()
         with pytest.raises(
             InvalidType, match=r"ParentRow\.children cannot resolve 'other_children\.parent_id'"
         ):
@@ -460,17 +573,13 @@ class TestCompilationRollback:
             engine.dispose()
 
         core = get_compiled_core(_Shift, metadata=metadata)
-        retry_table = core.select().get_final_froms()[0].name
-        assert (failed_state, set(metadata.tables), retry_table, joined_ids) == (
-            (("children",), None, None, None, {}, frozenset(), created, False),
-            {"children", "parents", "test_shifts"},
-            "test_shifts",
-            [17],
-        )
+        assert set(metadata.tables) == {"children", "parents", "test_shifts"}
+        assert core.select().get_final_froms()[0].name == "test_shifts"
+        assert joined_ids == [17]
 
     @pytest.mark.usefixtures("interrupt_mapping")
     def test_an_interrupted_mapping_can_be_retried(self) -> None:
-        metadata = MetaData()
+        metadata = get_metadata()
 
         with pytest.raises(KeyboardInterrupt, match="mapping interrupted"):
             compile_all(_Shift, metadata=metadata)
@@ -635,7 +744,8 @@ class TestRelationCompilation:
         with pytest.raises(
             InvalidType,
             match=r"AmbiguousReceipt\.customer has multiple columns declaring foreign key "
-            r"'customers\.id': \['alternate_id', 'customer_id'\]",
+            r"'customers\.id': \['alternate_id', 'customer_id'\]\. "
+            r'use foreign_key="<column>"',
         ):
             compile_all(AmbiguousReceipt, metadata=MetaData())
 
@@ -667,21 +777,123 @@ class TestRelationCompilation:
         ):
             compile_all(AmbiguousChildLink, parent, metadata=MetaData())
 
-    def test_many_to_one_resolves_a_composite_fk_in_the_default_schema(self) -> None:
+    async def test_both_readers_follow_the_referenced_unique_owner_column(
+        self, relation_session: AsyncSession
+    ) -> None:
+        metadata = MetaData()
+        compile_all(Assignment, AssignmentLink, metadata=metadata)
+        assignment = cast(Any, get_compiled(Assignment, metadata=metadata))
+        item = cast(Any, get_compiled(AssignedItem, metadata=metadata))
+        link = cast(Any, get_compiled(AssignmentLink, metadata=metadata))
+        core = get_compiled_core(Assignment, metadata=metadata)
+        await relation_session.run_sync(lambda session: metadata.create_all(session.connection()))
+        relation_session.add_all(
+            [
+                assignment(id=1, code=29),
+                item(id=5, owner_code=29),
+                link(id=2, owner_code=29, item_id=5),
+            ]
+        )
+        await relation_session.flush()
+
+        orm_row = (
+            await relation_session.scalars(
+                select(assignment).options(
+                    selectinload(assignment.items), selectinload(assignment.linked_items)
+                )
+            )
+        ).one()
+        (core_row,) = await core.fetch_all(relation_session, core.select())
+
+        expected = ([5], [5])
+        assert (
+            [item.id for item in orm_row.items],
+            [item.id for item in orm_row.linked_items],
+        ) == expected
+        assert (
+            [item.id for item in core_row.items],
+            [item.id for item in core_row.linked_items],
+        ) == expected
+
+    async def test_many_to_one_keeps_equal_ids_in_their_own_tenant(
+        self, relation_session: AsyncSession, relation_selects: list[Select]
+    ) -> None:
         metadata = MetaData(schema="warehouse")
         compile_all(ScopedReceipt, metadata=metadata)
-
-        mapped = cast(Any, get_compiled(ScopedReceipt, metadata=metadata))
-        pairs = mapped.__mapper__.relationships["customer"].local_remote_pairs
+        receipt = cast(Any, get_compiled(ScopedReceipt, metadata=metadata))
+        customer = cast(Any, get_compiled(ScopedCustomer, metadata=metadata))
         core = get_compiled_core(ScopedReceipt, metadata=metadata)
-        (step,) = core._get_plan("default").relation_steps
-        join_columns = {(local.key, remote.key) for local, remote in pairs}
-        assert (step.target_table.fullname, step.fk_col, step.pk_col, join_columns) == (
-            "warehouse.scoped_customers",
-            "customer_id",
-            "id",
-            {("tenant", "tenant"), ("customer_id", "id")},
+        await relation_session.run_sync(lambda session: metadata.create_all(session.connection()))
+        relation_session.add_all(
+            [
+                customer(tenant=1, id=7),
+                customer(tenant=2, id=7),
+                receipt(tenant=1, customer_id=7),
+                receipt(tenant=2, customer_id=7),
+            ]
         )
+        await relation_session.flush()
+
+        orm_rows = await relation_session.scalars(
+            select(receipt).options(selectinload(receipt.customer)).order_by(receipt.tenant)
+        )
+        relation_selects.clear()
+        core_rows = await core.fetch_all(relation_session, core.select().order_by(core.tenant))
+
+        expected = [(1, 1), (2, 2)]
+        assert [(row.tenant, row.customer.tenant) for row in orm_rows] == expected
+        assert [(row.tenant, row.customer.tenant) for row in core_rows] == expected
+        _, customer_select = relation_selects
+        assert "(warehouse.scoped_customers.id, warehouse.scoped_customers.tenant) IN" in str(
+            customer_select.whereclause
+        )
+
+    async def test_many_to_one_reads_each_explicit_owner_column(
+        self, relation_session: AsyncSession
+    ) -> None:
+        metadata = MetaData()
+        compile_all(Request, metadata=metadata)
+        request = cast(Any, get_compiled(Request, metadata=metadata))
+        customer = cast(Any, get_compiled(Customer, metadata=metadata))
+        core = get_compiled_core(Request, metadata=metadata)
+        await relation_session.run_sync(lambda session: metadata.create_all(session.connection()))
+        relation_session.add_all(
+            [customer(id=2), customer(id=5), request(id=1, requester_id=2, approver_id=5)]
+        )
+        await relation_session.flush()
+
+        orm_row = (
+            await relation_session.scalars(
+                select(request).options(
+                    selectinload(request.requester), selectinload(request.approver)
+                )
+            )
+        ).one()
+        (core_row,) = await core.fetch_all(relation_session, core.select())
+
+        expected = (2, 5)
+        assert (orm_row.requester.id, orm_row.approver.id) == expected
+        assert (core_row.requester.id, core_row.approver.id) == expected
+
+    @pytest.mark.parametrize(
+        ("model", "message"),
+        [
+            pytest.param(
+                RequestWithoutApproverColumn, r"has no owner column 'missing_id'", id="missing"
+            ),
+            pytest.param(
+                RequestWithoutApproverFK,
+                r"owner column 'approver_id' must declare a foreign key "
+                r"to 'customers'",
+                id="no-foreign-key",
+            ),
+        ],
+    )
+    def test_many_to_one_refuses_an_invalid_explicit_owner_column(
+        self, model: type, message: str
+    ) -> None:
+        with pytest.raises(InvalidType, match=message):
+            compile_all(model, metadata=MetaData())
 
     @pytest.mark.parametrize(
         ("link", "match"),
@@ -694,7 +906,8 @@ class TestRelationCompilation:
             ),
             pytest.param(
                 MissingTargetColumnLink,
-                r"ParentRow\.children has no target through 'child_links'",
+                r"ParentRow\.children target table 'children' through 'child_links' "
+                r"has no column 'missing_id'",
                 id="missing-target-column",
             ),
         ],
@@ -704,6 +917,22 @@ class TestRelationCompilation:
     ) -> None:
         with pytest.raises(InvalidType, match=match):
             compile_all(link, OtherChild, parent_for.many_to_many(), metadata=MetaData())
+
+    def test_many_to_many_names_an_uncompiled_target(self, parent_for: ParentFactory) -> None:
+        parent = parent_for.many_to_many(annotation=list[dict[str, object]])
+
+        with pytest.raises(
+            InvalidType,
+            match=r"target table 'children' through 'child_links' is not compiled; "
+            r"pass the target model",
+        ):
+            compile_all(ChildLink, parent, metadata=MetaData())
+
+    def test_many_to_many_names_a_link_without_a_target_fk(self, parent_for: ParentFactory) -> None:
+        parent = parent_for.many_to_many()
+
+        with pytest.raises(InvalidType, match=r"declares no target foreign key on 'child_links'"):
+            compile_all(OwnerOnlyLink, parent, metadata=MetaData())
 
     @pytest.mark.parametrize(
         ("foreign_key", "match"),
