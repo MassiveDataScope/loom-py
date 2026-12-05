@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
+from itertools import chain
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, event, inspect
-from sqlalchemy.orm import Session, foreign, relationship
+from sqlalchemy.orm import foreign, relationship
+from sqlalchemy.orm.attributes import flag_dirty
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.enums import Cardinality
@@ -13,8 +16,10 @@ from loom.core.model.introspection import ModelDeclaration
 from loom.stores.sqlalchemy.core_model import CoreRelationStep
 
 if TYPE_CHECKING:
-    from sqlalchemy import Column, ColumnElement, Table
-    from sqlalchemy.orm import Mapper
+    from collections.abc import Mapping
+
+    from sqlalchemy import Column, ColumnElement, Connection, Table
+    from sqlalchemy.orm import Mapper, RelationshipProperty
 
     from loom.core.model.relation import Relation
     from loom.core.model.scoped import ScopedTables
@@ -78,6 +83,7 @@ class RelationResolver:
         return CoreRelationStep(
             attr=self.name,
             cardinality=self.relation.cardinality,
+            owner_table=self.compilation.model_tables[self.owner],
             target_table=table,
             target_cols=tuple(table.c[col] for col in fields if col in table.c),
             related_struct=join.target,
@@ -305,78 +311,75 @@ class RelationResolver:
         return reference.column
 
 
-_SCOPE_PAIRS = "loom_scope_pairs"
-
-
 @dataclass(frozen=True, slots=True)
 class RelationMapping:
-    """Map a directed join and protect scope columns from relationship writes."""
+    """Map a directed join and protect its scoped foreign columns."""
 
     step: CoreRelationStep
     declaration: Relation
     scoped: ScopedTables
 
-    def attach(self, mapper: Mapper[Any], target: type) -> None:
-        """Map the resolved join and register scope validation where needed."""
+    def relationship_for(self, target: type) -> RelationshipProperty[Any]:
+        """Build the ORM relation using the same joins as the Core reader."""
         step = self.step
-        scope_pairs = self._scope_pairs
         foreign_columns = set(step.foreign_key_columns)
-        writable = foreign_columns.difference(scope_pairs)
-        viewonly = not writable
+        scope_columns = self._scope_columns()
+        writable = foreign_columns - scope_columns
+        viewonly = not writable or bool(step.secondary_table is not None and scope_columns)
         rel = self.declaration
-        info: dict[str, Any] = {"profiles": rel.profiles, "depends_on": rel.depends_on}
-        if scope_pairs and writable:
-            info[_SCOPE_PAIRS] = tuple(scope_pairs.values())
-        mapper.add_property(
-            step.attr,
-            relationship(
-                target,
-                lazy="noload",
-                uselist=step.uselist,
-                info=info,
-                back_populates=rel.back_populates,
-                primaryjoin=self._primary_join(writable or foreign_columns),
-                secondary=step.secondary_table,
-                secondaryjoin=self._secondary_join,
-                foreign_keys=step.foreign_key_columns if step.secondary_table is not None else (),
-                remote_side=self._remote_side,
-                viewonly=viewonly,
-            ),
+        return relationship(
+            target,
+            lazy="noload",
+            uselist=step.uselist,
+            info={"profiles": rel.profiles, "depends_on": rel.depends_on},
+            back_populates=rel.back_populates,
+            primaryjoin=self._primary_join(writable or foreign_columns),
+            secondary=step.secondary_table,
+            secondaryjoin=self._secondary_join(),
+            remote_side=self._remote_side(),
+            viewonly=viewonly,
         )
-        if viewonly:
-            attribute = getattr(mapper.class_, step.attr)
-            event.listen(attribute, "append" if step.uselist else "set", self._validate_assignment)
 
-    @property
-    def _secondary_join(self) -> ColumnElement[bool] | None:
-        if self.step.secondary_table is None:
-            return None
-        return and_(*(link == target for link, target in self.step.secondary_join_columns))
-
-    @property
-    def _scope_pairs(self) -> dict[Column[Any], tuple[Column[Any], Column[Any]]]:
+    def scope_pairs(self) -> tuple[tuple[Column[Any], Column[Any]], ...]:
+        """Resolve the scope comparisons between the related model rows."""
         step = self.step
+        scopes = self._scope_columns()
         if step.secondary_table is not None:
-            return {}
-        foreign_columns = step.foreign_key_columns
-        table = foreign_columns[0].table
+            targets = dict(step.secondary_join_columns)
+            return tuple(
+                (owner, targets[link])
+                for owner, link in step.join_columns
+                if link in scopes and link in targets
+            )
+        return tuple(
+            pair
+            for column, pair in zip(step.foreign_key_columns, step.join_columns, strict=True)
+            if column in scopes
+        )
+
+    def _scope_columns(self) -> set[Column[Any]]:
+        step = self.step
+        table = step.secondary_table
+        if table is None:
+            table = (
+                step.owner_table
+                if step.cardinality is Cardinality.MANY_TO_ONE
+                else step.target_table
+            )
         scoped = self.scoped.get((table.schema, table.name))
         if scoped is None:
-            return {}
-        scope_names = {scope.column for scope in scoped.scopes}
-        return {
-            column: pair
-            for column, pair in zip(foreign_columns, step.join_columns, strict=True)
-            if column.key in scope_names
-        }
+            return set()
+        return {table.c[scope.column] for scope in scoped.scopes}
 
-    @property
+    def _secondary_join(self) -> ColumnElement[bool] | None:
+        step = self.step
+        if step.secondary_table is None:
+            return None
+        return and_(*(link == target for link, target in step.secondary_join_columns))
+
     def _remote_side(self) -> tuple[Column[Any], ...]:
         step = self.step
-        if (
-            step.cardinality is Cardinality.MANY_TO_ONE
-            and step.join_columns[0][0].table is step.target_table
-        ):
+        if step.cardinality is Cardinality.MANY_TO_ONE and step.owner_table is step.target_table:
             return tuple(remote for _, remote in step.join_columns)
         return ()
 
@@ -392,42 +395,64 @@ class RelationMapping:
             )
         )
 
-    def _validate_assignment(self, owner: Any, target: Any, *event_args: Any) -> None:
-        if target is not None:
-            self._require_matching_scope(
-                owner, target, self.step.attr, tuple(self._scope_pairs.values())
-            )
 
-    @staticmethod
-    def validate_pending_scopes(session: Session, flush_context: Any, instances: Any) -> None:
-        """Reject assigned relations that disagree with the foreign row's scope."""
-        for owner in session.new.union(session.dirty):
-            state = inspect(owner)
-            for relationship_property in state.mapper.relationships:
-                pairs = relationship_property.info.get(_SCOPE_PAIRS)
-                if not pairs:
-                    continue
-                for target in state.attrs[relationship_property.key].history.added:
-                    if target is not None:
-                        RelationMapping._require_matching_scope(
-                            owner, target, relationship_property.key, pairs
-                        )
+@dataclass(frozen=True, slots=True)
+class ModelRelations:
+    """Attach the relationships and scope validation owned by one ORM mapper."""
 
-    @staticmethod
-    def _require_matching_scope(
+    mapper: Mapper[Any]
+    mappings: tuple[RelationMapping, ...]
+
+    def attach(self, targets: Mapping[type, type]) -> None:
+        """Map the relations and validate assigned scopes during mapper writes."""
+        scoped = {}
+        for mapping in self.mappings:
+            step = mapping.step
+            relation = mapping.relationship_for(targets[step.related_struct])
+            self.mapper.add_property(step.attr, relation)
+            if pairs := mapping.scope_pairs():
+                scoped[step.attr] = pairs
+                if relation.viewonly:
+                    self._track_read_only_edits(step)
+        if scoped:
+            self._listen_for_writes(scoped)
+
+    def _track_read_only_edits(self, step: CoreRelationStep) -> None:
+        """Schedule a mapper flush for edits that SQLAlchemy treats as read-only."""
+        attribute = getattr(self.mapper.class_, step.attr)
+        event.listen(
+            attribute, "append" if step.uselist else "set", lambda owner, *_: flag_dirty(owner)
+        )
+
+    def _listen_for_writes(
+        self, scoped: dict[str, tuple[tuple[Column[Any], Column[Any]], ...]]
+    ) -> None:
+        validate = partial(self._validate_scopes, scoped)
+        event.listen(self.mapper, "before_insert", validate)
+        event.listen(self.mapper, "before_update", validate)
+
+    def _validate_scopes(
+        self,
+        scoped: dict[str, tuple[tuple[Column[Any], Column[Any]], ...]],
+        mapper: Mapper[Any],
+        connection: Connection,
         owner: Any,
-        target: Any,
-        name: str,
-        pairs: tuple[tuple[Column[Any], Column[Any]], ...],
+    ) -> None:
+        state = inspect(owner)
+        for name, pairs in scoped.items():
+            history = state.attrs[name].history
+            for target in chain(history.added, history.unchanged):
+                if target is not None:
+                    self._require_matching_scope(owner, target, name, pairs)
+
+    def _require_matching_scope(
+        self, owner: Any, target: Any, name: str, pairs: tuple[tuple[Column[Any], Column[Any]], ...]
     ) -> None:
         for local, remote in pairs:
             owner_scope = getattr(owner, local.key)
             target_scope = getattr(target, remote.key)
             if owner_scope != target_scope:
                 raise InvalidValue(
-                    f"{owner.__struct_cls__.__name__}.{name}: "
+                    f"{self.mapper.class_.__struct_cls__.__name__}.{name}: "
                     f"owner scope {owner_scope!r} differs from target scope {target_scope!r}"
                 )
-
-
-event.listen(Session, "before_flush", RelationMapping.validate_pending_scopes)

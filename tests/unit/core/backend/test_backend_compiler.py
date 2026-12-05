@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from datetime import date, time
-from decimal import Decimal
-from enum import Enum
 from functools import partial
-from typing import Annotated, Any, Literal, Optional, cast
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import MetaData, inspect, literal, select
@@ -20,17 +17,10 @@ from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 from loom.core.model import (
     Audited,
     BaseModel,
-    Cardinality,
-    ColumnField,
-    OnDelete,
-    ProjectionField,
-    RelationField,
     RowScoped,
     ScopedField,
-    TimestampedModel,
 )
-from loom.core.model.types import Integer, Numeric, String
-from loom.core.projection.loaders import CountLoader, ExistsLoader, JoinFieldsLoader
+from loom.core.model.types import Integer
 from loom.stores.sqlalchemy.core_model import CoreModel
 from loom.stores.sqlalchemy.schema import (
     audited_tables,
@@ -42,10 +32,8 @@ from loom.stores.sqlalchemy.schema import (
     reset_registry,
     scoped_tables,
 )
-from loom.testing import make
 from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
-from tests.unit.core.backend._doubles import Child, ChildEvent, OtherChild, Parent, ParentFactory
-from tests.unit.core.backend.conftest import SeededRelations
+from tests.unit.core.backend import _doubles
 
 pytestmark = pytest.mark.usefixtures("_clean_registry")
 
@@ -55,371 +43,10 @@ _TWO_LINK_TARGETS = (
 )
 
 
-class AcmeCompilerProduct(BaseModel):
-    __tablename__ = "test_products"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=120)
-    price: float = ColumnField()
-
-    reviews: list[dict[str, object]] = RelationField(
-        foreign_key="test_reviews.product_id",
-        cardinality=Cardinality.ONE_TO_MANY,
-        on_delete=OnDelete.CASCADE,
-        profiles=("with_details",),
-        depends_on=("test_reviews:product_id",),
-    )
-
-
-class _Review(BaseModel):
-    __tablename__ = "test_reviews"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    product_id: int = ColumnField(foreign_key="test_products.id", on_delete=OnDelete.CASCADE)
-    comment: str = ColumnField(length=255)
-
-
-class _ProjectionParent(BaseModel):
-    __tablename__ = "test_projection_parent"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    notes: list[dict[str, object]] = RelationField(
-        foreign_key="test_projection_note.parent_id",
-        cardinality=Cardinality.ONE_TO_MANY,
-        on_delete=OnDelete.CASCADE,
-        profiles=("with_details",),
-    )
-    has_notes: bool = ProjectionField(
-        loader=ExistsLoader(model=lambda: _ProjectionNote),  # type: ignore[arg-type]
-        profiles=("with_details",),
-        default=False,
-    )
-
-
-class _ProjectionNote(BaseModel):
-    __tablename__ = "test_projection_note"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    parent_id: int = ColumnField(
-        foreign_key="test_projection_parent.id", on_delete=OnDelete.CASCADE
-    )
-
-
-class _FqNote(BaseModel):
-    """Child model whose FK column is 'record_id'."""
-
-    __tablename__ = "fq_test_notes"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    record_id: int = ColumnField(foreign_key="fq_test_records.id", on_delete=OnDelete.CASCADE)
-
-
-class _FqNoteEvent(_FqNote):
-    pass
-
-
-class _FqRecord(BaseModel):
-    """Parent model with ONE_TO_MANY relation declared via fully-qualified FK 'table.column'."""
-
-    __tablename__ = "fq_test_records"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    title: str = ColumnField(length=120)
-    notes: list[_FqNote] = RelationField(
-        foreign_key="fq_test_notes.record_id",
-        cardinality=Cardinality.ONE_TO_MANY,
-        on_delete=OnDelete.CASCADE,
-        profiles=("with_details",),
-    )
-    has_notes: bool = ProjectionField(
-        loader=ExistsLoader(model=_FqNote),
-        profiles=("default", "with_details"),
-        default=False,
-    )
-
-
-class _FqRecordWithEventProjection(_FqRecord):
-    __tablename__ = _FqRecord.__tablename__
-    has_event_notes: bool = ProjectionField(
-        loader=make(ExistsLoader, model=_FqNoteEvent, via="notes"),
-        default=False,
-    )
-
-
-class RequestedChild(Child):
-    __tablename__ = "requested_children"
-    approver_id: int = ColumnField(foreign_key="parents.id")
-
-
-class OwnerOnlyLink(BaseModel):
-    __tablename__ = "child_links"
-    id: int = ColumnField(primary_key=True)
-    owner_id: int = ColumnField(foreign_key="parents.id")
-
-
-class ChildLink(OwnerOnlyLink):
-    __tablename__ = OwnerOnlyLink.__tablename__
-    child_id: int = ColumnField(foreign_key="children.id")
-
-
-class ExtraTargetLink(ChildLink):
-    __tablename__ = ChildLink.__tablename__
-    alternate_id: int = ColumnField(foreign_key="other_children.id")
-
-
-class AmbiguousChildLink(ChildLink):
-    __tablename__ = ChildLink.__tablename__
-    alternate_id: int = ColumnField(foreign_key="children.id")
-
-
-class WrongOwnerLink(ChildLink):
-    __tablename__ = ChildLink.__tablename__
-    owner_id: int = ColumnField(foreign_key="other_children.id")
-
-
-class MissingTargetColumnLink(ChildLink):
-    __tablename__ = ChildLink.__tablename__
-    child_id: int = ColumnField(foreign_key="children.missing_id")
-
-
-class Customer(BaseModel):
-    __tablename__ = "customers"
-    id: int = ColumnField(primary_key=True)
-
-
-class Receipt(BaseModel):
-    __tablename__ = "receipts"
-    id: int = ColumnField(primary_key=True)
-    customer: Customer | None = RelationField(
-        foreign_key="customers.id", cardinality=Cardinality.MANY_TO_ONE
-    )
-
-
-class AmbiguousReceipt(Receipt):
-    __tablename__ = Receipt.__tablename__
-    customer_id: int = ColumnField(foreign_key="customers.id")
-    alternate_id: int = ColumnField(foreign_key="customers.id")
-
-
-class AssignedItem(BaseModel):
-    __tablename__ = "assigned_items"
-    id: int = ColumnField(primary_key=True)
-    owner_code: int | None = ColumnField(foreign_key="assignments.code", nullable=True)
-
-
-class AssignedDetail(BaseModel):
-    __tablename__ = "assigned_details"
-    id: int = ColumnField(primary_key=True)
-    owner_code: int = ColumnField(foreign_key="assignments.code", unique=True)
-
-
-class Assignment(BaseModel):
-    __tablename__ = "assignments"
-    id: int = ColumnField(primary_key=True)
-    code: int = ColumnField(unique=True)
-    detail: AssignedDetail | None = RelationField(
-        foreign_key="assigned_details.owner_code", cardinality=Cardinality.ONE_TO_ONE
-    )
-    items: list[AssignedItem] = RelationField(
-        foreign_key="assigned_items.owner_code",
-        cardinality=Cardinality.ONE_TO_MANY,
-        profiles=("default", "with_items"),
-    )
-    linked_items: list[AssignedItem] = RelationField(
-        foreign_key="owner_code",
-        cardinality=Cardinality.MANY_TO_MANY,
-        secondary="assignment_links",
-    )
-
-    item_count: int = ProjectionField(
-        loader=make(CountLoader, model=AssignedItem, via="items"),
-        profiles=("with_items", "projection_only"),
-        default=0,
-    )
-    linked_fields: list[dict[str, int]] = ProjectionField(
-        loader=make(
-            JoinFieldsLoader, model=AssignedItem, via="linked_items", value_columns=("id",)
-        ),
-        profiles=("projection_only",),
-        default=[],
-    )
-
-
-class Node(BaseModel):
-    __tablename__ = "nodes"
-    __annotations__ = {"id": int, "parent_id": int | None, "parent": Optional["Node"]}
-    id = ColumnField(primary_key=True)
-    parent_id = ColumnField(foreign_key="nodes.id", nullable=True)
-    parent = RelationField(foreign_key="parent_id", cardinality=Cardinality.MANY_TO_ONE)
-
-
-class Topic(BaseModel):
-    __tablename__ = "topics"
-    id: int = ColumnField(primary_key=True)
-    links: list[Any] = RelationField(
-        foreign_key="source_id", cardinality=Cardinality.MANY_TO_MANY, secondary="topic_links"
-    )
-
-
-class TopicLink(BaseModel):
-    __tablename__ = "topic_links"
-    source_id: int = ColumnField(primary_key=True, foreign_key="topics.id")
-    target_id: int = ColumnField(primary_key=True, foreign_key="topics.id")
-
-
-class AssignmentLink(BaseModel):
-    __tablename__ = "assignment_links"
-    id: int = ColumnField(primary_key=True)
-    owner_code: int = ColumnField(foreign_key="assignments.code")
-    item_id: int = ColumnField(foreign_key="assigned_items.id")
-
-
-class Request(BaseModel):
-    __tablename__ = "requests"
-    id: int = ColumnField(primary_key=True)
-    requester_id: int = ColumnField(foreign_key="customers.id")
-    approver_id: int = ColumnField(foreign_key="customers.id")
-    requester: Customer | None = RelationField(
-        foreign_key="requester_id", cardinality=Cardinality.MANY_TO_ONE
-    )
-    approver: Customer | None = RelationField(
-        foreign_key="approver_id", cardinality=Cardinality.MANY_TO_ONE
-    )
-
-    has_approver: bool = ProjectionField(
-        loader=make(ExistsLoader, model=Customer, via="approver"),
-        profiles=("projection_only",),
-        default=False,
-    )
-
-
-class RequestWithWrongApproverTable(Request):
-    __tablename__ = Request.__tablename__
-    approver_id: int = ColumnField(foreign_key="requests.id")
-
-
-class RequestWithMissingApproverTargetColumn(Request):
-    __tablename__ = Request.__tablename__
-    approver_id: int = ColumnField(foreign_key="customers.missing_id")
-
-
-class RequestWithoutApproverFK(Request):
-    __tablename__ = Request.__tablename__
-    approver_id: int = ColumnField()
-
-
-class RequestWithoutApproverColumn(Request):
-    __tablename__ = Request.__tablename__
-    approver: Customer | None = RelationField(
-        foreign_key="missing_id", cardinality=Cardinality.MANY_TO_ONE
-    )
-
-
-class ScopedCustomer(BaseModel, RowScoped, Audited):
-    __tablename__ = "scoped_customers"
-    tenant: int = ScopedField(Integer, primary_key=True, scope="tenant")
-    id: int = ColumnField(Integer, primary_key=True)
-
-
-class ScopedReceipt(BaseModel, RowScoped):
-    __tablename__ = "scoped_receipts"
-    tenant: int = ScopedField(Integer, primary_key=True, scope="tenant")
-    customer_id: int = ColumnField(Integer, foreign_key="scoped_customers.id")
-    customer: ScopedCustomer | None = RelationField(
-        foreign_key="scoped_customers.id", cardinality=Cardinality.MANY_TO_ONE
-    )
-
-
-class ScopedRequest(BaseModel, RowScoped):
-    __tablename__ = "scoped_requests"
-    tenant: int = ScopedField(Integer, primary_key=True, scope="tenant")
-    requester_id: int = ColumnField(Integer, foreign_key="scoped_customers.id")
-    approver_id: int = ColumnField(Integer, foreign_key="scoped_customers.id")
-    requester: ScopedCustomer | None = RelationField(
-        foreign_key="requester_id", cardinality=Cardinality.MANY_TO_ONE
-    )
-    approver: ScopedCustomer | None = RelationField(
-        foreign_key="approver_id", cardinality=Cardinality.MANY_TO_ONE
-    )
-    has_approver: bool = ProjectionField(
-        loader=make(ExistsLoader, model=ScopedCustomer, via="approver"),
-        profiles=("projection_only",),
-        default=False,
-    )
-
-
-class Account(BaseModel):
-    __tablename__ = "accounts"
-    id: int = ColumnField(Integer, primary_key=True)
-
-
-class AccountReceipt(BaseModel, RowScoped):
-    __tablename__ = "account_receipts"
-    tenant: int = ScopedField(Integer, primary_key=True, scope="tenant", foreign_key="accounts.id")
-    account: Account | None = RelationField(
-        foreign_key="tenant", cardinality=Cardinality.MANY_TO_ONE
-    )
-
-
-class _AuditEntity(TimestampedModel):
-    __tablename__ = "test_audit_entities"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=80)
-
-
-class _LegacyAuditEntity(BaseModel):
-    __tablename__ = "test_legacy_audit_entities"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    updated_at: str = ColumnField(server_onupdate="now", nullable=True)
-
-
-class _Shift(BaseModel):
-    __tablename__ = "test_shifts"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    day: date = ColumnField()
-    starts_at: time = ColumnField()
-
-
-class AcmeCompilerShade(Enum):
-    DARK = "dark"
-
-
-class _ShadedItem(BaseModel):
-    __tablename__ = "test_shaded_items"
-    shade: AcmeCompilerShade
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-
-
-class _ModedItem(BaseModel):
-    __tablename__ = "test_moded_items"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    mode: Literal["a", "b"] | None = ColumnField(nullable=True, default=None)
-
-
-class _DeclaredShadeItem(BaseModel):
-    __tablename__ = "test_declared_shade_items"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    shade: AcmeCompilerShade = ColumnField(String(8))
-    mode: Annotated[Literal["a", "b"], String(1)] | None = None
-    kind: Annotated[Literal["a", "b"], String(1)] | None = ColumnField(nullable=True)
-
-
-class _PricedItem(BaseModel):
-    __tablename__ = "test_priced_items"
-    price: Decimal
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-
-
-class _MaybePricedItem(BaseModel):
-    __tablename__ = "test_maybe_priced_items"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    price: Decimal | None = None
-
-
-class _DeclaredPriceItem(BaseModel):
-    __tablename__ = "test_declared_price_items"
-    annotated: Annotated[Decimal, Numeric(precision=20, scale=6)]
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    field: Decimal | None = ColumnField(Numeric(precision=12, scale=2), nullable=True)
-    unbounded: Annotated[Decimal, Numeric()] = Decimal("0")
-
-
 class TestUndeclaredColumnTypes:
-    @pytest.mark.parametrize(("model", "field"), [(_ShadedItem, "shade"), (_ModedItem, "mode")])
+    @pytest.mark.parametrize(
+        ("model", "field"), [(_doubles._ShadedItem, "shade"), (_doubles._ModedItem, "mode")]
+    )
     def test_a_plain_enum_or_literal_without_a_column_type_is_refused(
         self, model: type, field: str
     ) -> None:
@@ -428,7 +55,7 @@ class TestUndeclaredColumnTypes:
         ):
             compile_all(model, metadata=MetaData())
 
-    @pytest.mark.parametrize("model", [_PricedItem, _MaybePricedItem])
+    @pytest.mark.parametrize("model", [_doubles._PricedItem, _doubles._MaybePricedItem])
     def test_a_decimal_without_a_column_type_is_refused(self, model: type) -> None:
         metadata = MetaData()
 
@@ -442,7 +69,7 @@ class TestUndeclaredColumnTypes:
     def test_a_decimal_compiles_to_its_declared_precision_and_scale(self) -> None:
         metadata = MetaData()
 
-        compile_all(_DeclaredPriceItem, metadata=metadata)
+        compile_all(_doubles._DeclaredPriceItem, metadata=metadata)
 
         table = metadata.tables["test_declared_price_items"]
         ddl = str(CreateTable(table).compile(dialect=postgresql.dialect()))
@@ -453,7 +80,7 @@ class TestUndeclaredColumnTypes:
     def test_a_declared_column_type_compiles(self) -> None:
         metadata = MetaData()
 
-        compile_all(_DeclaredShadeItem, metadata=metadata)
+        compile_all(_doubles._DeclaredShadeItem, metadata=metadata)
 
         columns = metadata.tables["test_declared_shade_items"].c
         types = (str(columns.shade.type), str(columns.mode.type), str(columns.kind.type))
@@ -480,21 +107,21 @@ class TestCompileModel:
         assert scoped_tables(metadata).names == frozenset()
 
     def test_columns_and_pk(self) -> None:
-        sa_cls = cast(Any, compile_model(AcmeCompilerProduct))
+        sa_cls = cast(Any, compile_model(_doubles.AcmeCompilerProduct))
         table = sa_cls.__table__
         assert sa_cls.__tablename__ == "test_products"
         assert {c.name for c in table.columns} >= {"id", "name", "price"}
         assert [c.name for c in table.primary_key.columns] == ["id"]
 
     def test_foreign_key_on_delete(self) -> None:
-        compile_model(AcmeCompilerProduct)
-        sa_cls = cast(Any, compile_model(_Review))
+        compile_model(_doubles.AcmeCompilerProduct)
+        sa_cls = cast(Any, compile_model(_doubles._Review))
         fk = next(iter(sa_cls.__table__.c.product_id.foreign_keys))
         assert fk.column.table.name == "test_products"
         assert fk.ondelete == "CASCADE"
 
     def test_timestamped_model_does_not_emit_unset_defaults(self) -> None:
-        sa_cls = cast(Any, compile_model(_AuditEntity))
+        sa_cls = cast(Any, compile_model(_doubles._AuditEntity))
         created = sa_cls.__table__.c.created_at
         updated = sa_cls.__table__.c.updated_at
 
@@ -505,12 +132,12 @@ class TestCompileModel:
         assert updated.onupdate is not None
 
     def test_server_onupdate_string_now_is_supported_for_backward_compatibility(self) -> None:
-        sa_cls = cast(Any, compile_model(_LegacyAuditEntity))
+        sa_cls = cast(Any, compile_model(_doubles._LegacyAuditEntity))
         updated = sa_cls.__table__.c.updated_at
         assert updated.onupdate is not None
 
     def test_date_and_time_fields_compile_to_date_and_time_columns(self) -> None:
-        sa_cls = cast(Any, compile_model(_Shift))
+        sa_cls = cast(Any, compile_model(_doubles._Shift))
 
         ddl = str(CreateTable(sa_cls.__table__).compile(dialect=postgresql.dialect()))
 
@@ -534,41 +161,41 @@ class TestDottedTableName:
 
 class TestCompileAll:
     def test_batch_compile_and_relationships(self) -> None:
-        compile_all(AcmeCompilerProduct, _Review)
+        compile_all(_doubles.AcmeCompilerProduct, _doubles._Review)
         tables = set(get_metadata().tables.keys())
         assert {"test_products", "test_reviews"} <= tables
 
-        sa_product = get_compiled(AcmeCompilerProduct)
+        sa_product = get_compiled(_doubles.AcmeCompilerProduct)
         assert sa_product is not None
         assert hasattr(sa_product, "reviews")
 
     def test_idempotent(self) -> None:
-        first = compile_model(AcmeCompilerProduct)
-        second = compile_model(AcmeCompilerProduct)
+        first = compile_model(_doubles.AcmeCompilerProduct)
+        second = compile_model(_doubles.AcmeCompilerProduct)
         assert first is second
 
     def test_unknown_returns_none(self) -> None:
-        assert get_compiled(AcmeCompilerProduct) is None
+        assert get_compiled(_doubles.AcmeCompilerProduct) is None
 
     def test_unrelated_batch_keeps_a_columns_only_mapping_staged(self) -> None:
-        columns_only = compile_model(Child)
+        columns_only = compile_model(_doubles.Child)
 
-        compile_all(_Shift)
+        compile_all(_doubles._Shift)
 
-        assert get_compiled(Child) is columns_only
-        assert get_compiled_core(Child) is None
+        assert get_compiled(_doubles.Child) is columns_only
+        assert get_compiled_core(_doubles.Child) is None
 
     def test_an_explicit_batch_publishes_core_for_a_columns_only_model(self) -> None:
-        compile_model(Child)
+        compile_model(_doubles.Child)
 
-        compile_all(Child)
+        compile_all(_doubles.Child)
 
-        assert get_compiled_core(Child) is not None
+        assert get_compiled_core(_doubles.Child) is not None
 
     def test_an_explicit_batch_publishes_core_for_a_staged_model_with_relations(
-        self, parent_for: ParentFactory
+        self, parent_for: _doubles.ParentFactory
     ) -> None:
-        parent = parent_for("children.parent_id", list[Child])
+        parent = parent_for("children.parent_id", list[_doubles.Child])
         compile_model(parent)
 
         compile_all(parent)
@@ -578,8 +205,8 @@ class TestCompileAll:
     @pytest.mark.parametrize(
         "reenter_compilation",
         [
-            pytest.param(partial(compile_all, OtherChild), id="compile-all"),
-            pytest.param(partial(compile_model, OtherChild), id="compile-model"),
+            pytest.param(partial(compile_all, _doubles.OtherChild), id="compile-all"),
+            pytest.param(partial(compile_model, _doubles.OtherChild), id="compile-model"),
             pytest.param(reset_registry, id="reset"),
         ],
         indirect=True,
@@ -587,19 +214,21 @@ class TestCompileAll:
     @pytest.mark.usefixtures("reenter_compilation")
     def test_rejects_reentrant_changes_to_the_same_metadata(self) -> None:
         with pytest.raises(InvalidUse, match="A compilation is already in progress"):
-            compile_all(Child)
+            compile_all(_doubles.Child)
 
 
 class TestResetRegistry:
     def test_clears_the_scope_index(self) -> None:
-        compile_all(ScopedCustomer)
+        compile_all(_doubles.ScopedCustomer)
 
         reset_registry()
 
         assert scoped_tables().names == frozenset()
 
-    def test_disposes_a_dependent_batch_before_its_target(self, parent_for: ParentFactory) -> None:
-        child = compile_model(Child)
+    def test_disposes_a_dependent_batch_before_its_target(
+        self, parent_for: _doubles.ParentFactory
+    ) -> None:
+        child = compile_model(_doubles.Child)
         parent_model = parent_for("children.parent_id")
         compile_all(parent_model)
         parent = get_compiled(parent_model)
@@ -611,17 +240,20 @@ class TestResetRegistry:
 
 
 class TestCompilationRollback:
+    _MODELS = (_doubles.ScopedCustomer, _doubles._Shift, _doubles.OtherChild)
+
     def test_rolls_back_when_table_construction_fails(
-        self, compilation_metadata: MetaData, parent_for: ParentFactory, mapped_classes: list[type]
+        self,
+        compilation_metadata: MetaData,
+        parent_for: _doubles.ParentFactory,
+        mapped_classes: list[type],
     ) -> None:
         conflicting_parent = parent_for("children.parent_id")
 
         with pytest.raises(InvalidRequestError, match=r"Table 'parents' is already defined"):
             compile_all(
-                ScopedCustomer,
-                _Shift,
-                OtherChild,
-                Parent,
+                *self._MODELS,
+                _doubles.Parent,
                 conflicting_parent,
                 metadata=compilation_metadata,
             )
@@ -634,19 +266,30 @@ class TestCompilationRollback:
     ) -> None:
 
         with pytest.raises(InvalidType, match=r"Parent\.events targets ChildEvent"):
-            compile_all(ScopedCustomer, _Shift, OtherChild, Parent, metadata=compilation_metadata)
+            compile_all(
+                *self._MODELS,
+                _doubles.Parent,
+                metadata=compilation_metadata,
+            )
 
         assert not mapped_classes
         self._assert_unpublished(compilation_metadata)
 
     @pytest.mark.filterwarnings("error::sqlalchemy.exc.SAWarning")
     def test_rolls_back_when_mapper_configuration_fails(
-        self, compilation_metadata: MetaData, parent_for: ParentFactory, mapped_classes: list[type]
+        self,
+        compilation_metadata: MetaData,
+        parent_for: _doubles.ParentFactory,
+        mapped_classes: list[type],
     ) -> None:
         rejected = parent_for("children.parent_id", back_populates="missing")
 
         with pytest.raises(InvalidRequestError, match=r"has no property 'missing'"):
-            compile_all(ScopedCustomer, _Shift, OtherChild, rejected, metadata=compilation_metadata)
+            compile_all(
+                *self._MODELS,
+                rejected,
+                metadata=compilation_metadata,
+            )
 
         assert len(mapped_classes) == 4
         assert all(inspect(mapped, raiseerr=False) is None for mapped in mapped_classes)
@@ -654,14 +297,14 @@ class TestCompilationRollback:
 
     def _assert_unpublished(self, metadata: MetaData) -> None:
         assert tuple(metadata.tables) == ("children",)
-        assert get_compiled(Parent, metadata=metadata) is None
-        assert get_compiled(OtherChild, metadata=metadata) is None
-        assert get_compiled_core(_Shift, metadata=metadata) is None
+        assert get_compiled(_doubles.Parent, metadata=metadata) is None
+        assert get_compiled(_doubles.OtherChild, metadata=metadata) is None
+        assert get_compiled_core(_doubles._Shift, metadata=metadata) is None
         assert audited_tables(metadata) == {}
         assert scoped_tables(metadata).names == frozenset()
 
     def test_refused_target_is_unavailable_to_the_next_batch(
-        self, refused_mapping_metadata: MetaData, parent_for: ParentFactory
+        self, refused_mapping_metadata: MetaData, parent_for: _doubles.ParentFactory
     ) -> None:
         parent = parent_for("other_children.parent_id")
 
@@ -673,20 +316,23 @@ class TestCompilationRollback:
     async def test_a_batch_joins_after_refused_reentry(
         self,
         refused_reentry: MetaData,
-        seeded_relations: SeededRelations,
+        seeded_relations: _doubles.SeededRelations,
         relation_session: AsyncSession,
-        parent_for: ParentFactory,
+        parent_for: _doubles.ParentFactory,
     ) -> None:
-        parent = parent_for("children.parent_id", list[Child])
-        core, _ = await seeded_relations.seed(
-            parent, [(parent, {"id": 5}), (Child, {"id": 17, "parent_id": 5})], _Shift
+        parent = parent_for("children.parent_id", list[_doubles.Child])
+        await seeded_relations.seed(
+            parent,
+            [(parent, {"id": 5}), (_doubles.Child, {"id": 17, "parent_id": 5})],
+            _doubles._Shift,
         )
+        core = get_compiled_core(parent)
 
         row = await core.fetch_one(relation_session, core.select())
 
         assert (
             set(refused_reentry.tables),
-            get_compiled_core(_Shift).select().get_final_froms()[0].name,
+            get_compiled_core(_doubles._Shift).select().get_final_froms()[0].name,
             [child.id for child in row.children],
         ) == ({"children", "parents", "test_shifts"}, "test_shifts", [17])
 
@@ -695,89 +341,98 @@ class TestCompilationRollback:
         metadata = get_metadata()
 
         with pytest.raises(KeyboardInterrupt, match="mapping interrupted"):
-            compile_all(_Shift, metadata=metadata)
-        compile_all(_Shift, metadata=metadata)
+            compile_all(_doubles._Shift, metadata=metadata)
+        compile_all(_doubles._Shift, metadata=metadata)
 
         assert tuple(metadata.tables) == ("test_shifts",)
 
     def test_columns_only_mapping_can_be_completed_without_mutating_the_returned_class(
-        self, parent_for: ParentFactory
+        self, parent_for: _doubles.ParentFactory
     ) -> None:
         metadata = MetaData()
         parent = parent_for("children.parent_id")
         columns_only = compile_model(parent, metadata=metadata)
 
-        compile_all(Child, metadata=metadata)
+        compile_all(_doubles.Child, metadata=metadata)
 
         mapped = cast(Any, get_compiled(parent, metadata=metadata))
         assert (
             hasattr(columns_only, "children"),
             hasattr(mapped, "children"),
             mapped.__table__ is columns_only.__table__,
-        ) == (False, True, True)
+            get_compiled_core(parent, metadata=metadata) is not None,
+        ) == (False, True, True, True)
 
 
 class TestRelationCompilation:
-    def test_collection_requires_the_named_column_to_reference_the_owner(
-        self, parent_for: ParentFactory
+    def test_uses_the_declared_column_when_two_constraints_share_a_foreign_key(
+        self, request_with_two_approver_constraints: type
     ) -> None:
-        parent = parent_for("children.id", list[Child])
+        compile_all(request_with_two_approver_constraints)
+
+        mapped = get_compiled(request_with_two_approver_constraints)
+        assert mapped.__mapper__.relationships.approver.synchronize_pairs[0][0].key == "id"
+
+    def test_collection_requires_the_named_column_to_reference_the_owner(
+        self, parent_for: _doubles.ParentFactory
+    ) -> None:
+        parent = parent_for("children.id", list[_doubles.Child])
 
         with pytest.raises(
             InvalidType, match=r"ParentRow\.children needs children\.id to reference parents"
         ):
-            compile_all(parent, metadata=MetaData())
+            compile_all(parent)
 
     def test_refuses_a_relation_to_an_event_without_its_own_table(self) -> None:
         with pytest.raises(
             InvalidType, match=r"Parent\.events targets ChildEvent, which has no table of its own"
         ):
-            compile_all(OtherChild, Parent, metadata=MetaData())
+            compile_all(_doubles.OtherChild, _doubles.Parent)
 
     @pytest.mark.parametrize(
         ("foreign_key", "children"),
         [
-            pytest.param("parent_id", (OtherChild, Child), id="ambiguous"),
-            pytest.param("missing_id", (OtherChild, Child), id="no-column-match"),
-            pytest.param("parent_id", (Child,), id="single-column-match"),
+            pytest.param("parent_id", (_doubles.OtherChild, _doubles.Child), id="ambiguous"),
+            pytest.param("missing_id", (_doubles.OtherChild, _doubles.Child), id="no-column-match"),
+            pytest.param("parent_id", (_doubles.Child,), id="single-column-match"),
         ],
     )
     def test_refuses_an_unqualified_foreign_key_without_an_annotation(
-        self, parent_for: ParentFactory, foreign_key: str, children: tuple[type, ...]
+        self, parent_for: _doubles.ParentFactory, foreign_key: str, children: tuple[type, ...]
     ) -> None:
         parent = parent_for(foreign_key)
 
         with pytest.raises(
             InvalidType, match=r"ParentRow\.children.*write table\.column or type the relation"
         ):
-            compile_all(*children, parent, metadata=MetaData())
+            compile_all(*children, parent)
 
     @pytest.mark.parametrize(
         ("foreign_key", "children"),
         [
-            pytest.param("children.parent_id", (OtherChild,), id="missing-table"),
-            pytest.param("children.missing_id", (Child,), id="missing-column"),
+            pytest.param("children.parent_id", (_doubles.OtherChild,), id="missing-table"),
+            pytest.param("children.missing_id", (_doubles.Child,), id="missing-column"),
         ],
     )
     def test_refuses_a_qualified_foreign_key_without_a_matching_column(
-        self, parent_for: ParentFactory, foreign_key: str, children: tuple[type, ...]
+        self, parent_for: _doubles.ParentFactory, foreign_key: str, children: tuple[type, ...]
     ) -> None:
         parent = parent_for(foreign_key)
 
         with pytest.raises(InvalidType, match=rf"ParentRow\.children.*'{foreign_key}'"):
-            compile_all(*children, parent, metadata=MetaData())
+            compile_all(*children, parent)
 
     def test_refuses_a_pending_relation_whose_target_is_absent(
-        self, parent_for: ParentFactory
+        self, parent_for: _doubles.ParentFactory
     ) -> None:
         metadata = MetaData()
-        compile_model(parent_for("parent_id", list[Child]), metadata=metadata)
+        compile_model(parent_for("parent_id", list[_doubles.Child]), metadata=metadata)
 
         with pytest.raises(
             InvalidType,
             match=r"ParentRow\.children targets Child.*not compiled in this compilation",
         ):
-            compile_all(OtherChild, metadata=metadata)
+            compile_all(_doubles.OtherChild, metadata=metadata)
 
     @pytest.mark.parametrize(
         ("foreign_key", "match"),
@@ -797,12 +452,12 @@ class TestRelationCompilation:
         ],
     )
     def test_refuses_a_foreign_key_that_disagrees_with_the_annotated_target(
-        self, parent_for: ParentFactory, foreign_key: str, match: str
+        self, parent_for: _doubles.ParentFactory, foreign_key: str, match: str
     ) -> None:
-        parent = parent_for(foreign_key, list[Child])
+        parent = parent_for(foreign_key, list[_doubles.Child])
 
         with pytest.raises(InvalidType, match=match):
-            compile_all(OtherChild, parent, metadata=MetaData(schema="warehouse"))
+            compile_all(_doubles.OtherChild, parent, metadata=MetaData(schema="warehouse"))
 
     @pytest.mark.parametrize(
         ("foreign_key", "schema", "annotation", "expected"),
@@ -821,12 +476,14 @@ class TestRelationCompilation:
                 "warehouse.children",
                 id="default-schema",
             ),
-            pytest.param("parent_id", None, list[Child], "children", id="annotated-target"),
+            pytest.param(
+                "parent_id", None, list[_doubles.Child], "children", id="annotated-target"
+            ),
         ],
     )
     def test_resolves_the_same_foreign_key_target_in_both_read_paths(
         self,
-        parent_for: ParentFactory,
+        parent_for: _doubles.ParentFactory,
         foreign_key: str,
         schema: str | None,
         annotation: Any,
@@ -835,7 +492,7 @@ class TestRelationCompilation:
         metadata = MetaData(schema=schema)
         parent = parent_for(foreign_key, annotation)
 
-        compile_all(OtherChild, Child, parent, metadata=metadata)
+        compile_all(_doubles.OtherChild, _doubles.Child, parent, metadata=metadata)
 
         mapper = cast(Any, get_compiled(parent, metadata=metadata)).__mapper__
         (step,) = get_compiled_core(parent, metadata=metadata)._get_plan("default").relation_steps
@@ -845,10 +502,10 @@ class TestRelationCompilation:
         ) == (expected, expected)
 
     def test_both_read_paths_select_the_declared_column_when_two_foreign_keys_exist(
-        self, parent_for: ParentFactory
+        self, parent_for: _doubles.ParentFactory
     ) -> None:
         metadata = MetaData()
-        parent = parent_for("parent_id", list[RequestedChild])
+        parent = parent_for("parent_id", list[_doubles.RequestedChild])
 
         compile_all(parent, metadata=metadata)
 
@@ -859,25 +516,15 @@ class TestRelationCompilation:
             step.join_columns[0][1].key,
         ) == ({"parent_id"}, "parent_id")
 
-    def test_many_to_one_requires_an_owner_column_referencing_the_target(self) -> None:
-        with pytest.raises(InvalidType, match=r"Receipt\.customer has no column declaring"):
-            compile_all(Receipt, metadata=MetaData())
-
-    def test_many_to_one_refuses_multiple_owner_columns_for_the_same_target(self) -> None:
-        with pytest.raises(
-            InvalidType,
-            match=r"AmbiguousReceipt\.customer has multiple columns declaring foreign key "
-            r"'customers\.id': \['alternate_id', 'customer_id'\]\. "
-            r'use foreign_key="<column>"',
-        ):
-            compile_all(AmbiguousReceipt, metadata=MetaData())
-
     @pytest.mark.parametrize(
         "prior",
-        [pytest.param((), id="one-batch"), pytest.param((ExtraTargetLink,), id="two-batches")],
+        [
+            pytest.param((), id="one-batch"),
+            pytest.param((_doubles.ExtraTargetLink,), id="two-batches"),
+        ],
     )
     def test_many_to_many_counts_declared_targets_before_they_are_compiled(
-        self, parent_for: ParentFactory, prior: tuple[type, ...]
+        self, parent_for: _doubles.ParentFactory, prior: tuple[type, ...]
     ) -> None:
         metadata = MetaData()
         compile_all(*prior, metadata=metadata)
@@ -887,24 +534,294 @@ class TestRelationCompilation:
             InvalidType,
             match=_TWO_LINK_TARGETS,
         ):
-            compile_all(ExtraTargetLink, parent, metadata=metadata)
+            compile_all(_doubles.ExtraTargetLink, parent, metadata=metadata)
 
-    def test_many_to_many_refuses_two_foreign_keys_to_the_same_target(
-        self, parent_for: ParentFactory
+    @pytest.mark.parametrize(
+        ("model", "message"),
+        [
+            pytest.param(
+                _doubles.Receipt, r"Receipt\.customer has no column declaring", id="no-owner-column"
+            ),
+            pytest.param(
+                _doubles.AmbiguousReceipt,
+                r"AmbiguousReceipt\.customer has multiple columns declaring foreign key "
+                r"'customers\.id': \['alternate_id', 'customer_id'\]\. "
+                r'use foreign_key="<column>"',
+                id="ambiguous-owner-column",
+            ),
+            pytest.param(
+                _doubles.RequestWithoutApproverColumn,
+                r"has no owner column 'missing_id'",
+                id="missing",
+            ),
+            pytest.param(
+                _doubles.RequestWithWrongApproverTable,
+                r"owner column 'approver_id' must declare a foreign key to 'customers'",
+                id="wrong-target-table",
+            ),
+            pytest.param(
+                _doubles.RequestWithMissingApproverTargetColumn,
+                r"owner column 'approver_id' must declare a foreign key to 'customers'",
+                id="missing-target-column",
+            ),
+            pytest.param(
+                _doubles.RequestWithoutApproverFK,
+                r"owner column 'approver_id' must declare a foreign key "
+                r"to 'customers'",
+                id="no-foreign-key",
+            ),
+        ],
+    )
+    def test_many_to_one_refuses_an_invalid_owner_column(self, model: type, message: str) -> None:
+        with pytest.raises(InvalidType, match=message):
+            compile_all(model)
+
+    @pytest.mark.parametrize(
+        ("link", "match"),
+        [
+            pytest.param(_doubles.ExtraTargetLink, _TWO_LINK_TARGETS, id="two-compiled-targets"),
+            pytest.param(
+                _doubles.AmbiguousChildLink,
+                r"ParentRow\.children has target columns \['alternate_id', 'child_id'\]",
+                id="two-target-columns",
+            ),
+            pytest.param(
+                _doubles.OwnerOnlyLink,
+                r"declares no target foreign key on 'child_links'",
+                id="no-target-column",
+            ),
+            pytest.param(
+                _doubles.WrongOwnerLink,
+                r"ParentRow\.children needs child_links\.owner_id to reference parents",
+                id="wrong-owner",
+            ),
+            pytest.param(
+                _doubles.MissingTargetColumnLink,
+                r"ParentRow\.children target table 'children' through 'child_links' "
+                r"has no column 'missing_id'",
+                id="missing-target-column",
+            ),
+        ],
+    )
+    def test_refuses_an_invalid_many_to_many_link(
+        self, parent_for: _doubles.ParentFactory, link: type, match: str
     ) -> None:
-        parent = parent_for.many_to_many()
+        with pytest.raises(InvalidType, match=match):
+            compile_all(link, _doubles.OtherChild, parent_for.many_to_many())
+
+    def test_many_to_many_names_an_uncompiled_target(
+        self, parent_for: _doubles.ParentFactory
+    ) -> None:
+        parent = parent_for.many_to_many(annotation=list[dict[str, object]])
 
         with pytest.raises(
             InvalidType,
-            match=r"ParentRow\.children has target columns \['alternate_id', 'child_id'\]",
+            match=r"target table 'children' through 'child_links' is not compiled; "
+            r"pass the target model",
         ):
-            compile_all(AmbiguousChildLink, parent, metadata=MetaData())
+            compile_all(_doubles.ChildLink, parent)
+
+    @pytest.mark.parametrize(
+        ("foreign_key", "match"),
+        [
+            pytest.param(
+                "missing_id",
+                r"ParentRow\.children needs child_links\.missing_id to reference parents",
+                id="missing-owner-column",
+            ),
+            pytest.param(
+                "parents.owner_id",
+                r"ParentRow\.children foreign key 'parents\.owner_id' "
+                r"must name a column on 'child_links'",
+                id="wrong-fk-table",
+            ),
+        ],
+    )
+    def test_many_to_many_refuses_an_invalid_owner_link(
+        self, parent_for: _doubles.ParentFactory, foreign_key: str, match: str
+    ) -> None:
+        parent = parent_for.many_to_many(foreign_key=foreign_key)
+
+        with pytest.raises(InvalidType, match=match):
+            compile_all(_doubles.ChildLink, parent)
+
+    @pytest.mark.parametrize(
+        ("annotation", "match"),
+        [
+            pytest.param(
+                list[_doubles.OtherChild],
+                r"ParentRow\.children targets OtherChild, but 'child_links' links to 'children'",
+                id="different-target",
+            ),
+            pytest.param(
+                list[_doubles.ChildEvent],
+                r"ParentRow\.children targets ChildEvent, which has no table of its own",
+                id="tableless-target",
+            ),
+        ],
+    )
+    def test_many_to_many_refuses_an_invalid_annotated_target(
+        self, parent_for: _doubles.ParentFactory, annotation: Any, match: str
+    ) -> None:
+        parent = parent_for.many_to_many(annotation=annotation)
+
+        with pytest.raises(InvalidType, match=match):
+            compile_all(_doubles.ChildLink, _doubles.Child, parent)
+
+    @pytest.mark.parametrize(
+        ("secondary", "match"),
+        [
+            pytest.param(None, r"ParentRow\.children must declare secondary", id="no-secondary"),
+            pytest.param(
+                "child_links",
+                r"ParentRow\.children cannot find secondary 'child_links'; "
+                r"pass the association model",
+                id="no-association-model",
+            ),
+        ],
+    )
+    def test_many_to_many_needs_its_association_model(
+        self, parent_for: _doubles.ParentFactory, secondary: str | None, match: str
+    ) -> None:
+        with pytest.raises(InvalidType, match=match):
+            compile_all(parent_for.many_to_many(secondary=secondary))
+
+    def test_many_to_many_resolves_its_link_in_the_default_schema(
+        self, parent_for: _doubles.ParentFactory
+    ) -> None:
+        metadata = MetaData(schema="warehouse")
+        parent = parent_for.many_to_many(foreign_key="warehouse.child_links.owner_id")
+
+        compile_all(_doubles.ChildLink, parent, metadata=metadata)
+
+        mapper = cast(Any, get_compiled(parent, metadata=metadata)).__mapper__
+        core = get_compiled_core(parent, metadata=metadata)
+        (step,) = core._get_plan("default").relation_steps
+        assert (
+            mapper.relationships["children"].secondary.fullname,
+            step.target_table.fullname,
+        ) == ("warehouse.child_links", "warehouse.children")
+
+    def test_projection_does_not_compile_the_tableless_event(self) -> None:
+        compile_all(_doubles._FqRecordWithEventProjection)
+
+        assert get_compiled(_doubles._FqNoteEvent) is None
+
+    @pytest.mark.usefixtures("compiled_record")
+    def test_sa_relationship_attached_to_mapper(self) -> None:
+        assert hasattr(get_compiled(_doubles._FqRecord), "notes")
+
+    def test_notes_core_relation_uses_the_declared_foreign_key(
+        self, compiled_record: CoreModel
+    ) -> None:
+        plan = compiled_record._get_plan("with_details")
+        notes = next(step for step in plan.relation_steps if step.attr == "notes")
+
+        assert notes.join_columns[0][1].key == "record_id"
+
+    @pytest.mark.parametrize(
+        ("profile", "prefer_memory"),
+        [("default", False), ("with_details", True)],
+        ids=["sql", "memory"],
+    )
+    def test_has_notes_uses_the_profile_loader(
+        self, compiled_record: CoreModel, profile: str, prefer_memory: bool
+    ) -> None:
+        plan = compiled_record._get_plan(profile).projection_plan
+        step = next(s for level in plan.levels for s in level if s.name == "has_notes")
+        assert step.prefer_memory is prefer_memory
+
+
+class TestRelationProjections:
+    _ITEM_COUNTS = [(1, 1), (29, 0)]
+
+    @pytest.mark.usefixtures("assignment_rows")
+    @pytest.mark.parametrize(
+        ("profile", "field", "expected"),
+        [
+            pytest.param("with_items", "item_count", _ITEM_COUNTS, id="loaded-count"),
+            pytest.param("projection_only", "item_count", _ITEM_COUNTS, id="sql-count"),
+            pytest.param(
+                "projection_only", "linked_fields", [(1, [{"id": 5}]), (29, [])], id="linked-fields"
+            ),
+        ],
+    )
+    async def test_projects_the_rows_at_the_referenced_owner_column(
+        self,
+        relation_session: AsyncSession,
+        profile: str,
+        field: str,
+        expected: list[tuple[int, Any]],
+    ) -> None:
+        core = get_compiled_core(_doubles.Assignment)
+
+        rows = await core.fetch_all(
+            relation_session, core.select(profile).order_by(core.id), profile
+        )
+
+        assert [(row.id, getattr(row, field)) for row in rows] == expected
+
+    @pytest.mark.usefixtures("request_rows")
+    async def test_exists_follows_the_named_owner_column(
+        self, relation_session: AsyncSession
+    ) -> None:
+        core = get_compiled_core(_doubles.Request)
+        profile = "projection_only"
+
+        row = await core.fetch_one(relation_session, core.select(profile), profile)
+
+        assert row.has_approver is True
+
+    async def test_exists_compares_scope_and_uses_the_named_relation(
+        self, scoped_requests: None, relation_session: AsyncSession
+    ) -> None:
+        core = get_compiled_core(_doubles.ScopedRequest)
+        mapped = cast(Any, get_compiled(_doubles.ScopedRequest))
+        relation_session.add(mapped(tenant=3, requester_id=2, approver_id=5))
+        await relation_session.flush()
+        profile = "projection_only"
+
+        row = await core.fetch_one(
+            relation_session, core.select(profile).where(core.tenant == 3), profile
+        )
+
+        assert row.has_approver is False
+
+    @pytest.mark.usefixtures("node_rows")
+    async def test_exists_projects_over_a_self_reference(
+        self, relation_session: AsyncSession
+    ) -> None:
+        core = get_compiled_core(_doubles.Node)
+        profile = "projection_only"
+
+        rows = await core.fetch_all(
+            relation_session, core.select(profile).order_by(core.id), profile
+        )
+
+        assert [(row.id, row.has_parent) for row in rows] == [(1, True), (2, False), (3, True)]
+
+    @pytest.mark.usefixtures("node_rows")
+    async def test_projection_filters_by_the_requested_owners(
+        self, relation_session: AsyncSession, relation_selects: list[Select]
+    ) -> None:
+        core = get_compiled_core(_doubles.Node)
+        profile = "projection_only"
+
+        await core.fetch_one(relation_session, core.select(profile).where(core.id == 1), profile)
+
+        _, projection = relation_selects
+        assert projection.compile().params == {"id_1": [1]}
+
+
+class TestRelationReads:
+    _DETAILS_BY_OWNER = [(1, 5), (29, None)]
+    _PARENT_ID = 2
 
     async def test_both_readers_follow_the_referenced_unique_owner_column(
-        self, assignment_rows: CoreModel, relation_session: AsyncSession
+        self, assignment_rows: None, relation_session: AsyncSession
     ) -> None:
-        core = assignment_rows
-        assignment = cast(Any, get_compiled(Assignment))
+        core = get_compiled_core(_doubles.Assignment)
+        assignment = cast(Any, get_compiled(_doubles.Assignment))
 
         orm_row = (
             await relation_session.scalars(
@@ -925,24 +842,15 @@ class TestRelationCompilation:
             [item.id for item in core_row.linked_items],
         ) == expected
 
+    @pytest.mark.usefixtures("scoped_receipts")
     async def test_many_to_one_keeps_equal_ids_in_their_own_tenant(
-        self, relation_session: AsyncSession, relation_selects: list[Select]
+        self,
+        warehouse_metadata: MetaData,
+        relation_session: AsyncSession,
+        relation_selects: list[Select],
     ) -> None:
-        metadata = MetaData(schema="warehouse")
-        compile_all(ScopedReceipt, metadata=metadata)
-        receipt = cast(Any, get_compiled(ScopedReceipt, metadata=metadata))
-        customer = cast(Any, get_compiled(ScopedCustomer, metadata=metadata))
-        core = get_compiled_core(ScopedReceipt, metadata=metadata)
-        await relation_session.run_sync(lambda session: metadata.create_all(session.connection()))
-        relation_session.add_all(
-            [
-                customer(tenant=1, id=7),
-                customer(tenant=2, id=7),
-                receipt(tenant=1, customer_id=7),
-                receipt(tenant=2, customer_id=7),
-            ]
-        )
-        await relation_session.flush()
+        receipt = cast(Any, get_compiled(_doubles.ScopedReceipt, metadata=warehouse_metadata))
+        core = get_compiled_core(_doubles.ScopedReceipt, metadata=warehouse_metadata)
 
         orm_rows = await relation_session.scalars(
             select(receipt).options(selectinload(receipt.customer)).order_by(receipt.tenant)
@@ -960,19 +868,12 @@ class TestRelationCompilation:
             "tenant",
         }
 
+    @pytest.mark.usefixtures("request_rows")
     async def test_many_to_one_reads_each_explicit_owner_column(
         self, relation_session: AsyncSession
     ) -> None:
-        metadata = MetaData()
-        compile_all(Request, metadata=metadata)
-        request = cast(Any, get_compiled(Request, metadata=metadata))
-        customer = cast(Any, get_compiled(Customer, metadata=metadata))
-        core = get_compiled_core(Request, metadata=metadata)
-        await relation_session.run_sync(lambda session: metadata.create_all(session.connection()))
-        relation_session.add_all(
-            [customer(id=2), customer(id=5), request(id=1, requester_id=2, approver_id=5)]
-        )
-        await relation_session.flush()
+        request = cast(Any, get_compiled(_doubles.Request))
+        core = get_compiled_core(_doubles.Request)
 
         orm_row = (
             await relation_session.scalars(
@@ -987,275 +888,11 @@ class TestRelationCompilation:
         assert (orm_row.requester.id, orm_row.approver.id) == expected
         assert (core_row.requester.id, core_row.approver.id) == expected
 
-    @pytest.mark.parametrize(
-        ("model", "message"),
-        [
-            pytest.param(
-                RequestWithoutApproverColumn, r"has no owner column 'missing_id'", id="missing"
-            ),
-            pytest.param(
-                RequestWithWrongApproverTable,
-                r"owner column 'approver_id' must declare a foreign key to 'customers'",
-                id="wrong-target-table",
-            ),
-            pytest.param(
-                RequestWithMissingApproverTargetColumn,
-                r"owner column 'approver_id' must declare a foreign key to 'customers'",
-                id="missing-target-column",
-            ),
-            pytest.param(
-                RequestWithoutApproverFK,
-                r"owner column 'approver_id' must declare a foreign key "
-                r"to 'customers'",
-                id="no-foreign-key",
-            ),
-        ],
-    )
-    def test_many_to_one_refuses_an_invalid_explicit_owner_column(
-        self, model: type, message: str
-    ) -> None:
-        with pytest.raises(InvalidType, match=message):
-            compile_all(model, metadata=MetaData())
-
-    @pytest.mark.parametrize(
-        ("link", "match"),
-        [
-            pytest.param(ExtraTargetLink, _TWO_LINK_TARGETS, id="two-compiled-targets"),
-            pytest.param(
-                WrongOwnerLink,
-                r"ParentRow\.children needs child_links\.owner_id to reference parents",
-                id="wrong-owner",
-            ),
-            pytest.param(
-                MissingTargetColumnLink,
-                r"ParentRow\.children target table 'children' through 'child_links' "
-                r"has no column 'missing_id'",
-                id="missing-target-column",
-            ),
-        ],
-    )
-    def test_refuses_an_invalid_many_to_many_link(
-        self, parent_for: ParentFactory, link: type, match: str
-    ) -> None:
-        with pytest.raises(InvalidType, match=match):
-            compile_all(link, OtherChild, parent_for.many_to_many(), metadata=MetaData())
-
-    def test_many_to_many_names_an_uncompiled_target(self, parent_for: ParentFactory) -> None:
-        parent = parent_for.many_to_many(annotation=list[dict[str, object]])
-
-        with pytest.raises(
-            InvalidType,
-            match=r"target table 'children' through 'child_links' is not compiled; "
-            r"pass the target model",
-        ):
-            compile_all(ChildLink, parent, metadata=MetaData())
-
-    def test_many_to_many_names_a_link_without_a_target_fk(self, parent_for: ParentFactory) -> None:
-        parent = parent_for.many_to_many()
-
-        with pytest.raises(InvalidType, match=r"declares no target foreign key on 'child_links'"):
-            compile_all(OwnerOnlyLink, parent, metadata=MetaData())
-
-    @pytest.mark.parametrize(
-        ("foreign_key", "match"),
-        [
-            pytest.param(
-                "missing_id",
-                r"ParentRow\.children needs child_links\.missing_id to reference parents",
-                id="missing-owner-column",
-            ),
-            pytest.param(
-                "parents.owner_id",
-                r"ParentRow\.children foreign key 'parents\.owner_id' "
-                r"must name a column on 'child_links'",
-                id="wrong-fk-table",
-            ),
-        ],
-    )
-    def test_many_to_many_refuses_an_invalid_owner_link(
-        self, parent_for: ParentFactory, foreign_key: str, match: str
-    ) -> None:
-        parent = parent_for.many_to_many(foreign_key=foreign_key)
-
-        with pytest.raises(InvalidType, match=match):
-            compile_all(ChildLink, parent, metadata=MetaData())
-
-    @pytest.mark.parametrize(
-        ("annotation", "match"),
-        [
-            pytest.param(
-                list[OtherChild],
-                r"ParentRow\.children targets OtherChild, but 'child_links' links to 'children'",
-                id="different-target",
-            ),
-            pytest.param(
-                list[ChildEvent],
-                r"ParentRow\.children targets ChildEvent, which has no table of its own",
-                id="tableless-target",
-            ),
-        ],
-    )
-    def test_many_to_many_refuses_an_invalid_annotated_target(
-        self, parent_for: ParentFactory, annotation: Any, match: str
-    ) -> None:
-        parent = parent_for.many_to_many(annotation=annotation)
-
-        with pytest.raises(InvalidType, match=match):
-            compile_all(ChildLink, Child, parent, metadata=MetaData())
-
-    @pytest.mark.parametrize(
-        ("secondary", "match"),
-        [
-            pytest.param(None, r"ParentRow\.children must declare secondary", id="no-secondary"),
-            pytest.param(
-                "child_links",
-                r"ParentRow\.children cannot find secondary 'child_links'; "
-                r"pass the association model",
-                id="no-association-model",
-            ),
-        ],
-    )
-    def test_many_to_many_needs_its_association_model(
-        self, parent_for: ParentFactory, secondary: str | None, match: str
-    ) -> None:
-        with pytest.raises(InvalidType, match=match):
-            compile_all(parent_for.many_to_many(secondary=secondary), metadata=MetaData())
-
-    def test_many_to_many_resolves_its_link_in_the_default_schema(
-        self, parent_for: ParentFactory
-    ) -> None:
-        metadata = MetaData(schema="warehouse")
-        parent = parent_for.many_to_many(foreign_key="warehouse.child_links.owner_id")
-
-        compile_all(ChildLink, parent, metadata=metadata)
-
-        mapper = cast(Any, get_compiled(parent, metadata=metadata)).__mapper__
-        core = get_compiled_core(parent, metadata=metadata)
-        (step,) = core._get_plan("default").relation_steps
-        assert (
-            mapper.relationships["children"].secondary.fullname,
-            step.target_table.fullname,
-        ) == ("warehouse.child_links", "warehouse.children")
-
-    def test_projection_does_not_compile_the_tableless_event(self) -> None:
-        compile_all(_FqRecordWithEventProjection)
-
-        assert get_compiled(_FqNoteEvent) is None
-
-    def test_sa_relationship_attached_to_mapper(self) -> None:
-        compile_all(_FqRecord, _FqNote)
-        sa_record = get_compiled(_FqRecord)
-        assert sa_record is not None
-        assert hasattr(sa_record, "notes")
-
-    def test_notes_core_relation_step_compiled(self) -> None:
-        compile_all(_FqRecord, _FqNote)
-        core = get_compiled_core(_FqRecord)
-        assert core is not None
-        plan = core._get_plan("with_details")
-        assert any(step.attr == "notes" for step in plan.relation_steps)
-
-    def test_join_pair_contains_the_resolved_foreign_key(self) -> None:
-        compile_all(_FqRecord, _FqNote)
-        core = get_compiled_core(_FqRecord)
-        assert core is not None
-        plan = core._get_plan("with_details")
-        notes_step = next(s for s in plan.relation_steps if s.attr == "notes")
-        assert notes_step.join_columns[0][1].key == "record_id"
-
-    def test_has_notes_uses_sql_path_in_default_profile(self) -> None:
-        """In 'default' profile 'notes' is not loaded → SQL path (prefer_memory=False) expected."""
-        compile_all(_FqRecord, _FqNote)
-        core = get_compiled_core(_FqRecord)
-        assert core is not None
-        plan = core._get_plan("default")
-        assert plan.projection_plan is not None
-        all_steps = [s for level in plan.projection_plan.levels for s in level]
-        has_notes_step = next((s for s in all_steps if s.name == "has_notes"), None)
-        assert has_notes_step is not None
-        assert has_notes_step.prefer_memory is False
-
-    def test_has_notes_uses_memory_path_in_with_details_profile(self) -> None:
-        """In 'with_details' profile 'notes' IS loaded → memory path expected."""
-        compile_all(_FqRecord, _FqNote)
-        core = get_compiled_core(_FqRecord)
-        assert core is not None
-        plan = core._get_plan("with_details")
-        assert plan.projection_plan is not None
-        all_steps = [s for level in plan.projection_plan.levels for s in level]
-        has_notes_step = next((s for s in all_steps if s.name == "has_notes"), None)
-        assert has_notes_step is not None
-        assert has_notes_step.prefer_memory is True
-
-
-class TestRelationProjections:
-    @pytest.mark.parametrize("profile", ["with_items", "projection_only"], ids=["loaded", "sql"])
-    async def test_counts_by_the_referenced_owner_column(
-        self, assignment_rows: CoreModel, relation_session: AsyncSession, profile: str
-    ) -> None:
-        core = assignment_rows
-
-        rows = await core.fetch_all(
-            relation_session, core.select(profile).order_by(core.id), profile
-        )
-
-        assert [(row.id, row.item_count) for row in rows] == [(1, 1), (29, 0)]
-
-    async def test_projects_target_fields_through_the_link(
-        self,
-        assignment_rows: CoreModel,
-        relation_session: AsyncSession,
-    ) -> None:
-        core = assignment_rows
-        profile = "projection_only"
-
-        rows = await core.fetch_all(
-            relation_session, core.select(profile).order_by(core.id), profile
-        )
-
-        assert [row.linked_fields for row in rows] == [[{"id": 5}], []]
-
-    async def test_exists_follows_the_named_owner_column(
-        self, seeded_relations: SeededRelations, relation_session: AsyncSession
-    ) -> None:
-        core, _ = await seeded_relations.seed(
-            Request,
-            [
-                (Customer, {"id": 2}),
-                (Customer, {"id": 5}),
-                (Request, {"id": 1, "requester_id": 2, "approver_id": 5}),
-            ],
-        )
-        profile = "projection_only"
-
-        row = await core.fetch_one(relation_session, core.select(profile), profile)
-
-        assert row.has_approver is True
-
-    async def test_exists_compares_the_scope_pair(
-        self, scoped_requests: tuple[CoreModel, Any, Any], relation_session: AsyncSession
-    ) -> None:
-        core, mapped, _ = scoped_requests
-        relation_session.add(mapped(tenant=3, requester_id=2, approver_id=5))
-        await relation_session.flush()
-        profile = "projection_only"
-
-        row = await core.fetch_one(
-            relation_session, core.select(profile).where(core.tenant == 3), profile
-        )
-
-        assert row.has_approver is False
-
-
-class TestRelationReads:
-    _DETAILS_BY_OWNER = [(1, 5), (29, None)]
-    _PARENT_ID = 2
-
     @pytest.mark.usefixtures("assignment_rows")
     async def test_orm_one_to_one_uses_the_referenced_unique_column(
         self, relation_session: AsyncSession
     ) -> None:
-        mapped = cast(Any, get_compiled(Assignment))
+        mapped = cast(Any, get_compiled(_doubles.Assignment))
 
         rows = (
             await relation_session.scalars(
@@ -1266,22 +903,27 @@ class TestRelationReads:
         assert [(row.id, getattr(row.detail, "id", None)) for row in rows] == self._DETAILS_BY_OWNER
 
     async def test_core_one_to_one_uses_the_referenced_unique_column(
-        self, assignment_rows: CoreModel, relation_session: AsyncSession
+        self, assignment_rows: None, relation_session: AsyncSession
     ) -> None:
-        core = assignment_rows
+        core = get_compiled_core(_doubles.Assignment)
 
         rows = await core.fetch_all(relation_session, core.select().order_by(core.id))
 
         assert [(row.id, getattr(row.detail, "id", None)) for row in rows] == self._DETAILS_BY_OWNER
 
     async def test_a_self_link_uses_both_directed_joins(
-        self, seeded_relations: SeededRelations, relation_session: AsyncSession
+        self, seeded_relations: _doubles.SeededRelations, relation_session: AsyncSession
     ) -> None:
-        _, mapped = await seeded_relations.seed(
-            Topic,
-            [(Topic, {"id": 1}), (Topic, {"id": 2}), (TopicLink, {"source_id": 1, "target_id": 2})],
-            TopicLink,
+        await seeded_relations.seed(
+            _doubles.Topic,
+            [
+                (_doubles.Topic, {"id": 1}),
+                (_doubles.Topic, {"id": 2}),
+                (_doubles.TopicLink, {"source_id": 1, "target_id": 2}),
+            ],
+            _doubles.TopicLink,
         )
+        mapped = cast(Any, get_compiled(_doubles.Topic))
 
         row = (
             await relation_session.scalars(
@@ -1292,9 +934,9 @@ class TestRelationReads:
         assert [linked.id for linked in row.links] == [2]
 
     async def test_core_matches_each_row_by_its_relation_key(
-        self, assignment_rows: CoreModel, relation_session: AsyncSession
+        self, assignment_rows: None, relation_session: AsyncSession
     ) -> None:
-        core = assignment_rows
+        core = get_compiled_core(_doubles.Assignment)
         stmt = (
             core.select().with_only_columns(literal(1).label("id"), core.code).order_by(core.code)
         )
@@ -1307,9 +949,9 @@ class TestRelationReads:
         ]
 
     async def test_orm_self_relation_reads_the_parent(
-        self, node_rows: tuple[CoreModel, Any], relation_session: AsyncSession
+        self, node_rows: None, relation_session: AsyncSession
     ) -> None:
-        _, mapped = node_rows
+        mapped = cast(Any, get_compiled(_doubles.Node))
 
         row = (
             await relation_session.scalars(
@@ -1320,9 +962,9 @@ class TestRelationReads:
         assert row.parent.id == self._PARENT_ID
 
     async def test_core_self_relation_reads_the_parent(
-        self, node_rows: tuple[CoreModel, Any], relation_session: AsyncSession
+        self, node_rows: None, relation_session: AsyncSession
     ) -> None:
-        core, _ = node_rows
+        core = get_compiled_core(_doubles.Node)
 
         row = await core.fetch_one(relation_session, core.select().where(core.id == 1))
 
@@ -1331,9 +973,11 @@ class TestRelationReads:
 
 class TestScopedRelationWrites:
     async def test_cross_scope_assignment_is_refused(
-        self, scoped_requests: tuple[CoreModel, Any, Any], relation_session: AsyncSession
+        self, scoped_requests: None, relation_session: AsyncSession
     ) -> None:
-        _, mapped, customer = scoped_requests
+        mapped = get_compiled(_doubles.ScopedRequest)
+        customer = get_compiled(_doubles.ScopedCustomer)
+        await relation_session.commit()
         request = await relation_session.get(mapped, 1)
         approver = await relation_session.get(customer, (2, 5))
         request.approver = approver
@@ -1343,19 +987,19 @@ class TestScopedRelationWrites:
         ):
             await relation_session.flush()
 
+        await relation_session.rollback()
         stored = (
             await relation_session.execute(
-                select(mapped.tenant, mapped.requester_id, mapped.approver_id).execution_options(
-                    autoflush=False
-                )
+                select(mapped.tenant, mapped.requester_id, mapped.approver_id)
             )
         ).one()
         assert tuple(stored) == (1, 2, 5)
 
     async def test_same_scope_assignment_only_writes_the_approver(
-        self, scoped_requests: tuple[CoreModel, Any, Any], relation_session: AsyncSession
+        self, scoped_requests: None, relation_session: AsyncSession
     ) -> None:
-        _, mapped, customer = scoped_requests
+        mapped = get_compiled(_doubles.ScopedRequest)
+        customer = get_compiled(_doubles.ScopedCustomer)
         request = await relation_session.get(mapped, 1)
         request.approver = await relation_session.get(customer, (1, 7))
 
@@ -1369,9 +1013,9 @@ class TestScopedRelationWrites:
         assert tuple(stored) == (1, 2, 7)
 
     def test_scope_is_excluded_from_both_role_synchronization_pairs(
-        self, scoped_requests: tuple[CoreModel, Any, Any]
+        self, scoped_requests: None
     ) -> None:
-        _, mapped, _ = scoped_requests
+        mapped = cast(Any, get_compiled(_doubles.ScopedRequest))
 
         relationships = mapped.__mapper__.relationships
 
@@ -1380,17 +1024,120 @@ class TestScopedRelationWrites:
             for name in ("requester", "approver")
         } == {"requester": {"requester_id"}, "approver": {"approver_id"}}
 
-    async def test_a_scope_only_relation_refuses_assignment_to_another_scope(
-        self, seeded_relations: SeededRelations, relation_session: AsyncSession
-    ) -> None:
-        _, mapped = await seeded_relations.seed(
-            AccountReceipt,
-            [(Account, {"id": 1}), (Account, {"id": 2}), (AccountReceipt, {"tenant": 1})],
-        )
-        receipt = await relation_session.get(mapped, 1)
-        other = await relation_session.get(get_compiled(Account), 2)
+    @pytest.mark.usefixtures("scoped_requests")
+    async def test_cross_scope_insert_is_refused(self, relation_session: AsyncSession) -> None:
+        mapped = get_compiled(_doubles.ScopedRequest)
+        approver = await relation_session.get(get_compiled(_doubles.ScopedCustomer), (2, 5))
+        relation_session.add(mapped(tenant=3, requester_id=2, approver=approver))
 
         with pytest.raises(
-            InvalidValue, match=r"AccountReceipt\.account.*owner scope 1.*target scope 2"
+            InvalidValue, match=r"ScopedRequest\.approver.*owner scope 3.*target scope 2"
         ):
-            receipt.account = other
+            await relation_session.flush()
+
+    @pytest.mark.usefixtures("scoped_requests")
+    async def test_clearing_a_loaded_approver_writes_null(
+        self, relation_session: AsyncSession
+    ) -> None:
+        mapped = cast(Any, get_compiled(_doubles.ScopedRequest))
+        request = (
+            await relation_session.scalars(select(mapped).options(selectinload(mapped.approver)))
+        ).one()
+        request.approver = None
+
+        await relation_session.flush()
+
+        assert await relation_session.scalar(select(mapped.approver_id)) is None
+
+    @pytest.mark.usefixtures("accounts")
+    @pytest.mark.parametrize(
+        "fields",
+        [("account", "tenant"), ("tenant", "account")],
+        ids=["relation-first", "scope-first"],
+    )
+    async def test_scope_only_constructor_refuses_mismatch_at_flush(
+        self, relation_session: AsyncSession, fields: tuple[str, str]
+    ) -> None:
+        account = await relation_session.get(get_compiled(_doubles.Account), 1)
+        columns = {"tenant": 2, "account": account}
+        relation_session.add(
+            get_compiled(_doubles.AccountReceipt)(**{field: columns[field] for field in fields})
+        )
+
+        with pytest.raises(
+            InvalidValue, match=r"AccountReceipt\.account.*owner scope 2.*target scope 1"
+        ):
+            await relation_session.flush()
+
+    @pytest.mark.usefixtures("accounts")
+    async def test_scope_only_constructor_accepts_a_later_matching_scope(
+        self, relation_session: AsyncSession
+    ) -> None:
+        account = await relation_session.get(get_compiled(_doubles.Account), 2)
+        mapped = cast(Any, get_compiled(_doubles.AccountReceipt))
+        relation_session.add(mapped(account=account, tenant=2))
+
+        await relation_session.flush()
+
+        assert await relation_session.scalar(select(mapped.tenant).where(mapped.tenant == 2)) == 2
+
+    @pytest.mark.usefixtures("accounts")
+    async def test_scope_only_collection_checks_appended_rows(
+        self, relation_session: AsyncSession
+    ) -> None:
+        account = await relation_session.get(get_compiled(_doubles.Account), 2)
+        account.receipts.append(
+            await relation_session.get(get_compiled(_doubles.AccountReceipt), 1)
+        )
+
+        with pytest.raises(InvalidValue, match=r"Account\.receipts.*owner scope 2.*target scope 1"):
+            await relation_session.flush()
+
+    @pytest.mark.usefixtures("memberships")
+    async def test_cross_scope_secondary_append_leaves_the_link_table_unchanged(
+        self, relation_session: AsyncSession
+    ) -> None:
+        await relation_session.commit()
+        group = await relation_session.get(get_compiled(_doubles.ScopedGroup), 1)
+        group.members.append(
+            await relation_session.get(get_compiled(_doubles.ScopedCustomer), (2, 5))
+        )
+
+        with pytest.raises(
+            InvalidValue, match=r"ScopedGroup\.members.*owner scope 1.*target scope 2"
+        ):
+            await relation_session.flush()
+
+        await relation_session.rollback()
+        link = cast(Any, get_compiled(_doubles.ScopedMembership))
+        result = await relation_session.execute(
+            select(link.tenant, link.group_code, link.customer_id)
+        )
+        assert result.all() == [(2, 29, 7)]
+
+    @pytest.mark.usefixtures("memberships")
+    async def test_a_scoped_link_is_written_through_its_association_model(
+        self, relation_session: AsyncSession
+    ) -> None:
+        group = await relation_session.get(get_compiled(_doubles.ScopedGroup), 1)
+        group.members.append(
+            await relation_session.get(get_compiled(_doubles.ScopedCustomer), (1, 5))
+        )
+
+        await relation_session.flush()
+
+        link = cast(Any, get_compiled(_doubles.ScopedMembership))
+        result = await relation_session.scalars(select(link.tenant))
+        assert result.all() == [2]
+
+    async def test_unrelated_mapper_flush_has_no_scope_listener(
+        self, relation_session: AsyncSession
+    ) -> None:
+        await relation_session.run_sync(
+            lambda session: _doubles.UnrelatedRow.metadata.create_all(session.connection())
+        )
+        relation_session.add(_doubles.UnrelatedRow(id=1))
+
+        await relation_session.flush()
+
+        assert not relation_session.sync_session.dispatch.before_flush

@@ -2,25 +2,25 @@
 
 from collections.abc import AsyncIterator, Generator
 from functools import partial
-from typing import Any, cast
 
 import pytest
-from sqlalchemy import MetaData, event
+from sqlalchemy import ForeignKeyConstraint, MetaData, event
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Mapper, ORMExecuteState
 from sqlalchemy.sql import Select
+from sqlalchemy.util import OrderedSet
 
 from loom.core.errors import InvalidUse
 from loom.stores.sqlalchemy.core_model import CoreModel
 from loom.stores.sqlalchemy.schema import (
     compile_all,
-    get_compiled,
+    compile_model,
     get_compiled_core,
     get_metadata,
     reset_registry,
 )
-from tests.unit.core.backend._doubles import Child, OtherChild, ParentFactory
+from tests.unit.core.backend import _doubles
 
 
 @pytest.fixture
@@ -31,14 +31,14 @@ def _clean_registry() -> Generator[None, None, None]:
 
 
 @pytest.fixture
-def parent_for() -> ParentFactory:
-    return ParentFactory()
+def parent_for() -> _doubles.ParentFactory:
+    return _doubles.ParentFactory()
 
 
 @pytest.fixture
 def compilation_metadata() -> MetaData:
     metadata = MetaData()
-    compile_all(Child, metadata=metadata)
+    compile_all(_doubles.Child, metadata=metadata)
     return metadata
 
 
@@ -91,7 +91,7 @@ async def relation_session() -> AsyncIterator[AsyncSession]:
 def reenter_compilation(request: pytest.FixtureRequest) -> Generator[None, None, None]:
     metadata = get_metadata()
 
-    action = getattr(request, "param", partial(compile_all, OtherChild))
+    action = getattr(request, "param", partial(compile_all, _doubles.OtherChild))
     attempted = False
 
     def reenter(mapper: Mapper, mapped: type) -> None:
@@ -99,7 +99,7 @@ def reenter_compilation(request: pytest.FixtureRequest) -> Generator[None, None,
         if (
             not attempted
             and mapper.local_table.metadata is metadata
-            and mapped.__struct_cls__ is Child
+            and mapped.__struct_cls__ is _doubles.Child
         ):
             attempted = True
             action()
@@ -114,15 +114,17 @@ def reenter_compilation(request: pytest.FixtureRequest) -> Generator[None, None,
 @pytest.fixture
 def refused_reentry(reenter_compilation: None) -> MetaData:
     with pytest.raises(InvalidUse, match="A compilation is already in progress"):
-        compile_all(Child)
+        compile_all(_doubles.Child)
     return get_metadata()
 
 
 @pytest.fixture
-def refused_mapping_metadata(compilation_metadata: MetaData, parent_for: ParentFactory) -> MetaData:
+def refused_mapping_metadata(
+    compilation_metadata: MetaData, parent_for: _doubles.ParentFactory
+) -> MetaData:
     rejected = parent_for("children.parent_id", back_populates="missing")
     with pytest.raises(InvalidRequestError, match=r"has no property 'missing'"):
-        compile_all(OtherChild, rejected, metadata=compilation_metadata)
+        compile_all(_doubles.OtherChild, rejected, metadata=compilation_metadata)
     return compilation_metadata
 
 
@@ -141,75 +143,130 @@ def relation_selects(relation_session: AsyncSession) -> Generator[list[Select], 
         event.remove(relation_session.sync_session, "do_orm_execute", record)
 
 
-class SeededRelations:
-    def __init__(self, session: AsyncSession) -> None:
-        self.session = session
-
-    async def seed(
-        self, model: type, rows: list[tuple[type, dict[str, int | None]]], *other_models: type
-    ) -> tuple[CoreModel, Any]:
-        compile_all(model, *other_models)
-        await self.session.run_sync(lambda session: get_metadata().create_all(session.connection()))
-        for row_model, columns in rows:
-            mapped = cast(Any, get_compiled(row_model))
-            self.session.add(mapped(**columns))
-        await self.session.flush()
-        self.session.expunge_all()
-        return cast(CoreModel, get_compiled_core(model)), get_compiled(model)
+@pytest.fixture
+def seeded_relations(
+    relation_session: AsyncSession, _clean_registry: None
+) -> _doubles.SeededRelations:
+    return _doubles.SeededRelations(relation_session)
 
 
 @pytest.fixture
-def seeded_relations(relation_session: AsyncSession, _clean_registry: None) -> SeededRelations:
-    return SeededRelations(relation_session)
-
-
-@pytest.fixture
-async def assignment_rows(seeded_relations: SeededRelations) -> CoreModel:
-    from tests.unit.core.backend.test_backend_compiler import (
-        AssignedDetail,
-        AssignedItem,
-        Assignment,
-        AssignmentLink,
-    )
-
-    core, _ = await seeded_relations.seed(
-        Assignment,
+async def assignment_rows(seeded_relations: _doubles.SeededRelations) -> None:
+    await seeded_relations.seed(
+        _doubles.Assignment,
         [
-            (Assignment, {"id": 1, "code": 29}),
-            (Assignment, {"id": 29, "code": 40}),
-            (AssignedItem, {"id": 5, "owner_code": 29}),
-            (AssignedItem, {"id": 8, "owner_code": None}),
-            (AssignedDetail, {"id": 5, "owner_code": 29}),
-            (AssignmentLink, {"id": 2, "owner_code": 29, "item_id": 5}),
+            (_doubles.Assignment, {"id": 1, "code": 29}),
+            (_doubles.Assignment, {"id": 29, "code": 40}),
+            (_doubles.AssignedItem, {"id": 5, "owner_code": 29}),
+            (_doubles.AssignedItem, {"id": 8, "owner_code": None}),
+            (_doubles.AssignedDetail, {"id": 5, "owner_code": 29}),
+            (_doubles.AssignmentLink, {"id": 2, "owner_code": 29, "item_id": 5}),
         ],
-        AssignmentLink,
+        _doubles.AssignmentLink,
     )
-    return core
 
 
 @pytest.fixture
-async def scoped_requests(seeded_relations: SeededRelations) -> tuple[CoreModel, Any, Any]:
-    from tests.unit.core.backend.test_backend_compiler import ScopedCustomer, ScopedRequest
-
-    core, mapped = await seeded_relations.seed(
-        ScopedRequest,
+async def request_rows(seeded_relations: _doubles.SeededRelations) -> None:
+    await seeded_relations.seed(
+        _doubles.Request,
         [
-            (ScopedCustomer, {"tenant": 1, "id": 2}),
-            (ScopedCustomer, {"tenant": 1, "id": 5}),
-            (ScopedCustomer, {"tenant": 1, "id": 7}),
-            (ScopedCustomer, {"tenant": 2, "id": 2}),
-            (ScopedCustomer, {"tenant": 2, "id": 5}),
-            (ScopedRequest, {"tenant": 1, "requester_id": 2, "approver_id": 5}),
+            (_doubles.Customer, {"id": 2}),
+            (_doubles.Customer, {"id": 5}),
+            (_doubles.Request, {"id": 1, "requester_id": 2, "approver_id": 5}),
         ],
     )
-    return core, mapped, get_compiled(ScopedCustomer)
 
 
 @pytest.fixture
-async def node_rows(seeded_relations: SeededRelations) -> tuple[CoreModel, Any]:
-    from tests.unit.core.backend.test_backend_compiler import Node
+def warehouse_metadata() -> MetaData:
+    return MetaData(schema="warehouse")
 
-    return await seeded_relations.seed(
-        Node,
-        [(Node, {"id": 2}), (Node, {"id": 1, "parent_id": 2}), (Node, {"id": 3, "parent_id": 1})],
+
+@pytest.fixture
+async def scoped_receipts(
+    seeded_relations: _doubles.SeededRelations, warehouse_metadata: MetaData
+) -> None:
+    await seeded_relations.seed(
+        _doubles.ScopedReceipt,
+        [
+            (_doubles.ScopedCustomer, {"tenant": 1, "id": 7}),
+            (_doubles.ScopedCustomer, {"tenant": 2, "id": 7}),
+            (_doubles.ScopedReceipt, {"tenant": 1, "customer_id": 7}),
+            (_doubles.ScopedReceipt, {"tenant": 2, "customer_id": 7}),
+        ],
+        metadata=warehouse_metadata,
     )
+
+
+@pytest.fixture
+async def scoped_requests(seeded_relations: _doubles.SeededRelations) -> None:
+    await seeded_relations.seed(
+        _doubles.ScopedRequest,
+        [
+            (_doubles.ScopedCustomer, {"tenant": 1, "id": 2}),
+            (_doubles.ScopedCustomer, {"tenant": 1, "id": 5}),
+            (_doubles.ScopedCustomer, {"tenant": 1, "id": 7}),
+            (_doubles.ScopedCustomer, {"tenant": 2, "id": 2}),
+            (_doubles.ScopedCustomer, {"tenant": 2, "id": 5}),
+            (_doubles.ScopedCustomer, {"tenant": 3, "id": 2}),
+            (_doubles.ScopedRequest, {"tenant": 1, "requester_id": 2, "approver_id": 5}),
+        ],
+    )
+
+
+@pytest.fixture
+async def node_rows(seeded_relations: _doubles.SeededRelations) -> None:
+    await seeded_relations.seed(
+        _doubles.Node,
+        [
+            (_doubles.Node, {"id": 2}),
+            (_doubles.Node, {"id": 1, "parent_id": 2}),
+            (_doubles.Node, {"id": 3, "parent_id": 1}),
+        ],
+    )
+
+
+@pytest.fixture
+def compiled_record(_clean_registry: None) -> CoreModel:
+    compile_all(_doubles._FqRecord)
+    return get_compiled_core(_doubles._FqRecord)
+
+
+@pytest.fixture
+async def accounts(seeded_relations: _doubles.SeededRelations) -> None:
+    await seeded_relations.seed(
+        _doubles.AccountReceipt,
+        [
+            (_doubles.Account, {"id": 1}),
+            (_doubles.Account, {"id": 2}),
+            (_doubles.AccountReceipt, {"tenant": 1}),
+        ],
+    )
+
+
+@pytest.fixture
+async def memberships(seeded_relations: _doubles.SeededRelations) -> None:
+    await seeded_relations.seed(
+        _doubles.ScopedGroup,
+        [
+            (_doubles.ScopedGroup, {"tenant": 1, "code": 29}),
+            (_doubles.ScopedGroup, {"tenant": 2, "code": 29}),
+            (_doubles.ScopedCustomer, {"tenant": 1, "id": 5}),
+            (_doubles.ScopedCustomer, {"tenant": 2, "id": 5}),
+            (_doubles.ScopedCustomer, {"tenant": 2, "id": 7}),
+            (_doubles.ScopedMembership, {"tenant": 2, "group_code": 29, "customer_id": 7}),
+        ],
+        _doubles.ScopedMembership,
+    )
+
+
+@pytest.fixture
+def request_with_two_approver_constraints() -> type:
+    compile_model(_doubles.Customer)
+    mapped = compile_model(_doubles.Request)
+    table = mapped.__table__
+    table.append_constraint(ForeignKeyConstraint(["approver_id"], ["customers.alternate_id"]))
+    column = table.c.approver_id
+    column.foreign_keys = OrderedSet(sorted(column.foreign_keys, key=lambda fk: fk.target_fullname))
+    return _doubles.Request

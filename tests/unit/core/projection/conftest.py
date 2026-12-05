@@ -19,14 +19,14 @@ class _RelationStepFactory(SampleFactory[CoreRelationStep]):
     __set_as_default_factory_for_type__ = True
 
     metadata = MetaData()
-    owner = Table("orders", metadata, Column("id", Integer, primary_key=True))
+    owner_table = Table("orders", metadata, Column("id", Integer, primary_key=True))
     target_table = Table("notes", metadata, Column("order_id", Integer))
     attr = "notes"
     cardinality = Cardinality.ONE_TO_MANY
     target_cols = (target_table.c.order_id,)
     related_struct = AcmeNote
     owner_pk_col = "id"
-    join_columns = ((owner.c.id, target_table.c.order_id),)
+    join_columns = ((owner_table.c.id, target_table.c.order_id),)
 
 
 @pytest.fixture

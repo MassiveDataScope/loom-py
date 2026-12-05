@@ -74,7 +74,7 @@ class SqlProjection:
     ) -> Select[*tuple[Any, ...]]:
         """Filter the resolved join by owner identity and return the selected values."""
         step = self._step
-        owner = step.join_columns[0][0].table.alias()
+        owner = step.owner_table.alias()
         owner_id = owner.c[step.owner_pk_col]
         destination = (
             step.secondary_table if step.secondary_table is not None else step.target_table

@@ -76,7 +76,12 @@ from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
 from loom.core.stores.catalog import StoreCatalog, StoreKey, store_of
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
 from loom.stores.sqlalchemy.loaders import SqlProjection
-from loom.stores.sqlalchemy.relations import ForeignKeyReference, RelationMapping, RelationResolver
+from loom.stores.sqlalchemy.relations import (
+    ForeignKeyReference,
+    ModelRelations,
+    RelationMapping,
+    RelationResolver,
+)
 from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY, GuardTable
 
 _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
@@ -334,9 +339,10 @@ class _Compilation:
     def _attach_relations(self, struct_cls: type, steps: dict[str, CoreRelationStep]) -> None:
         mapper = self.compiled[struct_cls].__mapper__
         relations = ModelDeclaration(struct_cls).relations
-        for name, step in steps.items():
-            mapping = RelationMapping(step, relations[name], self.scoped)
-            mapping.attach(mapper, self.compiled[step.related_struct])
+        mappings = tuple(
+            RelationMapping(step, relations[name], self.scoped) for name, step in steps.items()
+        )
+        ModelRelations(mapper, mappings).attach(self.compiled)
 
     def _foreign_key_constraints(
         self,

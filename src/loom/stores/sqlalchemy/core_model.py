@@ -43,6 +43,7 @@ class CoreRelationStep:
 
     attr: str
     cardinality: Cardinality
+    owner_table: Table
     target_table: Table
     target_cols: tuple[Column[Any], ...]
     related_struct: type
@@ -61,9 +62,7 @@ class CoreRelationStep:
         """Foreign columns on the selected constraints for ORM relationship mapping."""
         if self.cardinality is Cardinality.MANY_TO_ONE:
             return tuple(owner for owner, _ in self.join_columns)
-        return tuple(remote for _, remote in self.join_columns) + tuple(
-            link for link, _ in self.secondary_join_columns
-        )
+        return tuple(remote for _, remote in self.join_columns)
 
     def owner_key(self, row: Any) -> tuple[Any, ...]:
         """Read the owner-side join key from a selected row."""
