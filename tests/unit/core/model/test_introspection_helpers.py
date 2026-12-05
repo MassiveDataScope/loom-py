@@ -159,14 +159,13 @@ class _Optionals(msgspec.Struct):
 class TestOptionalColumnTypes:
     def test_maps_a_pep604_optional_to_its_inner_column_type(self) -> None:
         assert (
-            make(ModelDeclaration, model=_Optionals).column_fields()["count"].column_type
+            make(ModelDeclaration, model=_Optionals).column_fields["count"].column_type
             == BigInteger
         )
 
     def test_maps_a_typing_optional_to_its_inner_column_type(self) -> None:
         assert (
-            make(ModelDeclaration, model=_Optionals).column_fields()["label"].column_type
-            == String()
+            make(ModelDeclaration, model=_Optionals).column_fields["label"].column_type == String()
         )
 
 
@@ -189,15 +188,13 @@ class TestUnsetColumnTypes:
         self, name: str, column_type: ColumnType
     ) -> None:
         assert (
-            make(ModelDeclaration, model=_Unsettable).column_fields()[name].column_type
-            == column_type
+            make(ModelDeclaration, model=_Unsettable).column_fields[name].column_type == column_type
         )
 
     @pytest.mark.parametrize(("name", "nullable"), [("label", False), ("note", True)])
     def test_only_none_makes_an_unset_field_nullable(self, name: str, nullable: bool) -> None:
         assert (
-            make(ModelDeclaration, model=_Unsettable).column_fields()[name].field.nullable
-            is nullable
+            make(ModelDeclaration, model=_Unsettable).column_fields[name].field.nullable is nullable
         )
 
     def test_an_unset_scalar_field_is_a_scalar_column(self) -> None:
@@ -217,7 +214,7 @@ class _Temporal(msgspec.Struct):
 
 class TestTemporalColumnTypes:
     def test_infers_date_and_time_columns_for_date_and_time_annotations(self) -> None:
-        fields = make(ModelDeclaration, model=_Temporal).column_fields()
+        fields = make(ModelDeclaration, model=_Temporal).column_fields
 
         assert (fields["day"].column_type, fields["at"].column_type) == (Date, Time)
 
@@ -232,7 +229,7 @@ class _Keyed(BaseModel):
 
 class TestUuidColumnTypes:
     def test_infers_a_uuid_column_for_a_uuid_annotation_optional_or_not(self) -> None:
-        fields = make(ModelDeclaration, model=_Keyed).column_fields()
+        fields = make(ModelDeclaration, model=_Keyed).column_fields
 
         assert (fields["ref"].column_type, fields["alt"].column_type) == (Uuid, Uuid)
 
@@ -350,10 +347,10 @@ class TestEnumColumnTypes:
     def test_infers_the_scalar_type_with_declared_metadata(
         self, name: str, expected: ColumnType
     ) -> None:
-        assert make(ModelDeclaration, model=_Enums).column_fields()[name].column_type == expected
+        assert make(ModelDeclaration, model=_Enums).column_fields[name].column_type == expected
 
     def test_a_column_field_without_a_type_takes_the_annotated_column_type(self) -> None:
-        info = make(ModelDeclaration, model=_Enums).column_fields()["declared_mode"]
+        info = make(ModelDeclaration, model=_Enums).column_fields["declared_mode"]
 
         assert (info.column_type, info.field.nullable) == (String(1), True)
 
@@ -373,7 +370,7 @@ class TestEnumColumnTypes:
     def test_an_enum_follows_the_scalar_type_it_is_mixed_with(
         self, field: str, expected: ColumnType
     ) -> None:
-        info = make(ModelDeclaration, model=_MixedEnums).column_fields()[field]
+        info = make(ModelDeclaration, model=_MixedEnums).column_fields[field]
 
         assert (info.column_type, info.resolved.is_undeclared) == (expected, False)
 
@@ -384,32 +381,32 @@ class TestEnumColumnTypes:
     def test_a_plain_enum_or_literal_without_a_column_type_needs_one_declared(
         self, model: type, field: str
     ) -> None:
-        info = make(ModelDeclaration, model=model).column_fields()[field]
+        info = make(ModelDeclaration, model=model).column_fields[field]
 
         assert (info.column_type, info.resolved.is_undeclared) == (None, True)
 
     def test_a_decimal_enum_without_a_column_type_needs_one_declared(self) -> None:
-        info = make(ModelDeclaration, model=_MixedEnums).column_fields()["amount"]
+        info = make(ModelDeclaration, model=_MixedEnums).column_fields["amount"]
 
         assert (info.column_type, info.resolved.is_undeclared) == (None, True)
 
     def test_declared_and_inferable_fields_need_no_declared_type(self) -> None:
         assert not any(
             info.resolved.is_undeclared
-            for info in make(ModelDeclaration, model=_Enums).column_fields().values()
+            for info in make(ModelDeclaration, model=_Enums).column_fields.values()
         )
 
 
 class TestAnnotatedColumnFields:
     def test_a_field_in_annotated_without_a_column_type_takes_effect(self) -> None:
-        fields = make(ModelDeclaration, model=_AnnotatedFields).column_fields()
+        fields = make(ModelDeclaration, model=_AnnotatedFields).column_fields
 
         assert (fields["key"].field.primary_key, fields["key"].column_type) == (True, BigInteger)
         assert (fields["note"].field.nullable, fields["note"].column_type) == (True, String())
 
     def test_an_optional_inside_annotated_follows_its_scalar_type(self) -> None:
         assert (
-            make(ModelDeclaration, model=_AnnotatedFields).column_fields()["count"].column_type
+            make(ModelDeclaration, model=_AnnotatedFields).column_fields["count"].column_type
             == BigInteger
         )
 
@@ -445,7 +442,7 @@ class _Priced(BaseModel):
 
 class TestColumnFieldInfo:
     def test_where_derived_was_declared_takes_no_part_in_equality_hash_or_repr(self) -> None:
-        info = make(ModelDeclaration, model=_Shelf).column_fields()["label"]
+        info = make(ModelDeclaration, model=_Shelf).column_fields["label"]
         declared_in_annotation = replace(info, derives_in_annotation=True)
 
         assert (len({info, declared_in_annotation}), repr(declared_in_annotation)) == (

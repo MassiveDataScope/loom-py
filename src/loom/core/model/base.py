@@ -50,7 +50,7 @@ class ColumnNames:
                 "it is the namespace of column names"
             )
         declaration = ModelDeclaration(model)
-        loaded_on_demand = declaration.relations().keys() | declaration.projections().keys()
+        loaded_on_demand = declaration.relations.keys() | declaration.projections.keys()
         object.__setattr__(self, "_model", model.__name__)
         object.__setattr__(
             self,

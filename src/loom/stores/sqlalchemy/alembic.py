@@ -244,7 +244,7 @@ class StoreSchema:
             ConfigError: When ``model`` is not a range-partitioned scoped table
                 of this store.
         """
-        name = model if isinstance(model, str) else ModelDeclaration(model).table_name()
+        name = model if isinstance(model, str) else ModelDeclaration(model).table_name
         table = self.scoped.partitioned(name)
         if table is None:
             raise ConfigError(

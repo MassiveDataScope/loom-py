@@ -67,10 +67,10 @@ class TestDeclaredKeys:
             make(ModelConstraints, model=Typo).unique()
 
     def test_global_table_privileges_are_keyed_by_group(self) -> None:
-        assert make(ModelDeclaration, model=Catalog).privileges() == {
+        assert make(ModelDeclaration, model=Catalog).privileges == {
             "readers": frozenset({Privilege.SELECT})
         }
-        assert make(ModelDeclaration, model=Bare).privileges() == {}
+        assert make(ModelDeclaration, model=Bare).privileges == {}
 
     def test_privileges_on_a_scoped_model_are_rejected(self) -> None:
         class ScopedWithGrants(BaseModel, RowScoped):
@@ -79,7 +79,7 @@ class TestDeclaredKeys:
             holder: int = ScopedField(Integer, primary_key=True, scope="holder")
 
         with pytest.raises(ValueError, match=r"ScopedWithGrants.*__privileges__"):
-            make(ModelDeclaration, model=ScopedWithGrants).privileges()
+            _ = make(ModelDeclaration, model=ScopedWithGrants).privileges
 
     def test_an_unknown_group_key_is_rejected(self) -> None:
         class BadGroup(BaseModel):
@@ -88,7 +88,7 @@ class TestDeclaredKeys:
             id: int = ColumnField(Integer, primary_key=True)
 
         with pytest.raises(ValueError, match=r"BadGroup.*admins"):
-            make(ModelDeclaration, model=BadGroup).privileges()
+            _ = make(ModelDeclaration, model=BadGroup).privileges
 
     def test_a_privilege_outside_the_closed_set_is_rejected(self) -> None:
         class Truncating(BaseModel):
@@ -97,7 +97,7 @@ class TestDeclaredKeys:
             id: int = ColumnField(Integer, primary_key=True)
 
         with pytest.raises(ValueError, match=r"Truncating.*TRUNCATE"):
-            make(ModelDeclaration, model=Truncating).privileges()
+            _ = make(ModelDeclaration, model=Truncating).privileges
 
 
 class AcmeDeclaredSeat(BaseModel, RowScoped):

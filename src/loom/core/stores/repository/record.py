@@ -111,7 +111,7 @@ class ServerStamps:
     @classmethod
     def of(cls, model: type) -> ServerStamps:
         """Read the stamped fields from the model's ``NOW`` server defaults and updates."""
-        fields = ModelDeclaration(model).column_fields()
+        fields = ModelDeclaration(model).column_fields
         return cls(
             on_create=frozenset(
                 name
@@ -154,7 +154,7 @@ def single_id_attribute(model: type, *, why_single: str) -> str:
         InvalidValue: If the model declares no primary-key field.
         ConfigError: If the primary key is composite.
     """
-    names = ModelDeclaration(model).id_attributes()
+    names = ModelDeclaration(model).id_attributes
     match names:
         case (name,):
             return name

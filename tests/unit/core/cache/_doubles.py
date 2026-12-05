@@ -236,7 +236,7 @@ class CountingRepository(Repository[RowT, WidgetCreate, WidgetUpdate, Any], Gene
     def __init__(self, rows: Sequence[RowT], row_type: type[RowT]) -> None:
         self.model: type[RowT] = row_type
         self._row_type: type[RowT] = row_type
-        self.id_attribute = make(ModelDeclaration, model=row_type).id_attribute()
+        self.id_attribute = make(ModelDeclaration, model=row_type).id_attribute
         self.storage: dict[Any, RowT] = {self.key_of(row): row for row in rows}
         self.get_by_id_calls = 0
         self.list_paginated_calls = 0

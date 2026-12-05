@@ -29,8 +29,8 @@ class TestRowScopePrivileges:
     def test_the_marker_adds_no_column_and_grants_read_write_by_default(self) -> None:
         assert [c.column for c in make(RowScope, model=Scoped).columns()] == ["key", "editor"]
         assert Scoped.__scope_privileges__ == READ_WRITE
-        assert make(ModelDeclaration, model=Scoped).is_row_scoped() is True
-        assert make(ModelDeclaration, model=Plain).is_row_scoped() is False
+        assert make(ModelDeclaration, model=Scoped).is_row_scoped is True
+        assert make(ModelDeclaration, model=Plain).is_row_scoped is False
 
     def test_scope_columns_describe_each_scope_and_its_reach(self) -> None:
         holder, editor = make(RowScope, model=Scoped).columns()
@@ -153,7 +153,7 @@ class TestRowScopeReach:
 
         assert [c.column for c in make(RowScope, model=OptionalBoundary).columns()] == ["key"]
         assert (
-            make(ModelDeclaration, model=OptionalBoundary).column_fields()["key"].field.nullable
+            make(ModelDeclaration, model=OptionalBoundary).column_fields["key"].field.nullable
             is False
         )
 

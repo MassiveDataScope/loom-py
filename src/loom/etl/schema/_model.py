@@ -232,7 +232,7 @@ class LakeTranslator:
 
     def fields_of(self, contract: type) -> tuple[ResolvedField, ...]:
         try:
-            columns = ModelDeclaration(contract).column_fields()
+            columns = ModelDeclaration(contract).column_fields
         except (TypeError, NameError) as exc:
             raise InvalidType(f"Cannot introspect annotations of {contract.__name__!r}") from exc
         if not columns:
@@ -273,7 +273,7 @@ class ModelTable:
         fields = translator.fields_of(model)
         return ModelTable(
             model=model,
-            name=ModelDeclaration(model).table_name(),
+            name=ModelDeclaration(model).table_name,
             schema=translator.columns(fields),
             json_text_columns=frozenset(field.name for field in fields if field.stores_json_text),
         )

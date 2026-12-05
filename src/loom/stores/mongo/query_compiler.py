@@ -125,7 +125,7 @@ class MongoQueryCompiler:
         self._model_name = model.__qualname__
         self._id_field = id_field
         self._id_to_storage = id_to_storage
-        columns = ModelDeclaration(model).column_fields()
+        columns = ModelDeclaration(model).column_fields
         self._fields = frozenset(columns)
         self._unordered = frozenset(
             name for name, info in columns.items() if info.python_type is Decimal

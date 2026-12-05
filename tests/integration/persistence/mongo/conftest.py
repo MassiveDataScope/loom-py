@@ -122,7 +122,7 @@ def fresh_collection(
 
     def build(model: type[BaseModel]) -> AsyncCollection[Any]:
         return mongo_client[mongo_database.name][
-            f"{make(ModelDeclaration, model=model).table_name()}_{uuid4().hex}"
+            f"{make(ModelDeclaration, model=model).table_name}_{uuid4().hex}"
         ]
 
     return build

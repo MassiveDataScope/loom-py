@@ -34,7 +34,7 @@ class TestTimestampedModel:
     def test_stamps_each_timestamp_on_the_server_and_leaves_it_nullable(
         self, column: str, onupdate: ServerOnUpdate | None
     ) -> None:
-        field = make(ModelDeclaration, model=Order).column_fields()[column].field
+        field = make(ModelDeclaration, model=Order).column_fields[column].field
 
         assert (field.server_default, field.server_onupdate, field.nullable) == (
             ServerDefault.NOW,
@@ -88,7 +88,7 @@ class TestSeparableTimestamps:
         onupdate: ServerOnUpdate | None,
         absent: str,
     ) -> None:
-        fields = make(ModelDeclaration, model=model).column_fields()
+        fields = make(ModelDeclaration, model=model).column_fields
 
         assert absent not in fields
         field = fields[column].field

@@ -119,7 +119,7 @@ class InMemoryRepository(
         creator: Callable[[Any, int], T] | None = None,
     ) -> None:
         self._entity_type = entity_type
-        self._key = PrimaryKey(entity_type.__name__, ModelDeclaration(entity_type).id_attributes())
+        self._key = PrimaryKey(entity_type.__name__, ModelDeclaration(entity_type).id_attributes)
         business_key = ModelKeys.business_key(entity_type)
         self._business_key_fields = () if business_key is None else business_key.fields
         self._creator = creator
@@ -392,7 +392,7 @@ class InMemoryRepository(
         if profile in self._projection_plans:
             return self._projection_plans[profile]
 
-        model_projections = ModelDeclaration(self._entity_type).projections()
+        model_projections = ModelDeclaration(self._entity_type).projections
         active = {
             name: projection
             for name, projection in model_projections.items()

@@ -304,7 +304,7 @@ def find_relation_name_for_loader(loader: Any, parent_model: type) -> str | None
         return None
 
     target_model = loader.model
-    for rel_name in ModelDeclaration(parent_model).relations():
+    for rel_name in ModelDeclaration(parent_model).relations:
         hint = hints.get(rel_name)
         if hint is None:
             continue

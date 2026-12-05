@@ -332,7 +332,7 @@ async def _dynamodb_repository(
     model: type[BaseModel] = AcmeContractOrder,
 ) -> AsyncIterator[DynamoDBRepository[Any, Any]]:
     key_type = "S" if _key_type_of(model) is str else "N"
-    table_name = make(ModelDeclaration, model=model).table_name()
+    table_name = make(ModelDeclaration, model=model).table_name
     table = MotoTable.create(moto_client("dynamodb"), table_name, key_type)
     yield DynamoDBRepository(client=table.client, table_name=table_name, model=model)
 
@@ -340,7 +340,7 @@ async def _dynamodb_repository(
 def _key_type_of(model: type[BaseModel]) -> type:
     return next(
         info.python_type
-        for info in make(ModelDeclaration, model=model).column_fields().values()
+        for info in make(ModelDeclaration, model=model).column_fields.values()
         if info.field.primary_key
     )
 
@@ -351,7 +351,7 @@ async def _mongo_repository(
 ) -> AsyncIterator[MongoRepository[Any, Any]]:
     # ``AcmeContractOrder.id`` is autoincrement, which the mongo backend refuses at boot;
     # the repository itself only maps the key, and the seed ids are explicit.
-    collection = FakeMongoClient().collection(make(ModelDeclaration, model=model).table_name())
+    collection = FakeMongoClient().collection(make(ModelDeclaration, model=model).table_name)
     yield MongoRepository(model, collection, cursor_codec=CursorCodec(signing="ephemeral"))
 
 
@@ -370,7 +370,7 @@ async def _mongo_transactional_repository(
     model: type[BaseModel] = AcmeContractOrder,
 ) -> AsyncIterator[MongoRepository[Any, Any]]:
     client = FakeMongoClient()
-    collection = client.collection(make(ModelDeclaration, model=model).table_name())
+    collection = client.collection(make(ModelDeclaration, model=model).table_name)
     repository = MongoRepository(
         model,
         collection,

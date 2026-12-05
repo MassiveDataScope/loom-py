@@ -38,7 +38,7 @@ class RepositoryCatalog:
         for store, served in models.items():
             refuse_duplicate_tables(store, served)
             for model in served:
-                self._tables.setdefault(ModelDeclaration(model).table_name(), {})[store] = model
+                self._tables.setdefault(ModelDeclaration(model).table_name, {})[store] = model
 
     @classmethod
     def from_repositories(cls, repositories: Mapping[type[BaseModel], Any]) -> RepositoryCatalog:

@@ -227,7 +227,7 @@ class MongoRepository(
         self._ids: IdPolicy = id_policy if id_policy is not None else Uuid4IdPolicy()
         self._session = session_provider
         self._id_attr = single_id_attribute(model, why_single="Mongo stores one key value in _id")
-        column_fields = ModelDeclaration(model).column_fields()
+        column_fields = ModelDeclaration(model).column_fields
         self._column_fields = frozenset(column_fields)
         self._cursor_columns = ModelDeclaration(model).column_annotations()
         self._naive_datetime_fields = frozenset(
@@ -275,7 +275,7 @@ class MongoRepository(
     @property
     def entity_name(self) -> str:
         """Model table name, the cache namespace shared with every backend."""
-        return ModelDeclaration(self._model).table_name()
+        return ModelDeclaration(self._model).table_name
 
     async def get_by_id(self, obj_id: IdT, profile: str = "default") -> OutputT | None:
         """Fetch one entity by primary key."""

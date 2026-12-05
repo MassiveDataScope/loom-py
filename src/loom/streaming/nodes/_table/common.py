@@ -552,7 +552,7 @@ def _column_names(payload_type: type[Any]) -> list[str]:
 
     Relation and projection fields are not columns.
     """
-    return list(ModelDeclaration(payload_type).column_fields())
+    return list(ModelDeclaration(payload_type).column_fields)
 
 
 def _set_column_values(item: Any, column_names: Sequence[str], target: str) -> list[Any]:

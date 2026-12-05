@@ -182,7 +182,7 @@ class LedgerBackend:
 
 def _validate_identifiers(models: Sequence[type[BaseModel]]) -> None:
     for model in models:
-        ModelDeclaration(model).id_attribute()
+        ModelDeclaration(model).id_attribute
 
 
 @asynccontextmanager
