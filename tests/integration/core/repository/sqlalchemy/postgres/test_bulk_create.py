@@ -21,14 +21,9 @@ from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_regis
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.persistence import open_session_manager_at
 
+from ._doubles import AcmeBulkSku
+
 pytestmark = pytest.mark.integration
-
-
-class AcmeBulkSku(BaseModel):
-    __tablename__ = "loom_it_bulk_skus"
-
-    id: int = ColumnField(primary_key=True)
-    code: str = ColumnField(length=32, unique=True)
 
 
 class CreateSku(Command, frozen=True):
@@ -65,15 +60,6 @@ async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
             await conn.run_sync(get_metadata().drop_all)
         await session_manager.close()
         reset_registry()
-
-
-@pytest.fixture
-def skus(
-    manager: SessionManager, ephemeral_cursor_codec: CursorCodec
-) -> SQLAlchemyRepository[AcmeBulkSku, int]:
-    return SQLAlchemyRepository(
-        session_manager=manager, model=AcmeBulkSku, cursor_codec=ephemeral_cursor_codec
-    )
 
 
 @pytest.fixture

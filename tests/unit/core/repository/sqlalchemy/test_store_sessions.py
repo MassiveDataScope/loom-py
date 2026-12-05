@@ -26,7 +26,6 @@ from loom.core.errors import (
     ScopeOwnershipError,
     UndeclaredStoreWrite,
 )
-from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository import CursorCodec, PageParams
@@ -44,7 +43,8 @@ from tests.helpers.driver_errors import ROW_VALUE
 from tests.helpers.elevation import declaring
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.persistence import SessionManagerAt
-from tests.unit.core.conftest import SessionManagerFactory
+
+from ._doubles import _Row
 
 AUDIT = StoreKey("audit")
 JOINED_AUDIT = Frame(DEFAULT_STORE, frozenset({AUDIT}))
@@ -236,27 +236,12 @@ async def _begin_transaction(manager: SessionManager) -> None:
     await session.connection()
 
 
-class _Row(BaseModel):
-    __tablename__ = "store_session_rows"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=32, unique=True)
-
-
 class _NewRow(Command, frozen=True):
     name: str
 
 
 class _RowUpdate(Command, frozen=True):
     name: str
-
-
-@pytest.fixture
-async def rows(
-    sqlite_manager_for: SessionManagerFactory, ephemeral_cursor_codec: CursorCodec
-) -> SQLAlchemyRepository[_Row, int]:
-    manager = await sqlite_manager_for(_Row)
-    return SQLAlchemyRepository(manager, _Row, cursor_codec=ephemeral_cursor_codec)
 
 
 _OPERATIONS = {
@@ -303,6 +288,16 @@ _COUNT = text("SELECT count(*) FROM store_session_rows")
 
 
 class _AuditRows(SQLAlchemyRepository[_Row, int]):
+    @classmethod
+    async def over(cls, manager: SessionManager, codec: CursorCodec) -> _AuditRows:
+        """Create the rows table and bind its repository to the store."""
+        compile_all(_Row)
+        compiled = get_compiled(_Row)
+        assert compiled is not None
+        async with manager.engine.begin() as connection:
+            await connection.run_sync(compiled.metadata.create_all)
+        return cls(manager, _Row, cursor_codec=codec)
+
     @with_session_scope(write=True)
     async def insert_raw(self, session: AsyncSession, name: str) -> None:
         await session.execute(_INSERT, {"name": name})
@@ -322,19 +317,9 @@ class _InvocationFailed(Exception):
     pass
 
 
-async def _rows_of(manager: SessionManager) -> _AuditRows:
-    """The rows repository of ``manager``'s store, its table created."""
-    compile_all(_Row)
-    compiled = get_compiled(_Row)
-    assert compiled is not None
-    async with manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
-    return _AuditRows(manager, _Row, cursor_codec=CursorCodec(signing="ephemeral"))
-
-
 @pytest.fixture
-async def audit_rows(stores: _Stores) -> _AuditRows:
-    return await _rows_of(stores.audit)
+async def audit_rows(stores: _Stores, ephemeral_cursor_codec: CursorCodec) -> _AuditRows:
+    return await _AuditRows.over(stores.audit, ephemeral_cursor_codec)
 
 
 class TestWithSessionScope:
@@ -494,12 +479,15 @@ class TestOperationSession:
         ) == [_InvocationFailed]
 
     async def test_a_cancelled_write_persists_nothing_and_returns_its_connection(
-        self, tmp_path: Path, session_manager_at: SessionManagerAt
+        self,
+        tmp_path: Path,
+        session_manager_at: SessionManagerAt,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         url = f"sqlite+aiosqlite:///{tmp_path / 'audit.db'}"
         manager = session_manager_at(url, store=AUDIT)
         try:
-            rows = await _rows_of(manager)
+            rows = await _AuditRows.over(manager, ephemeral_cursor_codec)
             pool = manager.engine.sync_engine.pool
             assert isinstance(pool, QueuePool)
             started = asyncio.Event()
@@ -567,9 +555,9 @@ class TestHandedInSession:
     """A ``session=`` passed by hand must come from the repository's own store (T105)."""
 
     async def test_a_session_of_another_store_is_refused_and_persists_nothing(
-        self, stores: _Stores, audit_rows: _AuditRows
+        self, stores: _Stores, audit_rows: _AuditRows, ephemeral_cursor_codec: CursorCodec
     ) -> None:
-        default_rows = await _rows_of(stores.default)
+        default_rows = await _AuditRows.over(stores.default, ephemeral_cursor_codec)
         async with stores.default.session() as foreign:
             with pytest.raises(ForeignSessionError, match="store 'audit'"):
                 await audit_rows.insert_raw("foreign", session=foreign)

@@ -10,12 +10,10 @@ statement sent to it.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
-from typing import Any, cast
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
-from sqlalchemy import event
 
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
@@ -23,114 +21,21 @@ from loom.core.di.scope import Scope
 from loom.core.engine.compiler import CompilationError, UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import UndeclaredStoreWrite
-from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.repository.registration import classify_key
-from loom.core.stores.uow.coordinator import Committed, InvocationOutcome, OrderedCommits
-from loom.core.stores.uow.scope import invocation
+from loom.core.stores.uow.coordinator import Committed
 from loom.core.use_case import Joined, UseCase
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
-from loom.stores.sqlalchemy.schema import compile_all, get_compiled
-from loom.stores.sqlalchemy.session_manager import SessionManager
-from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from tests.helpers.persistence import SessionManagerAt
+
+from ._doubles import AUDIT, Entries, Orders, _AuditEntry, _NewEntry, _Order, _Stores
 
 pytestmark = pytest.mark.timeout(30)
-
-AUDIT = StoreKey("audit")
-
-
-class _Order(BaseModel):
-    __tablename__ = "frame_orders"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    ref: str = ColumnField(length=16)
-
-
-class _AuditEntry(BaseModel):
-    __tablename__ = "frame_audit_entries"
-    __store__ = "audit"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    note: str = ColumnField(length=16)
 
 
 class _NewOrder(Command, frozen=True):
     ref: str
-
-
-class _NewEntry(Command, frozen=True):
-    note: str
-
-
-Orders = SQLAlchemyRepository[_Order, int]
-Entries = SQLAlchemyRepository[_AuditEntry, int]
-
-
-@dataclass
-class _Stores:
-    """Two SQLite stores, a repository on each, and the statements sent to audit."""
-
-    default: SessionManager
-    audit: SessionManager
-    orders: Orders
-    entries: Entries
-    audit_statements: list[str] = field(default_factory=list)
-
-    def coordinator(self) -> OrderedCommits:
-        return OrderedCommits(
-            {
-                DEFAULT_STORE: SQLAlchemyUnitOfWorkFactory(self.default),
-                AUDIT: SQLAlchemyUnitOfWorkFactory(self.audit),
-            }
-        )
-
-    async def run(self, use_case: UseCase[Any, Any]) -> InvocationOutcome:
-        """Execute ``use_case`` in an invocation of both stores and end it."""
-        async with invocation(self.coordinator()) as scope:
-            await UseCaseExecutor(UseCaseCompiler()).execute(use_case)
-            return await scope.coordinator.finish(scope, None)
-
-    @property
-    def order_port(self) -> RepoFor[_Order]:
-        """The orders repository as a use case injects it."""
-        return cast("RepoFor[_Order]", self.orders)
-
-    @property
-    def entry_port(self) -> RepoFor[_AuditEntry]:
-        """The audit repository as a use case injects it."""
-        return cast("RepoFor[_AuditEntry]", self.entries)
-
-    def audit_writes(self) -> list[str]:
-        return [s for s in self.audit_statements if not s.lstrip().upper().startswith("SELECT")]
-
-
-@pytest.fixture
-async def stores(
-    session_manager_at: SessionManagerAt, ephemeral_cursor_codec: CursorCodec
-) -> AsyncIterator[_Stores]:
-    compile_all(_Order, _AuditEntry)
-    default, audit = session_manager_at(), session_manager_at(store=AUDIT)
-    pair = _Stores(
-        default=default,
-        audit=audit,
-        orders=SQLAlchemyRepository(default, _Order, cursor_codec=ephemeral_cursor_codec),
-        entries=SQLAlchemyRepository(audit, _AuditEntry, cursor_codec=ephemeral_cursor_codec),
-    )
-    for model, manager in ((_Order, default), (_AuditEntry, audit)):
-        compiled = get_compiled(model)
-        assert compiled is not None
-        async with manager.engine.begin() as connection:
-            await connection.run_sync(compiled.metadata.create_all)
-    await pair.entries.create(_NewEntry(note="seed"))
-
-    def record(_conn: object, _cursor: object, statement: str, *_: object) -> None:
-        pair.audit_statements.append(statement)
-
-    event.listen(audit.engine.sync_engine, "before_cursor_execute", record)
-    yield pair
 
 
 EntryWrite = Callable[[Any], Awaitable[object]]

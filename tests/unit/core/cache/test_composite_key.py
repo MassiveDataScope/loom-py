@@ -6,76 +6,34 @@ so the wrapper must restore the tuple the entity entries and ``get_by_id`` use.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, NamedTuple
+from collections.abc import Awaitable, Callable
 
 import pytest
-from sqlalchemy import event
 
-from loom.core.cache import (
-    CacheConfig,
-    CachedRepository,
-    GenerationalDependencyResolver,
-    cache_query,
-)
 from loom.core.cache.keys import entity_key
-from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import (
-    CursorCodec,
     CursorResult,
     PageParams,
     PageResult,
     PaginationMode,
     QuerySpec,
 )
-from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
 from tests.unit.core.conftest import SessionManagerFactory
 
-from ._doubles import CountingCacheStore
+from ._doubles import (
+    _KEYS,
+    AcmeCachedEntry,
+    AcmeCompositeCacheEnv,
+    _Cached,
+    _Key,
+)
 
-_Key = tuple[int, int]
 _PROFILE = "default"
-# Account 7 holds two rows, so the first key column alone repeats.
-_KEYS: list[_Key] = [(7, 1), (7, 2), (8, 1)]
 
 
-class AcmeCachedEntry(BaseModel):
-    __tablename__ = "cached_composite_entries"
-
-    account_id: int = ColumnField(primary_key=True)
-    id: int = ColumnField(primary_key=True)
-    rank: int = ColumnField()
-
-
-class AcmeCreateEntry(Command, frozen=True):
-    account_id: int
-    id: int
-    rank: int
-
-
-class AcmePatchEntry(Command, frozen=True):
-    rank: int
-
-
-class _EntryRepository(SQLAlchemyRepository[AcmeCachedEntry, _Key]):
-    @cache_query(scope="entity")
-    async def rank_of(self, key: _Key) -> int:
-        entry = await self.get_by_id(key)
-        return -1 if entry is None else entry.rank
-
-
-_Cached = CachedRepository[AcmeCachedEntry, AcmeCreateEntry, AcmePatchEntry, _Key]
 _Read = Callable[[_Cached], Awaitable[PageResult[AcmeCachedEntry] | CursorResult[AcmeCachedEntry]]]
-
-
-class AcmeCompositeCacheEnv(NamedTuple):
-    wrapper: _Cached
-    backend: CountingCacheStore
-    resolver: GenerationalDependencyResolver
-    statements: list[str]
 
 
 def _read_paginated(wrapper: _Cached) -> Awaitable[PageResult[AcmeCachedEntry]]:
@@ -96,36 +54,6 @@ _READS = pytest.mark.parametrize(
 @pytest.fixture
 async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
     return await sqlite_manager_for(AcmeCachedEntry)
-
-
-@pytest.fixture
-async def env(
-    session_manager: SessionManager, cache_config: CacheConfig, ephemeral_cursor_codec: CursorCodec
-) -> AsyncIterator[AcmeCompositeCacheEnv]:
-    repository = _EntryRepository(
-        session_manager=session_manager,
-        model=AcmeCachedEntry,
-        cursor_codec=ephemeral_cursor_codec,
-    )
-    await repository.create_many(
-        [AcmeCreateEntry(account_id=account, id=ident, rank=ident) for account, ident in _KEYS]
-    )
-    backend = CountingCacheStore()
-    resolver = GenerationalDependencyResolver(backend)
-    wrapper: _Cached = CachedRepository(
-        repository, config=cache_config, cache=backend, dependency_resolver=resolver
-    )
-    statements: list[str] = []
-
-    def _capture(
-        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
-    ) -> None:
-        statements.append(statement)
-
-    sync_engine = session_manager.engine.sync_engine
-    event.listen(sync_engine, "before_cursor_execute", _capture)
-    yield AcmeCompositeCacheEnv(wrapper, backend, resolver, statements)
-    event.remove(sync_engine, "before_cursor_execute", _capture)
 
 
 def _keys(result: PageResult[AcmeCachedEntry] | CursorResult[AcmeCachedEntry]) -> list[_Key]:

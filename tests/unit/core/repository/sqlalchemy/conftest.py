@@ -12,14 +12,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.model import BaseModel, Field, Integer
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.repository import CursorCodec
+from loom.core.stores.repository import (
+    CursorCodec,
+)
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import record_mutation, transactional
+from tests.unit.core.conftest import SessionManagerFactory
 
 from ...conftest import RecordingSession, RecordingSessionManager
+from ._doubles import (
+    _RANKS,
+    _Asset,
+    _Badge,
+    _CreateRow,
+    _Item,
+    _OffsetRow,
+    _Row,
+)
 
 
 class _DummyModel(BaseModel):
@@ -234,3 +246,56 @@ def mutations(monkeypatch: pytest.MonkeyPatch) -> list[MutationEvent]:
     events: list[MutationEvent] = []
     monkeypatch.setattr("loom.stores.sqlalchemy.mixins.record_mutation", events.append)
     return events
+
+
+@pytest.fixture
+def item_repository(
+    session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_Item, int]:
+    return SQLAlchemyRepository(
+        session_manager=session_manager, model=_Item, cursor_codec=ephemeral_cursor_codec
+    )
+
+
+@pytest.fixture
+async def asset_repository(
+    sqlite_manager_for: SessionManagerFactory, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_Asset, int]:
+    manager = await sqlite_manager_for(_Asset)
+    return SQLAlchemyRepository(
+        session_manager=manager,
+        model=_Asset,
+        cursor_codec=ephemeral_cursor_codec,
+    )
+
+
+@pytest.fixture
+async def offset_repository(
+    session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_OffsetRow, int]:
+    repo: SQLAlchemyRepository[_OffsetRow, int] = SQLAlchemyRepository(
+        session_manager=session_manager,
+        model=_OffsetRow,
+        cursor_codec=ephemeral_cursor_codec,
+    )
+    await repo.create_many([_CreateRow(rank=rank) for rank in _RANKS])
+    return repo
+
+
+@pytest.fixture
+async def rows(
+    sqlite_manager_for: SessionManagerFactory, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_Row, int]:
+    manager = await sqlite_manager_for(_Row)
+    return SQLAlchemyRepository(manager, _Row, cursor_codec=ephemeral_cursor_codec)
+
+
+@pytest.fixture
+def badge_repository(
+    session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_Badge, int]:
+    return SQLAlchemyRepository(
+        session_manager=session_manager,
+        model=_Badge,
+        cursor_codec=ephemeral_cursor_codec,
+    )
