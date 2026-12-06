@@ -78,7 +78,6 @@ from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRe
 from loom.stores.sqlalchemy.loaders import SqlProjection
 from loom.stores.sqlalchemy.relations import (
     ForeignKeyReference,
-    ModelRelations,
     RelationMapping,
     RelationResolver,
 )
@@ -339,10 +338,9 @@ class _Compilation:
     def _attach_relations(self, struct_cls: type, steps: dict[str, CoreRelationStep]) -> None:
         mapper = self.compiled[struct_cls].__mapper__
         relations = ModelDeclaration(struct_cls).relations
-        mappings = tuple(
-            RelationMapping(step, relations[name], self.scoped) for name, step in steps.items()
-        )
-        ModelRelations(mapper, mappings).attach(self.compiled, self.models)
+        for name, step in steps.items():
+            mapping = RelationMapping(step, relations[name])
+            mapper.add_property(name, mapping.relationship_for(self.compiled[step.related_struct]))
 
     def _foreign_key_constraints(
         self,

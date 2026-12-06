@@ -7,8 +7,6 @@ from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional, cast
 
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-
 from loom.core.model import (
     Audited,
     BaseModel,
@@ -444,15 +442,6 @@ class GroupMembership(BaseModel, RowScoped):
     tenant: int = ScopedField(Integer, primary_key=True, scope="tenant")
     group_id: int = ColumnField(Integer, primary_key=True, foreign_key="groups.id")
     customer_id: int = ColumnField(Integer, primary_key=True, foreign_key="scoped_customers.id")
-
-
-class UnrelatedBase(DeclarativeBase):
-    pass
-
-
-class UnrelatedRow(UnrelatedBase):
-    __tablename__ = "unrelated_rows"
-    id: Mapped[int] = mapped_column(primary_key=True)
 
 
 class _AuditEntity(TimestampedModel):

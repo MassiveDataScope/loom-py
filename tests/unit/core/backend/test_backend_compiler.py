@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from functools import partial
-from operator import imul
 from typing import Any, cast
 
 import pytest
@@ -46,9 +44,6 @@ _TWO_LINK_TARGETS = (
     r"ParentRow\.children has targets \['children', 'other_children'\]"
     r" through 'child_links'"
 )
-_ACCOUNT_SCOPE_ONLY = r"Account\.receipts.*defined by the row's scope"
-_RECEIPT_SCOPE_ONLY = r"AccountReceipt\.account.*defined by the row's scope"
-_SCOPED_MEMBERS_READ_ONLY = r"ScopedGroup\.members.*write ScopedMembership rows instead"
 
 
 class TestUndeclaredColumnTypes:
@@ -978,15 +973,29 @@ class TestRelationReads:
 
         assert row.parent.id == self._PARENT_ID
 
+    @pytest.mark.usefixtures("accounts")
+    async def test_scope_only_relation_reads_the_account(
+        self, relation_session: AsyncSession
+    ) -> None:
+        mapped = cast(Any, get_compiled(_doubles.AccountReceipt))
+        core = get_compiled_core(_doubles.AccountReceipt)
 
-@pytest.mark.usefixtures("scoped_requests")
-class TestScopedRelationPersistence:
+        orm_row = await relation_session.get(mapped, 1, options=[selectinload(mapped.account)])
+        core_row = await core.fetch_one(relation_session, core.select().where(core.tenant == 1))
+
+        assert (orm_row.account.id, core_row.account.id) == (1, 1)
+
+
+class TestRelationPersistence:
+    @pytest.mark.usefixtures("scoped_requests")
     async def test_relationship_assignment_does_not_write_foreign_key_columns(
         self, relation_session: AsyncSession
     ) -> None:
         mapped = get_compiled(_doubles.ScopedRequest)
         request = await relation_session.get(mapped, 1)
-        request.approver = await relation_session.get(get_compiled(_doubles.ScopedCustomer), (2, 11))
+        request.approver = await relation_session.get(
+            get_compiled(_doubles.ScopedCustomer), (2, 11)
+        )
 
         await relation_session.flush()
 
@@ -997,6 +1006,7 @@ class TestScopedRelationPersistence:
         ).one()
         assert tuple(stored) == (1, 2, 5)
 
+    @pytest.mark.usefixtures("scoped_requests")
     async def test_composite_foreign_key_refuses_a_cross_tenant_column_write(
         self, relation_session: AsyncSession
     ) -> None:
@@ -1009,318 +1019,12 @@ class TestScopedRelationPersistence:
         with pytest.raises(IntegrityError, match="FOREIGN KEY constraint failed"):
             await relation_session.flush()
 
-
-class TestScopedRelationWrites:
-    @pytest.mark.usefixtures("scoped_requests")
-    @pytest.mark.parametrize("role", ["approver", "requester"], ids=["approver", "requester"])
-    async def test_cross_scope_assignment_is_refused(
-        self, relation_session: AsyncSession, role: str
-    ) -> None:
-        mapped = get_compiled(_doubles.ScopedRequest)
-        customer = get_compiled(_doubles.ScopedCustomer)
-        await relation_session.commit()
-        request = await relation_session.get(mapped, 1)
-        setattr(request, role, await relation_session.get(customer, (2, 5)))
-
-        with pytest.raises(
-            InvalidValue, match=rf"ScopedRequest\.{role}.*owner scope 1.*target scope 2"
-        ):
-            await relation_session.flush()
-
-        await relation_session.rollback()
-        stored = (
-            await relation_session.execute(
-                select(mapped.tenant, mapped.requester_id, mapped.approver_id)
-            )
-        ).one()
-        assert tuple(stored) == (1, 2, 5)
-
-    async def test_same_scope_assignment_only_writes_the_approver(
-        self, scoped_requests: None, relation_session: AsyncSession
-    ) -> None:
-        mapped = get_compiled(_doubles.ScopedRequest)
-        customer = get_compiled(_doubles.ScopedCustomer)
-        request = await relation_session.get(mapped, 1)
-        request.approver = await relation_session.get(customer, (1, 7))
-
-        await relation_session.flush()
-
-        stored = (
-            await relation_session.execute(
-                select(mapped.tenant, mapped.requester_id, mapped.approver_id)
-            )
-        ).one()
-        assert tuple(stored) == (1, 2, 7)
-
-    def test_scope_is_excluded_from_both_role_synchronization_pairs(
-        self, scoped_requests: None
-    ) -> None:
-        mapped = cast(Any, get_compiled(_doubles.ScopedRequest))
-
-        relationships = mapped.__mapper__.relationships
-
-        assert {
-            name: {destination.key for _, destination in relationships[name].synchronize_pairs}
-            for name in ("requester", "approver")
-        } == {"requester": {"requester_id"}, "approver": {"approver_id"}}
-
-    @pytest.mark.usefixtures("scoped_requests")
-    async def test_cross_scope_insert_is_refused(self, relation_session: AsyncSession) -> None:
-        mapped = get_compiled(_doubles.ScopedRequest)
-        approver = await relation_session.get(get_compiled(_doubles.ScopedCustomer), (2, 5))
-        relation_session.add(mapped(tenant=3, requester_id=2, approver=approver))
-
-        with pytest.raises(
-            InvalidValue, match=r"ScopedRequest\.approver.*owner scope 3.*target scope 2"
-        ):
-            await relation_session.flush()
-
-    @pytest.mark.usefixtures("scoped_requests")
-    async def test_clearing_a_loaded_approver_writes_null(
-        self, relation_session: AsyncSession
-    ) -> None:
-        mapped = cast(Any, get_compiled(_doubles.ScopedRequest))
-        request = (
-            await relation_session.scalars(select(mapped).options(selectinload(mapped.approver)))
-        ).one()
-        request.approver = None
-
-        await relation_session.flush()
-
-        assert await relation_session.scalar(select(mapped.approver_id)) is None
-
-    @pytest.mark.usefixtures("accounts")
-    @pytest.mark.parametrize(
-        "construct",
-        [
-            lambda mapped, account: mapped(account=account, tenant=2),
-            lambda mapped, account: mapped(tenant=2, account=account),
-        ],
-        ids=["relation-first", "scope-first"],
-    )
-    async def test_scope_only_constructor_refuses_mismatch_at_flush(
-        self, relation_session: AsyncSession, construct: Callable[[type, Any], Any]
-    ) -> None:
-        account = await relation_session.get(get_compiled(_doubles.Account), 1)
-        relation_session.add(construct(get_compiled(_doubles.AccountReceipt), account))
-
-        with pytest.raises(
-            InvalidValue, match=r"AccountReceipt\.account.*owner scope 2.*target scope 1"
-        ):
-            await relation_session.flush()
-
-    @pytest.mark.usefixtures("accounts")
-    async def test_scope_only_constructor_accepts_a_later_matching_scope(
-        self, relation_session: AsyncSession
-    ) -> None:
-        account = await relation_session.get(get_compiled(_doubles.Account), 2)
-        mapped = cast(Any, get_compiled(_doubles.AccountReceipt))
-        relation_session.add(mapped(account=account, tenant=2))
-
-        await relation_session.flush()
-
-        assert await relation_session.scalar(select(mapped.tenant).where(mapped.tenant == 2)) == 2
-
-    @pytest.mark.usefixtures("accounts")
-    async def test_scope_only_assignment_on_a_persistent_row_is_refused(
-        self, relation_session: AsyncSession
-    ) -> None:
-        receipt = await relation_session.get(get_compiled(_doubles.AccountReceipt), 1)
-        receipt.account = await relation_session.get(get_compiled(_doubles.Account), 2)
-
-        with pytest.raises(
-            InvalidValue, match=r"AccountReceipt\.account.*owner scope 1.*target scope 2"
-        ):
-            await relation_session.flush()
-
-    @pytest.mark.usefixtures("accounts")
-    @pytest.mark.parametrize(
-        "detach",
-        [
-            lambda receipt: setattr(receipt, "account", None),
-            lambda receipt: delattr(receipt, "account"),
-        ],
-        ids=["assign-none", "delete"],
-    )
-    async def test_scope_only_scalar_cannot_be_detached(
-        self, relation_session: AsyncSession, detach: Callable[[Any], None]
-    ) -> None:
-        mapped = cast(Any, get_compiled(_doubles.AccountReceipt))
-        receipt = await relation_session.get(mapped, 1, options=[selectinload(mapped.account)])
-
-        with pytest.raises(InvalidUse, match=_RECEIPT_SCOPE_ONLY):
-            detach(receipt)
-
-    @pytest.mark.usefixtures("accounts")
-    @pytest.mark.parametrize(
-        "edit",
-        [
-            lambda account, receipt: account.receipts.append(receipt),
-            lambda account, receipt: account.receipts.remove(receipt),
-            lambda account, receipt: setattr(account, "receipts", []),
-            lambda account, receipt: type(account)(id=3, receipts=[receipt]),
-        ],
-        ids=["append", "remove", "replace-with-empty", "nonempty-construction"],
-    )
-    async def test_scope_only_collection_refuses_edits(
-        self, relation_session: AsyncSession, edit: Callable[[Any, Any], object]
-    ) -> None:
-        mapped = cast(Any, get_compiled(_doubles.Account))
-        account = await relation_session.get(mapped, 1, options=[selectinload(mapped.receipts)])
-        receipt = await relation_session.get(get_compiled(_doubles.AccountReceipt), 1)
-
-        with pytest.raises(InvalidUse, match=_ACCOUNT_SCOPE_ONLY):
-            edit(account, receipt)
-
-    @pytest.mark.usefixtures("accounts")
-    async def test_scope_only_collection_accepts_empty_construction(
-        self, relation_session: AsyncSession
-    ) -> None:
-        mapped = cast(Any, get_compiled(_doubles.Account))
-        relation_session.add(mapped(id=3, receipts=[]))
-
-        await relation_session.flush()
-
-        assert await relation_session.scalar(select(mapped.id).where(mapped.id == 3)) == 3
-
-    @pytest.mark.usefixtures("unscoped_group")
-    async def test_scoped_link_accepts_empty_construction(
-        self, relation_session: AsyncSession
-    ) -> None:
-        mapped = cast(Any, get_compiled(_doubles.Group))
-        relation_session.add(mapped(id=30, members=[]))
-
-        await relation_session.flush()
-
-        assert await relation_session.scalar(select(mapped.id).where(mapped.id == 30)) == 30
-
     async def test_repository_accepts_explicitly_empty_collection(
         self, group_repository: SQLAlchemyRepository[_doubles.Group, int]
     ) -> None:
         row = await group_repository.create(make(_doubles.Group, id=30, members=[]))
 
         assert row.id == 30
-
-    @pytest.mark.usefixtures("assignment_rows")
-    @pytest.mark.parametrize(
-        ("edit", "item_id", "links"),
-        [
-            (lambda items, item: items.append(item), 8, [(29, 5), (29, 8)]),
-            (lambda items, item: items.remove(item), 5, []),
-        ],
-        ids=["append", "remove"],
-    )
-    async def test_unscoped_collection_edits_persist(
-        self,
-        relation_session: AsyncSession,
-        edit: Callable[[Any, Any], object],
-        item_id: int,
-        links: list[tuple[int, int]],
-    ) -> None:
-        assignments = cast(Any, get_compiled(_doubles.Assignment))
-        assignment = await relation_session.get(
-            assignments, 1, options=[selectinload(assignments.linked_items)]
-        )
-        item = await relation_session.get(get_compiled(_doubles.AssignedItem), item_id)
-        edit(assignment.linked_items, item)
-        await relation_session.commit()
-
-        link = cast(Any, get_compiled(_doubles.AssignmentLink))
-        result = await relation_session.execute(
-            select(link.owner_code, link.item_id).order_by(link.item_id)
-        )
-        assert result.all() == links
-
-    @pytest.mark.parametrize(
-        ("edit", "customer_key"),
-        [
-            (lambda group, member: group.members.append(member), (2, 5)),
-            (lambda group, member: group.members.remove(member), (2, 7)),
-            (lambda group, member: setattr(group, "members", [member]), (2, 7)),
-            (lambda group, member: type(group)(tenant=2, code=30, members=[member]), (2, 5)),
-            (lambda group, member: group.members.append(member), (1, 7)),
-        ],
-        ids=["append", "remove", "replacement", "constructor", "cross-scope-append"],
-    )
-    async def test_scoped_collection_edit_leaves_the_link_table_unchanged(
-        self,
-        relation_session: AsyncSession,
-        scoped_group_with_members: Any,
-        edit: Callable[[Any, Any], object],
-        customer_key: tuple[int, int],
-    ) -> None:
-        member = await relation_session.get(get_compiled(_doubles.ScopedCustomer), customer_key)
-
-        with pytest.raises(InvalidUse, match=_SCOPED_MEMBERS_READ_ONLY):
-            edit(scoped_group_with_members, member)
-
-        await relation_session.flush()
-        link = cast(Any, get_compiled(_doubles.ScopedMembership))
-        result = await relation_session.execute(
-            select(link.tenant, link.group_code, link.customer_id)
-        )
-        assert result.all() == [(2, 29, 7)]
-
-    @pytest.mark.parametrize(
-        "edit",
-        [
-            lambda members: members.pop(),
-            lambda members: imul(members, 0),
-            lambda members: members.sort(),
-            lambda members: members.reverse(),
-        ],
-        ids=["pop", "multiply-alias", "sort", "reverse"],
-    )
-    def test_refused_edit_preserves_the_loaded_members(
-        self, scoped_group_with_members: Any, edit: Callable[[Any], object]
-    ) -> None:
-        members = scoped_group_with_members.members
-
-        with pytest.raises(InvalidUse, match=_SCOPED_MEMBERS_READ_ONLY):
-            edit(members)
-
-        assert [(member.tenant, member.id) for member in members] == [(2, 7)]
-
-    @pytest.mark.usefixtures("memberships")
-    async def test_default_loaded_clear_refuses_to_change_committed_links(
-        self, relation_session: AsyncSession
-    ) -> None:
-        await relation_session.commit()
-        group = await relation_session.get(get_compiled(_doubles.ScopedGroup), 2)
-
-        with pytest.raises(InvalidUse, match=_SCOPED_MEMBERS_READ_ONLY):
-            group.members.clear()
-
-        await relation_session.commit()
-        link = cast(Any, get_compiled(_doubles.ScopedMembership))
-        result = await relation_session.execute(
-            select(link.tenant, link.group_code, link.customer_id)
-        )
-        assert result.all() == [(2, 29, 7)]
-
-    async def test_scope_change_with_loaded_members_is_refused_at_flush(
-        self, relation_session: AsyncSession, scoped_group_with_members: Any
-    ) -> None:
-        scoped_group_with_members.tenant = 3
-
-        with pytest.raises(
-            InvalidValue, match=r"ScopedGroup\.members.*owner scope 3.*target scope 2"
-        ):
-            await relation_session.flush()
-
-    @pytest.mark.usefixtures("unscoped_group")
-    async def test_unscoped_owner_refuses_edits_to_a_scoped_link(
-        self, relation_session: AsyncSession
-    ) -> None:
-        group = await relation_session.get(get_compiled(_doubles.Group), 29)
-        member = await relation_session.get(get_compiled(_doubles.ScopedCustomer), (3, 11))
-
-        with pytest.raises(InvalidUse, match=r"Group\.members.*write GroupMembership rows instead"):
-            group.members.append(member)
-
-        await relation_session.flush()
-        link = get_compiled(_doubles.GroupMembership)
-        assert (await relation_session.scalars(select(link))).all() == []
 
     @pytest.mark.usefixtures("memberships")
     async def test_association_model_writes_a_link_for_its_own_tenant(
@@ -1339,15 +1043,3 @@ class TestScopedRelationWrites:
             (1, [(1, 7)]),
             (2, [(2, 7)]),
         ]
-
-    async def test_unrelated_mapper_flush_has_no_scope_listener(
-        self, relation_session: AsyncSession
-    ) -> None:
-        await relation_session.run_sync(
-            lambda session: _doubles.UnrelatedRow.metadata.create_all(session.connection())
-        )
-        relation_session.add(_doubles.UnrelatedRow(id=1))
-
-        await relation_session.flush()
-
-        assert not relation_session.sync_session.dispatch.before_flush

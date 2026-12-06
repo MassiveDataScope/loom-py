@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import ForeignKeyConstraint, MetaData, event
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.orm import Mapper, ORMExecuteState, selectinload
+from sqlalchemy.orm import Mapper, ORMExecuteState
 from sqlalchemy.sql import Select
 
 from loom.core.errors import InvalidUse
@@ -23,7 +23,6 @@ from loom.stores.sqlalchemy.schema import (
     _Compilation,
     compile_all,
     compile_model,
-    get_compiled,
     get_compiled_core,
     get_metadata,
     reset_registry,
@@ -216,8 +215,6 @@ async def scoped_requests(seeded_relations: _doubles.SeededRelations) -> None:
             (_doubles.ScopedCustomer, {"tenant": 1, "id": 2}),
             (_doubles.ScopedCustomer, {"tenant": 1, "id": 5}),
             (_doubles.ScopedCustomer, {"tenant": 1, "id": 7}),
-            (_doubles.ScopedCustomer, {"tenant": 2, "id": 2}),
-            (_doubles.ScopedCustomer, {"tenant": 2, "id": 5}),
             (_doubles.ScopedCustomer, {"tenant": 2, "id": 11}),
             (_doubles.ScopedCustomer, {"tenant": 3, "id": 2}),
             (_doubles.ScopedRequest, {"tenant": 1, "requester_id": 2, "approver_id": 5}),
@@ -269,12 +266,6 @@ async def memberships(seeded_relations: _doubles.SeededRelations) -> None:
         ],
         _doubles.ScopedMembership,
     )
-
-
-@pytest.fixture
-async def scoped_group_with_members(memberships: None, relation_session: AsyncSession) -> Any:
-    groups = cast(Any, get_compiled(_doubles.ScopedGroup))
-    return await relation_session.get(groups, 2, options=[selectinload(groups.members)])
 
 
 @pytest.fixture

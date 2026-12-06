@@ -14,14 +14,14 @@ Usage example::
 Column expressions are available as instance attributes: ``ProductCore.id`` and
 ``ProductCore.name`` are SQLAlchemy column expressions.
 
-The ORM class (``ProductSA``) is kept exclusively for writes and Alembic.
+The ORM class (``ProductSA``) supports column writes, Alembic, and explicit reads
+of view-only relationships.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Column, ColumnElement, FromClause, Join, Select, Table, and_, select, tuple_
@@ -36,11 +36,6 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 _USELIST_CARDINALITIES = frozenset({Cardinality.ONE_TO_MANY, Cardinality.MANY_TO_MANY})
-
-
-class _ForeignKeySide(StrEnum):
-    OWNER = "owner"
-    TARGET = "target"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,32 +57,6 @@ class CoreRelationStep:
     def uselist(self) -> bool:
         """Whether the relation returns a collection."""
         return self.cardinality in _USELIST_CARDINALITIES
-
-    @property
-    def foreign_key_table(self) -> Table:
-        """Table that holds the foreign columns of the primary join."""
-        if self.secondary_table is not None:
-            return self.secondary_table
-        return (
-            self.owner_table
-            if self._foreign_key_side is _ForeignKeySide.OWNER
-            else self.target_table
-        )
-
-    @property
-    def foreign_key_columns(self) -> tuple[Column[Any], ...]:
-        """Foreign columns on the selected constraints for ORM relationship mapping."""
-        if self._foreign_key_side is _ForeignKeySide.OWNER:
-            return tuple(owner for owner, _ in self.join_columns)
-        return tuple(target for _, target in self.join_columns)
-
-    @property
-    def _foreign_key_side(self) -> _ForeignKeySide:
-        return (
-            _ForeignKeySide.OWNER
-            if self.cardinality is Cardinality.MANY_TO_ONE
-            else _ForeignKeySide.TARGET
-        )
 
     def owner_key(self, row: Any) -> tuple[Any, ...]:
         """Read the owner-side join key from a selected row."""
