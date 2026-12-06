@@ -6,9 +6,9 @@ from operator import imul
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import MetaData, inspect, literal, select
+from sqlalchemy import MetaData, inspect, literal, select, text
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.exc import InvalidRequestError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.schema import CreateTable
@@ -977,6 +977,37 @@ class TestRelationReads:
         row = await core.fetch_one(relation_session, core.select().where(core.id == 1))
 
         assert row.parent.id == self._PARENT_ID
+
+
+@pytest.mark.usefixtures("scoped_requests")
+class TestScopedRelationPersistence:
+    async def test_relationship_assignment_does_not_write_foreign_key_columns(
+        self, relation_session: AsyncSession
+    ) -> None:
+        mapped = get_compiled(_doubles.ScopedRequest)
+        request = await relation_session.get(mapped, 1)
+        request.approver = await relation_session.get(get_compiled(_doubles.ScopedCustomer), (2, 11))
+
+        await relation_session.flush()
+
+        stored = (
+            await relation_session.execute(
+                select(mapped.tenant, mapped.requester_id, mapped.approver_id)
+            )
+        ).one()
+        assert tuple(stored) == (1, 2, 5)
+
+    async def test_composite_foreign_key_refuses_a_cross_tenant_column_write(
+        self, relation_session: AsyncSession
+    ) -> None:
+        mapped = get_compiled(_doubles.ScopedRequest)
+        await relation_session.commit()
+        await relation_session.execute(text("PRAGMA foreign_keys = ON"))
+        request = await relation_session.get(mapped, 1)
+        request.approver_id = 11
+
+        with pytest.raises(IntegrityError, match="FOREIGN KEY constraint failed"):
+            await relation_session.flush()
 
 
 class TestScopedRelationWrites:

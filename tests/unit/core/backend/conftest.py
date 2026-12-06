@@ -218,6 +218,7 @@ async def scoped_requests(seeded_relations: _doubles.SeededRelations) -> None:
             (_doubles.ScopedCustomer, {"tenant": 1, "id": 7}),
             (_doubles.ScopedCustomer, {"tenant": 2, "id": 2}),
             (_doubles.ScopedCustomer, {"tenant": 2, "id": 5}),
+            (_doubles.ScopedCustomer, {"tenant": 2, "id": 11}),
             (_doubles.ScopedCustomer, {"tenant": 3, "id": 2}),
             (_doubles.ScopedRequest, {"tenant": 1, "requester_id": 2, "approver_id": 5}),
         ],
