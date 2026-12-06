@@ -1,7 +1,9 @@
 """Fixtures for backend compiler tests."""
 
 from collections.abc import AsyncIterator, Generator
+from contextlib import asynccontextmanager
 from functools import partial
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -12,8 +14,13 @@ from sqlalchemy.orm import Mapper, ORMExecuteState, selectinload
 from sqlalchemy.sql import Select
 
 from loom.core.errors import InvalidUse
+from loom.core.model.introspection import ModelDeclaration
+from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.core_model import CoreModel
+from loom.stores.sqlalchemy.relations import RelationResolver
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import (
+    _Compilation,
     compile_all,
     compile_model,
     get_compiled,
@@ -21,6 +28,7 @@ from loom.stores.sqlalchemy.schema import (
     get_metadata,
     reset_registry,
 )
+from loom.testing import make
 from tests.unit.core.backend import _doubles
 
 
@@ -281,9 +289,44 @@ async def unscoped_group(seeded_relations: _doubles.SeededRelations) -> None:
 
 
 @pytest.fixture
-def request_with_two_approver_constraints() -> type:
-    compile_model(_doubles.Customer)
-    mapped = compile_model(_doubles.Request)
-    table = mapped.__table__
-    table.append_constraint(ForeignKeyConstraint(["approver_id"], ["customers.alternate_id"]))
-    return _doubles.Request
+def approver_relations() -> tuple[RelationResolver, ...]:
+    customer = compile_model(_doubles.Customer).__table__
+    request = compile_model(_doubles.Request).__table__
+    request.append_constraint(ForeignKeyConstraint(["approver_id"], ["customers.alternate_id"]))
+    compilation = make(
+        _Compilation,
+        metadata=get_metadata(),
+        model_tables={
+            _doubles.Customer: customer,
+            _doubles.Request: request,
+            _doubles.RequestByAlternateApprover: request,
+        },
+    )
+    return tuple(
+        RelationResolver(
+            compilation=compilation,
+            owner=model,
+            name="approver",
+            relation=make(ModelDeclaration, model=model).relations["approver"],
+            hint=_doubles.Customer | None,
+        )
+        for model in (_doubles.Request, _doubles.RequestByAlternateApprover)
+    )
+
+
+@pytest.fixture
+def group_repository(
+    unscoped_group: None, relation_session: AsyncSession
+) -> SQLAlchemyRepository[_doubles.Group, int]:
+    @asynccontextmanager
+    async def operation_session(*, write: bool) -> AsyncIterator[AsyncSession]:
+        assert write
+        yield relation_session
+
+    return SQLAlchemyRepository(
+        session_manager=cast(
+            Any, SimpleNamespace(metadata=get_metadata(), operation_session=operation_session)
+        ),
+        model=_doubles.Group,
+        cursor_codec=CursorCodec(signing="ephemeral"),
+    )

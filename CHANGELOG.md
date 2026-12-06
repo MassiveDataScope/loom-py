@@ -42,12 +42,21 @@
   when multiple owner columns declare the referenced foreign key. The error names
   the candidate columns and suggests declaring the owner column directly.
   ORM, Core and SQL projection loaders use every resolved join column, including
-  the tenant column on scoped relations. An assigned relationship that crosses
-  scopes raises `InvalidValue` during flush and rolls back the transaction.
+  the tenant column on scoped relations. An assigned scalar or writable
+  relationship that crosses scopes raises `InvalidValue` during flush and rolls
+  back the transaction.
   Relationship writes preserve all scope columns. Scope-only relationships and
   many-to-many collections through scoped association tables are read-only.
-  Editing those collections raises `InvalidUse` and names the association model
-  to write through. Core follows the referenced unique owner column
+  Their collections raise `InvalidUse` before `append`, `remove`, `clear`, `pop`,
+  `extend`, `insert`, `sort`, `reverse`, `+=`, `*=`, index or slice assignment
+  or deletion, and relationship attribute replacement or deletion. The refusal
+  also applies to empty or unloaded collections and leaves the in-memory
+  collection intact. Construction and repository creation accept an explicitly
+  empty collection. Non-empty construction raises `InvalidUse`. Errors name the
+  association model to write through or say the relation is defined by the
+  row's scope. Assigning `None` to a scope-only scalar or deleting its attribute
+  raises `InvalidUse`. Assigning the target implied by the same scope leaves the
+  stored row unchanged. Core follows the referenced unique owner column
   for one-to-one, one-to-many and many-to-many reads. SQL projections follow the
   same alternate keys, association links and named owner foreign keys.
   Self-referential many-to-one relationships load the parent, and self-referential
@@ -69,6 +78,8 @@
   a separate association table for each owner-to-target pair. After correcting a
   failed declaration, retry the batch with the same metadata. Use
   `get_compiled` after `compile_all` to obtain the mapping with relationships.
+  Write scoped association rows directly to change membership.
+  Set the row's scope when creating it to establish a scope-only relationship.
 
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.

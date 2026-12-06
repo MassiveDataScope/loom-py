@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Column, ColumnElement, FromClause, Join, Select, Table, and_, select, tuple_
@@ -37,6 +38,11 @@ if TYPE_CHECKING:
 _USELIST_CARDINALITIES = frozenset({Cardinality.ONE_TO_MANY, Cardinality.MANY_TO_MANY})
 
 
+class _ForeignKeySide(StrEnum):
+    OWNER = "owner"
+    TARGET = "target"
+
+
 @dataclass(frozen=True, slots=True)
 class CoreRelationStep:
     """Join columns in owner-to-target order, through a secondary table when present."""
@@ -51,7 +57,6 @@ class CoreRelationStep:
     join_columns: tuple[tuple[Column[Any], Column[Any]], ...]
     secondary_table: Table | None = None
     secondary_join_columns: tuple[tuple[Column[Any], Column[Any]], ...] = ()
-    secondary_model: type | None = None
 
     @property
     def uselist(self) -> bool:
@@ -63,17 +68,26 @@ class CoreRelationStep:
         """Table that holds the foreign columns of the primary join."""
         if self.secondary_table is not None:
             return self.secondary_table
-        return (self.owner_table, self.target_table)[self._foreign_key_side]
+        return (
+            self.owner_table
+            if self._foreign_key_side is _ForeignKeySide.OWNER
+            else self.target_table
+        )
 
     @property
     def foreign_key_columns(self) -> tuple[Column[Any], ...]:
         """Foreign columns on the selected constraints for ORM relationship mapping."""
-        side = self._foreign_key_side
-        return tuple(pair[side] for pair in self.join_columns)
+        if self._foreign_key_side is _ForeignKeySide.OWNER:
+            return tuple(owner for owner, _ in self.join_columns)
+        return tuple(target for _, target in self.join_columns)
 
     @property
-    def _foreign_key_side(self) -> int:
-        return 0 if self.cardinality is Cardinality.MANY_TO_ONE else 1
+    def _foreign_key_side(self) -> _ForeignKeySide:
+        return (
+            _ForeignKeySide.OWNER
+            if self.cardinality is Cardinality.MANY_TO_ONE
+            else _ForeignKeySide.TARGET
+        )
 
     def owner_key(self, row: Any) -> tuple[Any, ...]:
         """Read the owner-side join key from a selected row."""

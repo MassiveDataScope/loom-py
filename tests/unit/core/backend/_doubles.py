@@ -349,6 +349,11 @@ class RequestWithoutApproverFK(Request):
     approver_id: int = ColumnField()
 
 
+class RequestByAlternateApprover(Request):
+    __tablename__ = Request.__tablename__
+    approver_id: int = ColumnField(foreign_key="customers.alternate_id")
+
+
 class RequestWithoutApproverColumn(Request):
     __tablename__ = Request.__tablename__
     approver: Customer | None = RelationField(

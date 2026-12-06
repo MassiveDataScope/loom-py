@@ -3,11 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import partial
 from itertools import chain
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from sqlalchemy import and_, event, inspect
 from sqlalchemy.orm import foreign, relationship
 from sqlalchemy.orm.attributes import flag_dirty
+from sqlalchemy.orm.collections import collection
 
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 from loom.core.model.enums import Cardinality
@@ -16,10 +17,10 @@ from loom.core.model.introspection import ModelDeclaration
 from loom.stores.sqlalchemy.core_model import CoreRelationStep
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from sqlalchemy import Column, ColumnElement, Connection, Table
-    from sqlalchemy.orm import Mapper, RelationshipProperty
+    from sqlalchemy.orm import InstrumentedAttribute, Mapper, RelationshipProperty
 
     from loom.core.model.relation import Relation
     from loom.core.model.scoped import ScopedTables
@@ -92,7 +93,6 @@ class RelationResolver:
             join_columns=join.columns,
             secondary_table=self.compilation.model_tables[association] if association else None,
             secondary_join_columns=join.secondary_columns,
-            secondary_model=association,
         )
 
     @property
@@ -323,10 +323,11 @@ class RelationMapping:
     declaration: Relation
     scoped: ScopedTables
 
-    def relationship_for(self, target: type) -> RelationshipProperty[Any]:
+    def relationship_for(
+        self, target: type, collection_class: Callable[[], _ReadOnlyCollection] | None = None
+    ) -> RelationshipProperty[Any]:
         """Build the ORM relation using the same joins as the Core reader."""
         step = self.step
-        primaryjoin, viewonly = self._primary_join()
         rel = self.declaration
         return relationship(
             target,
@@ -334,12 +335,23 @@ class RelationMapping:
             uselist=step.uselist,
             info={"profiles": rel.profiles, "depends_on": rel.depends_on},
             back_populates=rel.back_populates,
-            primaryjoin=primaryjoin,
+            primaryjoin=self._primary_join(),
             secondary=step.secondary_table,
             secondaryjoin=self._secondary_join(),
             remote_side=self._remote_side(),
-            viewonly=viewonly,
+            viewonly=self.read_only,
+            collection_class=collection_class,
         )
+
+    @property
+    def read_only(self) -> bool:
+        """Whether the join has no foreign columns this relation may write."""
+        if self.step.secondary_table is not None:
+            return bool(self._scope_columns())
+        return not self._writable_columns()
+
+    def _writable_columns(self) -> set[Column[Any]]:
+        return set(self.step.foreign_key_columns) - self._scope_columns()
 
     def scope_pairs(self) -> tuple[tuple[Column[Any], Column[Any]], ...]:
         """Resolve the scope comparisons between the related model rows."""
@@ -377,23 +389,79 @@ class RelationMapping:
             return tuple(remote for _, remote in step.join_columns)
         return ()
 
-    def _primary_join(self) -> tuple[ColumnElement[bool], bool]:
+    def _primary_join(self) -> ColumnElement[bool]:
         step = self.step
-        scope_columns = self._scope_columns()
         if step.secondary_table is not None:
-            join = and_(*(owner == link for owner, link in step.join_columns))
-            return join, bool(scope_columns)
-        foreign_columns = set(step.foreign_key_columns)
-        writable = foreign_columns - scope_columns
-        annotated = writable or foreign_columns
-        join = and_(
+            return and_(*(owner == link for owner, link in step.join_columns))
+        annotated = self._writable_columns() or set(step.foreign_key_columns)
+        return and_(
             *(
                 (foreign(owner) if owner in annotated else owner)
                 == (foreign(target) if target in annotated else target)
                 for owner, target in step.join_columns
             )
         )
-        return join, not writable
+
+
+class _ReadOnlyCollection(list[Any]):
+    """Expose list reads and reserve membership changes for the ORM adapter."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self._message = message
+
+    @collection.appender  # type: ignore[untyped-decorator]
+    def _load(self, item: Any) -> None:
+        super().append(item)
+
+    @collection.remover  # type: ignore[untyped-decorator]
+    def _unload(self, item: Any) -> None:
+        super().remove(item)
+
+    @collection.internally_instrumented  # type: ignore[untyped-decorator]
+    def _refuse(self, *_: Any, **__: Any) -> NoReturn:
+        raise InvalidUse(self._message)
+
+    append = remove = clear = pop = extend = insert = reverse = _refuse
+    __iadd__ = __imul__ = __setitem__ = __delitem__ = _refuse
+
+    def sort(self, *, key: Callable[[Any], Any] | None = None, reverse: bool = False) -> None:
+        self._refuse()
+
+
+class _ReadOnlyAttribute:
+    """Keep SQLAlchemy's query attribute and refuse instance edits before dispatch."""
+
+    def __init__(self, attribute: InstrumentedAttribute[Any], message: str) -> None:
+        self.attribute = attribute
+        self.message = message
+
+    def __get__(self, owner: Any, owner_type: type | None = None) -> Any:
+        return self.attribute.__get__(owner, owner_type)
+
+    def __set__(self, owner: Any, value: Any) -> None:
+        raise InvalidUse(self.message)
+
+    def __delete__(self, owner: Any) -> None:
+        raise InvalidUse(self.message)
+
+    def omit_empty_constructor_value(
+        self, owner: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> None:
+        """Give explicit empty collection input the same meaning as omission."""
+        value = kwargs.get(self.attribute.key)
+        if isinstance(value, (list, tuple)) and not value:
+            del kwargs[self.attribute.key]
+
+
+class _ScopeOnlyScalar(_ReadOnlyAttribute):
+    """Allow an implied target to be supplied for flush-time scope validation."""
+
+    def __set__(self, owner: Any, value: Any) -> None:
+        if value is None:
+            raise InvalidUse(self.message)
+        self.attribute.__set__(owner, value)
+        flag_dirty(owner)
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,42 +471,41 @@ class ModelRelations:
     mapper: Mapper[Any]
     mappings: tuple[RelationMapping, ...]
 
-    def attach(self, targets: Mapping[type, type]) -> None:
+    def attach(self, targets: Mapping[type, type], models_by_table: Mapping[str, type]) -> None:
         """Map the relations and validate assigned scopes during mapper writes."""
         scoped = {}
         for mapping in self.mappings:
-            step = mapping.step
-            relation = mapping.relationship_for(targets[step.related_struct])
-            self.mapper.add_property(step.attr, relation)
+            self._attach_relation(mapping, targets[mapping.step.related_struct], models_by_table)
             pairs = mapping.scope_pairs()
             if pairs:
-                scoped[step.attr] = pairs
-            if relation.viewonly and (pairs or step.secondary_model is not None):
-                self._listen_for_read_only_edits(step)
+                scoped[mapping.step.attr] = pairs
         if scoped:
             self._listen_for_writes(scoped)
 
-    def _listen_for_read_only_edits(self, step: CoreRelationStep) -> None:
-        """Refuse scoped association edits and track scope-only edits for flush."""
-        attribute = getattr(self.mapper.class_, step.attr)
-        association = step.secondary_model
-        if association is None:
-            event.listen(
-                attribute, "append" if step.uselist else "set", lambda owner, *_: flag_dirty(owner)
-            )
+    def _attach_relation(
+        self, mapping: RelationMapping, target: type, models_by_table: Mapping[str, type]
+    ) -> None:
+        step = mapping.step
+        if not mapping.read_only:
+            self.mapper.add_property(step.attr, mapping.relationship_for(target))
             return
 
-        owner_name = self.mapper.class_.__struct_cls__.__name__
-        message = (
-            f"{owner_name}.{step.attr} is read-only. To edit it, "
-            f"write {association.__name__} rows instead."
-        )
+        owner = self.mapper.class_
+        message = f"{owner.__struct_cls__.__name__}.{step.attr} is read-only."
+        secondary = step.secondary_table
+        if secondary is None:
+            message += " The relation is defined by the row's scope."
+        else:
+            association = models_by_table[secondary.fullname]
+            message += f" To edit it, write {association.__name__} rows instead."
 
-        def refuse(*_: object) -> None:
-            raise InvalidUse(message)
-
-        for operation in ("append", "remove", "bulk_replace"):
-            event.listen(attribute, operation, refuse)
+        factory = partial(_ReadOnlyCollection, message) if step.uselist else None
+        self.mapper.add_property(step.attr, mapping.relationship_for(target, factory))
+        descriptor = _ReadOnlyAttribute if step.uselist else _ScopeOnlyScalar
+        attribute = descriptor(getattr(owner, step.attr), message)
+        setattr(owner, step.attr, attribute)
+        if step.uselist:
+            event.listen(owner, "init", attribute.omit_empty_constructor_value)
 
     def _listen_for_writes(
         self, scoped: dict[str, tuple[tuple[Column[Any], Column[Any]], ...]]

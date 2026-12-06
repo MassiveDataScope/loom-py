@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
+from operator import imul
 from typing import Any, cast
 
 import pytest
@@ -23,6 +24,8 @@ from loom.core.model import (
 )
 from loom.core.model.types import Integer
 from loom.stores.sqlalchemy.core_model import CoreModel
+from loom.stores.sqlalchemy.relations import RelationResolver
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import (
     audited_tables,
     compile_all,
@@ -33,6 +36,7 @@ from loom.stores.sqlalchemy.schema import (
     reset_registry,
     scoped_tables,
 )
+from loom.testing import make
 from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
 from tests.unit.core.backend import _doubles
 
@@ -42,6 +46,9 @@ _TWO_LINK_TARGETS = (
     r"ParentRow\.children has targets \['children', 'other_children'\]"
     r" through 'child_links'"
 )
+_ACCOUNT_SCOPE_ONLY = r"Account\.receipts.*defined by the row's scope"
+_RECEIPT_SCOPE_ONLY = r"AccountReceipt\.account.*defined by the row's scope"
+_SCOPED_MEMBERS_READ_ONLY = r"ScopedGroup\.members.*write ScopedMembership rows instead"
 
 
 class TestUndeclaredColumnTypes:
@@ -367,12 +374,12 @@ class TestCompilationRollback:
 
 class TestRelationCompilation:
     def test_uses_the_declared_column_when_two_constraints_share_a_foreign_key(
-        self, request_with_two_approver_constraints: type
+        self, approver_relations: tuple[RelationResolver, ...]
     ) -> None:
-        compile_all(request_with_two_approver_constraints)
-
-        mapped = get_compiled(request_with_two_approver_constraints)
-        assert mapped.__mapper__.relationships.approver.synchronize_pairs[0][0].key == "id"
+        assert [resolver.step().join_columns[0][1].key for resolver in approver_relations] == [
+            "id",
+            "alternate_id",
+        ]
 
     def test_collection_requires_the_named_column_to_reference_the_owner(
         self, parent_for: _doubles.ParentFactory
@@ -1096,16 +1103,102 @@ class TestScopedRelationWrites:
             await relation_session.flush()
 
     @pytest.mark.usefixtures("accounts")
-    async def test_scope_only_collection_checks_appended_rows(
+    @pytest.mark.parametrize(
+        "detach",
+        [
+            lambda receipt: setattr(receipt, "account", None),
+            lambda receipt: delattr(receipt, "account"),
+        ],
+        ids=["assign-none", "delete"],
+    )
+    async def test_scope_only_scalar_cannot_be_detached(
+        self, relation_session: AsyncSession, detach: Callable[[Any], None]
+    ) -> None:
+        mapped = cast(Any, get_compiled(_doubles.AccountReceipt))
+        receipt = await relation_session.get(mapped, 1, options=[selectinload(mapped.account)])
+
+        with pytest.raises(InvalidUse, match=_RECEIPT_SCOPE_ONLY):
+            detach(receipt)
+
+    @pytest.mark.usefixtures("accounts")
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            lambda account, receipt: account.receipts.append(receipt),
+            lambda account, receipt: account.receipts.remove(receipt),
+            lambda account, receipt: setattr(account, "receipts", []),
+            lambda account, receipt: type(account)(id=3, receipts=[receipt]),
+        ],
+        ids=["append", "remove", "replace-with-empty", "nonempty-construction"],
+    )
+    async def test_scope_only_collection_refuses_edits(
+        self, relation_session: AsyncSession, edit: Callable[[Any, Any], object]
+    ) -> None:
+        mapped = cast(Any, get_compiled(_doubles.Account))
+        account = await relation_session.get(mapped, 1, options=[selectinload(mapped.receipts)])
+        receipt = await relation_session.get(get_compiled(_doubles.AccountReceipt), 1)
+
+        with pytest.raises(InvalidUse, match=_ACCOUNT_SCOPE_ONLY):
+            edit(account, receipt)
+
+    @pytest.mark.usefixtures("accounts")
+    async def test_scope_only_collection_accepts_empty_construction(
         self, relation_session: AsyncSession
     ) -> None:
-        account = await relation_session.get(get_compiled(_doubles.Account), 2)
-        account.receipts.append(
-            await relation_session.get(get_compiled(_doubles.AccountReceipt), 1)
-        )
+        mapped = cast(Any, get_compiled(_doubles.Account))
+        relation_session.add(mapped(id=3, receipts=[]))
 
-        with pytest.raises(InvalidValue, match=r"Account\.receipts.*owner scope 2.*target scope 1"):
-            await relation_session.flush()
+        await relation_session.flush()
+
+        assert await relation_session.scalar(select(mapped.id).where(mapped.id == 3)) == 3
+
+    @pytest.mark.usefixtures("unscoped_group")
+    async def test_scoped_link_accepts_empty_construction(
+        self, relation_session: AsyncSession
+    ) -> None:
+        mapped = cast(Any, get_compiled(_doubles.Group))
+        relation_session.add(mapped(id=30, members=[]))
+
+        await relation_session.flush()
+
+        assert await relation_session.scalar(select(mapped.id).where(mapped.id == 30)) == 30
+
+    async def test_repository_accepts_explicitly_empty_collection(
+        self, group_repository: SQLAlchemyRepository[_doubles.Group, int]
+    ) -> None:
+        row = await group_repository.create(make(_doubles.Group, id=30, members=[]))
+
+        assert row.id == 30
+
+    @pytest.mark.usefixtures("assignment_rows")
+    @pytest.mark.parametrize(
+        ("edit", "item_id", "links"),
+        [
+            (lambda items, item: items.append(item), 8, [(29, 5), (29, 8)]),
+            (lambda items, item: items.remove(item), 5, []),
+        ],
+        ids=["append", "remove"],
+    )
+    async def test_unscoped_collection_edits_persist(
+        self,
+        relation_session: AsyncSession,
+        edit: Callable[[Any, Any], object],
+        item_id: int,
+        links: list[tuple[int, int]],
+    ) -> None:
+        assignments = cast(Any, get_compiled(_doubles.Assignment))
+        assignment = await relation_session.get(
+            assignments, 1, options=[selectinload(assignments.linked_items)]
+        )
+        item = await relation_session.get(get_compiled(_doubles.AssignedItem), item_id)
+        edit(assignment.linked_items, item)
+        await relation_session.commit()
+
+        link = cast(Any, get_compiled(_doubles.AssignmentLink))
+        result = await relation_session.execute(
+            select(link.owner_code, link.item_id).order_by(link.item_id)
+        )
+        assert result.all() == links
 
     @pytest.mark.parametrize(
         ("edit", "customer_key"),
@@ -1127,12 +1220,47 @@ class TestScopedRelationWrites:
     ) -> None:
         member = await relation_session.get(get_compiled(_doubles.ScopedCustomer), customer_key)
 
-        with pytest.raises(
-            InvalidUse, match=r"ScopedGroup\.members.*write ScopedMembership rows instead"
-        ):
+        with pytest.raises(InvalidUse, match=_SCOPED_MEMBERS_READ_ONLY):
             edit(scoped_group_with_members, member)
 
         await relation_session.flush()
+        link = cast(Any, get_compiled(_doubles.ScopedMembership))
+        result = await relation_session.execute(
+            select(link.tenant, link.group_code, link.customer_id)
+        )
+        assert result.all() == [(2, 29, 7)]
+
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            lambda members: members.pop(),
+            lambda members: imul(members, 0),
+            lambda members: members.sort(),
+            lambda members: members.reverse(),
+        ],
+        ids=["pop", "multiply-alias", "sort", "reverse"],
+    )
+    def test_refused_edit_preserves_the_loaded_members(
+        self, scoped_group_with_members: Any, edit: Callable[[Any], object]
+    ) -> None:
+        members = scoped_group_with_members.members
+
+        with pytest.raises(InvalidUse, match=_SCOPED_MEMBERS_READ_ONLY):
+            edit(members)
+
+        assert [(member.tenant, member.id) for member in members] == [(2, 7)]
+
+    @pytest.mark.usefixtures("memberships")
+    async def test_default_loaded_clear_refuses_to_change_committed_links(
+        self, relation_session: AsyncSession
+    ) -> None:
+        await relation_session.commit()
+        group = await relation_session.get(get_compiled(_doubles.ScopedGroup), 2)
+
+        with pytest.raises(InvalidUse, match=_SCOPED_MEMBERS_READ_ONLY):
+            group.members.clear()
+
+        await relation_session.commit()
         link = cast(Any, get_compiled(_doubles.ScopedMembership))
         result = await relation_session.execute(
             select(link.tenant, link.group_code, link.customer_id)

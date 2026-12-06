@@ -342,7 +342,7 @@ class _Compilation:
         mappings = tuple(
             RelationMapping(step, relations[name], self.scoped) for name, step in steps.items()
         )
-        ModelRelations(mapper, mappings).attach(self.compiled)
+        ModelRelations(mapper, mappings).attach(self.compiled, self.models)
 
     def _foreign_key_constraints(
         self,
