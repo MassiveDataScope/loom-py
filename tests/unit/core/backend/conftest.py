@@ -1,6 +1,6 @@
 """Fixtures for backend compiler tests."""
 
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import asynccontextmanager
 from functools import partial
 from types import SimpleNamespace
@@ -14,8 +14,11 @@ from sqlalchemy.orm import Mapper, ORMExecuteState
 from sqlalchemy.sql import Select
 
 from loom.core.errors import InvalidUse
+from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository import CursorCodec
+from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.stores.mongo.repository import MongoRepository
 from loom.stores.sqlalchemy.core_model import CoreModel
 from loom.stores.sqlalchemy.relations import RelationResolver
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -28,7 +31,10 @@ from loom.stores.sqlalchemy.schema import (
     reset_registry,
 )
 from loom.testing import make
+from tests.helpers.aws import moto_client
+from tests.helpers.dynamodb import MotoTable
 from tests.unit.core.backend import _doubles
+from tests.unit.core.repository.mongo._fake import FakeCollection
 
 
 @pytest.fixture
@@ -88,6 +94,11 @@ async def relation_session() -> AsyncIterator[AsyncSession]:
     engine = create_async_engine(
         "sqlite+aiosqlite://", execution_options={"schema_translate_map": {"warehouse": None}}
     )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def enforce_foreign_keys(connection: Any, _: object) -> None:
+        connection.execute("PRAGMA foreign_keys = ON")
+
     try:
         async with AsyncSession(engine) as session:
             yield session
@@ -175,6 +186,18 @@ async def assignment_rows(seeded_relations: _doubles.SeededRelations) -> None:
 
 
 @pytest.fixture
+async def parent_with_items(seeded_relations: _doubles.SeededRelations) -> None:
+    await seeded_relations.seed(
+        _doubles.Assignment,
+        [
+            (_doubles.AssignedItem, {"id": 5, "owner_code": 29}),
+            (_doubles.Assignment, {"id": 1, "code": 29}),
+        ],
+        _doubles.AssignmentLink,
+    )
+
+
+@pytest.fixture
 async def request_rows(seeded_relations: _doubles.SeededRelations) -> None:
     await seeded_relations.seed(
         _doubles.Request,
@@ -214,7 +237,6 @@ async def scoped_requests(seeded_relations: _doubles.SeededRelations) -> None:
         [
             (_doubles.ScopedCustomer, {"tenant": 1, "id": 2}),
             (_doubles.ScopedCustomer, {"tenant": 1, "id": 5}),
-            (_doubles.ScopedCustomer, {"tenant": 1, "id": 7}),
             (_doubles.ScopedCustomer, {"tenant": 2, "id": 11}),
             (_doubles.ScopedCustomer, {"tenant": 3, "id": 2}),
             (_doubles.ScopedRequest, {"tenant": 1, "requester_id": 2, "approver_id": 5}),
@@ -270,14 +292,7 @@ async def memberships(seeded_relations: _doubles.SeededRelations) -> None:
 
 @pytest.fixture
 async def unscoped_group(seeded_relations: _doubles.SeededRelations) -> None:
-    await seeded_relations.seed(
-        _doubles.Group,
-        [
-            (_doubles.Group, {"id": 29}),
-            (_doubles.ScopedCustomer, {"tenant": 3, "id": 11}),
-        ],
-        _doubles.GroupMembership,
-    )
+    await seeded_relations.seed(_doubles.Group, [], _doubles.GroupMembership)
 
 
 @pytest.fixture
@@ -307,18 +322,34 @@ def approver_relations() -> tuple[RelationResolver, ...]:
 
 
 @pytest.fixture
-def group_repository(
-    unscoped_group: None, relation_session: AsyncSession
-) -> SQLAlchemyRepository[_doubles.Group, int]:
+def sql_repository_for(
+    relation_session: AsyncSession,
+) -> Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]]:
     @asynccontextmanager
     async def operation_session(*, write: bool) -> AsyncIterator[AsyncSession]:
         assert write
         yield relation_session
 
-    return SQLAlchemyRepository(
-        session_manager=cast(
-            Any, SimpleNamespace(metadata=get_metadata(), operation_session=operation_session)
-        ),
-        model=_doubles.Group,
-        cursor_codec=CursorCodec(signing="ephemeral"),
+    def build(model: type[BaseModel]) -> SQLAlchemyRepository[Any, int]:
+        return SQLAlchemyRepository(
+            session_manager=cast(
+                Any, SimpleNamespace(metadata=get_metadata(), operation_session=operation_session)
+            ),
+            model=model,
+            cursor_codec=CursorCodec(signing="ephemeral"),
+        )
+
+    return build
+
+
+@pytest.fixture
+def mongo_relation_repository() -> MongoRepository[_doubles.ScopedReceipt, int]:
+    return MongoRepository(
+        _doubles.ScopedReceipt, FakeCollection(), cursor_codec=CursorCodec(signing="ephemeral")
     )
+
+
+@pytest.fixture
+def dynamo_relation_repository(mocked_aws: None) -> DynamoDBRepository[_doubles.Request, int]:
+    table = MotoTable.create(moto_client("dynamodb"), "requests")
+    return DynamoDBRepository(table.client, "requests", _doubles.Request)

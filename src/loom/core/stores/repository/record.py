@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar
 
 import msgspec
 
-from loom.core.config import ConfigError
-from loom.core.errors import InvalidValue
-from loom.core.model.enums import ServerDefault, ServerOnUpdate
-from loom.core.model.inference import Annotation
+from loom.core.errors import InvalidUse, InvalidValue
+from loom.core.model.enums import Cardinality, ServerDefault, ServerOnUpdate
+from loom.core.model.inference import AnnotatedClass, Annotation
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
+from loom.core.model.relation import Relation
 
 
 class RecordLayout:
@@ -58,39 +58,88 @@ class RecordLayout:
         return values
 
 
-def with_derived_key(model: type, values: dict[str, Any]) -> dict[str, Any]:
-    """Return *values* with the id *model* derives from its business key.
+@dataclass(frozen=True, slots=True)
+class RecordWrites:
+    """Prepare a model's column writes and refuse values for its read-only relations."""
 
-    The one place a repository fills a derived id: every create path passes
-    its values through here. A model that derives no key gets *values* back.
+    model: type
 
-    Raises:
-        BoundaryValidationError: If *values* carries an id other than the
-            derived one, or lacks a business-key field.
-    """
-    derived = ModelKeys.derived_key(model)
-    return values if derived is None else derived.complete(values)
+    def creation_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
+        """Drop omitted relation values and fill the derived id of a create struct.
 
+        Raises:
+            InvalidUse: A relation carries a value other than UNSET, None or an empty list.
+        """
+        values = (
+            RecordLayout.from_struct(type(row)).to_values(row)
+            if isinstance(row, msgspec.Struct)
+            else dict(row)
+        )
+        for name, relation in ModelDeclaration(self.model).relations.items():
+            value = values.pop(name, msgspec.UNSET)
+            if value is msgspec.UNSET or value is None or (isinstance(value, list) and not value):
+                continue
+            raise self._relation_error(name, relation)
+        return self.with_derived_key(values) if isinstance(row, msgspec.Struct) else values
 
-def creation_values(model: type, row: msgspec.Struct) -> dict[str, Any]:
-    """Return the values a repository persists when it creates *model* from *row*.
+    def refuse_relation_updates(self, row: msgspec.Struct | Mapping[str, Any]) -> None:
+        """Refuse any relation key in the update before the adapter encodes the values."""
+        tag = None
+        if isinstance(row, msgspec.Struct):
+            keys: Mapping[str, Any] = msgspec.structs.asdict(row)
+            tag = type(row).__struct_config__.tag_field
+        else:
+            keys = row
+        for name, relation in ModelDeclaration(self.model).relations.items():
+            if name in keys or name == tag:
+                raise self._relation_error(name, relation)
 
-    These are :meth:`RecordLayout.to_values` of the row, with the derived id
-    filled in by :func:`with_derived_key`.
-    """
-    return with_derived_key(model, RecordLayout.from_struct(type(row)).to_values(row))
+    def _relation_error(self, name: str, relation: Relation) -> InvalidUse:
+        match relation.cardinality:
+            case Cardinality.MANY_TO_ONE:
+                route = self._foreign_key_route(relation.foreign_key)
+            case Cardinality.MANY_TO_MANY:
+                route = f"write `{relation.secondary}` rows"
+            case _:
+                hint = AnnotatedClass(self.model).type_hints().get(name)
+                target = Annotation(hint).model_type()
+                table, _, _ = relation.foreign_key.rpartition(".")
+                child = (
+                    target.__name__
+                    if target is not None and ModelDeclaration(target).persistible_model is not None
+                    else table
+                )
+                rows = f"`{child}` rows" if child else "the related rows"
+                route = f"write {rows} with their repository"
+        return InvalidUse(f"{self.model.__name__}.{name} is read-only; {route}")
 
+    def _foreign_key_route(self, reference: str) -> str:
+        if "." not in reference:
+            return f"set `{reference}`"
+        columns = [
+            name
+            for name, info in ModelDeclaration(self.model).column_fields.items()
+            if (foreign_key := info.field.foreign_key) is not None
+            and (
+                foreign_key == reference
+                or foreign_key.endswith(f".{reference}")
+                or reference.endswith(f".{foreign_key}")
+            )
+        ]
+        if len(columns) == 1:
+            return f"set `{columns[0]}`"
+        return f"set the foreign-key column referencing `{reference}`"
 
-def refuse_key_change(model: type, written: Iterable[str]) -> None:
-    """Refuse an update of *model* that writes one of the *written* field names of a derived key.
+    def with_derived_key(self, values: dict[str, Any]) -> dict[str, Any]:
+        """Fill the id the model derives from its business key."""
+        derived = ModelKeys.derived_key(self.model)
+        return values if derived is None else derived.complete(values)
 
-    Raises:
-        BoundaryValidationError: If *model* derives its id and *written* names
-            a business-key field.
-    """
-    derived = ModelKeys.derived_key(model)
-    if derived is not None:
-        derived.refuse_change(written)
+    def refuse_key_change(self, written: Iterable[str]) -> None:
+        """Refuse an update that writes a field of a derived key."""
+        derived = ModelKeys.derived_key(self.model)
+        if derived is not None:
+            derived.refuse_change(written)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,29 +189,6 @@ class ServerStamps:
         A value *changes* sends for an ``on_update`` field is overwritten.
         """
         return {**changes, **dict.fromkeys(self.on_update, now)}
-
-
-def single_id_attribute(model: type, *, why_single: str) -> str:
-    """Return the only primary-key field of a model that a store keys by one value.
-
-    Args:
-        model: The model.
-        why_single: Why the store holds one key value, completing the refusal
-            message ("Mongo stores one key value in _id").
-
-    Raises:
-        InvalidValue: If the model declares no primary-key field.
-        ConfigError: If the primary key is composite.
-    """
-    names = ModelDeclaration(model).id_attributes
-    match names:
-        case (name,):
-            return name
-        case _:
-            raise ConfigError(
-                f"{model.__qualname__} has the composite primary key ({', '.join(names)}); "
-                f"{why_single}, so declare a single primary key"
-            )
 
 
 @dataclass(frozen=True, slots=True)

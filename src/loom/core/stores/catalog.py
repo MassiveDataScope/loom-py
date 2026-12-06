@@ -76,7 +76,6 @@ NONE_BACKEND: Final = "none"
 CONNECTION_ONLY_BACKENDS: Final = frozenset({CLICKHOUSE_BACKEND})
 """Store kinds that only hold a connection: no model, no repository, no unit of work."""
 
-_STORE_ATTRIBUTE: Final = "__store__"
 _RETIRED_ATTRIBUTE: Final = "__database__"
 _KEY_PATTERN: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 
@@ -284,11 +283,6 @@ class StoreCatalog:
         """
         return self.require(key, backend=backend, purpose=f"the {backend!r} backend")
 
-    @staticmethod
-    def declares_store(model: type) -> bool:
-        """Return whether a model explicitly declares a store key."""
-        return hasattr(model, _STORE_ATTRIBUTE)
-
     def models_by_store(
         self, models: Sequence[type[BaseModel]]
     ) -> dict[StoreKey, tuple[type[BaseModel], ...]]:
@@ -321,29 +315,30 @@ class StoreCatalog:
                     )
             groups.setdefault(key, []).append(model)
         for key, grouped in groups.items():
-            refuse_duplicate_tables(key, grouped)
+            _ = StoreModels(key, grouped).by_table
         return {key: tuple(groups[key]) for key in (DEFAULT_STORE, *self.specs) if key in groups}
 
 
-def refuse_duplicate_tables(store: StoreKey, models: Sequence[type[BaseModel]]) -> None:
-    """Refuse a store that serves one table from two models.
+@dataclass(frozen=True, slots=True)
+class StoreModels:
+    """The models served by one store and their table names."""
 
-    The one owner of the rule: the store catalog applies it when it groups the
-    discovered models and the repository catalog when it is built by hand.
+    store: StoreKey
+    models: Sequence[type[BaseModel]]
 
-    Raises:
-        ConfigError: Naming the store, the table and both models.
-        InvalidType: A model does not declare its own table name.
-    """
-    by_table: dict[str, type[BaseModel]] = {}
-    for model in models:
-        table = ModelDeclaration(model).table_name
-        previous = by_table.setdefault(table, model)
-        if previous is not model:
-            raise ConfigError(
-                f"Store {store!r} serves table {table!r} twice: "
-                f"{qualified_name(previous)} and {qualified_name(model)}"
-            )
+    @property
+    def by_table(self) -> dict[str, type[BaseModel]]:
+        """Index the models by table, refusing distinct models for the same table."""
+        by_table: dict[str, type[BaseModel]] = {}
+        for model in self.models:
+            table = ModelDeclaration(model).table_name
+            previous = by_table.setdefault(table, model)
+            if previous is not model:
+                raise ConfigError(
+                    f"Store {self.store!r} serves table {table!r} twice: "
+                    f"{qualified_name(previous)} and {qualified_name(model)}"
+                )
+        return by_table
 
 
 def store_of(model: type[Any]) -> StoreKey:
@@ -358,10 +353,10 @@ def store_of(model: type[Any]) -> StoreKey:
     if hasattr(model, _RETIRED_ATTRIBUTE):
         raise ConfigError(
             f"{model.__name__} declares {_RETIRED_ATTRIBUTE}, which was removed; "
-            f"declare {_STORE_ATTRIBUTE} instead"
+            f"declare {ModelDeclaration.STORE_ATTRIBUTE} instead"
         )
-    declared = getattr(model, _STORE_ATTRIBUTE, DEFAULT_STORE)
-    return _store_key(declared, owner=f"{model.__name__}.{_STORE_ATTRIBUTE}")
+    declared = getattr(model, ModelDeclaration.STORE_ATTRIBUTE, DEFAULT_STORE)
+    return _store_key(declared, owner=f"{model.__name__}.{ModelDeclaration.STORE_ATTRIBUTE}")
 
 
 def store_binding(binding: type[Any], key: StoreKey) -> object:
@@ -472,7 +467,6 @@ def _spec(ctx: ConfigContext, key: StoreKey, registered: tuple[str, ...]) -> Sto
 
 
 __all__ = [
-    "refuse_duplicate_tables",
     "BACKEND_KEY",
     "CLICKHOUSE_BACKEND",
     "CONNECTION_ONLY_BACKENDS",
@@ -486,6 +480,7 @@ __all__ = [
     "StoreCatalog",
     "StoreCapabilities",
     "StoreKey",
+    "StoreModels",
     "StoreSetting",
     "StoreSpec",
     "load_catalog",

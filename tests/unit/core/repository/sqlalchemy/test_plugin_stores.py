@@ -32,8 +32,9 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, load_catalog
 from loom.core.stores.profile import SERVER_PROFILE, StorePluginContext
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
-from loom.stores.sqlalchemy.schema import compile_all
+from loom.stores.sqlalchemy.schema import compile_all, compile_model
 from loom.testing import make
+from tests.unit.core.backend._doubles import Assignment, AssignmentLink
 from tests.unit.core.locator_fixtures.cross_store import (
     AUDIT_STORE,
     DEFAULT_STORE_RELATION_ERROR,
@@ -56,6 +57,25 @@ class _Entry(BaseModel, RowScoped):
 class ExplicitLocal(Local):
     __tablename__ = Local.__tablename__
     __store__ = _MAIN
+
+
+class UntypedLocal(BaseModel):
+    __tablename__ = Local.__tablename__
+    __store__ = _MAIN
+    id: int = ColumnField(primary_key=True)
+    children: list[dict[str, object]] = RelationField(
+        foreign_key="remote_children.parent_id", cardinality=Cardinality.ONE_TO_MANY
+    )
+
+
+class MainAssignment(Assignment):
+    __tablename__ = Assignment.__tablename__
+    __store__ = _MAIN
+
+
+class AuditLink(AssignmentLink):
+    __tablename__ = AssignmentLink.__tablename__
+    __store__ = AUDIT_STORE
 
 
 class AuditReceipt(BaseModel):
@@ -166,6 +186,29 @@ class TestBackendStores:
         compile_all(AuditReceipt, metadata=metadata)
 
         assert set(metadata.tables) == {"audit_receipts", "parents", "remote_children"}
+
+    def test_qualified_foreign_key_cannot_resolve_to_another_store(self) -> None:
+        with pytest.raises(
+            InvalidType,
+            match=r"UntypedLocal\.children targets Remote in store 'audit', "
+            r"but the owner is in store 'main'",
+        ):
+            compile_all(UntypedLocal, Remote, metadata=MetaData())
+
+    def test_publication_checks_the_store_of_a_staged_model(self) -> None:
+        metadata = MetaData()
+        compile_model(Local, metadata=metadata)
+
+        with pytest.raises(InvalidType, match=DEFAULT_STORE_RELATION_ERROR):
+            compile_all(Remote, store=AUDIT_STORE, metadata=metadata)
+
+    def test_many_to_many_cannot_resolve_an_association_in_another_store(self) -> None:
+        with pytest.raises(
+            InvalidType,
+            match=r"MainAssignment\.linked_items targets AuditLink in store 'audit', "
+            r"but the owner is in store 'main'",
+        ):
+            compile_all(MainAssignment, AuditLink, metadata=MetaData())
 
     def test_it_reads_the_section_of_the_store_it_serves(self) -> None:
         ctx = _context(

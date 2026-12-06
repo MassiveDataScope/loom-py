@@ -73,7 +73,7 @@ from loom.core.projection.loaders import (
 )
 from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
-from loom.core.stores.catalog import StoreCatalog, StoreKey, store_of
+from loom.core.stores.catalog import StoreKey, store_of
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
 from loom.stores.sqlalchemy.loaders import SqlProjection
 from loom.stores.sqlalchemy.relations import (
@@ -123,6 +123,7 @@ class _Compilation:
     scoped: ScopedTables = field(default_factory=ScopedTables)
     audited: dict[tuple[str | None, str], AuditedTable] = field(default_factory=dict)
     registries: list[sa_registry] = field(default_factory=list)
+    _catalog_store: StoreKey | None = None
     _compiling: bool = False
 
     @contextmanager
@@ -232,19 +233,19 @@ class _Compilation:
     def compile_all(self, classes: tuple[type, ...], store: StoreKey | None) -> None:
         self._require_idle()
         with self._batch() as candidate:
-            ordered = self._resolve_compile_closure(classes, store)
+            candidate._catalog_store = store
+            dependencies = candidate._compile_dependencies(classes)
+            ordered = _topological_sort(list(dependencies), dependencies)
             models_by_table = {
-                ForeignKeyReference.table_fullname(
-                    ModelDeclaration(cls).table_name, self.metadata.schema
-                ): cls
-                for cls in ordered
+                candidate.table_fullname(ModelDeclaration(cls).table_name): cls for cls in ordered
             }
             for cls in ordered:
                 candidate._register_table(cls, models_by_table)
 
             staged = self._staged_models()
             requested = dict.fromkeys(ordered)
-            steps = candidate._plan_models(staged | requested)
+            planned = candidate._plan_models(dict.fromkeys(dependencies) | staged)
+            steps = {cls: planned[cls] for cls in staged | requested}
             mappings = {
                 cls: relations
                 for cls, relations in steps.items()
@@ -289,10 +290,8 @@ class _Compilation:
             self._attach_relations(cls, relations)
         registry.configure(cascade=True)
 
-    def _resolve_compile_closure(
-        self, roots: tuple[type, ...], store: StoreKey | None
-    ) -> tuple[type, ...]:
-        """Visit relation and projection dependencies before their owners."""
+    def _compile_dependencies(self, roots: tuple[type, ...]) -> dict[type, frozenset[type]]:
+        """Find relation and projection dependencies in discovery order."""
         all_deps: dict[type, frozenset[type]] = {}
         queue: deque[type] = deque(roots)
 
@@ -300,40 +299,51 @@ class _Compilation:
             cls = queue.popleft()
             if cls in all_deps:
                 continue
-            direct = self._collect_direct_deps(cls, store)
+            direct = self._collect_direct_deps(cls)
             all_deps[cls] = direct
             queue.extend(dep for dep in direct if dep not in all_deps)
 
-        return tuple(_topological_sort(list(all_deps), all_deps))
+        return all_deps
 
-    def _collect_direct_deps(self, struct_cls: type, store: StoreKey | None) -> frozenset[type]:
+    def _collect_direct_deps(self, struct_cls: type) -> frozenset[type]:
         hints = AnnotatedClass(struct_cls).type_hints()
         declaration = ModelDeclaration(struct_cls)
-        relations = (
-            (name, Annotation(hints.get(name)).model_type()) for name in declaration.relations
-        )
-        projections = (
-            (name, _resolve_loader_model(proj.loader))
-            for name, proj in declaration.projections.items()
-        )
-        owner_store = store
-        if owner_store is None and StoreCatalog.declares_store(struct_cls):
-            owner_store = store_of(struct_cls)
-
-        dependencies = set()
-        for name, model in chain(relations, projections):
-            if model is None or ModelDeclaration(model).persistible_model is None:
-                continue
-            dependencies.add(model)
-            if owner_store is None or (store is None and not StoreCatalog.declares_store(model)):
-                continue
-            target_store = store_of(model)
-            if target_store != owner_store:
-                raise InvalidType(
-                    f"{struct_cls.__name__}.{name} targets {model.__name__} in store "
-                    f"{target_store!r}, but the owner is in store {owner_store!r}"
-                )
+        dependencies = {
+            model
+            for name in declaration.relations
+            if (model := Annotation(hints.get(name)).model_type()) is not None
+            and ModelDeclaration(model).persistible_model is not None
+        }
+        for name, projection in declaration.projections.items():
+            target = _resolve_loader_model(projection.loader)
+            if target is not None and ModelDeclaration(target).persistible_model is not None:
+                self.require_same_store(struct_cls, target, name)
+                dependencies.add(target)
         return frozenset(dependencies)
+
+    def require_same_store(self, owner: type, target: type, name: str) -> None:
+        """Refuse a resolved dependency in another store."""
+        if self._catalog_store is None and not (
+            ModelDeclaration(owner).declares_store and ModelDeclaration(target).declares_store
+        ):
+            return
+        owner_store = store_of(owner)
+        target_store = store_of(target)
+        if target_store != owner_store:
+            raise InvalidType(
+                f"{owner.__name__}.{name} targets {target.__name__} in store "
+                f"{target_store!r}, but the owner is in store {owner_store!r}"
+            )
+
+    def table_fullname(self, table: str) -> str:
+        """Apply this compilation's schema to an unqualified table name."""
+        schema = self.metadata.schema
+        return f"{schema}.{table}" if schema and table and "." not in table else table
+
+    def foreign_key_reference(self, foreign_key: str) -> ForeignKeyReference:
+        """Split a foreign key into its schema-aware table and column names."""
+        table, _, column = foreign_key.rpartition(".")
+        return ForeignKeyReference(self.table_fullname(table), column)
 
     def _attach_relations(self, struct_cls: type, steps: dict[str, CoreRelationStep]) -> None:
         mapper = self.compiled[struct_cls].__mapper__
@@ -370,7 +380,7 @@ class _Compilation:
         boundary: ScopeColumn | None,
         models_by_table: Mapping[str, type],
     ) -> ForeignKeyConstraint | None:
-        reference = ForeignKeyReference.parse(field.foreign_key or "", self.metadata.schema)
+        reference = self.foreign_key_reference(field.foreign_key or "")
         target = models_by_table.get(reference.table) or self.models.get(reference.table)
         if target is None:
             if boundary is not None:

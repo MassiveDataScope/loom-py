@@ -28,7 +28,7 @@ from loom.core.stores.repository import (
     QuerySpec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.repository.record import PrimaryKey, creation_values, refuse_key_change
+from loom.core.stores.repository.record import PrimaryKey, RecordWrites
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
@@ -176,12 +176,13 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
     def _creation_values(self, data: msgspec.Struct | dict[str, Any]) -> dict[str, Any]:
         """Return the column values to insert for *data*, keyed by internal field name.
 
-        A struct contributes every field that is not ``msgspec.UNSET``,
-        defaults included. A mapping is returned unchanged.
+        A struct includes scalar defaults and its derived id. Both input forms
+        go through the model's relation write policy.
         """
+        values = RecordWrites(self.model).creation_values(data)
         if isinstance(data, msgspec.Struct):
-            return self._checked_columns(to_column_value(creation_values(self.model, data)))
-        return data
+            return self._checked_columns(to_column_value(values))
+        return values
 
     def _checked_columns(self, values: dict[str, Any]) -> dict[str, Any]:
         """Encode the JSON columns of *values* and check the time offsets of its columns."""
@@ -733,8 +734,10 @@ class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
             ValueError: If the key is composite and *obj_id* does not hold
                 every key value.
         """
+        writes = RecordWrites(self.model)
+        writes.refuse_relation_updates(data)
         serialized = self._serialize_input(data)
-        refuse_key_change(self.model, serialized)
+        writes.refuse_key_change(serialized)
         id_attrs = self._effective_id_attributes
         values = {key: val for key, val in serialized.items() if key not in id_attrs}
         full_values = {**values, **(self._onupdate_columns or {})}

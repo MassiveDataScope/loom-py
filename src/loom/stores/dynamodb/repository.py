@@ -45,10 +45,8 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.record import (
+    RecordWrites,
     ServerStamps,
-    creation_values,
-    refuse_key_change,
-    single_id_attribute,
 )
 from loom.core.stores.uow.coordinator import Participant
 from loom.core.stores.uow.scope import InvocationScope, current_scope
@@ -109,9 +107,10 @@ class DynamoDBRepository(
         self._executor = executor
         self._table_name = table_name
         self._model = model
+        self._writes = RecordWrites(model)
         self._store = store_of(model)
-        self._id_attr = single_id_attribute(
-            model, why_single="the repository keys each item by one partition key"
+        self._id_attr = ModelDeclaration(model).single_id_attribute(
+            why_single="the repository keys each item by one partition key"
         )
         self._column_fields = frozenset(ModelDeclaration(model).column_fields.keys())
         self._stamps = ServerStamps.of(model)
@@ -207,6 +206,7 @@ class DynamoDBRepository(
         ``None`` when no item exists for ``obj_id`` — whether detected by the
         initial read or by the conditional write losing the race.
         """
+        self._writes.refuse_relation_updates(data)
         self._check_write()
         response = await run_in_executor(
             self._executor,
@@ -219,7 +219,7 @@ class DynamoDBRepository(
             return None
         changes = self._to_internal(data)
         changes.pop(self._id_attr, None)
-        refuse_key_change(self._model, changes)
+        self._writes.refuse_key_change(changes)
         stamped = msgspec.to_builtins(self._stamps.with_update_stamps(changes, datetime.now(UTC)))
         merged = {**self._decode_item(existing), **stamped}
         try:
@@ -339,7 +339,7 @@ class DynamoDBRepository(
         a ``ServerDefault.NOW`` field left empty holds the current UTC time.
         """
         values = self._stamps.with_create_stamps(
-            creation_values(self._model, data), datetime.now(UTC)
+            self._writes.creation_values(data), datetime.now(UTC)
         )
         return cast(dict[str, Any], msgspec.to_builtins(values))
 

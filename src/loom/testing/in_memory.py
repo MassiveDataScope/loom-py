@@ -53,9 +53,8 @@ from loom.core.stores.repository import (
 from loom.core.stores.repository.record import (
     PrimaryKey,
     RecordLayout,
+    RecordWrites,
     ServerStamps,
-    refuse_key_change,
-    with_derived_key,
 )
 
 T = TypeVar("T", bound=msgspec.Struct)
@@ -242,7 +241,7 @@ class InMemoryRepository(
             and k in current
             and k not in self._key.names
         }
-        refuse_key_change(self._entity_type, changes)
+        RecordWrites(self._entity_type).refuse_key_change(changes)
         current.update(changes)
         updated = to_struct(
             self._entity_type, self._stamps.with_update_stamps(current, datetime.now(UTC))
@@ -381,7 +380,7 @@ class InMemoryRepository(
             value = getattr(cmd, f_name, msgspec.UNSET)
             if value is not msgspec.UNSET:
                 data[f_name] = value
-        data = with_derived_key(self._entity_type, data)
+        data = RecordWrites(self._entity_type).with_derived_key(data)
         match self._key.names:
             case (name,) if data.get(name) is None:
                 data[name] = self._next_id

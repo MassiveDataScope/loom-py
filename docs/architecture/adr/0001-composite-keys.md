@@ -114,8 +114,9 @@ which depends only on `core.identity`, into `loom.core`.
 Composite keys must keep the loading cost loom has today:
 
 - No lazy loading. ORM relationships stay `lazy="noload"`
-  (`stores/sqlalchemy/schema.py`, `_relationship_kwargs`); reading a relation
-  attribute never issues a query.
+  (`RelationMapping.relationship_for` in
+  [`relations.py`](../../../src/loom/stores/sqlalchemy/relations.py)).
+  Reading a relation attribute never issues a query.
 - One batched query per relation step for a whole page, whatever the number of
   rows: `WHERE (fk_1, fk_2) IN ((…), (…))` replaces `WHERE fk IN (…)`. A page of
   N rows with K relation steps costs 1 + K statements, never 1 + N × K.

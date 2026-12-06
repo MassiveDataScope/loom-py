@@ -17,9 +17,11 @@
   **Migration:** Declare `__tablename__` on any subclass that must be a table.
   Declare `depends_on` explicitly for a non-Loom child.
 
-- **SQLAlchemy:** Store preparation and Alembic schema loading raise `InvalidType` for relation or
-  projection dependencies assigned to another store. Direct compilation without
-  a store key checks dependencies when both models declare their stores.
+- **SQLAlchemy:** Store preparation and Alembic schema loading raise
+  `InvalidType` for relation or projection dependencies assigned to another store.
+  The check uses the resolved models, including staged relations and association
+  tables. Direct compilation without a store key checks dependencies when both
+  models declare their stores.
   A direct relation without a model annotation always needs `table.column`.
   Typed relations accept a bare column. For many-to-one it names a column on
   the owner and that column's `ColumnField` foreign key supplies the target.
@@ -31,8 +33,8 @@
   calls roll back the batch, leaving the previous compilation available. A
   surviving SQLAlchemy foreign key can refer to a removed table until the
   corrected batch is retried. Reentrant compilation or reset on the same metadata
-  raises `InvalidUse`. Tables
-  and Core plans are validated before ORM mapping. Each batch owns its SQLAlchemy
+  raises `InvalidUse`. Tables and Core plans are validated before ORM mapping. Each batch
+  owns its SQLAlchemy
   registry and failed mappings are disposed through its public API. ORM mapping
   errors surface during compilation. When `compile_all` adds relationships to a
   columns-only `compile_model` mapping, it publishes a new mapper for that table.
@@ -65,10 +67,23 @@
   failed declaration, retry the batch with the same metadata. Use
   `get_compiled` after `compile_all` to obtain the mapping with relationships.
 
-- **SQLAlchemy:** Generated ORM relationships are read-only (viewonly); write foreign-key columns, association rows and child rows through their repositories.
-  **Migration:** Replace relationship assignments with writes to the foreign-key
-  columns. Change membership through the association or child repository. Set the
-  row's scope when creating it to establish a scope-only relationship.
+- **SQLAlchemy:** Generated ORM relationships ignore assignments at flush and
+  `Session.merge()` does not traverse them. When a foreign key still references
+  a parent, the database refuses its deletion unless the constraint declares an
+  applicable delete action. SQLAlchemy previously cleared nullable child foreign keys.
+  **Migration:** Write foreign-key columns, association rows and child rows
+  through their repositories. Set the row's scope when creating it to establish a
+  scope-only relationship. Before deleting a parent, remove its children or
+  clear nullable foreign keys explicitly, or configure a database `ON DELETE`
+  action that matches the intended child lifecycle.
+
+- **repositories:** SQLAlchemy, MongoDB and DynamoDB raise `InvalidUse` on
+  relation values during `create` and `create_many`, and on any relation key
+  in `update`. Create treats `UNSET`, `None` and an empty list as omitted.
+  The error names the relation and the corresponding column or repository
+  write. **Migration:** Send only column values in write commands. Set the
+  owner's foreign-key column, write children directly, or write association
+  rows to change membership.
 
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.

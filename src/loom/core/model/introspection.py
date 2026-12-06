@@ -5,7 +5,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.class_store import stored_on_class
@@ -314,6 +314,8 @@ _PARTITION_KINDS = frozenset({ColumnKind.DATETIME})
 class ModelDeclaration:
     """The fields and metadata a model declares or inherits."""
 
+    STORE_ATTRIBUTE: ClassVar[str] = "__store__"
+
     model: type
 
     def _inherited_metadata(self, attr: str) -> dict[str, Any]:
@@ -358,6 +360,11 @@ class ModelDeclaration:
         return self._inherited_metadata("__loom_projections__")
 
     @property
+    def declares_store(self) -> bool:
+        """Whether the model declares or inherits an explicit store key."""
+        return hasattr(self.model, self.STORE_ATTRIBUTE)
+
+    @property
     def id_attributes(self) -> tuple[str, ...]:
         """The names of the primary-key fields, in declaration order.
 
@@ -373,6 +380,25 @@ class ModelDeclaration:
     def id_attribute(self) -> str:
         """The name of the first primary-key field."""
         return self.id_attributes[0]
+
+    def single_id_attribute(self, *, why_single: str) -> str:
+        """Return the sole primary-key field for a store that keys by one value.
+
+        Raises:
+            InvalidValue: If the model declares no primary-key field.
+            ConfigError: If the primary key is composite.
+        """
+        from loom.core.config.errors import ConfigError
+
+        names = self.id_attributes
+        match names:
+            case (name,):
+                return name
+            case _:
+                raise ConfigError(
+                    f"{self.model.__qualname__} has the composite primary key "
+                    f"({', '.join(names)}); {why_single}, so declare a single primary key"
+                )
 
     @property
     def loom_model(self) -> type[BaseModel] | None:

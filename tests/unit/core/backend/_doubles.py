@@ -111,27 +111,21 @@ class _Review(BaseModel):
     comment: str = ColumnField(length=255)
 
 
-class _ProjectionParent(BaseModel):
-    __tablename__ = "test_projection_parent"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    notes: list[dict[str, object]] = RelationField(
-        foreign_key="test_projection_note.parent_id",
+class ReciprocalOwner(BaseModel):
+    __tablename__ = "reciprocal_owners"
+    id: int = ColumnField(primary_key=True, foreign_key="reciprocal_children.id")
+    children: list[dict[str, object]] = RelationField(
+        foreign_key="reciprocal_children.id",
         cardinality=Cardinality.ONE_TO_MANY,
-        on_delete=OnDelete.CASCADE,
-        profiles=("with_details",),
-    )
-    has_notes: bool = ProjectionField(
-        loader=ExistsLoader(model=lambda: _ProjectionNote),  # type: ignore[arg-type]
-        profiles=("with_details",),
-        default=False,
+        back_populates="owner",
     )
 
 
-class _ProjectionNote(BaseModel):
-    __tablename__ = "test_projection_note"
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    parent_id: int = ColumnField(
-        foreign_key="test_projection_parent.id", on_delete=OnDelete.CASCADE
+class ReciprocalChild(BaseModel):
+    __tablename__ = "reciprocal_children"
+    id: int = ColumnField(primary_key=True, foreign_key="reciprocal_owners.id")
+    owner: ReciprocalOwner | None = RelationField(
+        foreign_key="id", cardinality=Cardinality.MANY_TO_ONE, back_populates="children"
     )
 
 
@@ -413,6 +407,9 @@ class ScopedGroup(BaseModel, RowScoped):
     tenant: int = ScopedField(Integer, primary_key=True, scope="tenant")
     code: int = ColumnField(Integer)
     __unique__ = (("tenant", "code"),)
+    links: list[dict] = RelationField(
+        foreign_key="scoped_memberships.group_code", cardinality=Cardinality.ONE_TO_MANY
+    )
     members: list[ScopedCustomer] = RelationField(
         foreign_key="group_code",
         cardinality=Cardinality.MANY_TO_MANY,
@@ -521,8 +518,10 @@ class SeededRelations:
         metadata = metadata if metadata is not None else get_metadata()
         compile_all(model, *other_models, metadata=metadata)
         await self.session.run_sync(lambda session: metadata.create_all(session.connection()))
+        rows_by_table: dict[str, list[dict[str, int | None]]] = {}
         for row_model, columns in rows:
             mapped = cast(Any, get_compiled(row_model, metadata=metadata))
-            self.session.add(mapped(**columns))
-        await self.session.flush()
-        self.session.expunge_all()
+            rows_by_table.setdefault(mapped.__table__.key, []).append(columns)
+        for table in metadata.sorted_tables:
+            for columns in rows_by_table.get(table.key, ()):
+                await self.session.execute(table.insert().values(columns))

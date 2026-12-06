@@ -27,19 +27,6 @@ class ForeignKeyReference:
     table: str
     column: str
 
-    @classmethod
-    def parse(cls, foreign_key: str, schema: str | None) -> ForeignKeyReference:
-        """Split the column from its optional table and apply the default schema."""
-        table, _, column = foreign_key.rpartition(".")
-        return cls(cls.table_fullname(table, schema), column)
-
-    @staticmethod
-    def table_fullname(table: str, schema: str | None) -> str:
-        """Apply the default schema to an unqualified table name."""
-        if schema and table and "." not in table:
-            return f"{schema}.{table}"
-        return table
-
     @property
     def qualified(self) -> bool:
         """Whether the reference names a table."""
@@ -91,15 +78,11 @@ class RelationResolver:
     @property
     def _foreign_key(self) -> ForeignKeyReference:
         """The relation's foreign key, resolved in the compilation schema."""
-        return ForeignKeyReference.parse(self.relation.foreign_key, self._schema)
+        return self.compilation.foreign_key_reference(self.relation.foreign_key)
 
     @property
     def _field(self) -> str:
         return f"{self.owner.__name__}.{self.name}"
-
-    @property
-    def _schema(self) -> str | None:
-        return self.compilation.metadata.schema
 
     def _persistible_target(self) -> type | None:
         model = Annotation(self.hint).model_type()
@@ -115,6 +98,7 @@ class RelationResolver:
 
     def _direct_join(self, model: type | None) -> _RelationJoin:
         target = self._annotated_target(model) if model is not None else self._foreign_key_target()
+        self.compilation.require_same_store(self.owner, target, self.name)
         table = self.compilation.model_tables[target]
         owner = self.compilation.model_tables[self.owner]
         column = self._foreign_key.column
@@ -133,7 +117,7 @@ class RelationResolver:
         self, foreign: Column[Any], target: Table, column: str | None = None
     ) -> tuple[tuple[Column[Any], Column[Any]], ...]:
         for fk in foreign.foreign_keys:
-            reference = ForeignKeyReference.parse(fk.target_fullname, self._schema)
+            reference = self.compilation.foreign_key_reference(fk.target_fullname)
             if (
                 fk.constraint is not None
                 and reference.table == target.fullname
@@ -181,12 +165,14 @@ class RelationResolver:
 
     def _through_secondary(self, model: type | None) -> _RelationJoin:
         association = self._secondary_model()
+        self.compilation.require_same_store(self.owner, association, self.name)
         secondary = self.compilation.model_tables[association]
         owner_pairs = self._secondary_owner_pairs(secondary)
         target_fk, reference = self._secondary_target_reference(
             association, secondary, owner_pairs[0][0].key
         )
         target = self._compiled_secondary_target(secondary, reference)
+        self.compilation.require_same_store(self.owner, target, self.name)
         if model is not None and model is not target:
             raise InvalidType(
                 f"{self._field} targets {model.__name__}, "
@@ -205,7 +191,7 @@ class RelationResolver:
         self, model: type, secondary: Table, owner_fk: str
     ) -> tuple[str, ForeignKeyReference]:
         links = [
-            (name, ForeignKeyReference.parse(foreign_key, self._schema))
+            (name, self.compilation.foreign_key_reference(foreign_key))
             for name, info in ModelDeclaration(model).column_fields.items()
             if name != owner_fk and (foreign_key := info.field.foreign_key) is not None
         ]
@@ -246,7 +232,7 @@ class RelationResolver:
         name = self.relation.secondary
         if not name:
             raise InvalidType(f"{self._field} must declare secondary for a many-to-many relation")
-        fullname = ForeignKeyReference.table_fullname(name, self._schema)
+        fullname = self.compilation.table_fullname(name)
         model = self.compilation.models.get(fullname)
         if model is None:
             raise InvalidType(
@@ -282,7 +268,7 @@ class RelationResolver:
             name
             for name, info in fields.items()
             if (foreign_key := info.field.foreign_key) is not None
-            and ForeignKeyReference.parse(foreign_key, self._schema) == reference
+            and self.compilation.foreign_key_reference(foreign_key) == reference
         ]
         if len(candidates) > 1:
             raise InvalidType(
@@ -299,7 +285,7 @@ class RelationResolver:
         info = ModelDeclaration(self.owner).column_fields.get(column)
         if info is None:
             raise InvalidType(f"{self._field} has no owner column {column!r}")
-        reference = ForeignKeyReference.parse(info.field.foreign_key or "", self._schema)
+        reference = self.compilation.foreign_key_reference(info.field.foreign_key or "")
         if reference.table != target.fullname or reference.column not in target.c:
             raise InvalidType(
                 f"{self._field} owner column {column!r} must declare a foreign key "
@@ -330,6 +316,7 @@ class RelationMapping:
             secondaryjoin=self._secondary_join(),
             remote_side=self._remote_side(),
             viewonly=True,
+            cascade="",
         )
 
     def _secondary_join(self) -> ColumnElement[bool] | None:
@@ -346,8 +333,6 @@ class RelationMapping:
 
     def _primary_join(self) -> ColumnElement[bool]:
         step = self.step
-        if step.secondary_table is not None:
-            return and_(*(owner == link for owner, link in step.join_columns))
-        if step.cardinality is Cardinality.MANY_TO_ONE:
-            return and_(*(foreign(owner) == target for owner, target in step.join_columns))
-        return and_(*(owner == foreign(target) for owner, target in step.join_columns))
+        if step.secondary_table is None and step.cardinality is not Cardinality.MANY_TO_ONE:
+            return and_(*(owner == foreign(target) for owner, target in step.join_columns))
+        return and_(*(owner == target for owner, target in step.join_columns))

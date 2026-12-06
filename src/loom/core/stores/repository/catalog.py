@@ -8,8 +8,7 @@ from typing import Any, TypeVar, cast
 from loom.core.di.container import LoomContainer
 from loom.core.errors import InvalidValue, UnknownKey
 from loom.core.model import BaseModel
-from loom.core.model.introspection import ModelDeclaration
-from loom.core.stores.catalog import StoreKey, refuse_duplicate_tables, store_of
+from loom.core.stores.catalog import StoreKey, StoreModels, store_of
 from loom.core.stores.repository.capabilities import RepoFor
 from loom.core.stores.repository.registry import RepositoryToken
 
@@ -36,9 +35,8 @@ class RepositoryCatalog:
         self._stores = tuple(models)
         self._tables: dict[str, dict[StoreKey, type[BaseModel]]] = {}
         for store, served in models.items():
-            refuse_duplicate_tables(store, served)
-            for model in served:
-                self._tables.setdefault(ModelDeclaration(model).table_name, {})[store] = model
+            for table, model in StoreModels(store, served).by_table.items():
+                self._tables.setdefault(table, {})[store] = model
 
     @classmethod
     def from_repositories(cls, repositories: Mapping[type[BaseModel], Any]) -> RepositoryCatalog:

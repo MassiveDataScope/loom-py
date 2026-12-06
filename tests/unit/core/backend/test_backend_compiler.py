@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
 from typing import Any, cast
 
+import msgspec
 import pytest
 from sqlalchemy import MetaData, inspect, literal, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import MANYTOONE, ONETOMANY, selectinload
 from sqlalchemy.schema import CreateTable
 from sqlalchemy.sql import Select
 
@@ -21,6 +23,8 @@ from loom.core.model import (
     ScopedField,
 )
 from loom.core.model.types import Integer
+from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.stores.mongo.repository import MongoRepository
 from loom.stores.sqlalchemy.core_model import CoreModel
 from loom.stores.sqlalchemy.relations import RelationResolver
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -780,6 +784,7 @@ class TestRelationProjections:
     ) -> None:
         core = get_compiled_core(_doubles.ScopedRequest)
         mapped = cast(Any, get_compiled(_doubles.ScopedRequest))
+        await relation_session.execute(text("PRAGMA defer_foreign_keys = ON"))
         relation_session.add(mapped(tenant=3, requester_id=2, approver_id=5))
         await relation_session.flush()
         profile = "projection_only"
@@ -985,44 +990,196 @@ class TestRelationReads:
 
         assert (orm_row.account.id, core_row.account.id) == (1, 1)
 
-
-class TestRelationPersistence:
-    @pytest.mark.usefixtures("scoped_requests")
-    async def test_relationship_assignment_does_not_write_foreign_key_columns(
+    @pytest.mark.usefixtures("memberships")
+    async def test_orm_one_to_many_keeps_equal_owner_keys_in_their_tenants(
         self, relation_session: AsyncSession
     ) -> None:
-        mapped = get_compiled(_doubles.ScopedRequest)
-        request = await relation_session.get(mapped, 1)
-        request.approver = await relation_session.get(
-            get_compiled(_doubles.ScopedCustomer), (2, 11)
+        group = cast(Any, get_compiled(_doubles.ScopedGroup))
+
+        rows = await relation_session.scalars(
+            select(group).options(selectinload(group.links)).order_by(group.tenant)
         )
+
+        assert [(row.tenant, [link.tenant for link in row.links]) for row in rows] == [
+            (1, []),
+            (2, [2]),
+        ]
+
+    def test_reciprocal_foreign_keys_keep_the_declared_directions(self) -> None:
+        compile_all(_doubles.ReciprocalOwner, _doubles.ReciprocalChild)
+        owner = cast(Any, get_compiled(_doubles.ReciprocalOwner))
+        child = cast(Any, get_compiled(_doubles.ReciprocalChild))
+
+        assert (owner.children.property.direction, child.owner.property.direction) == (
+            ONETOMANY,
+            MANYTOONE,
+        )
+
+
+class TestRelationPersistence:
+    @pytest.mark.usefixtures("scoped_requests", "assignment_rows", "memberships", "accounts")
+    @pytest.mark.parametrize(
+        (
+            "owner",
+            "owner_id",
+            "relation",
+            "target",
+            "target_id",
+            "stored",
+            "columns",
+            "expected",
+            "collection",
+        ),
+        [
+            pytest.param(
+                _doubles.ScopedRequest,
+                1,
+                "approver",
+                _doubles.ScopedCustomer,
+                (2, 11),
+                _doubles.ScopedRequest,
+                ("tenant", "requester_id", "approver_id"),
+                [(1, 2, 5)],
+                False,
+                id="many-to-one",
+            ),
+            pytest.param(
+                _doubles.Assignment,
+                29,
+                "items",
+                _doubles.AssignedItem,
+                8,
+                _doubles.AssignedItem,
+                ("id", "owner_code"),
+                [(5, 29), (8, None)],
+                True,
+                id="one-to-many",
+            ),
+            pytest.param(
+                _doubles.Assignment,
+                29,
+                "detail",
+                _doubles.AssignedDetail,
+                5,
+                _doubles.AssignedDetail,
+                ("id", "owner_code"),
+                [(5, 29)],
+                False,
+                id="one-to-one",
+            ),
+            pytest.param(
+                _doubles.ScopedGroup,
+                1,
+                "members",
+                _doubles.ScopedCustomer,
+                (1, 7),
+                _doubles.ScopedMembership,
+                ("tenant", "group_code", "customer_id"),
+                [(2, 29, 7)],
+                True,
+                id="many-to-many",
+            ),
+            pytest.param(
+                _doubles.AccountReceipt,
+                1,
+                "account",
+                _doubles.Account,
+                2,
+                _doubles.AccountReceipt,
+                ("tenant",),
+                [(1,)],
+                False,
+                id="scope-only",
+            ),
+        ],
+    )
+    async def test_relationship_assignment_does_not_write_foreign_key_columns(
+        self,
+        relation_session: AsyncSession,
+        owner: type,
+        owner_id: int,
+        relation: str,
+        target: type,
+        target_id: Any,
+        stored: type,
+        columns: tuple[str, ...],
+        expected: list[tuple[int | None, ...]],
+        collection: bool,
+    ) -> None:
+        row = await relation_session.get(get_compiled(owner), owner_id)
+        related = await relation_session.get(get_compiled(target), target_id)
+        setattr(row, relation, [related] if collection else related)
 
         await relation_session.flush()
 
-        stored = (
-            await relation_session.execute(
-                select(mapped.tenant, mapped.requester_id, mapped.approver_id)
-            )
-        ).one()
-        assert tuple(stored) == (1, 2, 5)
+        mapped = get_compiled(stored)
+        fields = [getattr(mapped, name) for name in columns]
+        assert list(await relation_session.execute(select(*fields).order_by(*fields))) == expected
+
+    @pytest.mark.usefixtures("assignment_rows")
+    async def test_merging_an_owner_does_not_insert_a_related_row(
+        self, relation_session: AsyncSession
+    ) -> None:
+        owner = await relation_session.get(get_compiled(_doubles.Assignment), 1)
+        item = cast(Any, get_compiled(_doubles.AssignedItem))
+        relation_session.expunge(owner)
+        owner.items = [item(id=91, owner_code=29)]
+
+        await relation_session.merge(owner)
+        await relation_session.flush()
+
+        assert await relation_session.get(item, 91) is None
+
+    @pytest.mark.usefixtures("scoped_requests")
+    async def test_merging_an_owner_does_not_change_a_related_rows_tenant(
+        self, relation_session: AsyncSession
+    ) -> None:
+        owner = await relation_session.get(get_compiled(_doubles.ScopedRequest), 1)
+        customer = cast(Any, get_compiled(_doubles.ScopedCustomer))
+        unrelated = await relation_session.get(customer, (3, 2))
+        relation_session.expunge_all()
+        unrelated.tenant = 9
+        owner.approver = unrelated
+
+        await relation_session.merge(owner)
+        await relation_session.flush()
+
+        tenants = await relation_session.scalars(
+            select(customer.tenant).where(customer.id == 2).order_by(customer.tenant)
+        )
+        assert list(tenants) == [1, 3]
+
+    @pytest.mark.usefixtures("parent_with_items")
+    async def test_deleting_a_parent_with_loaded_children_leaves_the_fk_to_the_database(
+        self,
+        relation_session: AsyncSession,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+    ) -> None:
+        mapped = cast(Any, get_compiled(_doubles.Assignment))
+        owner = await relation_session.get(mapped, 1, options=[selectinload(mapped.items)])
+
+        with pytest.raises(IntegrityError, match="FOREIGN KEY constraint failed"):
+            await sql_repository_for(_doubles.Assignment).delete(owner.id)
+            await relation_session.flush()
 
     @pytest.mark.usefixtures("scoped_requests")
     async def test_composite_foreign_key_refuses_a_cross_tenant_column_write(
         self, relation_session: AsyncSession
     ) -> None:
         mapped = get_compiled(_doubles.ScopedRequest)
-        await relation_session.commit()
-        await relation_session.execute(text("PRAGMA foreign_keys = ON"))
         request = await relation_session.get(mapped, 1)
         request.approver_id = 11
 
         with pytest.raises(IntegrityError, match="FOREIGN KEY constraint failed"):
             await relation_session.flush()
 
+    @pytest.mark.usefixtures("unscoped_group")
     async def test_repository_accepts_explicitly_empty_collection(
-        self, group_repository: SQLAlchemyRepository[_doubles.Group, int]
+        self, sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]]
     ) -> None:
-        row = await group_repository.create(make(_doubles.Group, id=30, members=[]))
+        row = await sql_repository_for(_doubles.Group).create(
+            make(_doubles.Group, id=30, members=[])
+        )
 
         assert row.id == 30
 
@@ -1043,3 +1200,140 @@ class TestRelationPersistence:
             (1, [(1, 7)]),
             (2, [(2, 7)]),
         ]
+
+
+class TestRepositoryRelationValues:
+    @pytest.mark.usefixtures("assignment_rows", "request_rows")
+    @pytest.mark.parametrize("operation", ["create", "create_many", "update"])
+    @pytest.mark.parametrize(
+        ("model", "field", "target", "route"),
+        [
+            pytest.param(
+                _doubles.Request,
+                "approver",
+                _doubles.Customer,
+                "set `approver_id`",
+                id="many-to-one",
+            ),
+            pytest.param(
+                _doubles.Assignment,
+                "detail",
+                _doubles.AssignedDetail,
+                "write `AssignedDetail` rows with their repository",
+                id="one-to-one",
+            ),
+            pytest.param(
+                _doubles.Assignment,
+                "items",
+                [_doubles.AssignedItem],
+                "write `AssignedItem` rows with their repository",
+                id="one-to-many",
+            ),
+            pytest.param(
+                _doubles.Assignment,
+                "linked_items",
+                [_doubles.AssignedItem],
+                "write `assignment_links` rows",
+                id="many-to-many",
+            ),
+        ],
+    )
+    async def test_sqlalchemy_refuses_relation_values(
+        self,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+        operation: str,
+        model: type[BaseModel],
+        field: str,
+        target: Any,
+        route: str,
+    ) -> None:
+        repository = sql_repository_for(model)
+        value = [make(target[0], id=5)] if isinstance(target, list) else make(target, id=5)
+        row = make(model, id=91, **{field: value})
+        patch = make(msgspec.defstruct("RelationUpdate", [(field, Any)]), **{field: value})
+        args = {"create": (row,), "create_many": ([row],), "update": (1, patch)}
+
+        with pytest.raises(InvalidUse, match=rf"{model.__name__}\.{field}.*{route}"):
+            await getattr(repository, operation)(*args[operation])
+
+    @pytest.mark.usefixtures("memberships")
+    async def test_sqlalchemy_names_the_child_table_for_an_untyped_relation(
+        self,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+    ) -> None:
+        repository = sql_repository_for(_doubles.ScopedGroup)
+        patch = make(msgspec.defstruct("GroupUpdate", [("links", Any)]), links=[{}])
+
+        with pytest.raises(
+            InvalidUse, match=r"ScopedGroup\.links.*write `scoped_memberships` rows"
+        ):
+            await repository.update(1, patch)
+
+    async def test_mongo_refuses_an_update_relation_even_with_a_missing_key(
+        self,
+        mongo_relation_repository: MongoRepository[_doubles.ScopedReceipt, int],
+    ) -> None:
+        patch = make(
+            msgspec.defstruct("ReceiptUpdate", [("customer", Any)]),
+            customer=make(_doubles.ScopedCustomer, tenant=1, id=5),
+        )
+
+        with pytest.raises(InvalidUse, match=r"ScopedReceipt\.customer.*set `customer_id`"):
+            await mongo_relation_repository.update(1, patch)
+
+    async def test_dynamo_refuses_relation_values_in_a_batch(
+        self,
+        dynamo_relation_repository: DynamoDBRepository[_doubles.Request, int],
+    ) -> None:
+        row = make(_doubles.Request, id=91, approver=make(_doubles.Customer, id=5))
+
+        with pytest.raises(InvalidUse, match=r"Request\.approver.*set `approver_id`"):
+            await dynamo_relation_repository.create_many([row])
+
+    @pytest.mark.usefixtures("unscoped_group")
+    async def test_sqlalchemy_bulk_create_omits_empty_relations(
+        self,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+    ) -> None:
+        repository = sql_repository_for(_doubles.Group)
+        rows = [
+            make(_doubles.Group, id=31, members=msgspec.UNSET),
+            make(_doubles.Group, id=32, members=None),
+            make(_doubles.Group, id=33, members=[]),
+        ]
+
+        created = await repository.create_many(rows)
+
+        assert tuple(row.id for row in created) == (31, 32, 33)
+
+    @pytest.mark.usefixtures("assignment_rows")
+    async def test_sqlalchemy_update_refuses_a_tag_using_a_relation_key(
+        self,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+    ) -> None:
+        repository = sql_repository_for(_doubles.Assignment)
+        patch = make(msgspec.defstruct("TaggedUpdate", [], tag="replace", tag_field="items"))
+
+        with pytest.raises(InvalidUse, match=r"Assignment\.items is read-only"):
+            await repository.update(1, patch)
+
+    @pytest.mark.usefixtures("assignment_rows")
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            pytest.param("detail", None, id="none"),
+            pytest.param("items", [], id="empty-list"),
+            pytest.param("items", msgspec.UNSET, id="unset-key"),
+        ],
+    )
+    async def test_sqlalchemy_update_refuses_even_an_empty_relation_key(
+        self,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+        field: str,
+        value: Any,
+    ) -> None:
+        repository = sql_repository_for(_doubles.Assignment)
+        patch = make(msgspec.defstruct("RelationUpdate", [(field, Any)]), **{field: value})
+
+        with pytest.raises(InvalidUse, match=rf"Assignment\.{field} is read-only"):
+            await repository.update(1, patch)

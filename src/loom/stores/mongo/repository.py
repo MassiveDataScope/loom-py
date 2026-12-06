@@ -66,10 +66,8 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
+    RecordWrites,
     ServerStamps,
-    creation_values,
-    refuse_key_change,
-    single_id_attribute,
 )
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
@@ -222,11 +220,14 @@ class MongoRepository(
         cursor_codec: CursorCodec,
     ) -> None:
         self._model = model
+        self._writes = RecordWrites(model)
         self._cursor_codec = cursor_codec
         self._collection = collection
         self._ids: IdPolicy = id_policy if id_policy is not None else Uuid4IdPolicy()
         self._session = session_provider
-        self._id_attr = single_id_attribute(model, why_single="Mongo stores one key value in _id")
+        self._id_attr = ModelDeclaration(model).single_id_attribute(
+            why_single="Mongo stores one key value in _id"
+        )
         column_fields = ModelDeclaration(model).column_fields
         self._column_fields = frozenset(column_fields)
         self._cursor_columns = ModelDeclaration(model).column_annotations()
@@ -468,6 +469,7 @@ class MongoRepository(
             Conflict: If the change repeats the fields of another document
                 under a unique index.
         """
+        self._writes.refuse_relation_updates(data)
         key = self._key(obj_id)
         session = self._write_session()
         changes = {
@@ -475,7 +477,7 @@ class MongoRepository(
             for name, value in self._to_internal(data).items()
             if value is not None and name != self._id_attr
         }
-        refuse_key_change(self._model, changes)
+        self._writes.refuse_key_change(changes)
         changes = self._stamps.with_update_stamps(changes, to_storage_datetime(_utc_now()))
         if changes:
             try:
@@ -659,7 +661,7 @@ class MongoRepository(
         Every field that is not ``msgspec.UNSET`` is included, defaults too.
         """
         values = msgspec.to_builtins(
-            creation_values(self._model, data), builtin_types=_NATIVE_TYPES
+            self._writes.creation_values(data), builtin_types=_NATIVE_TYPES
         )
         return self._stored_columns(cast(dict[str, Any], values))
 
