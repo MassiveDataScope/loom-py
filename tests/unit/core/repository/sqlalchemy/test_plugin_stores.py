@@ -34,7 +34,15 @@ from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.schema import compile_all, compile_model
 from loom.testing import make
-from tests.unit.core.backend._doubles import Assignment, AssignmentLink
+from tests.unit.core.backend._doubles import (
+    Assignment,
+    AssignmentLink,
+    Customer,
+    Group,
+    GroupMembership,
+    Request,
+    ScopedCustomer,
+)
 from tests.unit.core.locator_fixtures.cross_store import (
     AUDIT_STORE,
     DEFAULT_STORE_RELATION_ERROR,
@@ -76,6 +84,28 @@ class MainAssignment(Assignment):
 class AuditLink(AssignmentLink):
     __tablename__ = AssignmentLink.__tablename__
     __store__ = AUDIT_STORE
+
+
+class AuditCustomer(ScopedCustomer):
+    __tablename__ = ScopedCustomer.__tablename__
+    __store__ = AUDIT_STORE
+
+
+class LocalGroup(Group):
+    __tablename__ = Group.__tablename__
+    __store__ = DEFAULT_STORE
+    members: list[AuditCustomer] = RelationField(
+        foreign_key="group_id",
+        cardinality=Cardinality.MANY_TO_MANY,
+        secondary=GroupMembership.__tablename__,
+    )
+
+
+class AuditProjectionRequest(Request):
+    __tablename__ = Request.__tablename__
+    has_approver: bool = ProjectionField(
+        loader=make(ExistsLoader, model=Remote, via="approver"), default=False
+    )
 
 
 class AuditReceipt(BaseModel):
@@ -209,6 +239,25 @@ class TestBackendStores:
             r"but the owner is in store 'main'",
         ):
             compile_all(MainAssignment, AuditLink, metadata=MetaData())
+
+    def test_managed_compilation_refuses_models_outside_the_supplied_store(self) -> None:
+        metadata = MetaData()
+
+        with pytest.raises(InvalidType, match=r"Request.*store 'audit'"):
+            compile_all(Request, store=AUDIT_STORE, metadata=metadata)
+
+        assert not metadata.tables
+
+    def test_publication_checks_the_store_of_a_staged_projection(self) -> None:
+        metadata = MetaData()
+        compile_model(AuditProjectionRequest, metadata=metadata)
+
+        with pytest.raises(InvalidType, match=r"AuditProjectionRequest\.has_approver.*'audit'"):
+            compile_all(Customer, store=DEFAULT_STORE, metadata=metadata)
+
+    def test_many_to_many_checks_the_resolved_target_store(self) -> None:
+        with pytest.raises(InvalidType, match=r"targets AuditCustomer in store 'audit'"):
+            compile_all(LocalGroup, GroupMembership, metadata=MetaData())
 
     def test_it_reads_the_section_of_the_store_it_serves(self) -> None:
         ctx = _context(

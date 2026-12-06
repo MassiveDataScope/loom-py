@@ -123,7 +123,6 @@ class _Compilation:
     scoped: ScopedTables = field(default_factory=ScopedTables)
     audited: dict[tuple[str | None, str], AuditedTable] = field(default_factory=dict)
     registries: list[sa_registry] = field(default_factory=list)
-    _catalog_store: StoreKey | None = None
     _compiling: bool = False
 
     @contextmanager
@@ -233,8 +232,7 @@ class _Compilation:
     def compile_all(self, classes: tuple[type, ...], store: StoreKey | None) -> None:
         self._require_idle()
         with self._batch() as candidate:
-            candidate._catalog_store = store
-            dependencies = candidate._compile_dependencies(classes)
+            dependencies = candidate._compile_dependencies(classes, store)
             ordered = _topological_sort(list(dependencies), dependencies)
             models_by_table = {
                 candidate.table_fullname(ModelDeclaration(cls).table_name): cls for cls in ordered
@@ -244,7 +242,7 @@ class _Compilation:
 
             staged = self._staged_models()
             requested = dict.fromkeys(ordered)
-            planned = candidate._plan_models(dict.fromkeys(dependencies) | staged)
+            planned = candidate._plan_models(dict.fromkeys(dependencies) | staged, store)
             steps = {cls: planned[cls] for cls in staged | requested}
             mappings = {
                 cls: relations
@@ -253,6 +251,8 @@ class _Compilation:
             }
             for cls, relations in steps.items():
                 if cls in requested or cls in mappings:
+                    if cls not in dependencies:
+                        candidate._projection_dependencies(cls, store)
                     candidate._compile_core_model(cls, relations)
             candidate._map_models(mappings)
 
@@ -260,12 +260,14 @@ class _Compilation:
         """Columns-only mappings awaiting a Core plan, in publication order."""
         return {cls: None for cls in self.compiled if cls not in self.core}
 
-    def _plan_models(self, models: dict[type, None]) -> dict[type, dict[str, CoreRelationStep]]:
+    def _plan_models(
+        self, models: dict[type, None], store: StoreKey | None
+    ) -> dict[type, dict[str, CoreRelationStep]]:
         steps: dict[type, dict[str, CoreRelationStep]] = {}
         for cls in models:
             hints = AnnotatedClass(cls).type_hints()
             steps[cls] = {
-                name: RelationResolver(self, cls, name, rel, hints.get(name)).step()
+                name: RelationResolver(self, cls, name, rel, hints.get(name)).step(store)
                 for name, rel in ModelDeclaration(cls).relations.items()
             }
         return steps
@@ -290,7 +292,9 @@ class _Compilation:
             self._attach_relations(cls, relations)
         registry.configure(cascade=True)
 
-    def _compile_dependencies(self, roots: tuple[type, ...]) -> dict[type, frozenset[type]]:
+    def _compile_dependencies(
+        self, roots: tuple[type, ...], store: StoreKey | None
+    ) -> dict[type, frozenset[type]]:
         """Find relation and projection dependencies in discovery order."""
         all_deps: dict[type, frozenset[type]] = {}
         queue: deque[type] = deque(roots)
@@ -299,13 +303,13 @@ class _Compilation:
             cls = queue.popleft()
             if cls in all_deps:
                 continue
-            direct = self._collect_direct_deps(cls)
+            direct = self._collect_direct_deps(cls, store)
             all_deps[cls] = direct
             queue.extend(dep for dep in direct if dep not in all_deps)
 
         return all_deps
 
-    def _collect_direct_deps(self, struct_cls: type) -> frozenset[type]:
+    def _collect_direct_deps(self, struct_cls: type, store: StoreKey | None) -> frozenset[type]:
         hints = AnnotatedClass(struct_cls).type_hints()
         declaration = ModelDeclaration(struct_cls)
         dependencies = {
@@ -314,16 +318,22 @@ class _Compilation:
             if (model := Annotation(hints.get(name)).model_type()) is not None
             and ModelDeclaration(model).persistible_model is not None
         }
-        for name, projection in declaration.projections.items():
+        return frozenset(dependencies | self._projection_dependencies(struct_cls, store))
+
+    def _projection_dependencies(self, owner: type, store: StoreKey | None) -> set[type]:
+        dependencies: set[type] = set()
+        for name, projection in ModelDeclaration(owner).projections.items():
             target = _resolve_loader_model(projection.loader)
             if target is not None and ModelDeclaration(target).persistible_model is not None:
-                self.require_same_store(struct_cls, target, name)
+                self.require_same_store(owner, target, name, store)
                 dependencies.add(target)
-        return frozenset(dependencies)
+        return dependencies
 
-    def require_same_store(self, owner: type, target: type, name: str) -> None:
-        """Refuse a resolved dependency in another store."""
-        if self._catalog_store is None and not (
+    def require_same_store(
+        self, owner: type, target: type, name: str, store: StoreKey | None
+    ) -> None:
+        """Refuse a resolved dependency outside the compilation's store."""
+        if store is None and not (
             ModelDeclaration(owner).declares_store and ModelDeclaration(target).declares_store
         ):
             return
@@ -333,6 +343,11 @@ class _Compilation:
             raise InvalidType(
                 f"{owner.__name__}.{name} targets {target.__name__} in store "
                 f"{target_store!r}, but the owner is in store {owner_store!r}"
+            )
+        if store is not None and owner_store != store:
+            raise InvalidType(
+                f"{owner.__name__}.{name} targets {target.__name__} in store {target_store!r}, "
+                f"but compilation is for store {store!r}"
             )
 
     def table_fullname(self, table: str) -> str:

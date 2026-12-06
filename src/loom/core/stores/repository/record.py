@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Any, ClassVar
 
 import msgspec
@@ -17,20 +18,19 @@ from loom.core.model.relation import Relation
 
 
 class RecordLayout:
-    """The fields of one struct type that can hold ``msgspec.UNSET``, and its tag.
-
-    A layout is built once per struct type; :meth:`from_struct` returns the same
-    object for the same type.
-    """
+    """The write layout of one struct type, including its tag and patch defaults."""
 
     _layouts: ClassVar[dict[type[msgspec.Struct], RecordLayout]] = {}
 
     def __init__(self, struct_type: type[msgspec.Struct]) -> None:
         config = struct_type.__struct_config__
         self._tag = None if config.tag_field is None else (config.tag_field, config.tag)
+        fields = msgspec.structs.fields(struct_type)
+        self._defaults = {field.name: field for field in fields} if config.omit_defaults else {}
+
         self._unsettable = tuple(
             field.name
-            for field in msgspec.structs.fields(struct_type)
+            for field in fields
             if field.default is msgspec.UNSET or Annotation(field.type).admits(msgspec.UnsetType)
         )
 
@@ -57,6 +57,25 @@ class RecordLayout:
             values[self._tag[0]] = self._tag[1]
         return values
 
+    def omit_patch_defaults(self, values: dict[str, Any]) -> None:
+        """Drop scalar defaults the struct omits on the wire."""
+        for name, field in self._defaults.items():
+            value = values.get(name, msgspec.NODEFAULT)
+            if value is msgspec.NODEFAULT:
+                continue
+            factory = field.default_factory
+            if value is field.default or (
+                factory in (list, dict, set) and type(value) is factory and not value
+            ):
+                del values[name]
+
+
+class WriteOperation(StrEnum):
+    """The write routes with distinct handling for scalar defaults."""
+
+    CREATE = "create"
+    UPDATE = "update"
+
 
 @dataclass(frozen=True, slots=True)
 class RecordWrites:
@@ -64,40 +83,33 @@ class RecordWrites:
 
     model: type
 
-    def creation_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
-        """Drop omitted relation values and fill the derived id of a create struct.
-
-        Raises:
-            InvalidUse: A relation carries a value other than UNSET, None or an empty list.
-        """
-        values = (
-            RecordLayout.from_struct(type(row)).to_values(row)
-            if isinstance(row, msgspec.Struct)
-            else dict(row)
-        )
+    def values_to_write(
+        self, row: msgspec.Struct | Mapping[str, Any], operation: WriteOperation
+    ) -> dict[str, Any]:
+        """Read a write command once, discarding omitted relations and refusing real values."""
+        layout = None
+        if isinstance(row, msgspec.Struct):
+            layout = RecordLayout.from_struct(type(row))
+            values = layout.to_values(row)
+        else:
+            values = {name: value for name, value in row.items() if value is not msgspec.UNSET}
         for name, relation in ModelDeclaration(self.model).relations.items():
             value = values.pop(name, msgspec.UNSET)
             if value is msgspec.UNSET or value is None or (isinstance(value, list) and not value):
                 continue
             raise self._relation_error(name, relation)
-        return self.with_derived_key(values) if isinstance(row, msgspec.Struct) else values
-
-    def refuse_relation_updates(self, row: msgspec.Struct | Mapping[str, Any]) -> None:
-        """Refuse any relation key in the update before the adapter encodes the values."""
-        tag = None
-        if isinstance(row, msgspec.Struct):
-            keys: Mapping[str, Any] = msgspec.structs.asdict(row)
-            tag = type(row).__struct_config__.tag_field
-        else:
-            keys = row
-        for name, relation in ModelDeclaration(self.model).relations.items():
-            if name in keys or name == tag:
-                raise self._relation_error(name, relation)
+        if layout is not None and operation is WriteOperation.UPDATE:
+            layout.omit_patch_defaults(values)
+        return values
 
     def _relation_error(self, name: str, relation: Relation) -> InvalidUse:
         match relation.cardinality:
             case Cardinality.MANY_TO_ONE:
-                route = self._foreign_key_route(relation.foreign_key)
+                route = (
+                    f"set `{relation.foreign_key}`"
+                    if relation.foreign_key
+                    else "set the foreign-key column"
+                )
             case Cardinality.MANY_TO_MANY:
                 route = f"write `{relation.secondary}` rows"
             case _:
@@ -112,23 +124,6 @@ class RecordWrites:
                 rows = f"`{child}` rows" if child else "the related rows"
                 route = f"write {rows} with their repository"
         return InvalidUse(f"{self.model.__name__}.{name} is read-only; {route}")
-
-    def _foreign_key_route(self, reference: str) -> str:
-        if "." not in reference:
-            return f"set `{reference}`"
-        columns = [
-            name
-            for name, info in ModelDeclaration(self.model).column_fields.items()
-            if (foreign_key := info.field.foreign_key) is not None
-            and (
-                foreign_key == reference
-                or foreign_key.endswith(f".{reference}")
-                or reference.endswith(f".{foreign_key}")
-            )
-        ]
-        if len(columns) == 1:
-            return f"set `{columns[0]}`"
-        return f"set the foreign-key column referencing `{reference}`"
 
     def with_derived_key(self, values: dict[str, Any]) -> dict[str, Any]:
         """Fill the id the model derives from its business key."""

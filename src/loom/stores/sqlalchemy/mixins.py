@@ -11,7 +11,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.errors import InternalError, InvalidUse, UnknownKey, UnsupportedQuery
+from loom.core.errors import InvalidUse, UnknownKey, UnsupportedQuery
 from loom.core.errors.codes import ErrorCode
 from loom.core.model.convert import to_column_value, to_struct
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
@@ -28,7 +28,7 @@ from loom.core.stores.repository import (
     QuerySpec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.repository.record import PrimaryKey, RecordWrites
+from loom.core.stores.repository.record import PrimaryKey, RecordWrites, WriteOperation
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
@@ -158,20 +158,11 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         return self._primary_key.id_of(obj)
 
     def _serialize_input(self, data: msgspec.Struct | dict[str, Any]) -> dict[str, Any]:
-        """Return the column values *data* carries on the wire, keyed by internal field name.
-
-        A struct field left at its default is omitted, so the result holds only
-        what the caller sent. A mapping is returned unchanged.
-
-        Raises:
-            InternalError: If a struct does not serialize to a mapping.
-        """
+        """Prepare a patch and encode its SQL column values."""
+        values = RecordWrites(self.model).values_to_write(data, WriteOperation.UPDATE)
         if isinstance(data, msgspec.Struct):
-            builtins = to_column_value(data)
-            if not isinstance(builtins, dict):
-                raise InternalError("Struct payload must serialize to dict")
-            return self._checked_columns(_to_internal_field_names(type(data), builtins))
-        return data
+            return self._checked_columns(to_column_value(values))
+        return values
 
     def _creation_values(self, data: msgspec.Struct | dict[str, Any]) -> dict[str, Any]:
         """Return the column values to insert for *data*, keyed by internal field name.
@@ -179,9 +170,10 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         A struct includes scalar defaults and its derived id. Both input forms
         go through the model's relation write policy.
         """
-        values = RecordWrites(self.model).creation_values(data)
+        writes = RecordWrites(self.model)
+        values = writes.values_to_write(data, WriteOperation.CREATE)
         if isinstance(data, msgspec.Struct):
-            return self._checked_columns(to_column_value(values))
+            return self._checked_columns(to_column_value(writes.with_derived_key(values)))
         return values
 
     def _checked_columns(self, values: dict[str, Any]) -> dict[str, Any]:
@@ -715,7 +707,7 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
 class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
     """Mixin providing the ``update`` operation for SQLAlchemy repositories."""
 
-    async def update(self, obj_id: IdT, data: msgspec.Struct) -> OutputT | None:
+    async def update(self, obj_id: IdT, data: msgspec.Struct | dict[str, Any]) -> OutputT | None:
         """Apply partial updates using UPDATE RETURNING and return the updated output struct.
 
         Executes a single round-trip ``UPDATE ... RETURNING`` statement instead of
@@ -734,10 +726,8 @@ class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
             ValueError: If the key is composite and *obj_id* does not hold
                 every key value.
         """
-        writes = RecordWrites(self.model)
-        writes.refuse_relation_updates(data)
         serialized = self._serialize_input(data)
-        writes.refuse_key_change(serialized)
+        RecordWrites(self.model).refuse_key_change(serialized)
         id_attrs = self._effective_id_attributes
         values = {key: val for key, val in serialized.items() if key not in id_attrs}
         full_values = {**values, **(self._onupdate_columns or {})}
@@ -794,18 +784,6 @@ class SQLAlchemyDeleteMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
                 )
             )
             return True
-
-
-def _to_internal_field_names(
-    struct_type: type[msgspec.Struct],
-    payload: dict[str, Any],
-) -> dict[str, Any]:
-    """Map external encoded names (camelCase) to internal field names (snake_case)."""
-    encoded_to_internal = {
-        (field.encode_name or field.name): field.name
-        for field in msgspec.structs.fields(struct_type)
-    }
-    return {encoded_to_internal.get(key, key): value for key, value in payload.items()}
 
 
 def _encode_settings(settings: Mapping[str, str]) -> str:

@@ -7,6 +7,9 @@ from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional, cast
 
+import msgspec
+from sqlalchemy import text
+
 from loom.core.model import (
     Audited,
     BaseModel,
@@ -268,6 +271,12 @@ class Assignment(BaseModel):
     )
 
 
+class AssignmentPatch(msgspec.Struct, omit_defaults=True):
+    code: int
+    detail: AssignedDetail | None | msgspec.UnsetType = msgspec.UNSET
+    items: list[AssignedItem] | msgspec.UnsetType = msgspec.UNSET
+
+
 class Node(BaseModel):
     __tablename__ = "nodes"
     __annotations__ = {
@@ -517,11 +526,9 @@ class SeededRelations:
     ) -> None:
         metadata = metadata if metadata is not None else get_metadata()
         compile_all(model, *other_models, metadata=metadata)
-        await self.session.run_sync(lambda session: metadata.create_all(session.connection()))
-        rows_by_table: dict[str, list[dict[str, int | None]]] = {}
-        for row_model, columns in rows:
-            mapped = cast(Any, get_compiled(row_model, metadata=metadata))
-            rows_by_table.setdefault(mapped.__table__.key, []).append(columns)
-        for table in metadata.sorted_tables:
-            for columns in rows_by_table.get(table.key, ()):
-                await self.session.execute(table.insert().values(columns))
+        async with self.session.begin():
+            await self.session.run_sync(lambda session: metadata.create_all(session.connection()))
+            await self.session.execute(text("PRAGMA defer_foreign_keys = ON"))
+            for row_model, columns in rows:
+                mapped = cast(Any, get_compiled(row_model, metadata=metadata))
+                await self.session.execute(mapped.__table__.insert().values(columns))

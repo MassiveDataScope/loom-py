@@ -208,7 +208,7 @@ class UseCaseCompiler:
             execution_bindings=tuple(bindings.execution_bindings),
             query_binding=bindings.query_binding,
             primary=primary,
-            joined=declaration.joined_stores - {primary},
+            joined=declaration.resolve_joined_stores() - {primary},
         )
         use_case_type.__execution_plan__ = plan
         return plan
@@ -485,8 +485,7 @@ class _UseCaseDeclaration:
             )
         return store_of(model)
 
-    @property
-    def joined_stores(self) -> frozenset[StoreKey]:
+    def resolve_joined_stores(self) -> frozenset[StoreKey]:
         """The stores of the ``Joined[...]`` repositories the constructor injects.
 
         Raises:

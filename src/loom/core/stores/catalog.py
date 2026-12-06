@@ -315,7 +315,7 @@ class StoreCatalog:
                     )
             groups.setdefault(key, []).append(model)
         for key, grouped in groups.items():
-            _ = StoreModels(key, grouped).by_table
+            StoreModels(key, grouped).validate_and_index_tables()
         return {key: tuple(groups[key]) for key in (DEFAULT_STORE, *self.specs) if key in groups}
 
 
@@ -326,8 +326,7 @@ class StoreModels:
     store: StoreKey
     models: Sequence[type[BaseModel]]
 
-    @property
-    def by_table(self) -> dict[str, type[BaseModel]]:
+    def validate_and_index_tables(self) -> dict[str, type[BaseModel]]:
         """Index the models by table, refusing distinct models for the same table."""
         by_table: dict[str, type[BaseModel]] = {}
         for model in self.models:

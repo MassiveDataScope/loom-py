@@ -22,7 +22,7 @@ Usage::
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Generic, TypeVar
@@ -52,9 +52,9 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.record import (
     PrimaryKey,
-    RecordLayout,
     RecordWrites,
     ServerStamps,
+    WriteOperation,
 )
 
 T = TypeVar("T", bound=msgspec.Struct)
@@ -122,6 +122,7 @@ class InMemoryRepository(
         business_key = ModelKeys.business_key(entity_type)
         self._business_key_fields = () if business_key is None else business_key.fields
         self._creator = creator
+        self._writes = RecordWrites(entity_type)
         self._stamps = ServerStamps.of(entity_type)
         self._store: dict[tuple[Any, ...], T] = {}
         self._key_by_business_key: dict[tuple[Any, ...], tuple[Any, ...]] = {}
@@ -180,7 +181,7 @@ class InMemoryRepository(
         Raises:
             Conflict: When the entity's primary key or business key is already stored.
         """
-        entity = self._build_entity(data)
+        entity = self._build_entity(data, self._creation_values(data))
         self._refuse_collisions([entity])
         self._put(entity)
         return entity
@@ -204,7 +205,8 @@ class InMemoryRepository(
             Conflict: When a primary key or business key collides outside the
                 rows ``IGNORE`` skips; nothing is stored.
         """
-        entities = [self._build_entity(item) for item in data]
+        values = [self._creation_values(item) for item in data]
+        entities = [self._build_entity(item, row) for item, row in zip(data, values, strict=True)]
         if on_conflict is OnConflict.IGNORE:
             entities = self._without_known_targets(entities)
         self._refuse_collisions(entities)
@@ -215,9 +217,8 @@ class InMemoryRepository(
     async def update(self, obj_id: Any, data: Any) -> T | None:
         """Update the entity at ``obj_id`` with fields from ``data``.
 
-        Only non-``None``, non-``UNSET`` fields present on both ``data`` and the
-        entity are overwritten, and a field a command leaves at its default is not
-        sent; the id field is never changed. The ``NOW`` on-update fields hold the
+        Only sent, non-``None`` fields present on the entity are overwritten.
+        The id field is never changed. The ``NOW`` on-update fields hold the
         current UTC time, whatever ``data`` sends for them.
 
         Args:
@@ -227,12 +228,12 @@ class InMemoryRepository(
         Returns:
             The updated entity, or ``None`` if no entity has that id.
         """
+        updates = self._writes.values_to_write(data, WriteOperation.UPDATE)
         store_key = self._key.values_of(obj_id)
         entity = self._store.get(store_key)
         if entity is None:
             return None
         current = msgspec.structs.asdict(entity)
-        updates = data if isinstance(data, dict) else _sent_values(data)
         changes = {
             k: v
             for k, v in updates.items()
@@ -241,7 +242,7 @@ class InMemoryRepository(
             and k in current
             and k not in self._key.names
         }
-        RecordWrites(self._entity_type).refuse_key_change(changes)
+        self._writes.refuse_key_change(changes)
         current.update(changes)
         updated = to_struct(
             self._entity_type, self._stamps.with_update_stamps(current, datetime.now(UTC))
@@ -295,20 +296,30 @@ class InMemoryRepository(
             for i, entity in enumerate(entities)
         ]
 
-    def _build_entity(self, data: Any) -> T:
+    def _creation_values(self, data: Any) -> dict[str, Any]:
+        row = data
+        if not isinstance(data, (msgspec.Struct, Mapping)):
+            row = {
+                field.name: getattr(data, field.name, msgspec.UNSET)
+                for field in msgspec.structs.fields(self._entity_type)
+            }
+        return self._writes.values_to_write(row, WriteOperation.CREATE)
+
+    def _build_entity(self, data: Any, values: dict[str, Any]) -> T:
         """Build the entity *data* creates, with the server stamps a store fills."""
         if self._creator is None:
-            values = self._command_values(data)
+            values = self._with_created_key(values)
         else:
-            values = self._creator_values(self._creator, data)
+            if isinstance(data, msgspec.Struct):
+                omitted = dict.fromkeys(set(data.__struct_fields__) - values.keys(), msgspec.UNSET)
+                data = msgspec.structs.replace(data, **omitted)
+            elif isinstance(data, Mapping):
+                data = values
+            entity = self._creator(data, self._next_id)
+            values = self._writes.values_to_write(entity, WriteOperation.CREATE)
+        self._next_id += 1
         stamped = self._stamps.with_create_stamps(values, datetime.now(UTC))
         return to_struct(self._entity_type, stamped)
-
-    def _creator_values(self, creator: Callable[[Any, int], T], data: Any) -> dict[str, Any]:
-        """Return the field values of the entity *creator* builds, ``UNSET`` left out."""
-        entity = creator(data, self._next_id)
-        self._next_id += 1
-        return RecordLayout.from_struct(type(entity)).to_values(entity)
 
     def _business_key_of(self, entity: T) -> tuple[Any, ...]:
         return tuple(getattr(entity, name) for name in self._business_key_fields)
@@ -372,20 +383,16 @@ class InMemoryRepository(
                 )
             business_keys.add(business_key)
 
-    def _command_values(self, cmd: Any) -> dict[str, Any]:
-        """Return the entity values *cmd* carries, the derived or auto-increment id filled in."""
-        entity_fields = {f.name for f in msgspec.structs.fields(self._entity_type)}
-        data: dict[str, Any] = {}
-        for f_name in entity_fields:
-            value = getattr(cmd, f_name, msgspec.UNSET)
-            if value is not msgspec.UNSET:
-                data[f_name] = value
-        data = RecordWrites(self._entity_type).with_derived_key(data)
+    def _with_created_key(self, values: dict[str, Any]) -> dict[str, Any]:
+        """Keep entity fields and fill the derived or auto-increment id."""
+        fields = msgspec.structs.fields(self._entity_type)
+        values = self._writes.with_derived_key(
+            {field.name: values[field.name] for field in fields if field.name in values}
+        )
         match self._key.names:
-            case (name,) if data.get(name) is None:
-                data[name] = self._next_id
-        self._next_id += 1
-        return data
+            case (name,) if values.get(name) is None:
+                values[name] = self._next_id
+        return values
 
     def _projection_plan_for_profile(self, profile: str) -> ProjectionPlan | None:
         if profile in self._projection_plans:
@@ -443,22 +450,3 @@ class InMemoryRepository(
         data = msgspec.structs.asdict(entity)
         data.update(values)
         return self._entity_type(**data)
-
-
-def _sent_values(data: msgspec.Struct) -> dict[str, Any]:
-    """The fields of *data* by name, leaving out those a command at its default omits."""
-    omits_defaults = type(data).__struct_config__.omit_defaults
-    sent: dict[str, Any] = {}
-    for field in msgspec.structs.fields(type(data)):
-        value = getattr(data, field.name)
-        if omits_defaults and value == _default_of(field):
-            continue
-        sent[field.name] = value
-    return sent
-
-
-def _default_of(field: msgspec.structs.FieldInfo) -> Any:
-    """The default of *field*, or ``NODEFAULT`` when it has none."""
-    if field.default_factory is not msgspec.NODEFAULT:
-        return field.default_factory()
-    return field.default

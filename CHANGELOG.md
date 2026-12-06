@@ -19,9 +19,10 @@
 
 - **SQLAlchemy:** Store preparation and Alembic schema loading raise
   `InvalidType` for relation or projection dependencies assigned to another store.
-  The check uses the resolved models, including staged relations and association
-  tables. Direct compilation without a store key checks dependencies when both
-  models declare their stores.
+  The check uses the resolved models, including staged relations, staged
+  projection dependencies and association tables. A managed batch checks both
+  ends against the supplied store key. Direct compilation without a store key
+  checks dependencies when both models declare their stores.
   A direct relation without a model annotation always needs `table.column`.
   Typed relations accept a bare column. For many-to-one it names a column on
   the owner and that column's `ColumnField` foreign key supplies the target.
@@ -33,10 +34,10 @@
   calls roll back the batch, leaving the previous compilation available. A
   surviving SQLAlchemy foreign key can refer to a removed table until the
   corrected batch is retried. Reentrant compilation or reset on the same metadata
-  raises `InvalidUse`. Tables and Core plans are validated before ORM mapping. Each batch
-  owns its SQLAlchemy
-  registry and failed mappings are disposed through its public API. ORM mapping
-  errors surface during compilation. When `compile_all` adds relationships to a
+  raises `InvalidUse`. Tables and Core plans are validated before ORM mapping.
+  Each batch owns its SQLAlchemy registry and disposes failed mappings through
+  the registry's public API. ORM mapping errors surface during compilation.
+  When `compile_all` adds relationships to a
   columns-only `compile_model` mapping, it publishes a new mapper for that table.
   An unrelated batch keeps a columns-only mapping staged when it has no
   relationships. An explicit `compile_all(Model)` publishes its Core plan.
@@ -77,13 +78,14 @@
   clear nullable foreign keys explicitly, or configure a database `ON DELETE`
   action that matches the intended child lifecycle.
 
-- **repositories:** SQLAlchemy, MongoDB and DynamoDB raise `InvalidUse` on
-  relation values during `create` and `create_many`, and on any relation key
-  in `update`. Create treats `UNSET`, `None` and an empty list as omitted.
-  The error names the relation and the corresponding column or repository
-  write. **Migration:** Send only column values in write commands. Set the
-  owner's foreign-key column, write children directly, or write association
-  rows to change membership.
+- **repositories:** SQLAlchemy, MongoDB, DynamoDB and the in-memory repository
+  drop relation fields with `UNSET`, `None` or an empty list during `create`,
+  `create_many` and `update`. Any other relation value raises `InvalidUse`
+  naming the offending field and the write route. The many-to-one diagnostic
+  names the relation's declared foreign key when present.
+  **Migration:** Send only column values in write commands. Set the owner's
+  foreign-key column, write children directly, or write association rows to
+  change membership.
 
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.

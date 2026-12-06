@@ -6,6 +6,7 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
 
+import msgspec
 import pytest
 from sqlalchemy import ForeignKeyConstraint, MetaData, event
 from sqlalchemy.exc import InvalidRequestError
@@ -30,7 +31,7 @@ from loom.stores.sqlalchemy.schema import (
     get_metadata,
     reset_registry,
 )
-from loom.testing import make
+from loom.testing import InMemoryRepository, make
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 from tests.unit.core.backend import _doubles
@@ -249,8 +250,8 @@ async def node_rows(seeded_relations: _doubles.SeededRelations) -> None:
     await seeded_relations.seed(
         _doubles.Node,
         [
-            (_doubles.Node, {"id": 2}),
             (_doubles.Node, {"id": 1, "parent_id": 2}),
+            (_doubles.Node, {"id": 2}),
             (_doubles.Node, {"id": 3, "parent_id": 1}),
         ],
     )
@@ -353,3 +354,12 @@ def mongo_relation_repository() -> MongoRepository[_doubles.ScopedReceipt, int]:
 def dynamo_relation_repository(mocked_aws: None) -> DynamoDBRepository[_doubles.Request, int]:
     table = MotoTable.create(moto_client("dynamodb"), "requests")
     return DynamoDBRepository(table.client, "requests", _doubles.Request)
+
+
+@pytest.fixture
+def memory_relation_repository() -> InMemoryRepository[_doubles.Request]:
+    def create(row: _doubles.Request, _: int) -> _doubles.Request:
+        assert row.approver is msgspec.UNSET
+        return row
+
+    return InMemoryRepository(_doubles.Request, creator=create)

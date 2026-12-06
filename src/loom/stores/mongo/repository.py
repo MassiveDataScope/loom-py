@@ -35,7 +35,7 @@ from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError
 from pymongo.results import DeleteResult, InsertManyResult, InsertOneResult
 
-from loom.core.errors import Conflict, InternalError
+from loom.core.errors import Conflict
 from loom.core.model.convert import to_struct
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.types import ColumnKind
@@ -68,6 +68,7 @@ from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
     RecordWrites,
     ServerStamps,
+    WriteOperation,
 )
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
@@ -469,12 +470,13 @@ class MongoRepository(
             Conflict: If the change repeats the fields of another document
                 under a unique index.
         """
-        self._writes.refuse_relation_updates(data)
+        values = self._writes.values_to_write(data, WriteOperation.UPDATE)
         key = self._key(obj_id)
         session = self._write_session()
+        internal = self._stored_columns(msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES))
         changes = {
             name: value
-            for name, value in self._to_internal(data).items()
+            for name, value in internal.items()
             if value is not None and name != self._id_attr
         }
         self._writes.refuse_key_change(changes)
@@ -660,23 +662,10 @@ class MongoRepository(
 
         Every field that is not ``msgspec.UNSET`` is included, defaults too.
         """
-        values = msgspec.to_builtins(
-            self._writes.creation_values(data), builtin_types=_NATIVE_TYPES
-        )
-        return self._stored_columns(cast(dict[str, Any], values))
-
-    def _to_internal(self, data: msgspec.Struct) -> Document:
-        """Serialize a struct to its column fields, keyed by internal name, in storage form."""
-        builtins = msgspec.to_builtins(data, builtin_types=_NATIVE_TYPES)
-        if not isinstance(builtins, dict):
-            raise InternalError("Struct payload must serialize to a dict")
-        encoded_to_internal = {
-            field.encode_name: field.name for field in msgspec.structs.fields(type(data))
-        }
-        payload = cast(dict[str, Any], builtins)
-        return self._stored_columns(
-            {encoded_to_internal.get(key, key): value for key, value in payload.items()}
-        )
+        values = self._writes.values_to_write(data, WriteOperation.CREATE)
+        if isinstance(data, msgspec.Struct):
+            values = self._writes.with_derived_key(values)
+        return self._stored_columns(msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES))
 
     def _stored_columns(self, internal: dict[str, Any]) -> Document:
         """Keep the column fields of *internal* in storage form."""
