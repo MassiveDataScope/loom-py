@@ -2,52 +2,58 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import partial
+from types import MappingProxyType
 from typing import Any, ClassVar, Self, cast
 
 import msgspec
 
 from loom.core.command.field import CommandField
 from loom.core.command.introspection import CommandFields
+from loom.core.errors import InvalidType
 from loom.core.model import loom_type_of
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.inference import ClassAnnotations
 
 
 class _CommandMeta(msgspec.StructMeta):
-    """Default fields marked Patch to UNSET before msgspec builds the struct."""
+    """Compile command markers and implicit Patch defaults at class definition."""
 
     def __new__(
         cls, name: str, bases: tuple[type, ...], namespace: dict[str, Any], **kwargs: Any
     ) -> Any:
         annotations = ClassAnnotations(namespace)
-        command_type: type
-
-        def deferred_default(field: str) -> Any:
-            marker = CommandFields.markers_from_annotations(command_type).get(field)
-            if marker is not None and marker.patch:
-                return msgspec.UNSET
-            raise TypeError(f"Missing required argument '{field}'")
-
+        markers: dict[str, CommandField] = {}
+        for base in reversed(bases):
+            markers.update(getattr(base, "__command_fields__", {}))
+        unresolved: dict[str, NameError | AttributeError] = {}
         for field, raw in annotations.hints.items():
-            if field in namespace:
-                continue
+            markers.pop(field, None)
             try:
-                annotation = annotations.resolve(raw)
-            except NameError:
-                namespace[field] = msgspec.field(default_factory=partial(deferred_default, field))
-            else:
-                marker = CommandField.from_annotation(annotation)
-                if marker is not None and marker.patch:
-                    namespace[field] = msgspec.UNSET
+                annotation = annotations.resolve_references(raw)
+            except (NameError, AttributeError) as exc:
+                unresolved[field] = exc
+                continue
+            marker = CommandField.from_annotation(annotation)
+            if marker is not None:
+                markers[field] = marker
+                if marker.patch:
+                    namespace.setdefault(field, msgspec.UNSET)
         namespace["__annotations__"] = annotations.hints
-        command_type = super().__new__(cls, name, bases, namespace, **kwargs)
-        return command_type
-
-    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        """Resolve the command's annotations before constructing an instance."""
-        CommandFields.markers_from_annotations(cls)
-        return super().__call__(*args, **kwargs)
+        namespace["__command_fields__"] = MappingProxyType(markers)
+        command = super().__new__(cls, name, bases, namespace, **kwargs)
+        if unresolved:
+            fields = command.__struct_fields__
+            defaults = dict(
+                zip(reversed(fields), reversed(command.__struct_defaults__), strict=False)
+            )
+            for field, error in unresolved.items():
+                if field in fields and defaults.get(field, msgspec.NODEFAULT) is msgspec.NODEFAULT:
+                    reference = error.name or str(error)
+                    raise InvalidType(
+                        f"{name}.{field}: cannot resolve annotation {annotations.hints[field]!r}. "
+                        f"Define {reference} before the command, or write `= UNSET`."
+                    ) from error
+        return command
 
 
 class Command(
@@ -60,7 +66,7 @@ class Command(
 ):
     """Base for all command structs."""
 
-    __command_fields__: ClassVar[Mapping[str, CommandField] | None] = None
+    __command_fields__: ClassVar[Mapping[str, CommandField]]
     __patch__: ClassVar[bool] = False
 
     @classmethod

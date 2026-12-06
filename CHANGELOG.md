@@ -19,9 +19,10 @@
   DynamoDB uses a conditional attribute update and preserves attributes outside
   the Loom model.
 - Build dynamic `Command` subclasses with `Command.define`. The command
-  metaclass supplies implicit patch defaults. Forward annotations in commands
-  are resolved at first construction or parsing. A reference that still cannot
-  resolve raises `NameError` at that point.
+  metaclass supplies implicit patch defaults. An unresolved annotation on a
+  required command field raises `InvalidType` when the class is defined.
+  Define referenced types before the command to compile their field markers,
+  or use an explicit default such as `= UNSET` to allow a forward reference.
 - The store supplies NOW on insert, including when a
   command supplies a timestamp. Fill declarations that require generation on
   create must default to `UNSET`, including autoincrement keys. A contradictory

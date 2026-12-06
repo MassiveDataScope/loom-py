@@ -6,6 +6,7 @@ import msgspec
 import pytest
 
 from loom.core.command import Command, Internal, Patch
+from loom.core.errors import InvalidType
 from loom.testing import make
 
 
@@ -50,42 +51,44 @@ class TestPatchCommand:
         assert cmd.tenant_id == 0
         assert fields_set == frozenset()
 
-    @pytest.mark.parametrize("entry", ["constructor", "payload"], ids=["constructor", "payload"])
-    def test_patch_defaults_when_its_type_resolves_after_definition(self, entry: str) -> None:
+    @pytest.mark.parametrize(
+        "annotation", ["Patch[MissingLabel]", Patch["MissingLabel"]], ids=["string", "forward-ref"]
+    )
+    def test_unresolved_patch_type_fails_at_definition(self, annotation: object) -> None:
+        with pytest.raises(
+            InvalidType,
+            match=r"UpdateLabel\.label.*annotation.*MissingLabel.*Define MissingLabel.*= UNSET",
+        ):
+            Command.define(
+                "UpdateLabel",
+                [("label", annotation, msgspec.NODEFAULT)],
+                module=__name__,
+            )
+
+    @pytest.mark.parametrize("default", [msgspec.UNSET, "initial"], ids=["unset", "value"])
+    def test_explicit_default_allows_a_forward_reference(self, default: object) -> None:
         command_type = Command.define(
             "UpdateLabel",
-            [
-                ("label", "Patch[LaterLabel]", msgspec.NODEFAULT),
-            ],
-            module=__name__,
-        )
-        command_type.LaterLabel = str
-
-        if entry == "constructor":
-            command = command_type()
-        else:
-            command, _ = command_type.from_payload({})
-
-        assert command.label is msgspec.UNSET
-
-    def test_unresolved_patch_type_fails_at_first_use(self) -> None:
-        command_type = Command.define(
-            "UpdateLabel",
-            [
-                ("label", "Patch[MissingLabel]", msgspec.NODEFAULT),
-            ],
+            [("label", "Patch[LaterLabel]", default)],
             module=__name__,
         )
 
-        with pytest.raises(NameError, match="MissingLabel"):
-            command_type.from_payload({})
+        assert command_type().label == default
+
+    def test_json_schema_lists_only_required_fields_as_required(self) -> None:
+        command_type = Command.define(
+            "UpdateLabel",
+            [("owner_id", "str", msgspec.NODEFAULT), ("label", "Patch[str]", msgspec.NODEFAULT)],
+            module=__name__,
+        )
+
+        assert msgspec.json.schema(command_type)["$defs"]["UpdateLabel"]["required"] == ["ownerId"]
 
     @pytest.mark.skipif(sys.version_info < (3, 14), reason="Requires native deferred annotations")
-    def test_native_forward_annotation_resolves_on_construction(self) -> None:
+    def test_native_forward_annotation_fails_at_definition(self) -> None:
         source = "class UpdateLabel(Command):\n    label: Patch[LaterLabel]"
         namespace = {"__name__": __name__, "Command": Command, "Patch": Patch}
-        exec(compile(source, "<command>", "exec", dont_inherit=True), namespace)
-        command_type = namespace["UpdateLabel"]
-        command_type.LaterLabel = str
+        code = compile(source, "<command>", "exec", dont_inherit=True)
 
-        assert command_type().label is msgspec.UNSET
+        with pytest.raises(InvalidType, match=r"UpdateLabel\.label.*LaterLabel"):
+            exec(code, namespace)

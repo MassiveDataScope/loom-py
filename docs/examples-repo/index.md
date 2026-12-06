@@ -72,6 +72,10 @@ class Product(TimestampedModel):
 
 Commands are immutable `msgspec.Struct` instances that carry request data.
 `Patch[T]` defaults to `UNSET` for omission. An explicit `None` clears a nullable column.
+Define referenced types before declaring a command so Loom can compile its field
+markers. Use an explicit default such as `= UNSET` for a forward reference.
+If the annotation resolves later, msgspec can decode the field once the type is
+available. Loom compiles command markers only at class definition.
 
 ```python
 from loom.core.command import Command, Patch

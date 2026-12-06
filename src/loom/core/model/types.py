@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, time
 from enum import StrEnum
 from typing import Annotated, Any, Final
 
@@ -65,6 +66,22 @@ class ColumnType:
     def option(self, name: str, default: Any = None) -> Any:
         """Return the keyword option *name*, or *default* when it is not set."""
         return dict(self.kwargs).get(name, default)
+
+    @property
+    def takes_utc_offset(self) -> bool | None:
+        """Whether the temporal type requires an offset, or None for other types."""
+        if self.kind not in (ColumnKind.TIME, ColumnKind.DATETIME):
+            return None
+        return bool(self.option("timezone"))
+
+    def has_wrong_utc_offset(self, value: object) -> bool:
+        """Whether a temporal value's offset disagrees with this type's requirement."""
+        takes_offset = self.takes_utc_offset
+        return (
+            takes_offset is not None
+            and isinstance(value, (datetime, time))
+            and (value.utcoffset() is not None) != takes_offset
+        )
 
     def portable(self) -> ColumnType | None:
         """The portable column this type is stored as outside its dialect.

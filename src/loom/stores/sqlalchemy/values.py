@@ -21,20 +21,24 @@ from sqlalchemy import JSON, Time
 from loom.core.errors import BoundaryValidationError
 from loom.core.errors.codes import ErrorCode
 from loom.core.model.convert import to_column_value
-from loom.core.model.introspection import ColumnFieldInfo
+from loom.core.model.types import ColumnKind, ColumnType
 
 _OFFSET_REFUSED = "time must not carry a UTC offset"
 _OFFSET_REQUIRED = "time must carry a UTC offset"
+_TIME_TYPES = (
+    ColumnType(ColumnKind.TIME),
+    ColumnType(ColumnKind.TIME, kwargs=(("timezone", True),)),
+)
 
 
 def _time_offset_refusal(column: Any, value: object) -> str | None:
     if not isinstance(value, time) or is_json_column(column):
         return None
     column_type = getattr(column, "type", None)
-    keeps_offset = isinstance(column_type, Time) and bool(column_type.timezone)
-    if not ColumnFieldInfo.has_wrong_utc_offset(value, keeps_offset):
+    temporal_type = _TIME_TYPES[isinstance(column_type, Time) and bool(column_type.timezone)]
+    if not temporal_type.has_wrong_utc_offset(value):
         return None
-    return _OFFSET_REQUIRED if keeps_offset else _OFFSET_REFUSED
+    return _OFFSET_REQUIRED if temporal_type.takes_utc_offset else _OFFSET_REFUSED
 
 
 def to_column_row(item: object, columns: Iterable[Any]) -> dict[str, Any]:

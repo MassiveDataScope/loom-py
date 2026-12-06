@@ -83,6 +83,10 @@ class ClassAnnotations:
         """Resolve a class-body annotation in its module and class scope."""
         if not isinstance(annotation, str):
             return annotation
+        return self.resolve_references(annotation)
+
+    def resolve_references(self, annotation: Any) -> Any:
+        """Resolve forward references, including those nested in evaluated annotations."""
         holder = type("_AnnotationHolder", (), {"__annotations__": {"annotation": annotation}})
         return get_type_hints(
             holder, globalns=self._scope, localns=self._scope, include_extras=True

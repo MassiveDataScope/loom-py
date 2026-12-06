@@ -4,13 +4,12 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import datetime, time
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.class_store import stored_on_class
-from loom.core.model.enums import StoreFill
+from loom.core.model.enums import Cardinality, StoreFill
 from loom.core.model.field import Field
 from loom.core.model.inference import (
     AnnotatedClass,
@@ -122,18 +121,12 @@ class ColumnFieldInfo:
     def takes_utc_offset(self) -> bool | None:
         """Whether the temporal column requires an offset, or None for other columns."""
         column_type = self.column_type
-        if column_type is None or column_type.kind not in (ColumnKind.TIME, ColumnKind.DATETIME):
-            return None
-        return bool(column_type.option("timezone"))
+        return None if column_type is None else column_type.takes_utc_offset
 
-    @staticmethod
-    def has_wrong_utc_offset(value: object, takes_offset: bool | None) -> bool:
+    def has_wrong_utc_offset(self, value: object) -> bool:
         """Whether a temporal value's offset disagrees with a column requirement."""
-        return (
-            takes_offset is not None
-            and isinstance(value, (datetime, time))
-            and (value.utcoffset() is not None) != takes_offset
-        )
+        column_type = self.column_type
+        return column_type is not None and column_type.has_wrong_utc_offset(value)
 
 
 _NON_SCALAR_KINDS: frozenset[ColumnKind | None] = frozenset(
@@ -388,6 +381,34 @@ class ModelDeclaration:
     def relations(self) -> dict[str, Relation]:
         """The relations registered by ``LoomStructMeta``."""
         return self._inherited_metadata("__loom_relations__")
+
+    def read_only_message(self, name: str) -> str:
+        """Explain how to write related data for a read-only model field."""
+        prefix = f"{self.model.__name__}.{name} is read-only"
+        relation = self.relations.get(name)
+        if relation is None:
+            return prefix
+        match relation.cardinality:
+            case Cardinality.MANY_TO_ONE:
+                route = (
+                    f"set the foreign-key column that references `{relation.foreign_key}`"
+                    if "." in relation.foreign_key
+                    else f"set `{relation.foreign_key}`"
+                )
+            case Cardinality.MANY_TO_MANY:
+                route = f"write `{relation.secondary}` rows"
+            case _:
+                hint = AnnotatedClass(self.model).type_hints().get(name)
+                target = Annotation(hint).model_type()
+                table, _, _ = relation.foreign_key.rpartition(".")
+                child = (
+                    target.__name__
+                    if target is not None and ModelDeclaration(target).persistible_model is not None
+                    else table
+                )
+                rows = f"`{child}` rows" if child else "the related rows"
+                route = f"write {rows} with their repository"
+        return f"{prefix}; {route}"
 
     @property
     def projections(self) -> dict[str, Projection]:

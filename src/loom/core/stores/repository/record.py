@@ -12,8 +12,7 @@ import msgspec
 from loom.core.errors import BoundaryValidationError, InvalidUse, InvalidValue
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.convert import to_struct
-from loom.core.model.enums import Cardinality, StoreFill
-from loom.core.model.inference import AnnotatedClass, Annotation
+from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ColumnFieldInfo, ModelDeclaration, ModelKeys
 from loom.core.model.keys import DerivedKey, PrimaryKey
 
@@ -168,7 +167,8 @@ class WriteSchema:
                 if field.name in columns
                 and field.default is msgspec.UNSET
                 and not columns[field.name].field.nullable
-            ),
+            )
+            | frozenset(primary_key.names),
             patch_type=patch_type,
         )
 
@@ -182,7 +182,7 @@ class WriteSchema:
                 and value is not None
                 and not (isinstance(value, list) and not value)
             ):
-                raise InvalidUse(self._read_only_message(name))
+                raise InvalidUse(ModelDeclaration(self.model).read_only_message(name))
         unknown = values.keys() - self.columns.keys()
         if unknown:
             raise InvalidUse(
@@ -197,41 +197,23 @@ class WriteSchema:
             info = self.columns[name]
             if value is None and not info.field.nullable:
                 raise InvalidValue(f"{self.model.__name__}.{name}: expected a non-null value")
-            takes_offset = info.takes_utc_offset
-            if ColumnFieldInfo.has_wrong_utc_offset(value, takes_offset):
-                offset = "with" if takes_offset else "without"
+            if info.has_wrong_utc_offset(value):
+                offset = "with" if info.takes_utc_offset else "without"
                 offset_errors.append(
                     f"{self.model.__name__}.{name}: expected a value {offset} a UTC offset"
                 )
         if offset_errors:
             raise InvalidValue("; ".join(sorted(offset_errors)))
 
-    def _read_only_message(self, name: str) -> str:
-        prefix = f"{self.model.__name__}.{name} is read-only"
-        relation = ModelDeclaration(self.model).relations.get(name)
-        if relation is None:
-            return prefix
-        match relation.cardinality:
-            case Cardinality.MANY_TO_ONE:
-                route = (
-                    f"set the foreign-key column that references `{relation.foreign_key}`"
-                    if "." in relation.foreign_key
-                    else f"set `{relation.foreign_key}`"
-                )
-            case Cardinality.MANY_TO_MANY:
-                route = f"write `{relation.secondary}` rows"
-            case _:
-                hint = AnnotatedClass(self.model).type_hints().get(name)
-                target = Annotation(hint).model_type()
-                table, _, _ = relation.foreign_key.rpartition(".")
-                child = (
-                    target.__name__
-                    if target is not None and ModelDeclaration(target).persistible_model is not None
-                    else table
-                )
-                rows = f"`{child}` rows" if child else "the related rows"
-                route = f"write {rows} with their repository"
-        return f"{prefix}; {route}"
+    def creation_fills_for(self, values: Mapping[str, Any]) -> dict[str, StoreFill]:
+        """Select store fills from the values supplied for creation."""
+        return {
+            name: fill
+            for name, fill in self.creation_fills.items()
+            if fill is StoreFill.NOW
+            or name not in values
+            or (name in self.primary_key.names and values[name] is None)
+        }
 
 
 class RecordWrites:
@@ -249,13 +231,7 @@ class RecordWrites:
         """Validate a creation with the full model and identify destination values."""
         schema = self._schema
         values = schema.named_values(command)
-        fills = {
-            name: fill
-            for name, fill in schema.creation_fills.items()
-            if fill is StoreFill.NOW
-            or name not in values
-            or (name in schema.primary_key.names and values[name] is None)
-        }
+        fills = schema.creation_fills_for(values)
         for name in fills:
             values.pop(name, None)
         derived = schema.derived
@@ -273,7 +249,7 @@ class RecordWrites:
         except (ValueError, BoundaryValidationError) as exc:
             raise InvalidValue(str(exc)) from exc
 
-        missing = (schema.required | set(schema.primary_key.names)) - columns.keys() - fills.keys()
+        missing = schema.required - columns.keys() - fills.keys()
         if missing:
             raise InvalidValue(
                 f"{schema.model.__name__}: required columns missing: {', '.join(sorted(missing))}"
