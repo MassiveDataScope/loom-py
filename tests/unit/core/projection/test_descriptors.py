@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from dataclasses import dataclass
 from typing import Any
 
 import pytest
 
 from loom.core.errors import InternalError
 from loom.core.projection.loaders import (
-    _DESCRIPTOR_TYPES,
     CountLoader,
     ExistsLoader,
     JoinFieldsLoader,
@@ -23,11 +20,12 @@ from loom.core.projection.loaders import (
 )
 from loom.stores.sqlalchemy.loaders import (
     _SQL_LOADER_FACTORIES,
+    SqlProjection,
     _SqlCountLoader,
     _SqlExistsLoader,
     _SqlJoinFieldsLoader,
-    build_sql_loader,
 )
+from loom.testing import make
 from tests.unit.core.doubles import AcmeNote
 
 
@@ -45,40 +43,12 @@ class _CountSubclass(CountLoader):
     """A descriptor specialisation, to pin subclass resolution on both sides."""
 
 
-class _FakeRelationStep:
-    def __init__(self) -> None:
-        self.target_table = object()
-        self.fk_col = "note_id"
-        self.attr = "notes"
-
-
-@dataclass(frozen=True, slots=True)
-class _UnbackedLoader:
-    """A descriptor with no SQL-path factory, registered only for one test."""
-
-    model: type
-    via: str | None = None
-
-    def build_memory_loader(self, relation: str) -> Any:
-        return relation
-
-
-@pytest.fixture
-def unbacked_descriptor() -> Iterator[type[_UnbackedLoader]]:
-    """Register :class:`_UnbackedLoader` for the duration of one test."""
-    registered = list(_DESCRIPTOR_TYPES)
-    try:
-        yield projection_descriptor(_UnbackedLoader)
-    finally:
-        _DESCRIPTOR_TYPES[:] = registered
-
-
 # Every registered descriptor needs one sample instance here: the completeness
 # test below fails when a new descriptor is added without one.
 _DESCRIPTOR_SAMPLES: tuple[Any, ...] = (
-    CountLoader(model=AcmeNote),
-    ExistsLoader(model=AcmeNote),
-    JoinFieldsLoader(model=AcmeNote, value_columns=("id",)),
+    make(CountLoader, model=AcmeNote),
+    make(ExistsLoader, model=AcmeNote),
+    make(JoinFieldsLoader, model=AcmeNote, value_columns=("id",)),
 )
 
 
@@ -119,7 +89,7 @@ class TestIsProjectionDescriptor:
         assert is_projection_descriptor(descriptor) is True
 
     def test_true_for_a_descriptor_subclass(self) -> None:
-        assert is_projection_descriptor(_CountSubclass(model=AcmeNote)) is True
+        assert is_projection_descriptor(make(_CountSubclass, model=AcmeNote)) is True
 
     def test_false_for_a_custom_loader(self) -> None:
         assert is_projection_descriptor(_CustomLoader()) is False
@@ -127,13 +97,13 @@ class TestIsProjectionDescriptor:
 
 class TestBuildMemoryLoader:
     def test_delegates_to_the_descriptor(self) -> None:
-        loader = build_memory_loader(CountLoader(model=AcmeNote), "notes")
+        loader = build_memory_loader(make(CountLoader, model=AcmeNote), "notes")
 
         assert loader == _MemoryCountLoader(relation="notes")
 
     def test_join_fields_carries_its_value_columns(self) -> None:
         loader = build_memory_loader(
-            JoinFieldsLoader(model=AcmeNote, value_columns=("id", "title")), "notes"
+            make(JoinFieldsLoader, model=AcmeNote, value_columns=("id", "title")), "notes"
         )
 
         assert loader.value_columns == ("id", "title")
@@ -145,32 +115,30 @@ class TestBuildMemoryLoader:
 
 
 class TestBuildSqlLoader:
-    def test_count_descriptor_selects_the_count_loader(self) -> None:
-        loader = build_sql_loader(CountLoader(model=AcmeNote), _FakeRelationStep())
+    @pytest.mark.parametrize(
+        ("descriptor", "expected"),
+        [
+            pytest.param(make(CountLoader, model=AcmeNote), _SqlCountLoader, id="count"),
+            pytest.param(make(ExistsLoader, model=AcmeNote), _SqlExistsLoader, id="exists"),
+            pytest.param(
+                make(JoinFieldsLoader, model=AcmeNote, value_columns=("id",)),
+                _SqlJoinFieldsLoader,
+                id="join-fields",
+            ),
+            pytest.param(make(_CountSubclass, model=AcmeNote), _SqlCountLoader, id="subclass"),
+        ],
+    )
+    def test_selects_the_registered_loader(
+        self, sql_projection: SqlProjection, descriptor: Any, expected: type
+    ) -> None:
+        loader = sql_projection.build_loader(descriptor)
 
-        assert isinstance(loader, _SqlCountLoader)
+        assert isinstance(loader, expected)
 
-    def test_exists_descriptor_selects_the_exists_loader(self) -> None:
-        loader = build_sql_loader(ExistsLoader(model=AcmeNote), _FakeRelationStep())
-
-        assert isinstance(loader, _SqlExistsLoader)
-
-    def test_join_fields_descriptor_selects_the_join_fields_loader(self) -> None:
-        loader = build_sql_loader(
-            JoinFieldsLoader(model=AcmeNote, value_columns=("id",)), _FakeRelationStep()
-        )
-
-        assert isinstance(loader, _SqlJoinFieldsLoader)
-
-    def test_descriptor_subclass_reuses_the_base_factory(self) -> None:
-        loader = build_sql_loader(_CountSubclass(model=AcmeNote), _FakeRelationStep())
-
-        assert isinstance(loader, _SqlCountLoader)
-
-    def test_returns_a_custom_loader_unchanged(self) -> None:
+    def test_returns_a_custom_loader_unchanged(self, sql_projection: SqlProjection) -> None:
         custom = _CustomLoader()
 
-        assert build_sql_loader(custom, _FakeRelationStep()) is custom
+        assert sql_projection.build_loader(custom) is custom
 
 
 class TestResolveModelReference:
@@ -197,10 +165,9 @@ class TestUnbackedDescriptor:
         assert projection_descriptor_types().count(unbacked_descriptor) == 1
 
     def test_build_sql_loader_raises_for_a_descriptor_without_a_factory(
-        self, unbacked_descriptor: type[Any]
+        self, unbacked_descriptor: type[Any], sql_projection: SqlProjection
     ) -> None:
-        loader = unbacked_descriptor(model=AcmeNote)
-        step = _FakeRelationStep()
+        loader = make(unbacked_descriptor, model=AcmeNote)
 
         with pytest.raises(InternalError, match="no SQL-path loader factory"):
-            build_sql_loader(loader, step)
+            sql_projection.build_loader(loader)

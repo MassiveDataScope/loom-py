@@ -27,7 +27,7 @@ from loom.core.cache import (
 from loom.core.cache.decorators import cache_query, cached
 from loom.core.command import Command
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.model import BaseModel, ColumnField
+from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
@@ -49,6 +49,7 @@ from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.sqlalchemy.query_compiler import UnsafeFilterError
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import make
+from tests.unit.core._doubles import ExternalReview, RecordEvent
 from tests.unit.core.uow._coordinator_fakes import (
     Factory,
     Ledger,
@@ -59,6 +60,130 @@ from tests.unit.core.uow._coordinator_fakes import (
 T = TypeVar("T")
 
 TAG_KEY_PREFIX = "tag:"
+
+
+class EntityOut(msgspec.Struct):
+    id: int
+    name: str
+
+
+class CreateEntity(msgspec.Struct):
+    name: str
+
+
+class UpdateEntity(msgspec.Struct, kw_only=True):
+    name: str | msgspec.UnsetType = msgspec.UNSET
+
+
+class EntityModel:
+    __name__ = "EntityModel"
+
+
+class ModelWithDependsOn(BaseModel):
+    __tablename__ = "products"
+    id: int = ColumnField(primary_key=True)
+    reviews: list[dict[str, Any]] = RelationField(
+        foreign_key="product_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+        depends_on=("product_reviews:product_id",),
+    )
+    note_count: int = ProjectionField(
+        loader=None,
+        depends_on=("product_notes:product_id",),
+        default=0,
+    )
+
+
+class AutoReview(BaseModel):
+    """Child model — used to resolve ONE_TO_MANY auto-inference."""
+
+    __tablename__ = "auto_reviews"
+    id: int = ColumnField(primary_key=True)
+    product_id: int = ColumnField(foreign_key="auto_products.id")
+
+
+class FakeLoaderWithModel:
+    """Minimal loader stub that exposes a ``model`` attribute."""
+
+    def __init__(self, model: type) -> None:
+        self.model = model
+
+
+class AutoProduct(BaseModel):
+    """Parent model — no explicit ``depends_on`` on any field."""
+
+    __tablename__ = "auto_products"
+    id: int = ColumnField(primary_key=True)
+    reviews: list[AutoReview] = RelationField(
+        foreign_key="product_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+    )
+    review_count: int = ProjectionField(
+        loader=FakeLoaderWithModel(model=AutoReview),
+        default=0,
+    )
+
+
+class ProductWithMatchingRelations(AutoProduct):
+    """Product whose projection can infer a dependency from two relations."""
+
+    reviews: list[AutoReview] = RelationField(
+        foreign_key="auto_reviews.product_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+        depends_on=("review_summary:product_id",),
+    )
+    alternate_reviews: list[AutoReview] = RelationField(
+        foreign_key="alternate_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+        depends_on=("alternate_summary:product_id",),
+    )
+
+
+class FqAutoChild(BaseModel):
+    """Child model with fully-qualified FK string on the parent relation."""
+
+    __tablename__ = "fq_auto_children"
+    id: int = ColumnField(primary_key=True)
+    parent_id: int = ColumnField(foreign_key="fq_auto_parents.id")
+
+
+class FqAutoParent(BaseModel):
+    """Parent model using fully-qualified FK format (``table.column``)."""
+
+    __tablename__ = "fq_auto_parents"
+    id: int = ColumnField(primary_key=True)
+    children: list[FqAutoChild] = RelationField(
+        foreign_key="fq_auto_children.parent_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+    )
+
+
+class ProductWithTablelessRelation(AutoProduct):
+    __tablename__ = "products_with_tableless_relation"
+
+    reviews: list[RecordEvent] = RelationField(
+        foreign_key="product_id", cardinality=Cardinality.ONE_TO_MANY
+    )
+
+
+class ProductWithTablelessProjection(AutoProduct):
+    __tablename__ = "products_with_tableless_projection"
+
+    reviews: list[RecordEvent] = RelationField(
+        foreign_key="product_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+        depends_on=("event_summary:product_id",),
+    )
+    review_count: int = ProjectionField(loader=FakeLoaderWithModel(model=RecordEvent), default=0)
+
+
+class ProductWithExternalRelation(AutoProduct):
+    __tablename__ = "products_with_external_relation"
+
+    reviews: list[ExternalReview] = RelationField(
+        foreign_key="product_id", cardinality=Cardinality.ONE_TO_MANY
+    )
+
 
 MEMORY_BACKEND: dict[str, Any] = {"cache": "aiocache.SimpleMemoryCache"}
 """aiocache entry for a raw memory alias: no serializer, native increment."""

@@ -30,7 +30,7 @@ import msgspec
 from loom.core.concurrency import run_in_executor
 from loom.core.config import ConfigError
 from loom.core.connections.aws import aws_error_code
-from loom.core.errors import Conflict, InternalError
+from loom.core.errors import Conflict
 from loom.core.model.convert import to_struct
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.stores.catalog import store_of
@@ -45,10 +45,8 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.record import (
+    RecordWrites,
     ServerStamps,
-    creation_values,
-    refuse_key_change,
-    single_id_attribute,
 )
 from loom.core.stores.uow.coordinator import Participant
 from loom.core.stores.uow.scope import InvocationScope, current_scope
@@ -109,9 +107,10 @@ class DynamoDBRepository(
         self._executor = executor
         self._table_name = table_name
         self._model = model
+        self._writes = RecordWrites(model)
         self._store = store_of(model)
-        self._id_attr = single_id_attribute(
-            model, why_single="the repository keys each item by one partition key"
+        self._id_attr = ModelDeclaration(model).single_id_attribute(
+            why_single="the repository keys each item by one partition key"
         )
         self._column_fields = frozenset(ModelDeclaration(model).column_fields.keys())
         self._stamps = ServerStamps.of(model)
@@ -207,6 +206,7 @@ class DynamoDBRepository(
         ``None`` when no item exists for ``obj_id`` — whether detected by the
         initial read or by the conditional write losing the race.
         """
+        values = self._writes.update_values(data)
         self._check_write()
         response = await run_in_executor(
             self._executor,
@@ -217,10 +217,9 @@ class DynamoDBRepository(
         existing = response.get("Item")
         if existing is None:
             return None
-        changes = self._to_internal(data)
-        changes.pop(self._id_attr, None)
-        refuse_key_change(self._model, changes)
-        stamped = msgspec.to_builtins(self._stamps.with_update_stamps(changes, datetime.now(UTC)))
+        values.pop(self._id_attr, None)
+        self._writes.refuse_key_change(values)
+        stamped = msgspec.to_builtins(self._stamps.with_update_stamps(values, datetime.now(UTC)))
         merged = {**self._decode_item(existing), **stamped}
         try:
             await self._write(
@@ -338,24 +337,9 @@ class DynamoDBRepository(
         Every field that is not ``msgspec.UNSET`` is included, defaults too, and
         a ``ServerDefault.NOW`` field left empty holds the current UTC time.
         """
-        values = self._stamps.with_create_stamps(
-            creation_values(self._model, data), datetime.now(UTC)
-        )
-        return cast(dict[str, Any], msgspec.to_builtins(values))
-
-    def _to_internal(self, data: msgspec.Struct) -> dict[str, Any]:
-        """Serialize a struct to a dict keyed by internal (snake_case) field names."""
-        builtins = msgspec.to_builtins(data)
-        if not isinstance(builtins, dict):
-            raise InternalError("Struct payload must serialize to a dict")
-        encoded_to_internal: dict[str, str] = {
-            field.encode_name: field.name for field in msgspec.structs.fields(type(data))
-        }
-        result: dict[str, Any] = {}
-        for key, value in builtins.items():
-            name = str(key)
-            result[encoded_to_internal.get(name, name)] = value
-        return result
+        values = self._writes.creation_values(data)
+        stamped = self._stamps.with_create_stamps(values, datetime.now(UTC))
+        return cast(dict[str, Any], msgspec.to_builtins(stamped))
 
     def _to_output(self, item: dict[str, Any]) -> OutputT:
         """Build the model output struct from a stored item, ignoring unknown attrs."""

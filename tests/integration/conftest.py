@@ -10,7 +10,7 @@ from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_regis
 from loom.testing import RepositoryIntegrationHarness, build_repository_harness
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.fake_repo.product.category.model import Category
-from tests.integration.fake_repo.product.model import Product
+from tests.integration.fake_repo.product.model import PRODUCT_MODELS, Product
 from tests.integration.fake_repo.product.relations import ProductCategoryLink
 from tests.integration.fake_repo.product.review.model import ProductReview
 
@@ -20,7 +20,7 @@ async def integration_context(
     tmp_path: Path, ephemeral_cursor_codec: CursorCodec
 ) -> AsyncGenerator[RepositoryIntegrationHarness, None]:
     reset_registry()
-    compile_all(Category, ProductReview, ProductCategoryLink, Product)
+    compile_all(*PRODUCT_MODELS)
 
     db_path = tmp_path / "integration.sqlite"
     database_url = f"sqlite+aiosqlite:///{db_path}"

@@ -33,7 +33,16 @@ def RelationField(
     depends_on: tuple[str, ...] = (),
     default: Any = None,
 ) -> Any:
-    """Declare a relation field with normal typing (without assignment type errors)."""
+    """Declare a relation field for a typed model attribute.
+
+    For a typed many-to-one relation, a bare ``foreign_key`` names a column on
+    the owner. Its ``ColumnField(foreign_key=...)`` specifies the destination.
+    A qualified ``table.column`` names the destination and requires exactly one
+    matching foreign-key column on the owner. For one-to-one and one-to-many
+    relations, it names the foreign-key column on the target. For many-to-many
+    relations, it names the column on the secondary table that references the
+    owner. These column names can be qualified with their table.
+    """
     return cast(
         Any,
         Relation(

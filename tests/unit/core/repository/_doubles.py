@@ -39,27 +39,27 @@ class UrgentOrder(Order):
 
 
 class Invoice(Order):
-    pass
+    __tablename__ = "registration_invoices"
 
 
 class Refund(Order):
-    pass
+    __tablename__ = "registration_refunds"
 
 
 class Customer(Order):
-    pass
+    __tablename__ = "registration_customers"
 
 
 class Shipment(Order):
-    pass
+    __tablename__ = "registration_shipments"
 
 
 class Product(Order):
-    pass
+    __tablename__ = "registration_products"
 
 
 class Return(Order):
-    pass
+    __tablename__ = "registration_returns"
 
 
 class OrderView(LoomStruct):

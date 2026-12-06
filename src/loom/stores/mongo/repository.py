@@ -35,7 +35,7 @@ from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError
 from pymongo.results import DeleteResult, InsertManyResult, InsertOneResult
 
-from loom.core.errors import Conflict, InternalError
+from loom.core.errors import Conflict
 from loom.core.model.convert import to_struct
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.types import ColumnKind
@@ -66,10 +66,8 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
+    RecordWrites,
     ServerStamps,
-    creation_values,
-    refuse_key_change,
-    single_id_attribute,
 )
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
@@ -222,11 +220,14 @@ class MongoRepository(
         cursor_codec: CursorCodec,
     ) -> None:
         self._model = model
+        self._writes = RecordWrites(model)
         self._cursor_codec = cursor_codec
         self._collection = collection
         self._ids: IdPolicy = id_policy if id_policy is not None else Uuid4IdPolicy()
         self._session = session_provider
-        self._id_attr = single_id_attribute(model, why_single="Mongo stores one key value in _id")
+        self._id_attr = ModelDeclaration(model).single_id_attribute(
+            why_single="Mongo stores one key value in _id"
+        )
         column_fields = ModelDeclaration(model).column_fields
         self._column_fields = frozenset(column_fields)
         self._cursor_columns = ModelDeclaration(model).column_annotations()
@@ -468,14 +469,16 @@ class MongoRepository(
             Conflict: If the change repeats the fields of another document
                 under a unique index.
         """
+        values = self._writes.update_values(data)
         key = self._key(obj_id)
         session = self._write_session()
+        internal = self._stored_columns(msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES))
         changes = {
             name: value
-            for name, value in self._to_internal(data).items()
+            for name, value in internal.items()
             if value is not None and name != self._id_attr
         }
-        refuse_key_change(self._model, changes)
+        self._writes.refuse_key_change(changes)
         changes = self._stamps.with_update_stamps(changes, to_storage_datetime(_utc_now()))
         if changes:
             try:
@@ -658,23 +661,8 @@ class MongoRepository(
 
         Every field that is not ``msgspec.UNSET`` is included, defaults too.
         """
-        values = msgspec.to_builtins(
-            creation_values(self._model, data), builtin_types=_NATIVE_TYPES
-        )
-        return self._stored_columns(cast(dict[str, Any], values))
-
-    def _to_internal(self, data: msgspec.Struct) -> Document:
-        """Serialize a struct to its column fields, keyed by internal name, in storage form."""
-        builtins = msgspec.to_builtins(data, builtin_types=_NATIVE_TYPES)
-        if not isinstance(builtins, dict):
-            raise InternalError("Struct payload must serialize to a dict")
-        encoded_to_internal = {
-            field.encode_name: field.name for field in msgspec.structs.fields(type(data))
-        }
-        payload = cast(dict[str, Any], builtins)
-        return self._stored_columns(
-            {encoded_to_internal.get(key, key): value for key, value in payload.items()}
-        )
+        values = self._writes.creation_values(data)
+        return self._stored_columns(msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES))
 
     def _stored_columns(self, internal: dict[str, Any]) -> Document:
         """Keep the column fields of *internal* in storage form."""

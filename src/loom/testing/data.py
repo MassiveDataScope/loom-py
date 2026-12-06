@@ -13,7 +13,6 @@ from polyfactory.factories.msgspec_factory import MsgspecFactory
 from polyfactory.field_meta import FieldMeta, Null
 from polyfactory.utils.predicates import is_optional
 
-from loom.core.model.base import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 
@@ -135,9 +134,10 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         server default) or an on-update value; any other ``UNSET`` column is a
         value the caller owes, so ``make`` generates it as polyfactory does.
         """
-        if field_meta.default is not msgspec.UNSET or not issubclass(cls.__model__, BaseModel):
+        declaration = ModelDeclaration(cls.__model__)
+        if field_meta.default is not msgspec.UNSET or declaration.loom_model is None:
             return False
-        column = ModelDeclaration(cls.__model__).column_field(field_meta.name)
+        column = declaration.column_field(field_meta.name)
         return column is not None and not column.field.is_filled_by_store
 
     @classmethod

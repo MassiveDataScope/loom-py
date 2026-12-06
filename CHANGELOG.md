@@ -2,6 +2,106 @@
 
 ## 💥 Breaking
 
+- **model:** `ModelDeclaration.table_name` requires a string `__tablename__` in the
+  class's own body and raises `InvalidType` when it is missing or invalid.
+  `loom_model` identifies Loom models and `persistible_model` identifies those with
+  their own table. Classes without their own table are excluded from persistent
+  model discovery, SQLAlchemy table compilation and model lists folded from REST
+  config routes. Explicit SQLAlchemy compilation raises `InvalidType`. Repository
+  registration refuses those classes when selecting a store-family builder and
+  still gives an explicit builder precedence. Cache dependency inference requires
+  a Loom model with its own string table name. A non-Loom class or a
+  `LoomStruct` child declaring `__tablename__` no longer yields a tag.
+  Duplicate-table checks use each model's own table name and refuse any model
+  without one.
+  **Migration:** Declare `__tablename__` on any subclass that must be a table.
+  Declare `depends_on` explicitly for a non-Loom child.
+
+- **SQLAlchemy:** Store preparation and Alembic schema loading raise
+  `InvalidType` for relation or projection dependencies assigned to another store.
+  Before registering tables, a managed batch checks roots, discovered models,
+  staged models and their projection targets against the supplied store key.
+  A mismatch reads `<Model> belongs to store '<actual>', but compilation is for
+  store '<supplied>'`. Direct compilation checks store declarations on typed
+  relations and then projections for each discovered model, before resolving
+  untyped relations. For managed compilation, use one batch per metadata.
+  A direct relation without a model annotation always needs `table.column`.
+  Typed relations accept a bare column. For many-to-one it names a column on
+  the owner and that column's `ColumnField` foreign key supplies the target.
+  It raises `InvalidType` if the owner column is absent or has no foreign key to
+  the annotated table. A qualified name must agree with the annotated table.
+  Schema-qualified names match the table's full name.
+  A relation raises `InvalidType` when its target has no table of its own or its
+  join cannot resolve in the compilation. Failed `compile_all` and `compile_model`
+  calls roll back the batch, leaving the previous compilation available. A
+  surviving SQLAlchemy foreign key can refer to a removed table until the
+  corrected batch is retried. Reentrant compilation or reset on the same metadata
+  raises `InvalidUse`. Tables and Core plans are validated before ORM mapping.
+  Each batch owns its SQLAlchemy registry and disposes failed mappings through
+  the registry's public API. ORM mapping errors surface during compilation.
+  When `compile_all` adds relationships to a
+  columns-only `compile_model` mapping, it publishes a new mapper for that table.
+  An unrelated batch keeps a columns-only mapping staged when it has no
+  relationships. An explicit `compile_all(Model)` publishes its Core plan.
+  Many-to-one relations declared with a qualified destination raise `InvalidType`
+  when multiple owner columns declare the referenced foreign key. The error names
+  the candidate columns and suggests declaring the owner column directly.
+  ORM, Core and SQL projection loaders use every resolved join column, including
+  the tenant column on scoped relations. Core follows the referenced unique owner column
+  for one-to-one, one-to-many and many-to-many reads. SQL projections follow the
+  same alternate keys, association links and named owner foreign keys.
+  Self-referential many-to-one relationships load the parent, and self-referential
+  many-to-many relationships use both directed joins through the association table.
+  One-to-one and one-to-many relations raise `InvalidType` when the named target
+  column does not reference the owner. Many-to-many relations require the
+  association model among the roots, and their `foreign_key` names the association
+  column that points at the owner. A link table with two target tables is refused
+  independently of which target models have been compiled. Multiple target
+  foreign-key columns on a link table also raise `InvalidType`. A missing target
+  foreign key, an uncompiled target table, and a missing target column report
+  distinct errors. Reset disposes dependent mappings before their target mappings.
+  **Migration:** Keep related models in one store. Point a relation at the model
+  with the table and build the event from the row. Type a direct relation or
+  write `table.column`. When several owner columns reference the same destination,
+  set `foreign_key` to the bare owner column on each many-to-one relation.
+  Pass association models to compilation and name the
+  owner-link column, either bare or qualified with the association table. Use
+  a separate association table for each owner-to-target pair. After correcting a
+  failed declaration, retry the batch with the same metadata. Use
+  `get_compiled` after `compile_all` to obtain the mapping with relationships.
+
+- **SQLAlchemy:** Generated ORM relationships ignore assignments at flush and
+  `Session.merge()` does not traverse them. When a foreign key still references
+  a parent, the database refuses its deletion unless the constraint declares an
+  applicable delete action. SQLAlchemy previously cleared nullable child foreign keys.
+  **Migration:** Write foreign-key columns, association rows and child rows
+  through their repositories. Set the row's scope when creating it to establish a
+  scope-only relationship. Before deleting a parent, remove its children or
+  clear nullable foreign keys explicitly, or configure a database `ON DELETE`
+  action that matches the intended child lifecycle.
+
+- **repositories:** SQLAlchemy, MongoDB, DynamoDB and the in-memory repository
+  drop relation fields with `UNSET`, `None` or an empty list during `create`,
+  `create_many` and `update`. Any other relation value raises `InvalidUse`
+  naming the offending field and the write route before encoding. The
+  many-to-one diagnostic names the local column for a bare key, or the
+  foreign-key column that references a qualified key.
+  Struct updates use the fields msgspec sends, honoring renamed fields and its
+  default omission rules while preserving the original field values. Array-like
+  structs raise `InvalidUse` on all three operations, including `create` and
+  `create_many`. Writes use declared fields exclusively, with wire tags omitted
+  even if a model uses the same name for a field. In-memory default creation
+  ignores encoded and unknown keys and leaves relations unset. In-memory mapping
+  creates use the supplied id or the repository counter. In-memory updates apply
+  the accepted fields directly and preserve the other stored values. In-memory
+  creators receive the original command after relation validation, and their
+  returned entities follow the same relation policy. A bulk write validates all
+  commands before invoking any creator and stores rows only after the entire
+  batch has been prepared.
+  **Migration:** Send only column values in write commands. Set the owner's
+  foreign-key column, write children directly, or write association rows to
+  change membership.
+
 - **model:** Frozen struct subclasses with no `__post_init__` declaration inherit the
   hook Python lookup selects when it is a Loom hook.
   When lookup selects a foreign hook or finds no hook, Loom uses its redaction-only

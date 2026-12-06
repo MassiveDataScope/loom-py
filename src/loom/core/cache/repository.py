@@ -170,15 +170,19 @@ class _CacheDependencies:
         combines it with the FK column name from ``rel.foreign_key``.
 
         Returns ``None`` when cardinality is not ONE_TO_MANY, when the child
-        type cannot be resolved, or when it has no ``__tablename__``.
+        type cannot be resolved, or when it is not persistible.
         """
         if rel.cardinality is not Cardinality.ONE_TO_MANY:
             return None
         hints = AnnotatedClass(self.model).type_hints()
         child_type = Annotation(hints.get(attr_name)).list_element_type()
-        if child_type is None or not hasattr(child_type, "__tablename__"):
+        if child_type is None:
             return None
-        return self._spec(child_type, rel)
+        child = ModelDeclaration(child_type)
+        if child.persistible_model is None:
+            return None
+        fk_col = rel.foreign_key.rsplit(".", 1)[-1]
+        return f"{child.table_name}:{fk_col}"
 
     def _infer_projection_cache_dep(self, proj: Projection) -> str | None:
         """Auto-infer ``entity:fk_col`` cache spec for a projection loader.
@@ -186,24 +190,19 @@ class _CacheDependencies:
         Looks up the ONE_TO_MANY relation on ``model`` whose child type matches
         the loader's ``model`` attribute, then reuses that relation's FK column.
 
-        Returns ``None`` when the loader has no ``model``, when no matching
-        ONE_TO_MANY relation is found, or when types are unresolvable.
+        Returns ``None`` when the loader names no persistible model or when
+        no matching ONE_TO_MANY relation can be resolved.
         """
         loader_model = resolve_model_reference(getattr(proj.loader, "model", None))
-        if loader_model is None or not hasattr(loader_model, "__tablename__"):
+        if loader_model is None:
             return None
         hints = AnnotatedClass(self.model).type_hints()
         for attr_name, rel in ModelDeclaration(self.model).relations.items():
             if rel.cardinality is not Cardinality.ONE_TO_MANY:
                 continue
             if Annotation(hints.get(attr_name)).list_element_type() is loader_model:
-                return self._spec(loader_model, rel)
+                return self._infer_otm_cache_dep(attr_name, rel)
         return None
-
-    @staticmethod
-    def _spec(child_type: type, relation: Relation) -> str:
-        fk_col = relation.foreign_key.rsplit(".", 1)[-1]
-        return f"{cast(Any, child_type).__tablename__}:{fk_col}"
 
 
 @dataclass(frozen=True, slots=True)

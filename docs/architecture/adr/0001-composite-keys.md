@@ -31,7 +31,18 @@ Three existing defects were found while designing this:
 
 ## Decision
 
+The scoped many-to-one case in defect 1 now uses the full foreign-key
+constraint in both ORM and Core reads. The remaining composite-owner work
+described below is proposed.
+
 ### DSL
+
+For a typed many-to-one relation, set `foreign_key="approver_id"` to name
+the owner column directly. Its `ColumnField(foreign_key="people.id")`
+determines the destination. A relation with `foreign_key="people.id"`
+works when exactly one owner column points to that destination. When both
+`requester_id` and `approver_id` point there, use the bare owner column on
+each relation.
 
 No new argument for relations. The same declarations compile and load
 correctly; loom reads the join columns from the `ForeignKeyConstraint` it
@@ -103,8 +114,9 @@ which depends only on `core.identity`, into `loom.core`.
 Composite keys must keep the loading cost loom has today:
 
 - No lazy loading. ORM relationships stay `lazy="noload"`
-  (`stores/sqlalchemy/schema.py`, `_relationship_kwargs`); reading a relation
-  attribute never issues a query.
+  (`RelationMapping.relationship_for` in
+  [`relations.py`](../../../src/loom/stores/sqlalchemy/relations.py)).
+  Reading a relation attribute never issues a query.
 - One batched query per relation step for a whole page, whatever the number of
   rows: `WHERE (fk_1, fk_2) IN ((…), (…))` replaces `WHERE fk IN (…)`. A page of
   N rows with K relation steps costs 1 + K statements, never 1 + N × K.

@@ -247,6 +247,15 @@ class _NoMainModel(UseCase[Any, None]):
         return None
 
 
+class _AuditEvent(_AuditEntry):
+    pass
+
+
+class _JoinsAuditEvent(_NoMainModel):
+    def __init__(self, entries: Joined[RepoFor[_AuditEvent]]) -> None:
+        self.entries = entries
+
+
 class _JoinsItsOwnStore(UseCase[_Order, None]):
     def __init__(self, orders: Joined[RepoFor[_Order]]) -> None:
         self.orders = orders
@@ -287,6 +296,7 @@ class TestCompiledStores:
             pytest.param(_WriteAuditPlainly, DEFAULT_STORE, frozenset(), id="no-__store__"),
             pytest.param(_NoMainModel, DEFAULT_STORE, frozenset(), id="no-main-model"),
             pytest.param(_WriteBothStores, DEFAULT_STORE, frozenset({AUDIT}), id="joined"),
+            pytest.param(_JoinsAuditEvent, DEFAULT_STORE, frozenset({AUDIT}), id="joined-event"),
             pytest.param(_JoinsItsOwnStore, DEFAULT_STORE, frozenset(), id="joined-primary"),
         ],
     )

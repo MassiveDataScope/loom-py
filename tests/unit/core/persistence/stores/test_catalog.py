@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError
+from loom.core.errors import InvalidType
 from loom.core.model import BaseModel, ColumnField, Integer
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
@@ -13,6 +14,7 @@ from loom.core.stores.catalog import (
     store_of,
 )
 from tests.helpers.store_test_data import StoreTestData
+from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
 
 
 class DefaultRecord(BaseModel):
@@ -230,6 +232,12 @@ class TestStoreCatalog:
             match=r"twice: .*DefaultRecord and .*DefaultRecordCopy",
         ):
             catalog.models_by_store([DefaultRecord, DefaultRecordCopy])
+
+    def test_a_model_without_its_own_table_is_refused(self) -> None:
+        catalog = load_catalog(ConfigContext.from_dict({}))
+
+        with pytest.raises(InvalidType, match=RECORD_EVENT_TABLE_ERROR):
+            catalog.models_by_store([RecordEvent])
 
     def test_two_stores_may_serve_one_table_name(self) -> None:
         catalog = (

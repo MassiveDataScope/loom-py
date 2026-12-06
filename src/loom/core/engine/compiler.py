@@ -24,8 +24,9 @@ from loom.core.errors import UnsupportedBoundaryType
 from loom.core.execution import ExecutionBinding
 from loom.core.job.job import Job
 from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
-from loom.core.model import BaseModel, loom_type
+from loom.core.model import loom_type
 from loom.core.model.inference import resolve_type_hints
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import StoreKey, store_of
 from loom.core.stores.repository.capabilities import (
     BulkCreatable,
@@ -191,7 +192,8 @@ class UseCaseCompiler:
             ExecutionEvent(kind=EventKind.COMPILE_DONE, use_case_name=uc_name)
         )
 
-        primary = _primary_store(use_case_type)
+        declaration = _UseCaseDeclaration(use_case_type)
+        primary = declaration.primary_store
         plan = ExecutionPlan(
             use_case_type=use_case_type,
             param_bindings=tuple(bindings.param_bindings),
@@ -206,7 +208,7 @@ class UseCaseCompiler:
             execution_bindings=tuple(bindings.execution_bindings),
             query_binding=bindings.query_binding,
             primary=primary,
-            joined=_joined_stores(use_case_type) - {primary},
+            joined=declaration.resolve_joined_stores() - {primary},
         )
         use_case_type.__execution_plan__ = plan
         return plan
@@ -445,23 +447,6 @@ class UseCaseCompiler:
         )
 
 
-def _primary_store(use_case_type: type[Compilable]) -> StoreKey:
-    """The ``__store__`` of the use case's main model, else its own, else the default store.
-
-    Raises:
-        CompilationError: When it declares ``__store__`` beside a main model.
-    """
-    model = getattr(use_case_type, "__loom_main_model__", None)
-    if model is None:
-        return store_of(use_case_type)
-    if hasattr(use_case_type, "__store__"):
-        raise CompilationError(
-            f"{use_case_type.__qualname__} declares __store__ but writes to the store of "
-            f"its main model {model.__name__}; remove __store__"
-        )
-    return store_of(model)
-
-
 _REPOSITORY_CONTRACTS: Final = frozenset(
     {
         Readable,
@@ -477,27 +462,54 @@ _REPOSITORY_CONTRACTS: Final = frozenset(
 )
 
 
-def _joined_stores(use_case_type: type[Compilable]) -> frozenset[StoreKey]:
-    """The stores of the ``Joined[...]`` repositories the constructor injects.
+@dataclass(frozen=True, slots=True)
+class _UseCaseDeclaration:
+    """The store declaration of a use case or job."""
 
-    Raises:
-        CompilationError: When a ``Joined[...]`` repository annotation names
-            no model, so its store is unknown.
-    """
-    hints = resolve_type_hints(use_case_type.__init__, include_extras=True)
-    stores: set[StoreKey] = set()
-    for name, hint in hints.items():
-        repository = joined_repository(hint)
-        if repository is None:
-            continue
-        args = get_args(repository)
-        model = args[0] if len(args) == 1 else None
-        contract = get_origin(repository) in _REPOSITORY_CONTRACTS
-        if not (contract and isinstance(model, type) and issubclass(model, BaseModel)):
+    use_case_type: type[Compilable]
+
+    @property
+    def primary_store(self) -> StoreKey:
+        """The ``__store__`` of the use case's main model, else its own, else the default store.
+
+        Raises:
+            CompilationError: When it declares ``__store__`` beside a main model.
+        """
+        model = getattr(self.use_case_type, "__loom_main_model__", None)
+        if model is None:
+            return store_of(self.use_case_type)
+        if hasattr(self.use_case_type, "__store__"):
             raise CompilationError(
-                f"{use_case_type.__qualname__}.__init__: {name}: Joined[{repository!r}] "
-                "must wrap a repository annotation naming its model, such as "
-                "Joined[RepoFor[Model]]"
+                f"{self.use_case_type.__qualname__} declares __store__ but writes to the store of "
+                f"its main model {model.__name__}; remove __store__"
             )
-        stores.add(store_of(model))
-    return frozenset(stores)
+        return store_of(model)
+
+    def resolve_joined_stores(self) -> frozenset[StoreKey]:
+        """The stores of the ``Joined[...]`` repositories the constructor injects.
+
+        Raises:
+            CompilationError: When a ``Joined[...]`` repository annotation names
+                no model, so its store is unknown.
+        """
+        hints = resolve_type_hints(self.use_case_type.__init__, include_extras=True)
+        stores: set[StoreKey] = set()
+        for name, hint in hints.items():
+            repository = joined_repository(hint)
+            if repository is None:
+                continue
+            args = get_args(repository)
+            model = args[0] if len(args) == 1 else None
+            contract = get_origin(repository) in _REPOSITORY_CONTRACTS
+            if not (
+                contract
+                and isinstance(model, type)
+                and ModelDeclaration(model).loom_model is not None
+            ):
+                raise CompilationError(
+                    f"{self.use_case_type.__qualname__}.__init__: {name}: Joined[{repository!r}] "
+                    "must wrap a repository annotation naming its model, such as "
+                    "Joined[RepoFor[Model]]"
+                )
+            stores.add(store_of(model))
+        return frozenset(stores)

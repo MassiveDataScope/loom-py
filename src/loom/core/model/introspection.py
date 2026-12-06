@@ -5,7 +5,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import StrEnum
-from typing import Any, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.class_store import stored_on_class
@@ -31,6 +31,9 @@ from loom.core.model.relation import Relation
 from loom.core.model.scoped import ScopeColumn
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.schema_names import sql_identifier
+
+if TYPE_CHECKING:
+    from loom.core.model.base import BaseModel
 
 
 class PartialKind(StrEnum):
@@ -311,6 +314,8 @@ _PARTITION_KINDS = frozenset({ColumnKind.DATETIME})
 class ModelDeclaration:
     """The fields and metadata a model declares or inherits."""
 
+    STORE_ATTRIBUTE: ClassVar[str] = "__store__"
+
     model: type
 
     def _inherited_metadata(self, attr: str) -> dict[str, Any]:
@@ -355,6 +360,11 @@ class ModelDeclaration:
         return self._inherited_metadata("__loom_projections__")
 
     @property
+    def declares_store(self) -> bool:
+        """Whether the model declares or inherits an explicit store key."""
+        return hasattr(self.model, self.STORE_ATTRIBUTE)
+
+    @property
     def id_attributes(self) -> tuple[str, ...]:
         """The names of the primary-key fields, in declaration order.
 
@@ -371,11 +381,52 @@ class ModelDeclaration:
         """The name of the first primary-key field."""
         return self.id_attributes[0]
 
+    def single_id_attribute(self, *, why_single: str) -> str:
+        """Return the sole primary-key field for a store that keys by one value.
+
+        Raises:
+            InvalidValue: If the model declares no primary-key field.
+            ConfigError: If the primary key is composite.
+        """
+        from loom.core.config.errors import ConfigError
+
+        names = self.id_attributes
+        match names:
+            case (name,):
+                return name
+            case _:
+                raise ConfigError(
+                    f"{self.model.__qualname__} has the composite primary key "
+                    f"({', '.join(names)}); {why_single}, so declare a single primary key"
+                )
+
+    @property
+    def loom_model(self) -> type[BaseModel] | None:
+        """The model if it subclasses Loom's BaseModel."""
+        from loom.core.model.base import BaseModel
+
+        return self.model if issubclass(self.model, BaseModel) else None
+
+    @property
+    def persistible_model(self) -> type[BaseModel] | None:
+        """The Loom model if it declares its own string table name."""
+        return self.loom_model if self._own_table_name is not None else None
+
+    @property
+    def _own_table_name(self) -> str | None:
+        """The string table name declared in the class body, if any."""
+        table = vars(self.model).get("__tablename__")
+        return table if isinstance(table, str) else None
+
     @property
     def table_name(self) -> str:
-        """The ``__tablename__`` declared on the model."""
-        table = getattr(self.model, "__tablename__", None)
-        if not isinstance(table, str):
+        """The model's own table name.
+
+        Raises:
+            InvalidType: If the model declares no string table name of its own.
+        """
+        table = self._own_table_name
+        if table is None:
             raise InvalidType(f"{self.model.__name__} does not declare __tablename__")
         return table
 

@@ -36,7 +36,7 @@ from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import make
 from loom.testing.overrides import Override
-from tests.unit.core._doubles import RepositoryRegistrationFactory
+from tests.unit.core._doubles import RecordEvent, RepositoryRegistrationFactory
 from tests.unit.core.repository._doubles import (
     ORDER_MODELS,
     BulkOrderRepository,
@@ -285,6 +285,18 @@ class TestRepositoryRegistration:
         repository = spec.provider(LoomContainer(), selected)()
 
         assert (type(repository), dict(builder.builds)) == expected
+
+    def test_store_builder_refuses_a_model_without_its_own_table(
+        self, builder: CountingBuilder
+    ) -> None:
+        registration = make(
+            RepositoryRegistration, model=RecordEvent, repository_type=RegisteredOrderRepository
+        )
+
+        with pytest.raises(
+            InvalidType, match="^BulkOrderRepository cannot serve non-persistible type RecordEvent$"
+        ):
+            registration.builder_for(builder, BulkOrderRepository)
 
 
 class TestRepositoryRegistrationModule:

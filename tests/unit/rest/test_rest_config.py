@@ -25,6 +25,7 @@ from loom.rest.config import (
 from loom.rest.fastapi.runtime import served_routes
 from loom.rest.model import ALL, RestInterface, RestRoute
 from tests.helpers.composition import composition_project
+from tests.unit.core._doubles import RecordEvent
 
 _MODULE = __name__
 _AGENTS_SO_THE_SCAN_IS_NOT_EMPTY = "agents/*.yaml"
@@ -75,6 +76,11 @@ class CheckDraft(UseCase[TicketDraft, bool]):
         return True
 
 
+class ReadRecordEvent(UseCase[RecordEvent, bool]):
+    async def execute(self, **kwargs: Any) -> bool:
+        return True
+
+
 class NotAUseCase:
     """A plain class the ``use_case`` reference must not accept."""
 
@@ -86,6 +92,7 @@ class TestModelsOfConfigInterfaces:
             pytest.param([FindTicket, FindTicketAgain], (Ticket,), id="shared-model"),
             pytest.param([FindTicketUnresolved], (), id="unresolved-model"),
             pytest.param([CheckDraft], (), id="struct-that-is-not-a-model"),
+            pytest.param([ReadRecordEvent], (), id="model-without-own-table"),
         ],
     )
     def test_the_use_cases_and_their_models_are_composed(
