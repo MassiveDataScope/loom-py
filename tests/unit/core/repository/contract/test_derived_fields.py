@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from loom.core.command import Command
-from loom.core.errors import BoundaryValidationError
+from loom.core.errors import InvalidUse
 from loom.core.model import ColumnField, KeyHash
 from loom.core.stores.repository import Creatable, Readable, Updatable
 from loom.testing import make
@@ -60,14 +60,9 @@ class TestContractDerivedField:
         async with open_repository(AcmeContractCodedListing) as listings:
             created = await listings.create(_NORTH)
 
-            with pytest.raises(BoundaryValidationError) as raised:
+            with pytest.raises(InvalidUse, match="listing_key: cannot change derived key"):
                 await listings.update(created.id, make(UpdateListingKey, listing_key="chosen"))
 
-            assert (raised.value.message, raised.value.violations) == (
-                "AcmeContractCodedListing.id is derived from its business key, so (listing_key) "
-                "cannot be updated; create a new row instead",
-                (("listing_key", "is derived from the business key"),),
-            )
             assert await listings.get_by_id(created.id) == created
 
     async def test_unrelated_update_preserves_the_derived_field(

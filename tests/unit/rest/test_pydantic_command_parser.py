@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import msgspec
 import pydantic
 import pytest
 
@@ -66,12 +67,18 @@ class TestParse:
                 id="create",
             ),
             pytest.param(
-                UpdateUser, {"email": "new@b.com"}, {"name": None, "tenant_id": ""}, id="patch"
+                UpdateUser,
+                {"email": "new@b.com"},
+                {"name": msgspec.UNSET, "tenant_id": ""},
+                id="patch",
             ),
         ],
     )
     def test_decodes_registered_schema_and_tracks_payload_fields(
-        self, command: type[Command], payload: dict[str, str], defaults: dict[str, str | None]
+        self,
+        command: type[Command],
+        payload: dict[str, str],
+        defaults: dict[str, str | msgspec.UnsetType],
     ) -> None:
         adapter = PydanticCommandParser()
         adapter.register(command)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.command import Command
-from loom.core.errors import Conflict
+from loom.core.errors import InvalidValue
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 
 from ._doubles import AcmeAsset
@@ -38,9 +38,9 @@ class TestCreateKeepsFieldDefaults:
         assert [row.fields_present for row in created] == [[], []]
 
 
-class TestNotNullViolationNamesItsColumn:
+class TestMissingRequiredColumn:
     async def test_create_names_the_column_that_is_required(
         self, asset_repository: SQLAlchemyRepository[AcmeAsset, int]
     ) -> None:
-        with pytest.raises(Conflict, match=r"^A required field is missing \(name\)\.$"):
+        with pytest.raises(InvalidValue, match=r"required columns missing: name$"):
             await asset_repository.create(CreateNamelessAsset())

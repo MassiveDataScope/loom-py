@@ -9,7 +9,7 @@ import msgspec
 import pytest
 
 from loom.core.config import ConfigError
-from loom.core.errors import BoundaryValidationError, Conflict
+from loom.core.errors import Conflict, InvalidUse, InvalidValue
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
@@ -51,7 +51,7 @@ class TestContractDerivedKey:
         empty = make(CreateListing, portal="north", external_id="", id=None)
 
         async with open_repository(AcmeContractListing) as listings:
-            with pytest.raises(BoundaryValidationError, match="'external_id' has no value"):
+            with pytest.raises(InvalidValue, match="'external_id' has no value"):
                 await (listings.create_many([empty]) if many else listings.create(empty))
 
     async def test_create_fills_the_id_the_business_key_derives(
@@ -83,9 +83,7 @@ class TestContractDerivedKey:
         require(case, Creatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
-            with pytest.raises(
-                BoundaryValidationError, match=r"AcmeContractListing\.id is derived from"
-            ):
+            with pytest.raises(InvalidValue, match=r"AcmeContractListing\.id is derived from"):
                 await listings.create(
                     CreateListing(portal="idealista", external_id="123", id="chosen")
                 )
@@ -112,7 +110,7 @@ class TestContractDerivedKey:
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create(_IDEALISTA)
 
-            with pytest.raises(BoundaryValidationError, match=r"\(portal\) cannot be updated"):
+            with pytest.raises(InvalidUse, match="cannot change derived key"):
                 await listings.update(created.id, UpdateListing(portal="fotocasa"))
 
             assert await listings.get_by_id(created.id) == created
@@ -224,9 +222,7 @@ class TestContractCreateCheckpoint:
         msgspec.structs.force_setattr(listing, "external_id", "999")
 
         async with open_repository(AcmeContractListing) as listings:
-            with pytest.raises(
-                BoundaryValidationError, match=r"AcmeContractListing\.id is derived from"
-            ):
+            with pytest.raises(InvalidValue, match=r"AcmeContractListing\.id is derived from"):
                 await listings.create(listing)
 
             assert await listings.get_by_id(_DERIVED_ID) is None
@@ -237,7 +233,7 @@ class TestContractCreateCheckpoint:
         require(case, Creatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
-            with pytest.raises(BoundaryValidationError, match="'external_id' is missing"):
+            with pytest.raises(InvalidValue, match="'external_id' is missing"):
                 await listings.create(PartialListing(portal="idealista"))
 
     async def test_create_many_refuses_a_row_missing_a_business_key_field_and_stores_nothing(
@@ -246,7 +242,7 @@ class TestContractCreateCheckpoint:
         require(case, BulkCreatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
-            with pytest.raises(BoundaryValidationError, match="'external_id' is missing"):
+            with pytest.raises(InvalidValue, match="'external_id' is missing"):
                 await listings.create_many([_IDEALISTA, PartialListing(portal="fotocasa")])
 
             assert await listings.get_by_id(_DERIVED_ID) is None
@@ -267,64 +263,52 @@ class TestContractUniqueBusinessKey:
             with pytest.raises(Conflict):
                 await slots.create(CreateSlot(id=str(uuid4()), portal="idealista", slot=1))
 
-    async def test_ignore_drops_the_rows_whose_business_key_exists(
+    async def test_G2b_ignore_refuses_an_existing_business_key(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, BulkCreatable, Creatable)
         _require_unique(case)
 
         async with open_repository(AcmeContractSlot) as slots:
-            await slots.create(CreateSlot(id=str(uuid4()), portal="idealista", slot=1))
+            await slots.create(make(CreateSlot, id="first", portal="north", slot=1))
 
+            with pytest.raises(Conflict):
+                await slots.create_many(
+                    [make(CreateSlot, id="second", portal="north", slot=1)],
+                    on_conflict=OnConflict.IGNORE,
+                )
+
+    async def test_G2b_ignore_skips_a_primary_key_even_with_a_business_key(
+        self, case: BackendCase, open_repository: OpenRepository
+    ) -> None:
+        _require_unique(case)
+
+        async with open_repository(AcmeContractSlot) as slots:
             created = await slots.create_many(
                 [
-                    CreateSlot(id=str(uuid4()), portal="idealista", slot=1),
-                    CreateSlot(id=str(uuid4()), portal="idealista", slot=2),
-                    CreateSlot(id=str(uuid4()), portal="idealista", slot=2),
+                    make(CreateSlot, id="first", portal="north", slot=1),
+                    make(CreateSlot, id="first", portal="north", slot=2),
                 ],
                 on_conflict=OnConflict.IGNORE,
             )
 
-        assert [row.slot for row in created] == [2]
+        assert [row.slot for row in created] == [1]
 
-    async def test_ignore_conflicts_on_a_primary_key_outside_the_business_key(
-        self, case: BackendCase, open_repository: OpenRepository
+    async def test_G2e_update_to_an_occupied_business_key_is_refused(
+        self, case: BackendCase, open_repository: OpenRepository, stored_row: Any
     ) -> None:
-        require(case, BulkCreatable, Readable)
         _require_unique(case)
 
         async with open_repository(AcmeContractSlot) as slots:
-            with pytest.raises(Conflict):
-                await slots.create_many(
-                    [
-                        CreateSlot(id="1", portal="idealista", slot=1),
-                        CreateSlot(id="1", portal="idealista", slot=2),
-                    ],
-                    on_conflict=OnConflict.IGNORE,
-                )
-
-            assert await slots.get_by_id("1") is None
-
-    async def test_ignore_conflicts_on_a_stored_primary_key_and_keeps_the_stored_row(
-        self, case: BackendCase, open_repository: OpenRepository
-    ) -> None:
-        require(case, BulkCreatable, Creatable, Readable)
-        _require_unique(case)
-
-        async with open_repository(AcmeContractSlot) as slots:
-            stored = await slots.create(CreateSlot(id="1", portal="idealista", slot=1))
+            await slots.create_many(
+                [
+                    make(CreateSlot, id="first", portal="north", slot=1),
+                    make(CreateSlot, id="second", portal="north", slot=2),
+                ]
+            )
 
             with pytest.raises(Conflict):
-                await slots.create_many(
-                    [
-                        CreateSlot(id="2", portal="idealista", slot=2),
-                        CreateSlot(id="1", portal="idealista", slot=3),
-                    ],
-                    on_conflict=OnConflict.IGNORE,
-                )
-
-            assert await slots.get_by_id("1") == stored
-            assert await slots.get_by_id("2") is None
+                await slots.update("second", {"slot": 1})
+            assert (await stored_row(slots, "second"))["slot"] == 2
 
     async def test_create_does_not_overwrite_a_stored_primary_key(
         self, case: BackendCase, open_repository: OpenRepository

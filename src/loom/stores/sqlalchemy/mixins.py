@@ -3,18 +3,20 @@ from __future__ import annotations
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from itertools import groupby
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast
 
 import msgspec
-from sqlalchemy import and_, exists, func, insert, inspect, select, tuple_
+from sqlalchemy import and_, exists, func, insert, inspect, null, select, tuple_
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.errors import InvalidUse, UnknownKey, UnsupportedQuery
-from loom.core.errors.codes import ErrorCode
 from loom.core.model.convert import to_column_value, to_struct
-from loom.core.model.introspection import ModelDeclaration, ModelKeys
+from loom.core.model.enums import StoreFill
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository import (
     CursorCodec,
     CursorResult,
@@ -34,7 +36,6 @@ from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
 from loom.stores.sqlalchemy.transactional import record_mutation
 from loom.stores.sqlalchemy.values import (
-    check_time_offsets,
     is_json_column,
     to_comparison_value,
 )
@@ -64,7 +65,6 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
     _output_sa_columns: tuple[Any, ...] | None = None
     _core_model: Any | None = None
     _relations_cache: dict[str, Any] | None = None
-    _onupdate_columns: dict[str, Any] | None = None
 
     def _init_struct_model(self) -> None:
         """Resolve SA model and metadata from a Struct-based model definition."""
@@ -75,7 +75,9 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
                 f"Model {self.model.__name__} has not been compiled. "
                 f"Call compile_model() or compile_all() before creating a repository."
             )
-        self._writes = RecordWrites(self.model, encode_struct=self._checked_columns)
+        self._writes = RecordWrites(
+            self.model, frozenset({StoreFill.GENERATED_ID, StoreFill.NOW, StoreFill.UUID4})
+        )
         self._sa_model = sa
         self._id_attrs = ModelDeclaration(self.model).id_attributes
         column_fields = ModelDeclaration(self.model).column_fields
@@ -99,12 +101,6 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         )
         self._all_sa_column_keys = tuple(col.key for col in sa_mapper.column_attrs)
         self._output_sa_columns = tuple(getattr(sa, key) for key in self._output_column_keys)
-        self._onupdate_columns = {
-            col_attr.key: col.onupdate.arg
-            for col_attr in sa_mapper.column_attrs
-            for col in col_attr.columns
-            if col.onupdate is not None
-        }
 
     @property
     def _effective_sa_model(self) -> type[Any]:
@@ -124,9 +120,13 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
             return self._core_model
         raise InvalidUse("Core model metadata is not initialized")
 
-    def create_object(self, data: msgspec.Struct) -> Any:
+    def create_object(self, data: msgspec.Struct | Mapping[str, Any]) -> Any:
         """Create a model instance from a struct without persisting it."""
-        return self._effective_sa_model(**self._creation_values(data))
+        write = self._writes.creation(data)
+        values = self._encode_columns(write.values)
+        return self._effective_sa_model(
+            **{name: null() if value is None else value for name, value in values.items()}
+        )
 
     @property
     def entity_name(self) -> str:
@@ -159,34 +159,12 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         """Return the primary key of *obj* in the form :meth:`_id_values` accepts."""
         return self._primary_key.id_of(obj)
 
-    def _serialize_input(self, data: msgspec.Struct | dict[str, Any]) -> dict[str, Any]:
-        """Prepare a patch and encode its SQL column values."""
-        return self._writes.update_values(data)
-
-    def _creation_values(self, data: msgspec.Struct | dict[str, Any]) -> dict[str, Any]:
-        """Return the column values to insert for *data*, keyed by internal field name.
-
-        A struct includes scalar defaults and its derived id. Both input forms
-        go through the model's relation write policy.
-        """
-        return self._writes.creation_values(data)
-
-    def _checked_columns(self, values: dict[str, Any]) -> dict[str, Any]:
-        """Encode the JSON columns of *values* and check the time offsets of its columns."""
-        values = self._encode_json_columns(to_column_value(values))
-        sa_model = self._effective_sa_model
-        names = (self._column_field_names or frozenset()).intersection(values)
-        check_time_offsets(
-            ((getattr(sa_model, name), values[name]) for name in names),
-            code=ErrorCode.BOUNDARY_VALIDATION,
-        )
-        return values
-
-    def _encode_json_columns(self, values: dict[str, Any]) -> dict[str, Any]:
-        """Reduce JSON-column payloads to JSON-serialisable builtins."""
-        for key in self._json_column_names.intersection(values):
-            values[key] = to_column_value(values[key], json=True)
-        return values
+    def _encode_columns(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        """Encode decided values in the form their SQL types bind."""
+        return {
+            name: to_column_value(value, json=name in self._json_column_names)
+            for name, value in values.items()
+        }
 
     def _column_for_field(self, field: str) -> Any:
         """Resolve a model column attribute by field name.
@@ -298,12 +276,14 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
 class SQLAlchemyCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
     """Mixin providing the ``create`` operation for SQLAlchemy repositories."""
 
-    async def create(self, data: msgspec.Struct) -> OutputT:
+    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
         """Persist one entity and return its output struct."""
-        serialized = self._creation_values(data)
+        obj = self.create_object(data)
         async with self._session_scope(write=True) as scoped_session:
-            sa_model = self._effective_sa_model
-            obj = sa_model(**serialized)
+            state = inspect(obj)
+            changed = frozenset(
+                name for name in self._output_column_keys or () if name in state.dict
+            )
             scoped_session.add(obj)
             await scoped_session.flush()
             await scoped_session.refresh(obj)
@@ -313,7 +293,7 @@ class SQLAlchemyCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
                     entity=self.entity_name,
                     op="create",
                     ids=(self._key_of(obj),),
-                    changed_fields=frozenset(serialized.keys()),
+                    changed_fields=changed,
                     tags=self._mutation_tags(obj),
                 )
             )
@@ -324,29 +304,20 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
     """Mixin providing the ``create_many`` operation for SQLAlchemy repositories."""
 
     async def create_many(
-        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
+        self,
+        data: Sequence[msgspec.Struct | Mapping[str, Any]],
+        *,
+        on_conflict: OnConflict = OnConflict.ERROR,
     ) -> tuple[OutputT, ...]:
-        """Persist the entities in *data*, all in one transaction.
+        """Validate the entire batch and persist it in one transaction.
 
-        The batch is written with multi-row INSERTs, as many rows per
-        statement as the dialect's ``insertmanyvalues_max_parameters`` allows,
-        one parameter per table column and row. A row that omits a column
-        supplied by another row gets that column's Python-side default when
-        it has one and ``NULL`` otherwise; when such a column has only a
-        server default, the batch is inserted row by row instead so the
-        server default applies, then re-selected in one query. Dialects with
-        ``INSERT ... RETURNING`` read the rows back from the same statements,
-        relying on the database returning them in ``VALUES`` order (SQLite and
-        PostgreSQL do); the others flush the rows and re-select them by
-        primary key. With ``IGNORE`` the statement is ``INSERT ... ON CONFLICT
-        (<business key, else primary key>) DO NOTHING``, so any other constraint still raises.
-        An empty *data* returns ``()`` without touching the database.
+        Rows with the same adjacent column shape share an INSERT, preserving
+        input order and allowing each omitted destination value to fill. With
+        ``IGNORE``, an existing primary key is skipped.
 
         Args:
-            data: Command structs to persist.
-            on_conflict: Whether a business key (a primary key when the model
-                declares none) that already exists raises (``ERROR``) or
-                skips its row (``IGNORE``).
+            data: Commands to persist.
+            on_conflict: Whether an existing primary key raises or is skipped.
 
         Returns:
             The inserted output structs in input order: one per input with
@@ -356,28 +327,28 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
             Conflict: On a constraint violation, including an existing
                 primary key with ``ERROR``.
             UnsupportedQuery: With ``IGNORE``, on a dialect other than
-                PostgreSQL and SQLite or when the batch needs the row-by-row
-                path.
+                PostgreSQL and SQLite or on a dialect without RETURNING.
         """
-        rows = [self._insert_values(item) for item in data]
+        rows = [self._encode_columns(self._writes.creation(item).values) for item in data]
         if not rows:
             return ()
-        partial = self._partial_keys(rows)
         async with self._session_scope(write=True) as scoped_session:
-            dialect_name = scoped_session.get_bind().dialect.name
+            dialect = scoped_session.get_bind().dialect
             statement = (
-                self._insert_statement(dialect_name, on_conflict)
-                if self._single_statement_applies(scoped_session, partial)
+                self._insert_statement(dialect.name, on_conflict)
+                if dialect.insert_returning
                 else None
             )
             if statement is not None:
-                objs = await self._insert_returning(
-                    scoped_session, statement, self._normalize_rows(rows, partial)
-                )
+                objs = []
+                for _, group in groupby(rows, key=frozenset):
+                    objs.extend(
+                        await self._insert_returning(scoped_session, statement, list(group))
+                    )
             elif on_conflict is OnConflict.IGNORE:
                 raise UnsupportedQuery(
-                    "create_many(on_conflict=IGNORE) needs INSERT ... ON CONFLICT DO NOTHING "
-                    "RETURNING and no omitted column that only has a server default",
+                    "create_many(on_conflict=IGNORE) needs "
+                    "INSERT ... ON CONFLICT DO NOTHING RETURNING",
                     backend=self.backend_name,
                     model=self.model.__qualname__,
                 )
@@ -387,46 +358,28 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
                 self._record_bulk_create(objs, rows)
             return tuple(cast(OutputT, self._to_output(obj)) for obj in objs)
 
-    def _insert_values(self, item: msgspec.Struct) -> dict[str, Any]:
-        """Return the non-``None`` column values of *item* keyed by internal field name."""
-        return {
-            key: value for key, value in self._creation_values(item).items() if value is not None
-        }
-
-    def _partial_keys(self, rows: list[dict[str, Any]]) -> set[str]:
-        """Return the keys that some rows supply and others omit."""
-        key_sets = [set(row) for row in rows]
-        union: set[str] = set().union(*key_sets)
-        common = key_sets[0].intersection(*key_sets[1:])
-        return union - common
-
-    def _single_statement_applies(self, session: AsyncSession, partial: set[str]) -> bool:
-        """True when RETURNING is available and no partial column relies on a server default."""
-        columns = self._effective_sa_model.__table__.c
-        server_only = any(
-            columns[key].default is None and columns[key].server_default is not None
-            for key in partial
-        )
-        return bool(session.get_bind().dialect.insert_returning) and not server_only
-
-    def _normalize_rows(
-        self, rows: list[dict[str, Any]], partial: set[str]
-    ) -> list[dict[str, Any]]:
-        """Add ``None`` for omitted columns that have neither a Python-side nor a server default."""
-        columns = self._effective_sa_model.__table__.c
-        gaps = {
-            key: None
-            for key in partial
-            if columns[key].default is None and columns[key].server_default is None
-        }
-        return [{**gaps, **row} for row in rows]
-
     async def _insert_returning(
         self, session: AsyncSession, statement: Any, rows: list[dict[str, Any]]
     ) -> list[Any]:
         """Insert *rows* with *statement*, chunk by chunk, and return the inserted rows."""
+        if isinstance(statement, sqlite.Insert) and not rows[0]:
+            inserted = []
+            for _ in rows:
+                try:
+                    result = await session.execute(
+                        insert(self._effective_sa_model).returning(self._effective_sa_model)
+                    )
+                except IntegrityError as exc:
+                    if getattr(exc.orig, "sqlite_errorname", None) not in {
+                        "SQLITE_CONSTRAINT_PRIMARYKEY",
+                        "SQLITE_CONSTRAINT_ROWID",
+                    }:
+                        raise
+                else:
+                    inserted.extend(result.scalars())
+            return inserted
         budget = session.get_bind().dialect.insertmanyvalues_max_parameters
-        size = max(1, budget // len(self._effective_sa_model.__table__.c))
+        size = max(1, budget // len(rows[0])) if rows[0] else 1
         objs: list[Any] = []
         for start in range(0, len(rows), size):
             result = await session.execute(statement.values(rows[start : start + size]))
@@ -451,20 +404,18 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
                 ignoring = sqlite.insert(sa_model)
             case _:
                 return None
-        return ignoring.on_conflict_do_nothing(index_elements=self._conflict_target()).returning(
+        return ignoring.on_conflict_do_nothing(index_elements=self._id_columns()).returning(
             sa_model
         )
-
-    def _conflict_target(self) -> list[Any]:
-        """Return the columns whose duplicates ``IGNORE`` skips: business key, else primary key."""
-        sa_model = self._effective_sa_model
-        return [getattr(sa_model, name) for name in ModelKeys.of(self.model).conflict]
 
     async def _insert_and_reselect(
         self, session: AsyncSession, rows: list[dict[str, Any]]
     ) -> list[Any]:
         sa_model = self._effective_sa_model
-        objs = [sa_model(**row) for row in rows]
+        objs = [
+            sa_model(**{name: null() if value is None else value for name, value in row.items()})
+            for row in rows
+        ]
         session.add_all(objs)
         await session.flush()
         ids = [self._key_of(obj) for obj in objs]
@@ -702,7 +653,7 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
 class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
     """Mixin providing the ``update`` operation for SQLAlchemy repositories."""
 
-    async def update(self, obj_id: IdT, data: msgspec.Struct | dict[str, Any]) -> OutputT | None:
+    async def update(self, obj_id: IdT, data: msgspec.Struct | Mapping[str, Any]) -> OutputT | None:
         """Apply partial updates using UPDATE RETURNING and return the updated output struct.
 
         Executes a single round-trip ``UPDATE ... RETURNING`` statement instead of
@@ -718,28 +669,23 @@ class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
             The updated entity output struct, or ``None`` if not found.
 
         Raises:
-            ValueError: If the key is composite and *obj_id* does not hold
+            InvalidUse: If the key is composite and *obj_id* does not hold
                 every key value.
         """
-        serialized = self._serialize_input(data)
-        self._writes.refuse_key_change(serialized)
-        id_attrs = self._effective_id_attributes
-        values = {key: val for key, val in serialized.items() if key not in id_attrs}
-        full_values = {**values, **(self._onupdate_columns or {})}
-        identity = self._id_values(obj_id)
-
+        write = self._writes.patch(obj_id, data)
+        values = self._encode_columns(write.values)
         async with self._session_scope(write=True) as scoped_session:
             sa_model = self._effective_sa_model
-            if not full_values:
-                raw = await scoped_session.get(sa_model, identity)
+            if write.is_empty:
+                raw = await scoped_session.get(sa_model, self._id_values(obj_id))
                 return cast(OutputT, self._to_output(raw)) if raw is not None else None
 
             stmt = (
                 sa_update(sa_model)
                 .where(self._id_clause(obj_id))
-                .values(**full_values)
+                .values({**values, **dict.fromkeys(write.store_fills, func.now())})
                 .returning(sa_model)
-                .execution_options(synchronize_session=False)
+                .execution_options(synchronize_session=False, populate_existing=True)
             )
             obj = (await scoped_session.execute(stmt)).scalars().one_or_none()
             if obj is None:

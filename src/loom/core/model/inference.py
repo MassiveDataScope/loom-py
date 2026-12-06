@@ -7,6 +7,8 @@ back undeclared with its reason. JSON fields carry the shape of what they store.
 
 from __future__ import annotations
 
+import sys
+import typing
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -50,6 +52,36 @@ from loom.core.model.types import (
     Time,
     Uuid,
 )
+
+if sys.version_info >= (3, 14):
+    import annotationlib
+
+
+class ClassAnnotations:
+    """Read and resolve annotations before a struct metaclass consumes the namespace."""
+
+    def __init__(self, namespace: dict[str, Any]) -> None:
+        self.hints: dict[str, Any] = namespace.get("__annotations__", {})
+        if "__annotations__" not in namespace and sys.version_info >= (3, 14):
+            annotate = annotationlib.get_annotate_from_class_namespace(namespace)
+            if annotate is not None:
+                namespace.pop("__annotate__", None)
+                namespace.pop("__annotate_func__", None)
+                self.hints = annotationlib.call_annotate_function(
+                    annotate, annotationlib.Format.VALUE
+                )
+
+        module = sys.modules.get(namespace.get("__module__", ""))
+        self._scope = {"typing": typing, **(vars(module) if module else {}), **namespace}
+
+    def resolve(self, annotation: Any) -> Any:
+        """Resolve a class-body annotation in its module and class scope."""
+        if not isinstance(annotation, str):
+            return annotation
+        holder = type("_AnnotationHolder", (), {"__annotations__": {"annotation": annotation}})
+        return get_type_hints(
+            holder, globalns=self._scope, localns=self._scope, include_extras=True
+        )["annotation"]
 
 
 def resolve_type_hints(obj: Any, *, include_extras: bool = False) -> dict[str, Any]:
@@ -243,8 +275,11 @@ class Annotation:
         """The hint with *absent* dropped from its Union; ``Any`` when nothing else remains.
 
         The hint comes back unchanged when it is not a Union, unless it is *absent* itself.
-        A Union is rebuilt from the members left.
+        A Union is rebuilt from the members left, retaining Annotated metadata.
         """
+        if get_origin(self.hint) is Annotated:
+            inner, *metadata = get_args(self.hint)
+            return Annotated[Annotation(inner).without(absent), *metadata]
         if self.hint is absent:
             return Any
         members = self.members

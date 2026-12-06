@@ -52,6 +52,7 @@ _SERVER_SELECTION_TIMEOUT_MS = 2_000
 open_repository = contract.open_repository
 repository = contract.repository
 seeded = contract.seeded
+stored_row = contract.stored_row
 
 
 @dataclass(frozen=True)

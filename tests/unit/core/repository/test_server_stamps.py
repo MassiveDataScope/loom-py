@@ -1,62 +1,35 @@
-"""``ServerStamps`` stamps the fields a store fills with the current time."""
+"""Operation-specific fills in the compiled record contract."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 
-from loom.core.model import BaseModel, ColumnField, CreatedAtField, UpdatedAtField
-from loom.core.stores.repository.record import ServerStamps
+from loom.core.model import StoreFill
+from loom.core.stores.repository.record import RecordWrites
+from loom.testing import make
 
-_NOW = datetime(2026, 1, 2, tzinfo=UTC)
-_LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
-
-
-class _Note(BaseModel):
-    __tablename__ = "server_stamps_notes"
-
-    key: str = ColumnField(primary_key=True, length=16)
-    body: str = ColumnField(length=16)
-    created_at: datetime | None = CreatedAtField()
-    updated_at: datetime | None = UpdatedAtField()
+from .contract.conftest import StampedRecord
 
 
-class TestServerStamps:
-    @pytest.fixture
-    def stamps(self) -> ServerStamps:
-        return ServerStamps.of(_Note)
-
+class TestRecordFills:
     @pytest.mark.parametrize(
-        ("values", "expected"),
+        ("command", "columns"),
         [
-            ({"body": "b"}, {"body": "b", "created_at": _NOW, "updated_at": _NOW}),
-            (
-                {"body": "b", "created_at": None},
-                {"body": "b", "created_at": _NOW, "updated_at": _NOW},
-            ),
-            (
-                {"body": "b", "created_at": _LONG_AGO},
-                {"body": "b", "created_at": _LONG_AGO, "updated_at": _NOW},
-            ),
+            pytest.param({}, {}, id="C7"),
+            pytest.param({"label": "revised"}, {"updated_at": StoreFill.NOW}, id="A7"),
         ],
-        ids=["absent", "none", "supplied"],
     )
-    def test_create_stamps_fill_only_the_empty_fields(
-        self, stamps: ServerStamps, values: dict[str, Any], expected: dict[str, Any]
+    def test_patch_only_requests_fills_for_a_write(
+        self, command: dict[str, str], columns: dict[str, StoreFill]
     ) -> None:
-        assert stamps.with_create_stamps(values, _NOW) == expected
+        writes = make(RecordWrites, model=StampedRecord, generators=frozenset({StoreFill.NOW}))
 
-    def test_update_stamps_overwrite_what_the_changes_send(self, stamps: ServerStamps) -> None:
-        changes = {"body": "b", "updated_at": _LONG_AGO}
+        assert writes.patch(1, command).store_fills == columns
 
-        assert stamps.with_update_stamps(changes, _NOW) == {"body": "b", "updated_at": _NOW}
+    def test_E2_store_fills_are_omitted_from_input(self) -> None:
+        writes = make(RecordWrites, model=StampedRecord, generators=frozenset({StoreFill.NOW}))
+        supplied = {"id": 1, "label": "new", "created_at": datetime(2000, 1, 1, tzinfo=UTC)}
 
-    def test_stamping_returns_a_copy(self, stamps: ServerStamps) -> None:
-        values = {"body": "b"}
-
-        stamps.with_create_stamps(values, _NOW)
-        stamps.with_update_stamps(values, _NOW)
-
-        assert values == {"body": "b"}
+        assert writes.creation(supplied).values == {"id": 1, "label": "new"}

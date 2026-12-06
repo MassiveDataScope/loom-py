@@ -121,7 +121,7 @@ class GeneratedCrud:
         excluded: set[str] = set()
         for name, info in ModelDeclaration(self._model).column_fields.items():
             f = info.field
-            if f.primary_key or f.key_fill is not None:
+            if f.primary_key or f.fill_on_create is not None or f.derived is not None:
                 excluded.add(name)
         return frozenset(excluded)
 
@@ -151,17 +151,7 @@ class GeneratedCrud:
             elif default is msgspec.UNSET:
                 default = msgspec.NODEFAULT
             field_defs.append((name, hints[name], default))
-        return cast(
-            type[Command],
-            msgspec.defstruct(
-                f"{model.__name__}CreateInput",
-                field_defs,
-                bases=(Command,),
-                module=__name__,
-                kw_only=True,
-                frozen=True,
-            ),
-        )
+        return Command.define(f"{model.__name__}CreateInput", field_defs, module=__name__)
 
     def update_input(self) -> type[Command]:
         """Derive a ``{ModelName}UpdateInput`` command with all writable fields optional.
@@ -183,17 +173,7 @@ class GeneratedCrud:
             for name in (sf.name,)
             if name in writable_names and name in hints
         ]
-        return cast(
-            type[Command],
-            msgspec.defstruct(
-                f"{model.__name__}UpdateInput",
-                field_defs,
-                bases=(Command,),
-                module=__name__,
-                kw_only=True,
-                frozen=True,
-            ),
-        )
+        return Command.define(f"{model.__name__}UpdateInput", field_defs, module=__name__)
 
     def _make_create(self, create_input: type[Any]) -> type[UseCase[Any, Any]]:
         """Generate a UseCase that creates a new entity via the main repository.

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.errors import Conflict
+from loom.core.errors import Conflict, InvalidUse
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
@@ -31,6 +31,15 @@ def _require_composite(case: BackendCase) -> None:
 
 
 class TestContractCompositeKey:
+    async def test_G2f_patch_refuses_the_wrong_arity(
+        self, case: BackendCase, open_repository: OpenRepository
+    ) -> None:
+        if not case.composite_keys:
+            pytest.skip("store requires single-column keys")
+        async with open_repository(AcmeContractLine) as lines:
+            with pytest.raises(InvalidUse, match="pass a tuple of 2 values"):
+                await lines.update((7,), {"quantity": 3})
+
     """A composite primary key is the tuple of its values, in key order."""
 
     async def test_create_then_get_by_the_key_tuple(

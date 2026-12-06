@@ -13,25 +13,32 @@ from __future__ import annotations
 
 import re
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, cast
+from typing import Annotated, Any, cast
 from uuid import UUID
 
+import msgspec
 import pytest
+from sqlalchemy import select
 
-from loom.core.command import Command
+from loom.core.command import Command, Patch
 from loom.core.model import (
     BaseModel,
     BusinessKey,
     ColumnField,
+    CreatedAtField,
     DateTime,
     KeyHash,
+    LoomStruct,
     ModelDeclaration,
+    ProjectionField,
+    ServerDefault,
     String,
+    UpdatedAtField,
 )
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec, FilterGroup, FilterOp, FilterSpec, SortSpec
@@ -46,11 +53,10 @@ from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
 from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.aws import moto_client
-from tests.helpers.dynamodb import MotoTable
 from tests.helpers.persistence import open_session_manager_at
 
 from ..mongo._fake import FakeMongoClient
-from ._doubles import STANDARD_CAPABILITIES
+from ._doubles import STANDARD_CAPABILITIES, LabelProjection
 
 _TABLE = "contract_orders"
 
@@ -64,7 +70,7 @@ class OrderStatus(StrEnum):
 class AcmeContractOrder(BaseModel):
     __tablename__ = _TABLE
 
-    id: int = ColumnField(primary_key=True, autoincrement=True)
+    id: int = ColumnField(primary_key=True)
     customer: str = ColumnField(length=32)
     amount: int = ColumnField()
     status: OrderStatus = ColumnField(String(16))
@@ -87,11 +93,11 @@ class CreateOrder(Command, frozen=True):
 
 
 class UpdateOrder(Command, frozen=True):
-    status: OrderStatus | None = None
-    amount: int | None = None
-    note: str | None = None
-    tags: list[str] = []
-    priority: int = 0
+    status: OrderStatus | msgspec.UnsetType = msgspec.UNSET
+    amount: int | msgspec.UnsetType = msgspec.UNSET
+    note: Patch[str]
+    tags: list[str] | msgspec.UnsetType = msgspec.UNSET
+    priority: int | msgspec.UnsetType = msgspec.UNSET
 
 
 LISTING_NAMESPACE = UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
@@ -153,7 +159,7 @@ class PartialListing(Command, frozen=True):
 
 class UpdateListing(Command, frozen=True):
     title: str | None = None
-    portal: str | None = None
+    portal: str | msgspec.UnsetType = msgspec.UNSET
 
 
 class CreateSlot(Command, frozen=True):
@@ -333,8 +339,15 @@ async def _dynamodb_repository(
 ) -> AsyncIterator[DynamoDBRepository[Any, Any]]:
     key_type = "S" if _key_type_of(model) is str else "N"
     table_name = make(ModelDeclaration, model=model).table_name
-    table = MotoTable.create(moto_client("dynamodb"), table_name, key_type)
-    yield DynamoDBRepository(client=table.client, table_name=table_name, model=model)
+    client = moto_client("dynamodb")
+    key = ModelDeclaration(model).id_attribute
+    client.create_table(
+        TableName=table_name,
+        KeySchema=[{"AttributeName": key, "KeyType": "HASH"}],
+        AttributeDefinitions=[{"AttributeName": key, "AttributeType": key_type}],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    yield DynamoDBRepository(client=client, table_name=table_name, model=model)
 
 
 def _key_type_of(model: type[BaseModel]) -> type:
@@ -349,8 +362,6 @@ def _key_type_of(model: type[BaseModel]) -> type:
 async def _mongo_repository(
     model: type[BaseModel] = AcmeContractOrder,
 ) -> AsyncIterator[MongoRepository[Any, Any]]:
-    # ``AcmeContractOrder.id`` is autoincrement, which the mongo backend refuses at boot;
-    # the repository itself only maps the key, and the seed ids are explicit.
     collection = FakeMongoClient().collection(make(ModelDeclaration, model=model).table_name)
     yield MongoRepository(model, collection, cursor_codec=CursorCodec(signing="ephemeral"))
 
@@ -494,3 +505,96 @@ async def seeded(case: BackendCase, repository: Any) -> Any:
     for row in SEED:
         await repository.create(row)
     return repository
+
+
+class StampedRecord(BaseModel):
+    __tablename__ = "contract_stamped_records"
+
+    id: int = ColumnField(primary_key=True)
+    label: str
+    created_at: datetime | None = CreatedAtField()
+    updated_at: datetime | None = UpdatedAtField()
+
+
+class UuidRecord(BaseModel):
+    __tablename__ = "contract_uuid_records"
+
+    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
+    optional_code: UUID | None = ColumnField(server_default=ServerDefault.UUID4)
+    code: UUID = ColumnField(server_default=ServerDefault.UUID4)
+
+
+@pytest.fixture
+def stored_row() -> Callable[[Any, Any], Awaitable[Mapping[str, Any] | None]]:
+    """Read each repository's physical data without its output conversion."""
+
+    async def read(repository: Any, obj_id: Any) -> Mapping[str, Any] | None:
+        if isinstance(repository, InMemoryRepository):
+            raw = repository._store.get(repository._key.values_of(obj_id))
+            return None if raw is None else msgspec.structs.asdict(raw)
+        if isinstance(repository, MongoRepository):
+            return await repository._collection.find_one({"_id": obj_id})
+        if isinstance(repository, DynamoDBRepository):
+            response = repository._client.get_item(
+                TableName=repository._table_name, Key=repository._encode_key(obj_id)
+            )
+            item = response.get("Item")
+            return None if item is None else repository._decode_item(item)
+        compiled = get_compiled(repository.model, metadata=repository.session_manager.metadata)
+        table = compiled.__table__
+        keys = zip(table.primary_key.columns, repository._id_values(obj_id), strict=True)
+        async with repository.session_manager.engine.connect() as connection:
+            rows = await connection.execute(
+                select(table).where(*(col == value for col, value in keys))
+            )
+            row = rows.mappings().one_or_none()
+        return row
+
+    return read
+
+
+class RecordDetail(LoomStruct):
+    amount: Annotated[int, msgspec.Meta(ge=0)]
+
+
+class DetailedRecord(BaseModel):
+    __tablename__ = "contract_detailed_records"
+
+    item_id: int = ColumnField(primary_key=True)
+    label: str
+    detail: RecordDetail
+    count: Annotated[int, msgspec.Meta(ge=0)] = 0
+    projection: list[str] = ProjectionField(loader=LabelProjection(), profiles=("inspection",))
+
+
+class DetailedCommand(LoomStruct, rename="camel", tag=True, omit_defaults=True):
+    item_id: int
+    label: str
+    detail: RecordDetail
+    count: int = 0
+
+
+class DefaultCount(LoomStruct, omit_defaults=True):
+    count: int = 0
+
+
+class ArrayCommand(CreateOrder, array_like=True):
+    pass
+
+
+class CheckedRecord(BaseModel):
+    __tablename__ = "contract_checked_records"
+
+    id: int = ColumnField(primary_key=True)
+    quantity: int
+
+    def __post_init__(self) -> None:
+        if self.quantity < 0:
+            raise ValueError("quantity must be non-negative")
+
+
+class GeneratedRecord(BaseModel):
+    __tablename__ = "contract_generated_records"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    label: str

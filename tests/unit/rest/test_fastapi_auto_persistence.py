@@ -18,6 +18,7 @@ import loom.core.plugins.entrypoints as entrypoints_module
 import loom.stores.mongo.plugin as mongo_backend_module
 import loom.stores.sqlalchemy.plugin as sqlalchemy_backend_module
 from loom.composition import AiWiring, AppConfig
+from loom.core.bootstrap.bootstrap import BootstrapError
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.discovery.base import AppComponents
@@ -171,7 +172,7 @@ class TestMongoBoot:
     ) -> None:
         config_path = write_project(tmp_path, store=_MONGO_STORE)
 
-        with pytest.raises(ConfigError, match="ConfigRecord.id"):
+        with pytest.raises(BootstrapError, match="ConfigRecord.id"):
             create_app(config_path)
 
 

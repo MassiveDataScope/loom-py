@@ -428,7 +428,7 @@ class TestBaseModelColumns:
     @pytest.mark.parametrize(
         ("attribute", "left"),
         [
-            pytest.param("id", None, id="autoincrement"),
+            pytest.param("id", msgspec.UNSET, id="autoincrement"),
             pytest.param("created_at", msgspec.UNSET, id="server-default"),
             pytest.param("touched_at", msgspec.UNSET, id="server-onupdate"),
             pytest.param("line_count", msgspec.UNSET, id="projection"),

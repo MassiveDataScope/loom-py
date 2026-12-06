@@ -106,7 +106,6 @@ class TestRecordLayout:
         tray = _Tray(name="t")
 
         assert RecordLayout.from_struct(_Tray).to_values(tray) == {
-            "id": None,
             "name": "t",
             "capacity": 10,
             "marks": [],
@@ -128,12 +127,12 @@ class TestRecordLayout:
             pytest.param(
                 _Listed,
                 _Listed(counts=msgspec.UNSET),
-                {"counts": msgspec.UNSET},
+                {},
                 id="unset-inside-a-list",
             ),
         ],
     )
-    def test_only_a_field_that_admits_unset_has_its_unset_value_left_out(
+    def test_top_level_unset_values_are_left_out(
         self, struct_type: type[msgspec.Struct], row: msgspec.Struct, values: dict[str, Any]
     ) -> None:
         assert RecordLayout.from_struct(struct_type).to_values(row) == values

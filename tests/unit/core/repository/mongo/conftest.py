@@ -17,7 +17,7 @@ from loom.stores.mongo.uow import MongoSessions
 from loom.testing import make
 
 from ._fake import FakeMongoClient
-from .doubles import AcmeMongoNote, Article, ArticleCreate, RegistryContainer
+from .doubles import AcmeMongoNote, AcmeObjectNote, Article, ArticleCreate, RegistryContainer
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def registry_container(ephemeral_cursor_codec: CursorCodec) -> RegistryContainer
         container = LoomContainer()
         build_mongo_repository_registration_module(
             cast(MongoDatabase, client["demo"]),
-            (Article, AcmeMongoNote),
+            (Article, AcmeMongoNote, AcmeObjectNote),
             collections=collections or {},
             id_policy=id_policy or Uuid4IdPolicy(),
             session_provider=MongoSessions(cast(Any, client), store=DEFAULT_STORE),

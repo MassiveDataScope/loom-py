@@ -19,11 +19,12 @@ key attribute is the model's ``primary_key`` field, resolved via
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Executor
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, ClassVar, Generic, cast
+from uuid import uuid4
 
 import msgspec
 
@@ -32,6 +33,7 @@ from loom.core.config import ConfigError
 from loom.core.connections.aws import aws_error_code
 from loom.core.errors import Conflict
 from loom.core.model.convert import to_struct
+from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.stores.catalog import store_of
 from loom.core.stores.repository import (
@@ -45,8 +47,8 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.record import (
+    RecordWrite,
     RecordWrites,
-    ServerStamps,
 )
 from loom.core.stores.uow.coordinator import Participant
 from loom.core.stores.uow.scope import InvocationScope, current_scope
@@ -94,7 +96,12 @@ class DynamoDBRepository(
     backend_name: ClassVar[str] = "dynamodb"
 
     def __init__(
-        self, client: Any, table_name: str, model: type, *, executor: Executor | None = None
+        self,
+        client: Any,
+        table_name: str,
+        model: type[msgspec.Struct],
+        *,
+        executor: Executor | None = None,
     ) -> None:
         from boto3.dynamodb.types import (  # type: ignore[import-untyped]
             TypeDeserializer,
@@ -107,19 +114,18 @@ class DynamoDBRepository(
         self._executor = executor
         self._table_name = table_name
         self._model = model
-        self._writes = RecordWrites(model)
+        self._writes = RecordWrites(model, frozenset({StoreFill.NOW, StoreFill.UUID4}))
         self._store = store_of(model)
         self._id_attr = ModelDeclaration(model).single_id_attribute(
             why_single="the repository keys each item by one partition key"
         )
         self._column_fields = frozenset(ModelDeclaration(model).column_fields.keys())
-        self._stamps = ServerStamps.of(model)
         self._serializer = TypeSerializer()
         self._deserializer = TypeDeserializer()
         self._client_error = ClientError
 
     @property
-    def model(self) -> type:
+    def model(self) -> type[msgspec.Struct]:
         """Loom model bound to the repository."""
         return self._model
 
@@ -145,19 +151,22 @@ class DynamoDBRepository(
             return None
         return self._to_output(self._decode_item(item))
 
-    async def create(self, data: msgspec.Struct) -> OutputT:
+    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
         """Persist a new item with a conditional ``PutItem`` (insert, not upsert).
 
         The ``attribute_not_exists`` condition rejects an overwrite of an
         existing item; a failed condition is surfaced as
         :class:`~loom.core.errors.Conflict`.
         """
-        internal = self._creation_item(data)
+        internal = self._stored_values(self._writes.creation(data))
         await self._put_new(internal)
         return self._to_output(internal)
 
     async def create_many(
-        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
+        self,
+        data: Sequence[msgspec.Struct | Mapping[str, Any]],
+        *,
+        on_conflict: OnConflict = OnConflict.ERROR,
     ) -> tuple[OutputT, ...]:
         """Persist new items, each conditioned on its key not existing yet.
 
@@ -182,7 +191,7 @@ class DynamoDBRepository(
             Conflict: With ``ERROR``, on a key that already exists or is
                 repeated in *data*.
         """
-        items = [self._creation_item(item) for item in data]
+        items = [self._stored_values(self._writes.creation(item)) for item in data]
         if on_conflict is OnConflict.IGNORE:
             written = []
             for item in items:
@@ -198,42 +207,37 @@ class DynamoDBRepository(
             written = items
         return tuple(self._to_output(item) for item in written)
 
-    async def update(self, obj_id: IdT, data: msgspec.Struct) -> OutputT | None:
-        """Apply a partial update by read-merge-write, keyed on the partition key.
-
-        The write carries an ``attribute_exists`` condition so a concurrent
-        delete between the read and the write cannot resurrect the item. Returns
-        ``None`` when no item exists for ``obj_id`` — whether detected by the
-        initial read or by the conditional write losing the race.
-        """
-        values = self._writes.update_values(data)
-        self._check_write()
-        response = await run_in_executor(
-            self._executor,
-            self._client.get_item,
-            TableName=self._table_name,
-            Key=self._encode_key(obj_id),
-        )
-        existing = response.get("Item")
-        if existing is None:
-            return None
-        values.pop(self._id_attr, None)
-        self._writes.refuse_key_change(values)
-        stamped = msgspec.to_builtins(self._stamps.with_update_stamps(values, datetime.now(UTC)))
-        merged = {**self._decode_item(existing), **stamped}
+    async def update(self, obj_id: IdT, data: msgspec.Struct | Mapping[str, Any]) -> OutputT | None:
+        """Update decided attributes, returning the complete item from DynamoDB."""
+        write = self._writes.patch(obj_id, data)
+        if write.is_empty:
+            self._check_write()
+            return await self.get_by_id(obj_id)
+        changes = self._stored_values(write)
+        names = {"#pk": self._id_attr}
+        values = {}
+        assignments = []
+        for index, (name, value) in enumerate(changes.items()):
+            attribute, placeholder = f"#f{index}", f":v{index}"
+            names[attribute] = name
+            values[placeholder] = self._encode_value(value)
+            assignments.append(f"{attribute} = {placeholder}")
         try:
-            await self._write(
-                self._client.put_item,
+            response = await self._write(
+                self._client.update_item,
                 TableName=self._table_name,
-                Item=self._encode_item(merged),
+                Key=self._encode_key(obj_id),
                 ConditionExpression="attribute_exists(#pk)",
-                ExpressionAttributeNames={"#pk": self._id_attr},
+                UpdateExpression="SET " + ", ".join(assignments),
+                ExpressionAttributeNames=names,
+                ExpressionAttributeValues=values,
+                ReturnValues="ALL_NEW",
             )
         except self._client_error as exc:
             if aws_error_code(exc) == _CONDITIONAL_CHECK_FAILED:
                 return None
             raise
-        return self._to_output(merged)
+        return self._to_output(self._decode_item(response["Attributes"]))
 
     async def delete(self, obj_id: IdT) -> bool:
         """Delete an item by partition key, returning whether it existed."""
@@ -314,7 +318,7 @@ class DynamoDBRepository(
             return None, None
         return scope, scope.participant_for(self._store, self._client, write=True, record=False)
 
-    async def _write(self, call: Callable[..., object], **kwargs: Any) -> None:
+    async def _write(self, call: Callable[..., Any], **kwargs: Any) -> Any:
         """Run one client write, checked before the call and recorded once it may have landed.
 
         A failed condition or a cancelled transaction wrote nothing and is
@@ -323,7 +327,7 @@ class DynamoDBRepository(
         scope, participant = self._check_write()
         landed = True
         try:
-            await run_in_executor(self._executor, call, **kwargs)
+            return await run_in_executor(self._executor, call, **kwargs)
         except self._client_error as exc:
             landed = aws_error_code(exc) not in _NOTHING_WRITTEN
             raise
@@ -331,15 +335,17 @@ class DynamoDBRepository(
             if landed and scope is not None and participant is not None:
                 scope.record_write(participant)
 
-    def _creation_item(self, data: msgspec.Struct) -> dict[str, Any]:
-        """Return the item to store for *data*, keyed by internal field name.
-
-        Every field that is not ``msgspec.UNSET`` is included, defaults too, and
-        a ``ServerDefault.NOW`` field left empty holds the current UTC time.
-        """
-        values = self._writes.creation_values(data)
-        stamped = self._stamps.with_create_stamps(values, datetime.now(UTC))
-        return cast(dict[str, Any], msgspec.to_builtins(stamped))
+    def _stored_values(self, write: RecordWrite) -> dict[str, Any]:
+        """Translate decided attributes and execute the requested fills."""
+        values = dict(write.values)
+        now = datetime.now(UTC)
+        for name, fill in write.store_fills.items():
+            match fill:
+                case StoreFill.NOW:
+                    values[name] = now
+                case StoreFill.UUID4:
+                    values[name] = uuid4()
+        return cast(dict[str, Any], msgspec.to_builtins(values))
 
     def _to_output(self, item: dict[str, Any]) -> OutputT:
         """Build the model output struct from a stored item, ignoring unknown attrs."""

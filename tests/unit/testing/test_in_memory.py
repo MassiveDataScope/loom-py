@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import msgspec
@@ -182,6 +183,14 @@ class TestCreate:
         result = await repo.create(CreateWidgetCmd(name="NewWidget"))
         assert result.name == "NewWidget"
         assert result.id == 1
+
+    @pytest.mark.asyncio
+    async def test_B6_single_create_reads_a_plain_object(self) -> None:
+        repo = InMemoryRepository(Widget)
+
+        await repo.create(SimpleNamespace(name="NewWidget"))
+
+        assert repo._store[(1,)].name == "NewWidget"
 
     @pytest.mark.asyncio
     async def test_auto_increments_id(self) -> None:
@@ -398,14 +407,14 @@ class TestServerStamps:
         assert created.updated_at == created.created_at
         assert await repo.get_by_id("a") == created
 
-    async def test_a_create_keeps_the_stamps_it_is_given(
+    async def test_a_create_replaces_the_stamps_it_is_given(
         self, repo: InMemoryRepository[_Stamped], create: _Create
     ) -> None:
         row = _Stamped(key="a", note="new", created_at=_LONG_AGO, updated_at=_LONG_AGO)
 
         created = await create(repo, row)
 
-        assert created == row
+        assert created.created_at == created.updated_at != _LONG_AGO
 
     async def test_an_update_restamps_the_update_field_and_keeps_the_creation_one(
         self, repo: InMemoryRepository[_Stamped]
@@ -431,4 +440,4 @@ class TestServerStamps:
 
         assert updated is not None
         assert updated.note == "old"
-        assert updated.updated_at != _LONG_AGO
+        assert updated.updated_at == _LONG_AGO

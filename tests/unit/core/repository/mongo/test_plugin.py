@@ -30,7 +30,7 @@ from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 from tests.helpers.persistence import build_backend
 
 from ._fake import FakeMongoClient
-from .doubles import Article, ArticleCreate, Counter
+from .doubles import Article, ArticleCreate
 
 _SRC = Path(__file__).resolve().parents[5] / "src"
 
@@ -244,23 +244,12 @@ class TestMongoClientOptions:
         assert chosen.msg == MongoEvent.UNIT_OF_WORK_CHOSEN
         assert chosen.__dict__[MongoKey.TRANSACTIONS] is transactions
 
-    def test_prepare_models_rejects_autoincrement_naming_the_model(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_prepare_models_accepts_a_manually_supplied_integer_key(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        wiring = _wiring(monkeypatch, FakeMongoClient(), _SECTION, (Article, Counter))
+        wiring = _wiring(monkeypatch, FakeMongoClient(), _SECTION, (AcmeMongoTicket,))
 
-        with pytest.raises(ConfigError, match="Counter.id"):
-            wiring.prepare_models((Article, Counter))
-
-    def test_prepare_models_rejects_a_key_that_cannot_hold_a_generated_id(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        wiring = _wiring(monkeypatch, FakeMongoClient(), _SECTION, (Article, AcmeMongoTicket))
-
-        with pytest.raises(ConfigError, match=r"AcmeMongoTicket\.id .*int"):
-            wiring.prepare_models((Article, AcmeMongoTicket))
+        wiring.prepare_models((AcmeMongoTicket,))
 
     def test_prepare_models_rejects_a_derived_key_without_a_business_key(
         self,

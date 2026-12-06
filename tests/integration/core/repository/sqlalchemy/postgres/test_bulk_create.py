@@ -5,14 +5,14 @@ from __future__ import annotations
 import math
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from sqlalchemy import event
 
 from loom.core.command import Command
-from loom.core.errors import Conflict
-from loom.core.model import BaseModel, ColumnField
+from loom.core.errors import Conflict, InvalidValue
+from loom.core.model import BaseModel, ColumnField, ServerDefault
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec, OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
@@ -34,7 +34,7 @@ class CreateSku(Command, frozen=True):
 class AcmeBulkTag(BaseModel):
     __tablename__ = "loom_it_bulk_tags"
 
-    id: UUID = ColumnField(primary_key=True, default=uuid4)
+    id: UUID = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
     label: str = ColumnField(length=32)
 
 
@@ -138,19 +138,21 @@ class TestPostgresCreateManyIgnore:
         assert [event.ids for event in mutations] == [(4, 3)]
 
     @pytest.mark.parametrize(
-        "batch",
+        ("batch", "error"),
         [
-            [CreateSku(id=5, code="e"), CreateSku(id=6)],
-            [CreateSku(id=5, code="a")],
+            pytest.param([CreateSku(id=5, code="e"), CreateSku(id=6)], InvalidValue, id="C1"),
+            pytest.param([CreateSku(id=5, code="a")], Conflict, id="G2b"),
         ],
-        ids=["not-null", "other-unique"],
     )
-    async def test_other_constraint_violation_raises_conflict(
-        self, skus: SQLAlchemyRepository[AcmeBulkSku, int], batch: list[CreateSku]
+    async def test_invalid_batch_keeps_only_the_existing_row(
+        self,
+        skus: SQLAlchemyRepository[AcmeBulkSku, int],
+        batch: list[CreateSku],
+        error: type[Exception],
     ) -> None:
         await skus.create_many([CreateSku(id=1, code="a")])
 
-        with pytest.raises(Conflict):
+        with pytest.raises(error):
             await skus.create_many(batch, on_conflict=OnConflict.IGNORE)
 
         assert await skus.count() == 1

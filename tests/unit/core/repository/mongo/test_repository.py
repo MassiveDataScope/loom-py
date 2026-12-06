@@ -14,7 +14,7 @@ from bson import ObjectId
 from pymongo.errors import AutoReconnect, BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult
 
-from loom.core.errors import Conflict, UnsupportedQuery
+from loom.core.errors import Conflict, InvalidUse, UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField, DateTime, TimestampedModel
 from loom.core.model.enums import ServerDefault
 from loom.core.model.introspection import ModelDeclaration
@@ -41,7 +41,7 @@ from loom.testing import make
 from tests.helpers.driver_errors import ROW_VALUE, is_raised_unchained
 
 from ._fake import FakeCollection, FakeMongoClient
-from .doubles import AcmeMongoNote, Article, ArticleCreate, Counter, NoteCreate
+from .doubles import AcmeMongoNote, AcmeObjectNote, Article, ArticleCreate, Counter, NoteCreate
 
 pytestmark = pytest.mark.asyncio
 
@@ -55,21 +55,20 @@ class PlainArticleCreate(msgspec.Struct, omit_defaults=True):
 
 
 class ArticleRetitle(BaseModel):
-    title: str | None = None
-    views: int = 0
-    tags: list[str] = []
+    title: str
 
 
 class ArticleUpdate(BaseModel):
-    title: str | None = None
-    views: int | None = None
-    slug: str | None = None
+    title: str | msgspec.UnsetType = msgspec.UNSET
+    views: int | msgspec.UnsetType = msgspec.UNSET
+    slug: str | msgspec.UnsetType = msgspec.UNSET
 
 
 class ArticlePublish(BaseModel):
     slug: str
     title: str
     published_at: datetime
+    views: int = 0
 
 
 class ArticleWithExtra(BaseModel):
@@ -87,9 +86,7 @@ class AcmeMongoEvent(BaseModel):
 
     id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
     at: datetime = ColumnField(DateTime(tz=True))
-    created_at: datetime | None = ColumnField(
-        server_default=ServerDefault.NOW, nullable=True, default=None
-    )
+    created_at: datetime | None = ColumnField(server_default=ServerDefault.NOW, nullable=True)
 
 
 class EventCreate(BaseModel):
@@ -165,7 +162,8 @@ def _articles(collection: FakeCollection) -> MongoRepository[Article, str]:
 def _notes(
     collection: FakeCollection, policy: Uuid4IdPolicy | ObjectIdPolicy | None = None
 ) -> MongoRepository[AcmeMongoNote, str]:
-    return MongoRepository(AcmeMongoNote, collection, id_policy=policy, cursor_codec=_CODEC)
+    model = AcmeObjectNote if isinstance(policy, ObjectIdPolicy) else AcmeMongoNote
+    return MongoRepository(model, collection, id_policy=policy, cursor_codec=_CODEC)
 
 
 async def _seed(repo: MongoRepository[Article, str], rows: list[tuple[str, int]]) -> None:
@@ -182,7 +180,7 @@ class TestPrimaryKeyMapping:
         created = await repo.create(ArticleCreate(slug="hello", title="Hello", views=1))
 
         assert created == Article(slug="hello", title="Hello", views=1)
-        assert set(collection.documents["hello"]) == {"_id", "title", "views"}
+        assert set(collection.documents["hello"]) == {"_id", "title", "views", "published_at"}
         assert await repo.get_by_id("hello") == created
         assert await repo.get_by("slug", "hello") == created
         assert await repo.get_by("title", "Hello") == created
@@ -208,9 +206,10 @@ class TestPrimaryKeyMapping:
         repo = _articles(collection)
         await repo.create(ArticleCreate(slug="a", title="A", views=1))
 
-        updated = await repo.update("a", ArticleUpdate(slug="other", title="B"))
+        with pytest.raises(InvalidUse, match="cannot change primary key"):
+            await repo.update("a", ArticleUpdate(slug="other", title="B"))
 
-        assert updated == Article(slug="a", title="B", views=1)
+        assert (await repo.get_by_id("a")) == Article(slug="a", title="A", views=1)
         assert set(collection.documents) == {"a"}
         assert "slug" not in collection.documents["a"]
 
@@ -239,7 +238,12 @@ class TestStorageForm:
     ) -> None:
         await _articles(collection).create(ArticleCreate(slug="a", title="A"))
 
-        assert collection.documents["a"] == {"_id": "a", "title": "A", "views": 0}
+        assert collection.documents["a"] == {
+            "_id": "a",
+            "title": "A",
+            "views": 0,
+            "published_at": None,
+        }
 
     async def test_create_many_stores_a_field_left_at_its_default(
         self, collection: FakeCollection
@@ -253,7 +257,12 @@ class TestStorageForm:
     ) -> None:
         await _articles(collection).create(PlainArticleCreate(slug="a", title="A"))
 
-        assert collection.documents["a"] == {"_id": "a", "title": "A", "views": 0}
+        assert collection.documents["a"] == {
+            "_id": "a",
+            "title": "A",
+            "views": 0,
+            "published_at": None,
+        }
 
     async def test_update_does_not_clobber_with_the_defaults_of_unsent_fields(
         self, collection: FakeCollection
@@ -266,27 +275,22 @@ class TestStorageForm:
         assert collection.documents["a"]["views"] == 7
 
     async def test_only_model_columns_are_persisted(self, collection: FakeCollection) -> None:
-        await _articles(collection).create(ArticleWithExtra(slug="a", title="A", extra="x"))
+        with pytest.raises(InvalidUse, match="unknown write fields"):
+            await _articles(collection).create(ArticleWithExtra(slug="a", title="A", extra="x"))
 
-        assert set(collection.documents["a"]) == {"_id", "title"}
+        assert collection.documents == {}
 
     async def test_update_persists_only_model_columns(self, collection: FakeCollection) -> None:
         repo = _articles(collection)
         await repo.create(ArticleCreate(slug="a", title="A"))
 
-        await repo.update("a", ArticleWithExtra(slug="a", title="B", extra="x"))
+        with pytest.raises(InvalidUse, match="unknown write fields"):
+            await repo.update("a", ArticleWithExtra(slug="a", title="B", extra="x"))
 
-        assert set(collection.documents["a"]) == {"_id", "title", "views"}
+        assert collection.documents["a"]["title"] == "A"
 
-    async def test_create_output_equals_a_later_read(
-        self, collection: FakeCollection, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_create_output_equals_a_later_read(self, collection: FakeCollection) -> None:
         """BSON keeps milliseconds and the client is tz-aware: the output takes that form."""
-        monkeypatch.setattr(
-            repository_module,
-            "_utc_now",
-            lambda: datetime(2026, 1, 1, 0, 0, 0, 999_999, tzinfo=UTC),
-        )
         repo: MongoRepository[AcmeMongoEvent, str] = MongoRepository(
             AcmeMongoEvent, collection, cursor_codec=_CODEC
         )
@@ -296,7 +300,7 @@ class TestStorageForm:
         )
 
         assert created.at == datetime(2026, 1, 3, 12, 0, 0, 123_000, tzinfo=UTC)
-        assert created.created_at == datetime(2026, 1, 1, 0, 0, 0, 999_000, tzinfo=UTC)
+        assert created.created_at.microsecond % 1000 == 0
         assert await repo.get_by_id(created.id) == created
 
     async def test_naive_datetime_column_reads_back_naive_utc(
@@ -380,10 +384,9 @@ class TestIdGeneration:
         assert before <= created.created_at <= datetime.now(UTC)
 
     async def test_server_onupdate_now_is_applied_on_update(
-        self, collection: FakeCollection, monkeypatch: pytest.MonkeyPatch
+        self, collection: FakeCollection
     ) -> None:
-        clock = iter([datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 2, tzinfo=UTC)])
-        monkeypatch.setattr(repository_module, "_utc_now", lambda: next(clock))
+        before = datetime.now(UTC).replace(microsecond=0)
         repo: MongoRepository[Stamped, str] = MongoRepository(
             Stamped, collection, cursor_codec=_CODEC
         )
@@ -393,14 +396,13 @@ class TestIdGeneration:
 
         assert updated is not None
         assert updated.body == "second"
-        assert updated.created_at == created.created_at == datetime(2026, 1, 1, tzinfo=UTC)
-        assert updated.updated_at == datetime(2026, 1, 2, tzinfo=UTC)
-        assert created.updated_at == datetime(2026, 1, 1, tzinfo=UTC)
+        assert updated.created_at == created.created_at
+        assert before <= created.updated_at <= updated.updated_at <= datetime.now(UTC)
 
     async def test_server_onupdate_string_form_is_applied_on_update(
-        self, collection: FakeCollection, monkeypatch: pytest.MonkeyPatch
+        self, collection: FakeCollection
     ) -> None:
-        monkeypatch.setattr(repository_module, "_utc_now", lambda: datetime(2026, 1, 2, tzinfo=UTC))
+        before = datetime.now(UTC).replace(microsecond=0)
         repo: MongoRepository[Audited, str] = MongoRepository(
             Audited, collection, cursor_codec=_CODEC
         )
@@ -410,7 +412,7 @@ class TestIdGeneration:
         updated = await repo.update(created.id, StampedUpdate(body="second"))
 
         assert updated is not None
-        assert updated.touched_at == datetime(2026, 1, 2, tzinfo=UTC)
+        assert before <= updated.touched_at <= datetime.now(UTC)
 
     async def test_objectid_policy_yields_string_id(self, collection: FakeCollection) -> None:
         repo = _notes(collection, ObjectIdPolicy())
@@ -431,19 +433,11 @@ class TestIdGeneration:
 
         assert await repo.get_by("id", UUID(created.id)) == created
 
-    async def test_client_supplied_int_id_wins_on_an_autoincrement_model(
+    def test_autoincrement_model_is_refused_at_construction(
         self, collection: FakeCollection
     ) -> None:
-        """The boot-time gate, not the repository, judges ``autoincrement``."""
-        repo: MongoRepository[Counter, int] = MongoRepository(
-            Counter, collection, cursor_codec=_CODEC
-        )
-
-        created = await repo.create(CounterCreate(id=7, value=1))
-
-        assert created.id == 7
-        assert collection.documents[7]["value"] == 1
-        assert await repo.get_by_id(7) == created
+        with pytest.raises(InvalidUse, match="Counter.id: the store cannot execute generated_id"):
+            MongoRepository(Counter, collection, cursor_codec=_CODEC)
 
 
 class _DuplicateOnInsert(FakeCollection):

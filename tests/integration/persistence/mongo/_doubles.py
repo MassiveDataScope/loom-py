@@ -27,9 +27,7 @@ class Event(BaseModel):
 
     id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
     at: datetime = ColumnField()
-    created_at: datetime | None = ColumnField(
-        server_default=ServerDefault.NOW, nullable=True, default=None
-    )
+    created_at: datetime | None = ColumnField(server_default=ServerDefault.NOW, nullable=True)
 
 
 AUDIT = StoreKey("audit")

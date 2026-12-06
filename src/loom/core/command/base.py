@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, ClassVar, Self
+from typing import Annotated, Any, ClassVar, Self, cast, get_args, get_origin
 
 import msgspec
 
@@ -10,9 +10,40 @@ from loom.core.command.field import CommandField
 from loom.core.command.introspection import CommandFields
 from loom.core.model import loom_type_of
 from loom.core.model.class_store import stored_on_class
+from loom.core.model.inference import ClassAnnotations
 
 
-class Command(msgspec.Struct, frozen=True, kw_only=True, omit_defaults=True, rename="camel"):
+class _CommandMeta(msgspec.StructMeta):
+    """Default fields marked Patch to UNSET before msgspec builds the struct."""
+
+    def __new__(
+        cls, name: str, bases: tuple[type, ...], namespace: dict[str, Any], **kwargs: Any
+    ) -> Any:
+        annotations = ClassAnnotations(namespace)
+        for field, raw in annotations.hints.items():
+            if field in namespace:
+                continue
+            try:
+                annotation = annotations.resolve(raw)
+            except NameError:
+                continue
+            if get_origin(annotation) is Annotated and any(
+                isinstance(marker, CommandField) and marker.patch
+                for marker in get_args(annotation)[1:]
+            ):
+                namespace[field] = msgspec.UNSET
+        namespace["__annotations__"] = annotations.hints
+        return super().__new__(cls, name, bases, namespace, **kwargs)
+
+
+class Command(
+    msgspec.Struct,
+    metaclass=_CommandMeta,
+    frozen=True,
+    kw_only=True,
+    omit_defaults=True,
+    rename="camel",
+):
     """Base for all command structs."""
 
     __command_fields__: ClassVar[Mapping[str, CommandField]] = {}
@@ -21,6 +52,16 @@ class Command(msgspec.Struct, frozen=True, kw_only=True, omit_defaults=True, ren
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         cls.__command_fields__ = CommandFields.markers_from_annotations(cls)
+
+    @classmethod
+    def define(cls, name: str, fields: list[tuple[str, Any, Any]], *, module: str) -> type[Command]:
+        """Build a command subclass from field annotations and defaults."""
+        namespace = {
+            field: default for field, _, default in fields if default is not msgspec.NODEFAULT
+        }
+        namespace["__module__"] = module
+        namespace["__annotations__"] = {field: annotation for field, annotation, _ in fields}
+        return type(name, (cls,), namespace, kw_only=True, frozen=True)
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> tuple[Self, frozenset[str]]:
@@ -44,7 +85,10 @@ class _PayloadMapping:
     @stored_on_class("__loom_payload_mapping__")
     def of(command_type: type) -> _PayloadMapping:
         """Read and cache the encoded names for this struct type."""
-        struct_fields = {field.name: field for field in msgspec.structs.fields(command_type)}
+        struct_fields = {
+            field.name: field
+            for field in msgspec.structs.fields(cast("type[Command]", command_type))
+        }
         to_external = {name: field.encode_name or name for name, field in struct_fields.items()}
         to_internal = {
             field.encode_name: field.name
@@ -74,7 +118,7 @@ class _PayloadMapping:
     def fill_required_defaults(
         self, normalized: dict[str, Any], seen_internal_keys: set[str], fields: CommandFields
     ) -> None:
-        """Supply None for omitted patch, internal and calculated fields without defaults."""
+        """Supply None for omitted internal and calculated fields without defaults."""
         for name, meta in fields.by_name.items():
             if name in seen_internal_keys:
                 continue
@@ -83,6 +127,6 @@ class _PayloadMapping:
                 continue
             if field.default is not msgspec.NODEFAULT:
                 continue
-            if not (meta.patch or meta.internal or meta.calculated):
+            if not (meta.internal or meta.calculated):
                 continue
             normalized[self.to_external[name]] = None

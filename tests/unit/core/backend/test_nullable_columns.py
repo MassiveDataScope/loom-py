@@ -13,6 +13,7 @@ from sqlalchemy.dialects.sqlite.base import SQLiteDialect
 from sqlalchemy.engine import Dialect
 from sqlalchemy.schema import CreateTable
 
+from loom.core.errors import InvalidType
 from loom.core.model import (
     BaseModel,
     ColumnField,
@@ -31,11 +32,11 @@ class Reading(BaseModel):
     __tablename__ = "nullable_readings"
 
     required: int
-    id: int | None = ColumnField(primary_key=True, autoincrement=True, default=None)
+    id: int | None = ColumnField(primary_key=True, autoincrement=True)
     optional: int | None = None
     annotated_optional: Annotated[int | None, Field()] = None
-    declared_not_null: int | None = ColumnField(nullable=False, default=None)
-    declared_null: int = ColumnField(Integer, nullable=True)
+    declared_not_null: int = ColumnField(nullable=False)
+    declared_null: int | None = ColumnField(Integer, nullable=True)
     tiny: Annotated[int, TinyInteger]
     small: Annotated[int, SmallInteger]
 
@@ -103,7 +104,7 @@ class TestOptionalNullColumns:
         assert f"\trequired {big} NOT NULL" in _ddl(dialect)
 
     @pytest.mark.parametrize(("dialect", "big"), _BIG_INTEGER_DDL)
-    def test_a_declared_nullable_wins_over_the_annotation(self, dialect: Dialect, big: str) -> None:
+    def test_a_declared_nullable_matches_the_annotation(self, dialect: Dialect, big: str) -> None:
         ddl = _ddl(dialect)
 
         assert f"\tdeclared_not_null {big} NOT NULL" in ddl
@@ -113,6 +114,12 @@ class TestOptionalNullColumns:
     @pytest.mark.parametrize("column", ["tiny", "small"])
     def test_the_small_integers_are_a_smallint(self, dialect: Dialect, column: str) -> None:
         assert f"\t{column} SMALLINT NOT NULL" in _ddl(dialect)
+
+    def test_G2d_manual_integer_key_has_no_autoincrement(self) -> None:
+        metadata = MetaData()
+        compile_all(Shapes, metadata=metadata)
+
+        assert metadata.tables["nullable_shapes"].c.id.autoincrement is False
 
     def test_an_optional_primary_key_stays_not_null(self) -> None:
         metadata = MetaData()
@@ -134,3 +141,30 @@ class TestOptionalNullColumns:
             "tiny": False,
             "small": False,
         }
+
+
+class TestColumnDeclarations:
+    @pytest.mark.parametrize(
+        ("annotation", "column", "message"),
+        [
+            pytest.param(int, ColumnField(nullable=True), "nullable contradicts", id="A10"),
+            pytest.param(
+                int, ColumnField(server_onupdate="tomorrow"), "only supports NOW", id="A8"
+            ),
+            pytest.param(
+                int,
+                ColumnField(primary_key=True, autoincrement=True, default=0),
+                "requires an UNSET default",
+                id="E3",
+            ),
+        ],
+    )
+    def test_inconsistent_declaration_raises(
+        self, annotation: type, column: object, message: str
+    ) -> None:
+        with pytest.raises(InvalidType, match=message):
+            type(
+                "InvalidColumn",
+                (BaseModel,),
+                {"__annotations__": {"value": annotation}, "value": column},
+            )

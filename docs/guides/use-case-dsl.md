@@ -60,12 +60,12 @@ class CreateProduct(Command, frozen=True):
 class UpdateProduct(Command, frozen=True):
     # Patch[T] marks a field as optional in partial updates.
     # None means "not provided" — not "set to null".
-    name: Patch[str] = None
-    price: Patch[float] = None
-    sku: Patch[str] = None
+    name: Patch[str]
+    price: Patch[float]
+    sku: Patch[str]
 ```
 
-> `Patch[T]` is a union type alias for `T | None` with framework-level tracking
+> `Patch[T]` is a union type alias for `T | None | UnsetType` with framework-level tracking
 > of which fields were actually sent. Rules can gate on whether a `Patch` field
 > is present using `.when_present(...)`.
 

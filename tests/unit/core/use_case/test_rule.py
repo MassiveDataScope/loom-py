@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import msgspec
 import pytest
 
 from loom.core.command import Command, Patch
@@ -114,7 +115,7 @@ class TestRule:
         """Rule can skip validation when field is absent in patch."""
 
         cmd, fields_set = AcmeRuledPatch.from_payload({"name": "NewName"})
-        assert cmd.email is None
+        assert cmd.email is msgspec.UNSET
         email_format_rule_patch(cmd, fields_set)
 
 

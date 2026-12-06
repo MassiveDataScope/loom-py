@@ -14,7 +14,7 @@ from sqlalchemy import and_, bindparam, func, select, text
 
 from loom.core.command import Command
 from loom.core.errors import BoundaryValidationError, UnknownKey
-from loom.core.model import JSON, BaseModel, ColumnField, ColumnType, LoomStruct, String
+from loom.core.model import JSON, BaseModel, ColumnField, ColumnType, DateTime, LoomStruct, String
 from loom.core.model.enums import Cardinality
 from loom.core.model.relation import RelationField
 from loom.core.stores.repository import CursorCodec
@@ -42,7 +42,7 @@ class _Doc(BaseModel):
     __tablename__ = "typed_docs"
 
     id: int = ColumnField(primary_key=True, autoincrement=True)
-    stamped_at: datetime = ColumnField()
+    stamped_at: datetime = ColumnField(DateTime(tz=False))
     meta: dict[str, Any] = ColumnField(JSON)
 
 
@@ -433,11 +433,11 @@ class TestTimeOffsetEscapeHatches:
             cursor_codec=_CODEC,
         )
 
-        written = repo._serialize_input(
+        written = repo.create_object(
             _CreateSlot(opens_at=_NAIVE_TIME, noted_at=_NAIVE_TIME, closes_at=_AWARE_TIME)
         )
 
-        assert written["closes_at"] == _AWARE_TIME
+        assert written.closes_at == _AWARE_TIME
 
     @pytest.mark.parametrize(
         ("field", "bound"),
@@ -463,7 +463,7 @@ class TestTimeOffsetEscapeHatches:
         )
 
         with pytest.raises(BoundaryValidationError) as caught:
-            repo._serialize_input(
+            repo.create_object(
                 _CreateSlot(opens_at=_NAIVE_TIME, noted_at=_NAIVE_TIME, closes_at=value)
             )
 
@@ -484,12 +484,12 @@ class TestTimeOffsetEscapeHatches:
             filters=(FilterSpec(field="opens_at", op=FilterOp.EQ, value=_ZONED_TIME),)
         )
 
-        written = repo._serialize_input(
+        written = repo.create_object(
             _CreateSlot(opens_at=_ZONED_TIME, noted_at=_NAIVE_TIME, closes_at=_AWARE_TIME)
         )
         clause = compile_filter_group(_compiled(_Slot), group, frozenset())
 
-        assert written["opens_at"] == _ZONED_TIME
+        assert written.opens_at == _ZONED_TIME
         assert list(clause.compile().params.values()) == [_ZONED_TIME]
 
     def test_a_write_reports_every_refused_time_column_in_name_order(
@@ -502,7 +502,7 @@ class TestTimeOffsetEscapeHatches:
         )
 
         with pytest.raises(BoundaryValidationError) as caught:
-            repo._serialize_input(
+            repo.create_object(
                 _CreateSlot(opens_at=_AWARE_TIME, noted_at=_NAIVE_TIME, closes_at=_NAIVE_TIME)
             )
 
@@ -685,7 +685,9 @@ class TestFilterValues:
             model=_Mark,
             cursor_codec=ephemeral_cursor_codec,
         )
-        written = repo._serialize_input(_CreateMark(shade=_Shade.DARK, noted_at=_STAMP))[field]
+        written = getattr(
+            repo.create_object(_CreateMark(shade=_Shade.DARK, noted_at=_STAMP)), field
+        )
 
         clause = compile_filter_group(
             _compiled(_Mark),

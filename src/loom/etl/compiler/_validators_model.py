@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from loom.core.errors import InvalidType
+from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelKeys
 from loom.core.schema import SchemaMode
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
@@ -97,7 +98,10 @@ class ModelCheck:
             field, reason = "keys", "declares neither a business key nor a primary key"
         else:
             field, fill = next(iter(keys.store_filled.items()))
-            reason = f"primary key {field!r} is {fill}"
+            description = (
+                "autoincrement" if fill is StoreFill.GENERATED_ID else "filled by the server"
+            )
+            reason = f"primary key {field!r} is {description}"
         raise self._refusal(ETLErrorCode.MODEL_KEY_NOT_IN_FRAME, field, reason=reason)
 
     def _check_history_date_type(self, spec: TableSpec) -> None:

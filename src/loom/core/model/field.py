@@ -3,10 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from typing import Any, Literal, cast
+from uuid import UUID
 
 import msgspec
 
-from loom.core.model.enums import KeyFill, OnDelete, ServerDefault, ServerOnUpdate
+from loom.core.errors import InvalidType
+from loom.core.model.enums import OnDelete, ServerDefault, ServerOnUpdate, StoreFill
 from loom.core.model.keys import KeyHash
 from loom.core.model.types import ColumnType
 
@@ -39,20 +41,39 @@ class Field:
     derived: KeyHash | None = None
 
     @property
-    def key_fill(self) -> KeyFill | None:
-        """How the store fills this column when it is a key, ``None`` when the frame supplies it."""
+    def fill_on_create(self) -> StoreFill | None:
+        """Return the value the store is responsible for on creation."""
         if self.autoincrement:
-            return KeyFill.AUTOINCREMENT
-        if self.derived is not None:
-            return KeyFill.DERIVED
-        if self.server_default is not None:
-            return KeyFill.SERVER_DEFAULT
-        return None
+            return StoreFill.GENERATED_ID
+        return StoreFill(self.server_default) if self.server_default is not None else None
 
     @property
-    def is_filled_by_store(self) -> bool:
-        """Whether the store fills this column, by a key fill or an on-update value."""
-        return self.key_fill is not None or self.server_onupdate is not None
+    def fill_on_update(self) -> StoreFill | None:
+        """Return the value the store is responsible for on a non-empty update."""
+        return StoreFill.NOW if ServerOnUpdate.is_now(self.server_onupdate) else None
+
+    def validate_declaration(
+        self, name: str, *, python_type: type, admits_none: bool, runtime_default: Any
+    ) -> None:
+        """Refuse inconsistent column metadata before inferring its nullability."""
+        if self.server_onupdate is not None and self.fill_on_update is None:
+            raise InvalidType(f"{name}: server_onupdate only supports NOW")
+        creation = self.fill_on_create
+        update = self.fill_on_update
+        if creation is not None and runtime_default is not msgspec.UNSET:
+            raise InvalidType(f"{name}: a creation fill requires an UNSET default")
+        if creation is StoreFill.GENERATED_ID and python_type is not int:
+            raise InvalidType(f"{name}: autoincrement requires int")
+        if creation is StoreFill.UUID4 and python_type not in (str, UUID):
+            raise InvalidType(f"{name}: UUID4 requires str or UUID")
+        if (
+            not self.primary_key
+            and creation is None
+            and update is None
+            and self.nullable is not None
+            and self.nullable != admits_none
+        ):
+            raise InvalidType(f"{name}: nullable contradicts the annotation")
 
     def with_inferred_nullability(self, annotation_nullable: bool) -> Field:
         """Resolve an undeclared ``nullable`` from the annotation; primary keys stay NOT NULL."""
@@ -76,14 +97,6 @@ class ColumnFieldSpec:
 
     column_type: ColumnType | None = None
     field: Field = dataclass_field(default_factory=Field)
-
-    def runtime_default(self) -> Any:
-        """Resolve runtime default assigned to a model field in class namespace."""
-        if self.field.default is not msgspec.UNSET:
-            return self.field.default
-        if self.field.primary_key and self.field.autoincrement:
-            return None
-        return msgspec.UNSET
 
 
 def ColumnField(

@@ -11,3 +11,9 @@ STANDARD_CAPABILITIES = {
     backend: frozenset(make(RepositoryCapabilities, repository_type=backend).standard_protocols())
     for backend in (InMemoryRepository, SQLAlchemyRepository, DynamoDBRepository, MongoRepository)
 }
+
+
+class LabelProjection:
+    def load_from_object(self, obj: object, context: object) -> list[str]:
+        del obj, context
+        return ["projected"]

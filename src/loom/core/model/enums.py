@@ -28,6 +28,7 @@ class Cardinality(StrEnum):
 class ServerDefault(StrEnum):
     NOW = "now"
     UUID4 = "uuid4"
+    OBJECT_ID = "object_id"
 
 
 class ServerOnUpdate(StrEnum):
@@ -47,9 +48,10 @@ class ServerOnUpdate(StrEnum):
         return isinstance(value, str) and value.strip().lower() == cls.NOW.value
 
 
-class KeyFill(StrEnum):
-    """How a store fills a primary-key column the frame does not supply, as a message reads it."""
+class StoreFill(StrEnum):
+    """A value supplied by a store for a particular operation."""
 
-    AUTOINCREMENT = "autoincrement"
-    DERIVED = "derived by the store"
-    SERVER_DEFAULT = "filled by the server"
+    GENERATED_ID = "generated_id"
+    NOW = "now"
+    UUID4 = "uuid4"
+    OBJECT_ID = "object_id"

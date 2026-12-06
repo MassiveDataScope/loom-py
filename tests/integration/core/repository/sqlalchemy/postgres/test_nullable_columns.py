@@ -28,6 +28,7 @@ class Gauge(BaseModel):
     id: int = ColumnField(primary_key=True, autoincrement=True)
     label: str = ColumnField(length=32)
     level: int | None = None
+    details: dict[str, bool] | None = None
 
 
 class CreateGauge(Command, frozen=True):
@@ -71,6 +72,19 @@ class TestNullableColumns:
 
         assert stored is not None
         assert (stored.label, stored.level) == ("idle", None)
+
+    async def test_G2c_explicit_json_null_is_sql_null(
+        self, manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        repository = SQLAlchemyRepository(
+            session_manager=manager, model=Gauge, cursor_codec=ephemeral_cursor_codec
+        )
+        created = await repository.create({"label": "idle", "details": {"valid": True}})
+
+        await repository.update(created.id, {"details": None})
+        async with manager.engine.connect() as connection:
+            condition = text(f"SELECT details IS NULL FROM {_TABLE} WHERE id = :id")
+            assert await connection.scalar(condition, {"id": created.id}) is True
 
     async def test_a_field_that_does_not_admit_none_is_not_null_in_the_database(
         self,

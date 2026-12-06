@@ -26,7 +26,7 @@ class CommandField:
 
 
 Patch: TypeAlias = Annotated[
-    T | None,
+    T | None | msgspec.UnsetType,
     CommandField(patch=True),
 ]
 Internal: TypeAlias = Annotated[

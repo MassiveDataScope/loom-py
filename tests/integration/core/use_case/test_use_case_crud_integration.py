@@ -58,8 +58,8 @@ class CreateProductCmd(Command, frozen=True):
 
 
 class UpdateProductCmd(Command, frozen=True):
-    name: Patch[str] = None
-    price: Patch[float] = None
+    name: Patch[str]
+    price: Patch[float]
 
 
 class CreateProductUseCase(UseCase[Product, Product]):

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.class_store import stored_on_class
-from loom.core.model.enums import KeyFill
+from loom.core.model.enums import StoreFill
 from loom.core.model.field import ColumnFieldSpec, Field
 from loom.core.model.inference import (
     AnnotatedClass,
@@ -92,8 +92,15 @@ class ColumnFieldInfo:
         """The column info of *source*, a field of *annotated*, its ``Field`` completed."""
         declaration = source.declaration(declared)
         resolved = annotated.resolve_field(source, declaration)
+        annotation = Annotation(source.annotation)
+        declaration.field.validate_declaration(
+            f"{annotated.target.__name__}.{source.name}",
+            python_type=annotation.origin_type,
+            admits_none=resolved.nullable,
+            runtime_default=source.default,
+        )
         return cls(
-            python_type=Annotation(source.annotation).origin_type,
+            python_type=annotation.origin_type,
             resolved=resolved,
             field=declaration.field.with_struct_default(source.default).with_inferred_nullability(
                 resolved.nullable
@@ -141,11 +148,11 @@ class ModelKeys:
     the primary key, and a model without one gives ``()``. ``store_filled`` are the
     conflict-key columns a frame cannot supply: a business key always comes from the
     frame, so it gives ``{}``, while a primary key comes from the store when it is
-    autoincrement, derived from a business key, or filled by a server default.
+    autoincrement or filled by a server default.
     """
 
     conflict: tuple[str, ...]
-    store_filled: Mapping[str, KeyFill]
+    store_filled: Mapping[str, StoreFill]
 
     @property
     def frame_supplied(self) -> tuple[str, ...]:
@@ -161,7 +168,7 @@ class ModelKeys:
         if key is not None:
             return ModelKeys(key.fields, {})
         conflict = tuple(name for name, info in columns.items() if info.field.primary_key)
-        fills = ((name, columns[name].field.key_fill) for name in conflict)
+        fills = ((name, columns[name].field.fill_on_create) for name in conflict)
         return ModelKeys(conflict, {name: fill for name, fill in fills if fill is not None})
 
     @staticmethod
@@ -250,7 +257,7 @@ class ModelKeys:
         if in_key is not None:
             raise InvalidValue(f"{prefix} {in_key!r} cannot be part of its own business key")
         for field in ordered[1:]:
-            if derived[field].field.server_onupdate is not None:
+            if derived[field].field.fill_on_update is not None:
                 raise InvalidValue(
                     f"{model.__name__}.{field}: a derived field cannot declare server_onupdate"
                 )
@@ -276,11 +283,7 @@ class ModelKeys:
             if info is None:
                 continue
             field = info.field
-            if (
-                field.server_default is None
-                and field.server_onupdate is None
-                and not field.autoincrement
-            ):
+            if field.fill_on_create is None and field.fill_on_update is None:
                 continue
             raise ConfigError(
                 f"{model.__name__}.{name} is in the business key of a derived id, but the store "

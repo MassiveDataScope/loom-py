@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import msgspec
+
 from loom.core.command import Command, Internal, Patch
 
 
@@ -10,10 +12,13 @@ class AcmePatchUser(Command, frozen=True):
 
 
 class TestPatchCommand:
+    def test_patch_constructor_defaults_to_unset(self) -> None:
+        assert AcmePatchUser(email=None).name is msgspec.UNSET
+
     def test_partial_payload_tracks_fields_set(self) -> None:
         cmd, fields_set = AcmePatchUser.from_payload({"email": "a@b.com"})
         assert cmd.email == "a@b.com"
-        assert cmd.name is None
+        assert cmd.name is msgspec.UNSET
         assert fields_set == frozenset({"email"})
 
     def test_explicit_none_vs_omitted(self) -> None:
@@ -25,7 +30,7 @@ class TestPatchCommand:
 
     def test_omitted_field_not_in_fields_set(self) -> None:
         cmd, fields_set = AcmePatchUser.from_payload({"name": "Alice"})
-        assert cmd.email is None
+        assert cmd.email is msgspec.UNSET
         assert "email" not in fields_set
         assert "name" in fields_set
 
@@ -36,7 +41,7 @@ class TestPatchCommand:
 
     def test_empty_payload_valid(self) -> None:
         cmd, fields_set = AcmePatchUser.from_payload({})
-        assert cmd.email is None
-        assert cmd.name is None
+        assert cmd.email is msgspec.UNSET
+        assert cmd.name is msgspec.UNSET
         assert cmd.tenant_id == 0
         assert fields_set == frozenset()

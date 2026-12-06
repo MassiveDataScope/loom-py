@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, NoReturn
 
 import pytest
@@ -32,6 +32,26 @@ def transactions(products_table: MotoTable) -> Iterator[list[int]]:
     """The size of every transaction committed on ``products`` during the test, in order."""
     with products_table.record_transactions() as sizes:
         yield sizes
+
+
+@pytest.fixture
+def record_calls() -> Iterator[Callable[[Any], list[tuple[str, dict[str, Any]]]]]:
+    registered = []
+
+    def watch(client: Any) -> list[tuple[str, dict[str, Any]]]:
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        def capture(params: dict[str, Any], model: Any, **_: Any) -> None:
+            calls.append((model.name, dict(params)))
+
+        event = "before-parameter-build.dynamodb"
+        client.meta.events.register(event, capture)
+        registered.append((client, event, capture))
+        return calls
+
+    yield watch
+    for client, event, capture in registered:
+        client.meta.events.unregister(event, capture)
 
 
 @pytest.fixture

@@ -26,11 +26,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Generic, TypeVar
+from uuid import uuid4
 
 import msgspec
 
 from loom.core.errors import Conflict, InvalidValue
 from loom.core.model.convert import to_struct
+from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.projection.loaders import (
     build_memory_loader,
@@ -52,8 +54,9 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.record import (
     PrimaryKey,
+    RecordLayout,
+    RecordWrite,
     RecordWrites,
-    ServerStamps,
 )
 
 T = TypeVar("T", bound=msgspec.Struct)
@@ -72,18 +75,15 @@ class InMemoryRepository(
     when no ``creator`` callable is provided: fields with matching internal names
     are copied to the entity. Struct commands derive an id from their business
     key when the model declares one. Otherwise, creation uses the supplied id
-    or the repository's counter. A ``creator`` fills the id itself. As the SQL store's
-    server defaults do, a ``NOW`` field the command, or the ``creator``'s entity,
-    leaves unset or ``None`` holds the current UTC time, and every update stamps
-    the ``NOW`` on-update fields.
+    or a declared store generator. The repository applies the full write contract to
+    a custom creator's result. Each non-empty patch stamps its declared update fields.
     Creating a primary key or a business key the store already holds raises
     ``Conflict``, as every real repository does, and neither ``create`` nor
     ``create_many`` overwrites a row.
     ``create_many`` follows the port and the SQLAlchemy adapter: with ``ERROR`` a
     repeated or existing key raises ``Conflict`` and nothing is stored; with ``IGNORE``
-    a row is skipped only when its business key (its primary key when the model
-    declares none) is already stored or came earlier in the batch, and any other
-    collision, a primary key included, still raises ``Conflict`` and stores nothing.
+    a row is skipped when its primary key is already stored or came earlier in the
+    batch. A remaining business-key collision raises ``Conflict`` and stores nothing.
     The key is the primary key the model declares, single or composite; a
     composite key is an id tuple in key order, as in the SQLAlchemy adapter.
     It declares the key capabilities (``Readable``, ``Creatable``, ``BulkCreatable``,
@@ -95,7 +95,7 @@ class InMemoryRepository(
             is the store key.
         creator: Optional ``(cmd, next_id) -> T`` callable used by
             :meth:`create`.  When provided, the automatic field-mapping is
-            bypassed; the server stamps still fill the entity's empty ``NOW`` fields.
+            bypassed; the contract validates and applies store fills to the creator's output.
 
     Example::
 
@@ -121,8 +121,9 @@ class InMemoryRepository(
         business_key = ModelKeys.business_key(entity_type)
         self._business_key_fields = () if business_key is None else business_key.fields
         self._creator = creator
-        self._writes = RecordWrites(entity_type)
-        self._stamps = ServerStamps.of(entity_type)
+        self._writes = RecordWrites(
+            entity_type, frozenset({StoreFill.GENERATED_ID, StoreFill.NOW, StoreFill.UUID4})
+        )
         self._store: dict[tuple[Any, ...], T] = {}
         self._key_by_business_key: dict[tuple[Any, ...], tuple[Any, ...]] = {}
         self._next_id: int = 1
@@ -168,8 +169,8 @@ class InMemoryRepository(
 
         If a ``creator`` callable was provided at construction it is called as
         ``creator(data, next_id)``.  Otherwise, command attributes whose names
-        match entity fields are copied automatically, and a single-field primary
-        key the command leaves unset comes from the internal auto-increment counter.
+        match entity fields are validated automatically. Declared identity fills use
+        the internal auto-increment counter or a random UUID.
 
         Args:
             data: Command or payload object carrying the new entity's data.
@@ -180,7 +181,10 @@ class InMemoryRepository(
         Raises:
             Conflict: When the entity's primary key or business key is already stored.
         """
-        (entity,) = self._build_entities((data,))
+        command = (
+            data if isinstance(data, (msgspec.Struct, Mapping)) else self._writes.plain_input(data)
+        )
+        (entity,) = self._build_entities(((data, command),))
         self._refuse_collisions([entity])
         self._put(entity)
         return entity
@@ -191,10 +195,9 @@ class InMemoryRepository(
         """Create and store the entities of *data* in one step.
 
         Args:
-            data: Command or payload objects, as :meth:`create` takes.
+            data: Named structs or mappings carrying entity fields.
             on_conflict: ``ERROR`` raises on a key that is stored or repeated;
-                ``IGNORE`` skips the rows whose business key (primary key when
-                the model declares none) is stored or came earlier in *data*.
+                ``IGNORE`` skips the rows whose primary key is stored or came earlier in *data*.
 
         Returns:
             The stored entities in input order: every one with ``ERROR``, only
@@ -204,7 +207,7 @@ class InMemoryRepository(
             Conflict: When a primary key or business key collides outside the
                 rows ``IGNORE`` skips; nothing is stored.
         """
-        entities = self._build_entities(data)
+        entities = self._build_entities([(item, item) for item in data])
         if on_conflict is OnConflict.IGNORE:
             entities = self._without_known_targets(entities)
         self._refuse_collisions(entities)
@@ -215,9 +218,7 @@ class InMemoryRepository(
     async def update(self, obj_id: Any, data: Any) -> T | None:
         """Update the entity at ``obj_id`` with fields from ``data``.
 
-        Only sent, non-``None`` fields present on the entity are overwritten.
-        The id field is never changed. The ``NOW`` on-update fields hold the
-        current UTC time, whatever ``data`` sends for them.
+        A patch replaces only its decided columns and executes its store fills.
 
         Args:
             obj_id: Identity value of the entity to update, as in :meth:`get_by_id`.
@@ -226,20 +227,26 @@ class InMemoryRepository(
         Returns:
             The updated entity, or ``None`` if no entity has that id.
         """
-        updates = self._writes.update_values(data)
+        write = self._writes.patch(obj_id, data)
         store_key = self._key.values_of(obj_id)
         entity = self._store.get(store_key)
         if entity is None:
             return None
-        changes = {
-            k: v
-            for k, v in updates.items()
-            if v is not None and k in type(entity).__struct_fields__ and k not in self._key.names
-        }
-        self._writes.refuse_key_change(changes)
-        updated = msgspec.structs.replace(
-            entity, **self._stamps.with_update_stamps(changes, datetime.now(UTC))
+        if write.is_empty:
+            return entity
+        updated = to_struct(
+            self._entity_type,
+            {
+                **RecordLayout.from_struct(type(entity)).to_values(entity),
+                **self._stored_values(write, self._next_id),
+            },
         )
+        if self._business_key_fields:
+            key = self._business_key_of(updated)
+            if self._key_by_business_key.get(key, store_key) != store_key:
+                raise Conflict(
+                    f"{self._entity_type.__name__} with the same business key already exists."
+                )
         self._put(updated)
         return updated
 
@@ -289,50 +296,42 @@ class InMemoryRepository(
             for i, entity in enumerate(entities)
         ]
 
-    def _command(self, data: Any) -> msgspec.Struct | Mapping[str, Any]:
-        if isinstance(data, (msgspec.Struct, Mapping)):
-            return data
-        return {
-            name: getattr(data, name, msgspec.UNSET) for name in self._entity_type.__struct_fields__
-        }
-
-    def _build_entities(self, data: Sequence[Any]) -> list[T]:
+    def _build_entities(
+        self, data: Sequence[tuple[Any, msgspec.Struct | Mapping[str, Any]]]
+    ) -> list[T]:
         creator = self._creator
         if creator is None:
-            values = [self._creation_values(item) for item in data]
-            return [self._build_entity(self._with_auto_id(row)) for row in values]
-        for item in data:
-            self._writes.refuse_invalid_command(self._command(item))
-        return [
-            self._build_entity(self._writes.command_values(creator(item, self._next_id)))
-            for item in data
+            writes = [self._writes.creation(command) for _, command in data]
+        else:
+            for _, command in data:
+                self._writes.creator_input(command)
+            writes = [
+                self._writes.creation(creator(item, next_id))
+                for next_id, (item, _) in enumerate(data, self._next_id)
+            ]
+        entities = [
+            to_struct(self._entity_type, self._stored_values(write, next_id))
+            for next_id, write in enumerate(writes, self._next_id)
         ]
+        self._next_id += len(writes)
+        return entities
 
-    def _creation_values(self, data: Any) -> dict[str, Any]:
-        values = self._writes.creation_values(self._command(data))
-        return {
-            name: values[name] for name in self._entity_type.__struct_fields__ if name in values
-        }
-
-    def _build_entity(self, values: dict[str, Any]) -> T:
-        """Build the entity from its prepared values and server stamps."""
-        self._next_id += 1
-        stamped = self._stamps.with_create_stamps(values, datetime.now(UTC))
-        return to_struct(self._entity_type, stamped)
+    def _stored_values(self, write: RecordWrite, next_id: int) -> dict[str, Any]:
+        """Execute fills using the repository clock, UUID generator and sequence."""
+        values = dict(write.values)
+        now = datetime.now(UTC)
+        for name, fill in write.store_fills.items():
+            match fill:
+                case StoreFill.GENERATED_ID:
+                    values[name] = next_id
+                case StoreFill.NOW:
+                    values[name] = now
+                case StoreFill.UUID4:
+                    values[name] = str(uuid4())
+        return values
 
     def _business_key_of(self, entity: T) -> tuple[Any, ...]:
         return tuple(getattr(entity, name) for name in self._business_key_fields)
-
-    def _ignore_target_of(self, entity: T) -> tuple[Any, ...]:
-        """Return what ``IGNORE`` compares: the business key, else the primary key."""
-        if self._business_key_fields:
-            return self._business_key_of(entity)
-        return self._key.values_in(entity)
-
-    def _is_stored_target(self, target: tuple[Any, ...]) -> bool:
-        if self._business_key_fields:
-            return target in self._key_by_business_key
-        return target in self._store
 
     def _put(self, entity: T) -> None:
         """Store *entity* under its primary key and index its business key."""
@@ -350,8 +349,8 @@ class InMemoryRepository(
         seen: set[tuple[Any, ...]] = set()
         fresh = []
         for entity in entities:
-            target = self._ignore_target_of(entity)
-            if target not in seen and not self._is_stored_target(target):
+            target = self._key.values_in(entity)
+            if target not in seen and target not in self._store:
                 seen.add(target)
                 fresh.append(entity)
         return fresh
@@ -381,13 +380,6 @@ class InMemoryRepository(
                     f"{', '.join(self._business_key_fields)}={business_key!r} already exists."
                 )
             business_keys.add(business_key)
-
-    def _with_auto_id(self, values: dict[str, Any]) -> dict[str, Any]:
-        """Fill an omitted single-column id from the repository sequence."""
-        match self._key.names:
-            case (name,) if values.get(name) is None:
-                values[name] = self._next_id
-        return values
 
     def _projection_plan_for_profile(self, profile: str) -> ProjectionPlan | None:
         if profile in self._projection_plans:

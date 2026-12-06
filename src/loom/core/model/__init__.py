@@ -8,7 +8,14 @@ from loom.core.model._loom_type import (
 )
 from loom.core.model.audited import Audited, AuditedTable
 from loom.core.model.base import BaseModel, LoomStructMeta
-from loom.core.model.enums import Cardinality, OnDelete, OnUpdate, ServerDefault, ServerOnUpdate
+from loom.core.model.enums import (
+    Cardinality,
+    OnDelete,
+    OnUpdate,
+    ServerDefault,
+    ServerOnUpdate,
+    StoreFill,
+)
 from loom.core.model.field import (
     ColumnField,
     CreatedAtField,
@@ -116,6 +123,7 @@ __all__ = [
     "Relation",
     "RelationField",
     "ServerDefault",
+    "StoreFill",
     "ServerOnUpdate",
     "String",
     "Text",

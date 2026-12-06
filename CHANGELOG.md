@@ -2,6 +2,41 @@
 
 ## 💥 Breaking
 
+- SQLAlchemy, MongoDB, DynamoDB, and InMemory validate
+  create and patch commands before I/O, including every member of a bulk insert.
+  Unknown field names, encoded mapping keys, non-empty relations and projections,
+  and changed primary keys are refused with `InvalidUse`. A patch that writes a
+  derived-key field or component now raises `InvalidUse` in place of
+  `BoundaryValidationError`. Invalid or missing required values raise
+  `InvalidValue` before I/O. Model defaults are physically persisted.
+- A struct field equal to its default is written. `Patch[T]` defaults to `UNSET` when no default is declared. Remove explicit
+  `= None` defaults to preserve omission. Explicit `None` writes NULL on nullable
+  fields, including SQL JSON columns. Empty patches read the existing row
+  without stamping it.
+  DynamoDB uses a conditional attribute update and preserves attributes outside
+  the Loom model.
+- Build dynamic `Command` subclasses with `Command.define`. The command
+  metaclass supplies implicit patch defaults during class construction.
+- The store supplies NOW on insert, including when a
+  command supplies a timestamp. Fill declarations that require generation on
+  create must default to `UNSET`, including autoincrement keys. A contradictory
+  nullability declaration on ordinary columns or a `server_onupdate` other
+  than NOW raises `InvalidType`. UUID4 generation works on keys and ordinary
+  columns. MongoDB requires declared ID generation and a compatible policy.
+  MongoDB and DynamoDB refuse integer autoincrement at repository construction.
+  When a MongoDB application eagerly constructs those repositories, the refusal
+  surfaces as a bootstrap error.
+- Bulk insert with `IGNORE` skips an existing primary key. Other unique
+  violations raise `Conflict` where the destination enforces them. InMemory
+  also refuses updates that collide with an existing business key.
+- Patch validation checks column values. Cross-field invariants
+  in `__post_init__` run on construction, including readback. A failure during
+  readback rolls back a SQLAlchemy-owned write session. SQLAlchemy refreshes
+  rows already loaded in a joined session from UPDATE RETURNING. The caller
+  controls a joined SQL session or MongoDB transaction. An acknowledged MongoDB autocommit
+  or DynamoDB write can survive readback failure. SQL foreign keys and CHECK
+  constraints are enforced by the destination.
+
 - **model:** `ModelDeclaration.table_name` requires a string `__tablename__` in the
   class's own body and raises `InvalidType` when it is missing or invalid.
   `loom_model` identifies Loom models and `persistible_model` identifies those with

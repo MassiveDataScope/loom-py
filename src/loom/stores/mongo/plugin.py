@@ -31,7 +31,6 @@ from loom.stores.mongo.ids import (
     IdPolicy,
     ObjectIdPolicy,
     Uuid4IdPolicy,
-    validate_id_field,
 )
 from loom.stores.mongo.registry import build_mongo_repository_registration_module
 from loom.stores.mongo.repository import MongoRepository
@@ -179,7 +178,6 @@ def _with_sessions(
 def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
     """Reject, naming the model, a primary key Mongo cannot serve or an invalid key declaration."""
     for model in models:
-        validate_id_field(model)
         ModelKeys.derived_key(model)
 
 

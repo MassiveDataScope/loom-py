@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -92,7 +93,11 @@ class TestDynamoDBRepositoryRoundTrip:
     ) -> None:
         await _repo(products_table.client).create(PlainProductCreate(id=1))
 
-        assert products_table.items_by_id()["1"] == {"id": {"N": "1"}, "name": {"S": ""}}
+        assert products_table.items_by_id()["1"] == {
+            "id": {"N": "1"},
+            "name": {"S": ""},
+            "price": {"N": "0.0"},
+        }
 
     async def test_create_of_an_existing_key_raises_conflict_unchained(
         self, products_table: MotoTable
@@ -105,22 +110,8 @@ class TestDynamoDBRepositoryRoundTrip:
 
         assert is_raised_unchained(raised.value)
 
-    async def test_update_conditional_failure_returns_none(
-        self, monkeypatch: pytest.MonkeyPatch, products_table: MotoTable
-    ) -> None:
-        # Item vanishes between the read and the conditional write (concurrent delete);
-        # the anti-resurrection condition fails, which maps to "no longer exists" (None).
+    async def test_update_conditional_failure_returns_none(self, products_table: MotoTable) -> None:
         repo = _repo(products_table.client)
-        await repo.create(ProductCreate(id=1, name="Widget", price=9.5))
-
-        original_get = products_table.client.get_item
-
-        def _get_then_delete(**kwargs: object) -> dict[str, object]:
-            response = original_get(**kwargs)  # type: ignore[arg-type]
-            products_table.client.delete_item(TableName="products", Key={"id": {"N": "1"}})
-            return response
-
-        monkeypatch.setattr(products_table.client, "get_item", _get_then_delete)
 
         assert await repo.update(1, ProductUpdate(name="Gadget")) is None
 
@@ -185,6 +176,25 @@ class TestDynamoDBUuidPrimaryKey:
         await repo.update(_BADGE_ID, _BadgeUpdate(label="second"))
 
         assert badges.items_by_id()[str(_BADGE_ID)]["id"] == {"S": str(_BADGE_ID)}
+
+    async def test_C11_update_sends_one_conditional_attribute_operation(
+        self, badges: MotoTable, record_calls: Callable[[Any], list[tuple[str, dict[str, Any]]]]
+    ) -> None:
+        repo = _badge_repo(badges.client)
+        await repo.create({"id": _BADGE_ID, "label": "first"})
+        calls = record_calls(badges.client)
+
+        await repo.update(_BADGE_ID, {"label": "second"})
+
+        assert [
+            (
+                operation,
+                params.get("ConditionExpression"),
+                params.get("UpdateExpression"),
+                params.get("ReturnValues"),
+            )
+            for operation, params in calls
+        ] == [("UpdateItem", "attribute_exists(#pk)", "SET #f0 = :v0", "ALL_NEW")]
 
     async def test_an_update_keeps_attributes_the_model_does_not_declare(
         self, badges: MotoTable
@@ -277,7 +287,7 @@ class TestDynamoDBTimestamps:
         assert created.created_at == created.updated_at
         assert created.created_at.tzinfo is not None
 
-    async def test_create_keeps_a_creation_time_the_caller_sent(
+    async def test_create_replaces_a_creation_time_the_caller_sent(
         self, products_table: MotoTable
     ) -> None:
         repo = DynamoDBRepository(
@@ -287,7 +297,7 @@ class TestDynamoDBTimestamps:
 
         created = await repo.create(StampedCreate(id=1, created_at=sent))
 
-        assert created.created_at == sent
+        assert created.created_at != sent
 
     async def test_update_stamps_the_update_time_and_keeps_the_creation_time(
         self, products_table: MotoTable

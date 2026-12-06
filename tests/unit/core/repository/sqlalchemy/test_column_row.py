@@ -40,7 +40,7 @@ class _Station(BaseModel):
     mode: Annotated[_Mode, String(16)]
     origin: _Point = ColumnField(JSON)
     opens_at: time
-    note: Annotated[str | msgspec.UnsetType, Text] = msgspec.UNSET
+    note: Annotated[str | None, Text] = None
 
 
 _TAKEN_AT = datetime(2026, 1, 2, 8, 30, tzinfo=UTC)
@@ -98,10 +98,17 @@ class TestColumnRow:
             cursor_codec=ephemeral_cursor_codec,
         )
         station = _Station(
-            id=1, mode=_Mode.MANUAL, origin=_Point(x=3, taken_at=_TAKEN_AT), opens_at=time(8, 30)
+            id=1,
+            mode=_Mode.MANUAL,
+            origin=_Point(x=3, taken_at=_TAKEN_AT),
+            opens_at=time(8, 30),
+            note="n",
         )
 
-        from_repository = repository._serialize_input(station)
+        row = repository.create_object(station)
+        from_repository = {
+            column.name: getattr(row, column.name) for column in compiled.__table__.columns
+        }
         from_columns = to_column_row(station, compiled.__table__.columns)
 
         expected = {
@@ -109,6 +116,7 @@ class TestColumnRow:
             "mode": "manual",
             "origin": {"x": 3, "taken_at": "2026-01-02T08:30:00Z"},
             "opens_at": time(8, 30),
+            "note": "n",
         }
         assert from_repository == expected
         assert from_columns == expected

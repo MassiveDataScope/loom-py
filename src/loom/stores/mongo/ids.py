@@ -1,8 +1,9 @@
 """Primary-key generation and ``_id`` storage forms for the Mongo repository.
 
 MongoDB has no autoincrement, so loom generates the key on ``create`` /
-``create_many`` when the input carries none. Which value is generated and how
-a model-level id is stored in ``_id`` is an :class:`IdPolicy`; the two
+``create_many`` when the model declares generation and the input carries none.
+An :class:`IdPolicy` supplies the id's storage form and generates its value.
+The two
 built-in policies are :class:`Uuid4IdPolicy` (default) and
 :class:`ObjectIdPolicy` (opt-in for collections already keyed by
 ``ObjectId``).
@@ -19,11 +20,6 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from bson import ObjectId
-
-from loom.core.config import ConfigError
-from loom.core.model.introspection import ColumnFieldInfo, ModelDeclaration
-
-_GENERATED_KEY_TYPES = (str, UUID)
 
 
 class IdPolicy(Protocol):
@@ -102,49 +98,4 @@ class ObjectIdPolicy:
         return str(value) if isinstance(value, ObjectId) else value
 
 
-def validate_id_field(model: type) -> ColumnFieldInfo:
-    """Return the primary-key field of ``model`` after checking it suits Mongo.
-
-    Args:
-        model: Loom model bound to a collection.
-
-    Returns:
-        Metadata of the primary-key field.
-
-    Raises:
-        ConfigError: If the model has no primary key, its primary key
-            declares ``autoincrement=True`` (MongoDB has no sequences; use
-            ``ServerDefault.UUID4`` or ``ObjectIdPolicy``), or its primary
-            key is annotated with a type other than ``str`` or ``UUID``,
-            which could not hold the id the policy generates.
-    """
-    for info in ModelDeclaration(model).column_fields.values():
-        if not info.field.primary_key:
-            continue
-        _reject_autoincrement(model, info)
-        _reject_unmintable_annotation(model, info)
-        return info
-    raise ConfigError(f"{model.__qualname__} declares no primary key.")
-
-
-def _reject_autoincrement(model: type, info: ColumnFieldInfo) -> None:
-    if not info.field.autoincrement:
-        return
-    raise ConfigError(
-        f"{model.__qualname__}.{info.resolved.name} declares autoincrement=True, which the "
-        "mongo backend cannot serve; declare server_default=ServerDefault.UUID4 "
-        "or opt in to ObjectId ids."
-    )
-
-
-def _reject_unmintable_annotation(model: type, info: ColumnFieldInfo) -> None:
-    if info.python_type in _GENERATED_KEY_TYPES:
-        return
-    raise ConfigError(
-        f"{model.__qualname__}.{info.resolved.name} is annotated "
-        f"{info.python_type.__name__}, which cannot hold the id the mongo backend generates; "
-        "annotate the key as str or UUID."
-    )
-
-
-__all__ = ["IdPolicy", "ObjectIdPolicy", "Uuid4IdPolicy", "validate_id_field"]
+__all__ = ["IdPolicy", "ObjectIdPolicy", "Uuid4IdPolicy"]

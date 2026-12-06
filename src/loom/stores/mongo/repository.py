@@ -5,7 +5,7 @@ async client, so every driver call is awaited directly. The model's primary
 key is stored as ``_id`` and mapped back on read, so a model declaring
 ``slug`` as its key never sees ``_id``. The key is minted by an
 :class:`~loom.stores.mongo.ids.IdPolicy` when the input carries
-none.
+none and the model declares generation.
 
 Values cross the wire in their storage form
 (:mod:`loom.stores.mongo.values`): ``datetime`` native as aware UTC
@@ -35,8 +35,9 @@ from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError
 from pymongo.results import DeleteResult, InsertManyResult, InsertOneResult
 
-from loom.core.errors import Conflict
+from loom.core.errors import Conflict, InvalidUse
 from loom.core.model.convert import to_struct
+from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.types import ColumnKind
 from loom.core.stores.repository import (
@@ -66,11 +67,11 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
+    RecordWrite,
     RecordWrites,
-    ServerStamps,
 )
 from loom.stores.mongo.event import MongoEvent, MongoKey
-from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
+from loom.stores.mongo.ids import IdPolicy, ObjectIdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.query_compiler import MongoFilter, MongoQueryCompiler, MongoSort
 from loom.stores.mongo.values import to_storage_datetime, to_storage_value
 
@@ -166,18 +167,9 @@ class MongoRepository(
 ):
     """Document repository over one MongoDB collection.
 
-    Id rule: a primary-key value present in the input struct wins and is
-    written to ``_id``; when the input carries none (field unset or
-    ``None``) ``id_policy`` generates it. ``ServerDefault.NOW`` fields left
-    empty on create and ``ServerOnUpdate.NOW`` fields on every update receive
-    the current UTC time. A duplicate key raises
+    Declared key fills are executed by the configured id policy. Declared
+    timestamps use the current UTC time. A duplicate key raises
     :class:`~loom.core.errors.Conflict`.
-
-    Beyond refusing a composite key, the repository does not judge the
-    model's key declaration: a model whose key Mongo cannot mint
-    (``autoincrement=True``) is rejected at boot by
-    :func:`~loom.stores.mongo.ids.validate_id_field`, which the
-    backend runs over every discovered model.
 
     Args:
         model: Loom model bound to the collection; its ``primary_key`` field
@@ -212,7 +204,7 @@ class MongoRepository(
 
     def __init__(
         self,
-        model: type,
+        model: type[msgspec.Struct],
         collection: MongoCollection,
         id_policy: IdPolicy | None = None,
         session_provider: SessionProvider = _no_session,
@@ -220,7 +212,6 @@ class MongoRepository(
         cursor_codec: CursorCodec,
     ) -> None:
         self._model = model
-        self._writes = RecordWrites(model)
         self._cursor_codec = cursor_codec
         self._collection = collection
         self._ids: IdPolicy = id_policy if id_policy is not None else Uuid4IdPolicy()
@@ -229,6 +220,14 @@ class MongoRepository(
             why_single="Mongo stores one key value in _id"
         )
         column_fields = ModelDeclaration(model).column_fields
+        generators = {StoreFill.NOW, StoreFill.UUID4}
+        if isinstance(self._ids, ObjectIdPolicy):
+            generators.add(StoreFill.OBJECT_ID)
+            if column_fields[self._id_attr].field.fill_on_create is StoreFill.UUID4:
+                raise InvalidUse(
+                    f"{model.__name__}.{self._id_attr}: ObjectId policy cannot generate a UUID4 key"
+                )
+        self._writes = RecordWrites(model, frozenset(generators))
         self._column_fields = frozenset(column_fields)
         self._cursor_columns = ModelDeclaration(model).column_annotations()
         self._naive_datetime_fields = frozenset(
@@ -238,7 +237,6 @@ class MongoRepository(
             and info.column_type is not None
             and info.column_type.option("timezone") is False
         )
-        self._stamps = ServerStamps.of(model)
         self._compiler = MongoQueryCompiler(model, self._id_attr, self._ids.to_storage)
 
     def has_caller_scoped_session(self) -> bool:
@@ -269,7 +267,7 @@ class MongoRepository(
         return self._session(True)
 
     @property
-    def model(self) -> type:
+    def model(self) -> type[msgspec.Struct]:
         """Loom model bound to the collection."""
         return self._model
 
@@ -301,14 +299,14 @@ class MongoRepository(
         """Return the number of documents in the collection."""
         return await self._collection.count_documents({}, session=self._read_session())
 
-    async def create(self, data: msgspec.Struct) -> OutputT:
+    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
         """Insert one document and return its output struct.
 
         Raises:
             Conflict: If a document with the same key, or the same fields of
                 another unique index, already exists.
         """
-        document = self._new_document(data)
+        document = self._stored_values(self._writes.creation(data))
         try:
             await self._collection.insert_one(document, session=self._write_session())
         except DuplicateKeyError as exc:
@@ -316,7 +314,10 @@ class MongoRepository(
         return self._to_output(document)
 
     async def create_many(
-        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
+        self,
+        data: Sequence[msgspec.Struct | Mapping[str, Any]],
+        *,
+        on_conflict: OnConflict = OnConflict.ERROR,
     ) -> tuple[OutputT, ...]:
         """Insert every struct with one ``insert_many``.
 
@@ -348,7 +349,7 @@ class MongoRepository(
                 key's: another unique index, or no index named.
             BulkWriteError: On a write error other than a duplicate key.
         """
-        documents = [self._new_document(item) for item in data]
+        documents = [self._stored_values(self._writes.creation(item)) for item in data]
         if not documents:
             return ()
         if on_conflict is OnConflict.IGNORE:
@@ -458,37 +459,23 @@ class MongoRepository(
             exc.add_note(f"while undoing a partial create_many after: {conflict}")
             raise
 
-    async def update(self, obj_id: IdT, data: msgspec.Struct) -> OutputT | None:
-        """``$set`` the non-``None`` fields of ``data`` on the document keyed ``obj_id``.
-
-        ``ServerOnUpdate.NOW`` fields are stamped with the current UTC time.
-        The primary key is never rewritten. Returns the updated output, or
-        ``None`` when no document has that key.
-
-        Raises:
-            Conflict: If the change repeats the fields of another document
-                under a unique index.
-        """
-        values = self._writes.update_values(data)
-        key = self._key(obj_id)
+    async def update(self, obj_id: IdT, data: msgspec.Struct | Mapping[str, Any]) -> OutputT | None:
+        """Update only the decided columns and return the resulting document."""
+        write = self._writes.patch(obj_id, data)
         session = self._write_session()
-        internal = self._stored_columns(msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES))
-        changes = {
-            name: value
-            for name, value in internal.items()
-            if value is not None and name != self._id_attr
-        }
-        self._writes.refuse_key_change(changes)
-        changes = self._stamps.with_update_stamps(changes, to_storage_datetime(_utc_now()))
-        if changes:
+        key = self._key(obj_id)
+        if write.is_empty:
+            document = await self._collection.find_one(key, session=session)
+        else:
             try:
                 document = await self._collection.find_one_and_update(
-                    key, {"$set": changes}, return_document=ReturnDocument.AFTER, session=session
+                    key,
+                    {"$set": self._stored_values(write)},
+                    return_document=ReturnDocument.AFTER,
+                    session=session,
                 )
             except DuplicateKeyError as exc:
                 raise self._conflict(exc.details) from None
-        else:
-            document = await self._collection.find_one(key, session=session)
         return None if document is None else self._to_output(document)
 
     async def delete(self, obj_id: IdT) -> bool:
@@ -646,31 +633,23 @@ class MongoRepository(
         fields = ", ".join(self._duplicate_fields(write_error)) or "values"
         return Conflict(f"{self._model.__qualname__} with the same {fields} already exists.")
 
-    def _new_document(self, data: msgspec.Struct) -> Document:
-        """Build the document to insert: ``_id`` resolved and server defaults applied."""
-        values = self._creation_columns(data)
-        supplied = values.pop(self._id_attr, None)
-        key = self._ids.generate() if supplied is None else self._ids.to_storage(supplied)
-        return {
-            _ID: key,
-            **self._stamps.with_create_stamps(values, to_storage_datetime(_utc_now())),
-        }
-
-    def _creation_columns(self, data: msgspec.Struct) -> Document:
-        """Return the column fields to store for *data*, keyed by internal name.
-
-        Every field that is not ``msgspec.UNSET`` is included, defaults too.
-        """
-        values = self._writes.creation_values(data)
-        return self._stored_columns(msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES))
-
-    def _stored_columns(self, internal: dict[str, Any]) -> Document:
-        """Keep the column fields of *internal* in storage form."""
-        return {
-            name: to_storage_value(value)
-            for name, value in internal.items()
-            if name in self._column_fields
-        }
+    def _stored_values(self, write: RecordWrite) -> Document:
+        """Translate decided columns and execute the requested fills."""
+        values = msgspec.to_builtins(dict(write.values), builtin_types=_NATIVE_TYPES)
+        now = to_storage_datetime(datetime.now(UTC))
+        stored = {name: to_storage_value(value) for name, value in values.items()}
+        if self._id_attr in stored:
+            stored[_ID] = self._ids.to_storage(stored.pop(self._id_attr))
+        for name, fill in write.store_fills.items():
+            target = _ID if name == self._id_attr else name
+            match fill:
+                case StoreFill.NOW:
+                    stored[target] = now
+                case StoreFill.UUID4 | StoreFill.OBJECT_ID if target == _ID:
+                    stored[target] = self._ids.generate()
+                case StoreFill.UUID4:
+                    stored[target] = Uuid4IdPolicy().generate()
+        return stored
 
     def _to_output(self, document: Document) -> OutputT:
         """Build the output struct: ``_id`` back to the key field, unknown keys dropped."""
@@ -692,10 +671,6 @@ def _equality_group(filter_params: FilterParams | None) -> FilterGroup:
             FilterSpec(field, FilterOp.EQ, value) for field, value in filter_params.filters.items()
         )
     )
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 __all__ = ["MongoCollection", "MongoFindCursor", "MongoRepository", "SessionProvider"]

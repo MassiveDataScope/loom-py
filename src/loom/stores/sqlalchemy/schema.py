@@ -42,14 +42,16 @@ from sqlalchemy.dialects.postgresql import INET as PG_INET
 from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB
 from sqlalchemy.dialects.postgresql import TSVECTOR as PG_TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import registry as sa_registry
+from sqlalchemy.sql.functions import GenericFunction
 from sqlalchemy.sql.naming import conv
 from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 from loom.core.model.audited import AuditedTable, AuditedTables
-from loom.core.model.enums import OnDelete, ServerDefault, ServerOnUpdate
+from loom.core.model.enums import OnDelete, StoreFill
 from loom.core.model.field import Field
 from loom.core.model.inference import AnnotatedClass, Annotation
 from loom.core.model.introspection import (
@@ -106,8 +108,29 @@ _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
     ColumnKind.POSTGRES_ARRAY: PG_ARRAY,
 }
 
+
+class _Uuid4Default(GenericFunction[str]):
+    """UUID4 generation in the destination's INSERT default."""
+
+    name = "gen_random_uuid"
+    inherit_cache = True
+
+    def sqlite_sql(self, compiler: Any, **kwargs: Any) -> str:
+        """Render the SQLite equivalent with RFC version and variant bits."""
+        return (
+            "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || "
+            "substr(hex(randomblob(2)), 2) || '-' || "
+            "substr('89ab', (random() & 3) + 1, 1) || substr(hex(randomblob(2)), 2) || "
+            "'-' || hex(randomblob(6))))"
+        )
+
+
+compiles(_Uuid4Default, "sqlite")(_Uuid4Default.sqlite_sql)
+
+
 _SERVER_DEFAULT_MAP = {
-    ServerDefault.NOW: func.now,
+    StoreFill.NOW: func.now,
+    StoreFill.UUID4: _Uuid4Default,
 }
 
 
@@ -431,7 +454,25 @@ class _Compilation:
     def _column(self, name: str, info: ColumnFieldInfo, composite_columns: set[str]) -> Column[Any]:
         column = info.field
         col_type = _build_sa_column_type(cast(ColumnType, info.column_type))
-        kwargs = _build_field_kwargs(column)
+        if isinstance(col_type, JSON):
+            col_type = type(col_type)(none_as_null=True)
+        kwargs: dict[str, Any] = {"nullable": column.nullable}
+        if column.primary_key:
+            kwargs["primary_key"] = True
+            kwargs["autoincrement"] = column.fill_on_create is StoreFill.GENERATED_ID
+        if column.unique:
+            kwargs["unique"] = True
+        if column.index:
+            kwargs["index"] = True
+        if column.default not in (None, msgspec.UNSET):
+            kwargs["default"] = column.default
+        fill = column.fill_on_create
+        if fill is not None and (factory := _SERVER_DEFAULT_MAP.get(fill)) is not None:
+            kwargs["server_default"] = factory()
+        if column.fill_on_update is StoreFill.NOW:
+            now = func.now()
+            kwargs["onupdate"] = now
+            kwargs["server_onupdate"] = now
         if column.foreign_key is None or name in composite_columns:
             return Column(name, col_type, **kwargs)
         on_delete = None if column.on_delete is None else column.on_delete.value
@@ -513,29 +554,6 @@ def _build_sa_column_type(col_type: ColumnType) -> Any:
         _build_sa_column_type(arg) if isinstance(arg, ColumnType) else arg for arg in col_type.args
     )
     return sa_type_cls(*args, **dict(col_type.kwargs))
-
-
-def _build_field_kwargs(field: Field) -> dict[str, Any]:
-    kwargs: dict[str, Any] = {"nullable": field.nullable}
-    if field.primary_key:
-        kwargs["primary_key"] = True
-    if field.autoincrement:
-        kwargs["autoincrement"] = True
-    if field.unique:
-        kwargs["unique"] = True
-    if field.index:
-        kwargs["index"] = True
-    if field.default not in (None, msgspec.UNSET):
-        kwargs["default"] = field.default
-    if field.server_default is not None:
-        factory = _SERVER_DEFAULT_MAP.get(field.server_default)
-        if factory is not None:
-            kwargs["server_default"] = factory()
-    if ServerOnUpdate.is_now(field.server_onupdate):
-        now_expr = func.now()
-        kwargs["onupdate"] = now_expr
-        kwargs["server_onupdate"] = now_expr
-    return kwargs
 
 
 def compile_model(struct_cls: type, *, metadata: MetaData | None = None) -> Any:

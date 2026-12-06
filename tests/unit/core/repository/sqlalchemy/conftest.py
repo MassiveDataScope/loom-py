@@ -41,7 +41,7 @@ from ._doubles import (
 
 class _DummyModel(BaseModel):
     __tablename__ = "dummies"
-    id: Annotated[int, Integer, Field(primary_key=True, autoincrement=True)]
+    id: Annotated[int, Integer, Field(primary_key=True, autoincrement=True)] = msgspec.UNSET
 
 
 class MockSessionManager:
