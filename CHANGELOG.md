@@ -8,7 +8,10 @@
   and changed primary keys are refused with `InvalidUse`. A patch that writes a
   derived-key field or component now raises `InvalidUse` in place of
   `BoundaryValidationError`. Invalid or missing required values raise
-  `InvalidValue` before I/O. Model defaults are physically persisted.
+  `InvalidValue` before I/O. Invalid UTC offsets on date-time and time columns
+  raise one `InvalidValue` listing all affected fields in name order. Generated
+  REST writes report `InvalidValue` as HTTP 422 with code `boundary_validation`
+  and the repository's message. Model defaults are physically persisted.
 - A struct field equal to its default is written. `Patch[T]` defaults to `UNSET` when no default is declared. Remove explicit
   `= None` defaults to preserve omission. Explicit `None` writes NULL on nullable
   fields, including SQL JSON columns. Empty patches read the existing row
@@ -16,12 +19,18 @@
   DynamoDB uses a conditional attribute update and preserves attributes outside
   the Loom model.
 - Build dynamic `Command` subclasses with `Command.define`. The command
-  metaclass supplies implicit patch defaults during class construction.
+  metaclass supplies implicit patch defaults. Forward annotations in commands
+  are resolved at first construction or parsing. A reference that still cannot
+  resolve raises `NameError` at that point.
 - The store supplies NOW on insert, including when a
   command supplies a timestamp. Fill declarations that require generation on
   create must default to `UNSET`, including autoincrement keys. A contradictory
   nullability declaration on ordinary columns or a `server_onupdate` other
-  than NOW raises `InvalidType`. UUID4 generation works on keys and ordinary
+  than NOW raises `InvalidType`. A nullable primary key, autoincrement on a
+  non-key column, or OBJECT_ID on a field other than the sole string primary key
+  raises `InvalidType` at declaration. For forward annotations, model column
+  introspection completes declaration validation when the types resolve.
+  UUID4 generation works on keys and ordinary
   columns. MongoDB requires declared ID generation and a compatible policy.
   MongoDB and DynamoDB refuse integer autoincrement at repository construction.
   When a MongoDB application eagerly constructs those repositories, the refusal

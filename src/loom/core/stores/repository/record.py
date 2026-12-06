@@ -3,23 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from datetime import datetime, time
-from enum import StrEnum
+from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import msgspec
 
 from loom.core.errors import BoundaryValidationError, InvalidUse, InvalidValue
-from loom.core.errors.codes import ErrorCode
+from loom.core.model.class_store import stored_on_class
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import Cardinality, StoreFill
 from loom.core.model.inference import AnnotatedClass, Annotation
 from loom.core.model.introspection import ColumnFieldInfo, ModelDeclaration, ModelKeys
-from loom.core.model.keys import DerivedKey
-from loom.core.model.relation import Relation
-from loom.core.model.types import ColumnKind
+from loom.core.model.keys import DerivedKey, PrimaryKey
 
 
 class RecordLayout:
@@ -40,6 +36,15 @@ class RecordLayout:
         if layout is None:
             layout = cls._layouts[struct_type] = cls(struct_type)
         return layout
+
+    @classmethod
+    def command_values(cls, command: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
+        """Read Python names from a struct or mapping supplied as a write command."""
+        if isinstance(command, msgspec.Struct):
+            return cls.from_struct(type(command)).to_values(command)
+        if isinstance(command, Mapping):
+            return dict(command)
+        raise InvalidUse("write commands must be named structs or mappings")
 
     def to_values(self, row: msgspec.Struct) -> dict[str, Any]:
         """Read the present Python fields of a named command."""
@@ -82,13 +87,6 @@ class RecordLayout:
         return value
 
 
-class FixedReason(StrEnum):
-    """Why a field is immutable in a patch."""
-
-    PRIMARY_KEY = "primary key"
-    DERIVED_KEY = "derived key"
-
-
 @dataclass(frozen=True, slots=True)
 class RecordWrite:
     """The validated column values and declared fills of one operation."""
@@ -107,245 +105,112 @@ class RecordWrite:
 
 
 @dataclass(frozen=True, slots=True)
-class RecordWrites:
-    """Compile the decisions for one model in one store."""
+class WriteSchema:
+    """The write metadata and partial struct compiled once per model."""
 
     model: type[msgspec.Struct]
-    generators: frozenset[StoreFill]
-    _primary_key: PrimaryKey = field(init=False, repr=False)
-    _columns: Mapping[str, ColumnFieldInfo] = field(init=False, repr=False)
-    _read_only: Mapping[str, str] = field(init=False, repr=False)
-    _fixed: Mapping[str, FixedReason] = field(init=False, repr=False)
-    _creation_fills: Mapping[str, StoreFill] = field(init=False, repr=False)
-    _update_fills: Mapping[str, StoreFill] = field(init=False, repr=False)
-    _required: frozenset[str] = field(init=False, repr=False)
-    _non_nullable: frozenset[str] = field(init=False, repr=False)
-    _offsets: Mapping[str, bool] = field(init=False, repr=False)
-    _partial: type[msgspec.Struct] = field(init=False, repr=False)
-    _derived: DerivedKey | None = field(init=False, repr=False)
+    columns: Mapping[str, ColumnFieldInfo]
+    primary_key: PrimaryKey
+    derived: DerivedKey | None
+    read_only: frozenset[str]
+    creation_fills: Mapping[str, StoreFill]
+    update_fills: Mapping[str, StoreFill]
+    required: frozenset[str]
+    patch_type: type[msgspec.Struct]
 
-    def __post_init__(self) -> None:
-        declaration = ModelDeclaration(self.model)
+    @staticmethod
+    @stored_on_class("__loom_write_schema__")
+    def of(model: type) -> WriteSchema:
+        """Compile the model's write schema and reuse it across repositories."""
+        model = cast("type[msgspec.Struct]", model)
+        declaration = ModelDeclaration(model)
         columns = declaration.column_fields
-        names = declaration.id_attributes
-        derived = ModelKeys.derived_key(self.model)
-        fixed = dict.fromkeys(names, FixedReason.PRIMARY_KEY)
-        if derived is not None:
-            fixed.update(
-                dict.fromkeys(
-                    (*derived.business_key.fields, *(item.name for item in derived.companions)),
-                    FixedReason.DERIVED_KEY,
-                )
-            )
-        read_only = {
-            name: self._relation_refusal(name, relation)
-            for name, relation in declaration.relations.items()
-        }
-        read_only.update(
-            {name: f"{self.model.__name__}.{name} is read-only" for name in declaration.projections}
-        )
-        creation = {
+        primary_key = declaration.primary_key
+        derived = ModelKeys.derived_key(model)
+        creation_fills = {
             name: fill
             for name, info in columns.items()
             if (fill := info.field.fill_on_create) is not None
         }
-        update = {
+        update_fills = {
             name: fill
             for name, info in columns.items()
             if (fill := info.field.fill_on_update) is not None
         }
-        for name, fill in creation.items():
-            if fill is StoreFill.GENERATED_ID and name not in names:
-                raise InvalidUse(
-                    f"{self.model.__name__}.{name}: autoincrement requires a primary key"
-                )
-            if fill is StoreFill.OBJECT_ID and (
-                names != (name,) or columns[name].python_type is not str
-            ):
-                raise InvalidUse(
-                    f"{self.model.__name__}.{name}: OBJECT_ID requires a str primary key"
-                )
-        for name, fill in (*creation.items(), *update.items()):
-            if fill not in self.generators:
-                raise InvalidUse(f"{self.model.__name__}.{name}: the store cannot execute {fill}")
-        fields = msgspec.structs.fields(self.model)
-        partial = msgspec.defstruct(
-            f"{self.model.__name__}Patch",
+        fixed = set(primary_key.names) | update_fills.keys()
+        if derived is not None:
+            fixed.update(derived.fixed_fields)
+        fields = msgspec.structs.fields(model)
+        patch_type = msgspec.defstruct(
+            f"{model.__name__}Patch",
             [
                 (
-                    info.name,
-                    info.type | msgspec.UnsetType,
-                    msgspec.field(name=info.encode_name, default=msgspec.UNSET),
+                    field.name,
+                    field.type | msgspec.UnsetType,
+                    msgspec.field(name=field.encode_name, default=msgspec.UNSET),
                 )
-                for info in fields
-                if info.name in columns and info.name not in fixed and info.name not in update
+                for field in fields
+                if field.name in columns and field.name not in fixed
             ],
             kw_only=True,
         )
-        object.__setattr__(self, "_primary_key", PrimaryKey(self.model.__name__, names))
-        object.__setattr__(self, "_columns", columns)
-        object.__setattr__(self, "_read_only", MappingProxyType(read_only))
-        object.__setattr__(self, "_fixed", MappingProxyType(fixed))
-        object.__setattr__(self, "_creation_fills", MappingProxyType(creation))
-        object.__setattr__(self, "_update_fills", MappingProxyType(update))
-        object.__setattr__(
-            self,
-            "_required",
-            frozenset(
-                info.name
-                for info in fields
-                if info.name in columns
-                and info.default is msgspec.UNSET
-                and not columns[info.name].field.nullable
+        return WriteSchema(
+            model=model,
+            columns=MappingProxyType(columns),
+            primary_key=primary_key,
+            derived=derived,
+            read_only=frozenset(declaration.relations.keys() | declaration.projections.keys()),
+            creation_fills=MappingProxyType(creation_fills),
+            update_fills=MappingProxyType(update_fills),
+            required=frozenset(
+                field.name
+                for field in fields
+                if field.name in columns
+                and field.default is msgspec.UNSET
+                and not columns[field.name].field.nullable
             ),
+            patch_type=patch_type,
         )
-        object.__setattr__(
-            self,
-            "_non_nullable",
-            frozenset(
-                name for name, info in columns.items() if not info.field.nullable or name in names
-            ),
-        )
-        object.__setattr__(
-            self,
-            "_offsets",
-            MappingProxyType(
-                {
-                    name: bool(info.column_type.option("timezone"))
-                    for name, info in columns.items()
-                    if info.column_type is not None
-                    and info.kind in (ColumnKind.TIME, ColumnKind.DATETIME)
-                }
-            ),
-        )
-        object.__setattr__(self, "_partial", partial)
-        object.__setattr__(self, "_derived", derived)
 
-    def creation(self, command: msgspec.Struct | Mapping[str, Any]) -> RecordWrite:
-        """Validate a creation with the full model and identify destination values."""
-        values = self._input(command)
-        fills = {
-            name: fill
-            for name, fill in self._creation_fills.items()
-            if fill is StoreFill.NOW
-            or name not in values
-            or (name in self._primary_key.names and values[name] is None)
-        }
-        for name in fills:
-            values.pop(name, None)
-        if self._derived is not None and values.get(self._derived.field) is None:
-            values.pop(self._derived.field, None)
-        try:
-            model = to_struct(
-                self.model,
-                {name: RecordLayout.validation_input(value) for name, value in values.items()},
-            )
-            columns = {
-                name: getattr(model, name)
-                for name in self._columns
-                if name not in fills and getattr(model, name) is not msgspec.UNSET
-            }
-            if self._derived is not None:
-                self._derived.complete(columns)
-        except (ValueError, BoundaryValidationError) as exc:
-            raise InvalidValue(str(exc)) from exc
-
-        missing = (self._required | set(self._primary_key.names)) - columns.keys() - fills.keys()
-        if missing:
-            raise InvalidValue(
-                f"{self.model.__name__}: required columns missing: {', '.join(sorted(missing))}"
-            )
-        self._validate_columns(columns)
-        return RecordWrite(columns, fills)
-
-    def patch(self, obj_id: Any, command: msgspec.Struct | Mapping[str, Any]) -> RecordWrite:
-        """Validate a column patch and reject changes to the record's identity."""
-        values = self._input(command)
-        try:
-            identity = self._primary_key.values_of(obj_id)
-        except InvalidValue as exc:
-            raise InvalidUse(str(exc)) from exc
-        keys = dict(zip(self._primary_key.names, identity, strict=True))
-        for name in self._fixed.keys() & values.keys():
-            reason = self._fixed[name]
-            if reason is FixedReason.PRIMARY_KEY and values[name] == keys[name]:
-                del values[name]
-            else:
-                raise InvalidUse(f"{self.model.__name__}.{name}: cannot change {reason}")
-        for name in self._update_fills:
-            values.pop(name, None)
-        try:
-            partial = to_struct(
-                self._partial,
-                {name: RecordLayout.validation_input(value) for name, value in values.items()},
-            )
-        except (ValueError, BoundaryValidationError) as exc:
-            raise InvalidValue(str(exc)) from exc
-        columns = {name: getattr(partial, name) for name in values}
-        self._validate_columns(columns)
-        return RecordWrite(columns, self._update_fills if columns else {})
-
-    def plain_input(self, command: object) -> dict[str, Any]:
-        """Read model attributes from the in-memory single-create payload."""
-        return {
-            name: getattr(command, name, msgspec.UNSET)
-            for name in (*self._columns, *self._read_only)
-        }
-
-    def creator_input(self, command: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
-        """Read a named command and check shape before an optional creator runs."""
-        if isinstance(command, msgspec.Struct):
-            values = RecordLayout.from_struct(type(command)).to_values(command)
-        elif isinstance(command, Mapping):
-            values = dict(command)
-        else:
-            raise InvalidUse("write commands must be named structs or mappings")
-        self._remove_read_only(values)
-        return values
-
-    def _input(self, command: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
-        values = self.creator_input(command)
-        unknown = values.keys() - self._columns.keys()
-        if unknown:
-            raise InvalidUse(
-                f"{self.model.__name__}: unknown write fields: {sorted(map(repr, unknown))}"
-            )
-        return {name: value for name, value in values.items() if value is not msgspec.UNSET}
-
-    def _remove_read_only(self, values: dict[str, Any]) -> None:
-        for name in self._read_only.keys() & values.keys():
+    def named_values(self, command: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
+        """Read a named command and refuse populated read-only fields or unknown names."""
+        values = RecordLayout.command_values(command)
+        for name in self.read_only & values.keys():
             value = values.pop(name)
             if (
                 value is not msgspec.UNSET
                 and value is not None
                 and not (isinstance(value, list) and not value)
             ):
-                raise InvalidUse(self._read_only[name])
+                raise InvalidUse(self._read_only_message(name))
+        unknown = values.keys() - self.columns.keys()
+        if unknown:
+            raise InvalidUse(
+                f"{self.model.__name__}: unknown write fields: {sorted(map(repr, unknown))}"
+            )
+        return {name: value for name, value in values.items() if value is not msgspec.UNSET}
 
-    def _validate_columns(self, values: Mapping[str, Any]) -> None:
-        time_errors = []
-        for name, value in values.items():
-            if value is None and name in self._non_nullable:
+    def check(self, columns: Mapping[str, Any]) -> None:
+        """Refuse nulls on non-nullable columns and report every mismatched UTC offset."""
+        offset_errors = []
+        for name, value in columns.items():
+            info = self.columns[name]
+            if value is None and not info.field.nullable:
                 raise InvalidValue(f"{self.model.__name__}.{name}: expected a non-null value")
-            if (
-                name not in self._offsets
-                or not isinstance(value, (datetime, time))
-                or (value.utcoffset() is not None) == self._offsets[name]
-            ):
-                continue
-            if isinstance(value, datetime):
-                offset = "with" if self._offsets[name] else "without"
-                raise InvalidValue(
+            takes_offset = info.takes_utc_offset
+            if ColumnFieldInfo.has_wrong_utc_offset(value, takes_offset):
+                offset = "with" if takes_offset else "without"
+                offset_errors.append(
                     f"{self.model.__name__}.{name}: expected a value {offset} a UTC offset"
                 )
-            action = "must" if self._offsets[name] else "must not"
-            time_errors.append((name, f"time {action} carry a UTC offset"))
-        if time_errors:
-            violations = tuple(sorted(time_errors))
-            message = "; ".join(f"{name}: {reason}" for name, reason in violations)
-            raise BoundaryValidationError(message, violations, code=ErrorCode.BOUNDARY_VALIDATION)
+        if offset_errors:
+            raise InvalidValue("; ".join(sorted(offset_errors)))
 
-    def _relation_refusal(self, name: str, relation: Relation) -> str:
+    def _read_only_message(self, name: str) -> str:
+        prefix = f"{self.model.__name__}.{name} is read-only"
+        relation = ModelDeclaration(self.model).relations.get(name)
+        if relation is None:
+            return prefix
         match relation.cardinality:
             case Cardinality.MANY_TO_ONE:
                 route = (
@@ -366,45 +231,68 @@ class RecordWrites:
                 )
                 rows = f"`{child}` rows" if child else "the related rows"
                 route = f"write {rows} with their repository"
-        return f"{self.model.__name__}.{name} is read-only; {route}"
+        return f"{prefix}; {route}"
 
 
-@dataclass(frozen=True, slots=True)
-class PrimaryKey:
-    """The primary-key fields of one model and the id form a repository takes for them.
+class RecordWrites:
+    """Prepare a model's writes for a store that supports the declared fills."""
 
-    A single-column key is its value; a composite key is a tuple holding every
-    key value in key order.
+    def __init__(self, model: type[msgspec.Struct], generators: frozenset[StoreFill]) -> None:
+        self._schema = WriteSchema.of(model)
+        self._schema.primary_key.require_declared()
+        for fills in (self._schema.creation_fills, self._schema.update_fills):
+            for name, fill in fills.items():
+                if fill not in generators:
+                    raise InvalidUse(f"{model.__name__}.{name}: the store cannot execute {fill}")
 
-    Attributes:
-        model_name: The model the key belongs to, named in refusals.
-        names: The primary-key field names, in key order.
-    """
+    def creation(self, command: msgspec.Struct | Mapping[str, Any]) -> RecordWrite:
+        """Validate a creation with the full model and identify destination values."""
+        schema = self._schema
+        values = schema.named_values(command)
+        fills = {
+            name: fill
+            for name, fill in schema.creation_fills.items()
+            if fill is StoreFill.NOW
+            or name not in values
+            or (name in schema.primary_key.names and values[name] is None)
+        }
+        for name in fills:
+            values.pop(name, None)
+        derived = schema.derived
+        if derived is not None and values.get(derived.field) is None:
+            values.pop(derived.field, None)
+        try:
+            model = to_struct(schema.model, RecordLayout.validation_input(values))
+            columns = {
+                name: value
+                for name in schema.columns
+                if name not in fills and (value := getattr(model, name)) is not msgspec.UNSET
+            }
+            if derived is not None:
+                derived.complete(columns)
+        except (ValueError, BoundaryValidationError) as exc:
+            raise InvalidValue(str(exc)) from exc
 
-    model_name: str
-    names: tuple[str, ...]
+        missing = (schema.required | set(schema.primary_key.names)) - columns.keys() - fills.keys()
+        if missing:
+            raise InvalidValue(
+                f"{schema.model.__name__}: required columns missing: {', '.join(sorted(missing))}"
+            )
+        schema.check(columns)
+        return RecordWrite(columns, fills)
 
-    def values_of(self, obj_id: Any) -> tuple[Any, ...]:
-        """Return the key values *obj_id* names, one per key field.
-
-        Raises:
-            InvalidValue: If the key is composite and *obj_id* is not a tuple of
-                one value per key field.
-        """
-        if len(self.names) == 1:
-            return (obj_id,)
-        if isinstance(obj_id, tuple) and len(obj_id) == len(self.names):
-            return obj_id
-        raise InvalidValue(
-            f"{self.model_name} has the composite primary key ({', '.join(self.names)}); "
-            f"pass a tuple of {len(self.names)} values in that order"
-        )
-
-    def values_in(self, row: Any) -> tuple[Any, ...]:
-        """Return the key values *row* holds, ``None`` for a field it lacks."""
-        return tuple(getattr(row, name, None) for name in self.names)
-
-    def id_of(self, row: Any) -> Any:
-        """Return the id of *row* in the form :meth:`values_of` accepts."""
-        values = self.values_in(row)
-        return values[0] if len(values) == 1 else values
+    def patch(self, obj_id: Any, command: msgspec.Struct | Mapping[str, Any]) -> RecordWrite:
+        """Validate a column patch and reject changes to the record's identity."""
+        schema = self._schema
+        values = schema.primary_key.without_same_id(schema.named_values(command), obj_id)
+        if schema.derived is not None:
+            schema.derived.refuse_change(values)
+        for name in schema.update_fills:
+            values.pop(name, None)
+        try:
+            partial = to_struct(schema.patch_type, RecordLayout.validation_input(values))
+        except (ValueError, BoundaryValidationError) as exc:
+            raise InvalidValue(str(exc)) from exc
+        columns = {name: getattr(partial, name) for name in values}
+        schema.check(columns)
+        return RecordWrite(columns, schema.update_fills if columns else {})

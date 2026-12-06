@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, ClassVar, Self, cast, get_args, get_origin
+from functools import partial
+from typing import Any, ClassVar, Self, cast
 
 import msgspec
 
@@ -20,20 +21,33 @@ class _CommandMeta(msgspec.StructMeta):
         cls, name: str, bases: tuple[type, ...], namespace: dict[str, Any], **kwargs: Any
     ) -> Any:
         annotations = ClassAnnotations(namespace)
+        command_type: type
+
+        def deferred_default(field: str) -> Any:
+            marker = CommandFields.markers_from_annotations(command_type).get(field)
+            if marker is not None and marker.patch:
+                return msgspec.UNSET
+            raise TypeError(f"Missing required argument '{field}'")
+
         for field, raw in annotations.hints.items():
             if field in namespace:
                 continue
             try:
                 annotation = annotations.resolve(raw)
             except NameError:
-                continue
-            if get_origin(annotation) is Annotated and any(
-                isinstance(marker, CommandField) and marker.patch
-                for marker in get_args(annotation)[1:]
-            ):
-                namespace[field] = msgspec.UNSET
+                namespace[field] = msgspec.field(default_factory=partial(deferred_default, field))
+            else:
+                marker = CommandField.from_annotation(annotation)
+                if marker is not None and marker.patch:
+                    namespace[field] = msgspec.UNSET
         namespace["__annotations__"] = annotations.hints
-        return super().__new__(cls, name, bases, namespace, **kwargs)
+        command_type = super().__new__(cls, name, bases, namespace, **kwargs)
+        return command_type
+
+    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+        """Resolve the command's annotations before constructing an instance."""
+        CommandFields.markers_from_annotations(cls)
+        return super().__call__(*args, **kwargs)
 
 
 class Command(
@@ -46,12 +60,8 @@ class Command(
 ):
     """Base for all command structs."""
 
-    __command_fields__: ClassVar[Mapping[str, CommandField]] = {}
+    __command_fields__: ClassVar[Mapping[str, CommandField] | None] = None
     __patch__: ClassVar[bool] = False
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        super().__init_subclass__(**kwargs)
-        cls.__command_fields__ = CommandFields.markers_from_annotations(cls)
 
     @classmethod
     def define(cls, name: str, fields: list[tuple[str, Any, Any]], *, module: str) -> type[Command]:

@@ -21,6 +21,7 @@ from loom.core.model import (
     Integer,
     LoomStruct,
     ModelDeclaration,
+    ServerDefault,
     String,
 )
 from loom.core.model.types import SmallInteger, TinyInteger
@@ -149,6 +150,24 @@ class TestColumnDeclarations:
         [
             pytest.param(int, ColumnField(nullable=True), "nullable contradicts", id="A10"),
             pytest.param(
+                int | None,
+                ColumnField(primary_key=True, nullable=True),
+                "primary key cannot be nullable",
+                id="nullable-key",
+            ),
+            pytest.param(
+                int,
+                ColumnField(autoincrement=True),
+                "autoincrement requires a primary key",
+                id="autoincrement-without-key",
+            ),
+            pytest.param(
+                int,
+                ColumnField(primary_key=True, server_default=ServerDefault.OBJECT_ID),
+                "OBJECT_ID requires a str primary key",
+                id="object-id-type",
+            ),
+            pytest.param(
                 int, ColumnField(server_onupdate="tomorrow"), "only supports NOW", id="A8"
             ),
             pytest.param(
@@ -160,7 +179,7 @@ class TestColumnDeclarations:
         ],
     )
     def test_inconsistent_declaration_raises(
-        self, annotation: type, column: object, message: str
+        self, annotation: object, column: object, message: str
     ) -> None:
         with pytest.raises(InvalidType, match=message):
             type(
@@ -168,3 +187,10 @@ class TestColumnDeclarations:
                 (BaseModel,),
                 {"__annotations__": {"value": annotation}, "value": column},
             )
+
+    def test_object_id_requires_a_single_primary_key(self) -> None:
+        with pytest.raises(InvalidType, match="OBJECT_ID requires a str primary key"):
+
+            class InvalidCompositeKey(BaseModel):
+                id: str = ColumnField(primary_key=True, server_default=ServerDefault.OBJECT_ID)
+                tenant: int = ColumnField(primary_key=True)

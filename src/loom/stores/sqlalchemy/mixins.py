@@ -17,6 +17,7 @@ from loom.core.errors import InvalidUse, UnknownKey, UnsupportedQuery
 from loom.core.model.convert import to_column_value, to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration
+from loom.core.model.keys import PrimaryKey
 from loom.core.stores.repository import (
     CursorCodec,
     CursorResult,
@@ -30,7 +31,7 @@ from loom.core.stores.repository import (
     QuerySpec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.repository.record import PrimaryKey, RecordWrites
+from loom.core.stores.repository.record import RecordWrites
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core

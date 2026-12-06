@@ -16,7 +16,7 @@ import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from enum import StrEnum
 from typing import Annotated, Any, cast
 from uuid import UUID
@@ -337,10 +337,11 @@ async def _sqlalchemy_repository(
 async def _dynamodb_repository(
     model: type[BaseModel] = AcmeContractOrder,
 ) -> AsyncIterator[DynamoDBRepository[Any, Any]]:
-    key_type = "S" if _key_type_of(model) is str else "N"
-    table_name = make(ModelDeclaration, model=model).table_name
+    declaration = make(ModelDeclaration, model=model)
+    key = declaration.id_attribute
+    key_type = "S" if declaration.column_fields[key].python_type is str else "N"
+    table_name = declaration.table_name
     client = moto_client("dynamodb")
-    key = ModelDeclaration(model).id_attribute
     client.create_table(
         TableName=table_name,
         KeySchema=[{"AttributeName": key, "KeyType": "HASH"}],
@@ -348,14 +349,6 @@ async def _dynamodb_repository(
         BillingMode="PAY_PER_REQUEST",
     )
     yield DynamoDBRepository(client=client, table_name=table_name, model=model)
-
-
-def _key_type_of(model: type[BaseModel]) -> type:
-    return next(
-        info.python_type
-        for info in make(ModelDeclaration, model=model).column_fields.values()
-        if info.field.primary_key
-    )
 
 
 @asynccontextmanager
@@ -505,6 +498,14 @@ async def seeded(case: BackendCase, repository: Any) -> Any:
     for row in SEED:
         await repository.create(row)
     return repository
+
+
+class OffsetRecord(BaseModel):
+    __tablename__ = "contract_offset_records"
+
+    id: int = ColumnField(primary_key=True)
+    closed_at: datetime = ColumnField(DateTime(tz=True))
+    opens_at: time = ColumnField()
 
 
 class StampedRecord(BaseModel):

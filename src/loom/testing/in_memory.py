@@ -34,6 +34,7 @@ from loom.core.errors import Conflict, InvalidValue
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
+from loom.core.model.keys import PrimaryKey
 from loom.core.projection.loaders import (
     build_memory_loader,
     find_relation_name_for_loader,
@@ -53,10 +54,10 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.record import (
-    PrimaryKey,
     RecordLayout,
     RecordWrite,
     RecordWrites,
+    WriteSchema,
 )
 
 T = TypeVar("T", bound=msgspec.Struct)
@@ -117,7 +118,8 @@ class InMemoryRepository(
         creator: Callable[[Any, int], T] | None = None,
     ) -> None:
         self._entity_type = entity_type
-        self._key = PrimaryKey(entity_type.__name__, ModelDeclaration(entity_type).id_attributes)
+        self._schema = WriteSchema.of(entity_type)
+        self._key: PrimaryKey = self._schema.primary_key
         business_key = ModelKeys.business_key(entity_type)
         self._business_key_fields = () if business_key is None else business_key.fields
         self._creator = creator
@@ -181,9 +183,7 @@ class InMemoryRepository(
         Raises:
             Conflict: When the entity's primary key or business key is already stored.
         """
-        command = (
-            data if isinstance(data, (msgspec.Struct, Mapping)) else self._writes.plain_input(data)
-        )
+        command = data if isinstance(data, (msgspec.Struct, Mapping)) else self._plain_input(data)
         (entity,) = self._build_entities(((data, command),))
         self._refuse_collisions([entity])
         self._put(entity)
@@ -296,6 +296,13 @@ class InMemoryRepository(
             for i, entity in enumerate(entities)
         ]
 
+    def _plain_input(self, command: object) -> dict[str, Any]:
+        """Read model attributes from an in-memory single-create payload."""
+        return {
+            name: getattr(command, name, msgspec.UNSET)
+            for name in (*self._schema.columns, *self._schema.read_only)
+        }
+
     def _build_entities(
         self, data: Sequence[tuple[Any, msgspec.Struct | Mapping[str, Any]]]
     ) -> list[T]:
@@ -304,7 +311,10 @@ class InMemoryRepository(
             writes = [self._writes.creation(command) for _, command in data]
         else:
             for _, command in data:
-                self._writes.creator_input(command)
+                values = RecordLayout.command_values(command)
+                self._schema.named_values(
+                    {name: values[name] for name in self._schema.read_only & values.keys()}
+                )
             writes = [
                 self._writes.creation(creator(item, next_id))
                 for next_id, (item, _) in enumerate(data, self._next_id)

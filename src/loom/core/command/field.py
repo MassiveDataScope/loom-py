@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated, Any, TypeAlias, TypeVar
+from typing import Annotated, Any, TypeAlias, TypeVar, get_args, get_origin
 
 import msgspec
 
@@ -23,6 +23,16 @@ class CommandField:
     internal: bool = False
     patch: bool = False
     default: Any = msgspec.UNSET
+
+    @staticmethod
+    def from_annotation(annotation: Any) -> CommandField | None:
+        """Return the first marker carried by an annotated command field."""
+        if get_origin(annotation) is Annotated:
+            return next(
+                (marker for marker in get_args(annotation)[1:] if isinstance(marker, CommandField)),
+                None,
+            )
+        return None
 
 
 Patch: TypeAlias = Annotated[

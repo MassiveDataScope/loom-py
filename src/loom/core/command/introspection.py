@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Annotated, get_args, get_origin, get_type_hints
+from typing import get_type_hints
 
 from loom.core.command.field import CommandField
+from loom.core.model.class_store import stored_on_class
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,24 +22,24 @@ class CommandFields:
         object.__setattr__(self, "by_name", MappingProxyType(dict(self.by_name)))
 
     @staticmethod
-    def markers_from_annotations(command_type: type) -> dict[str, CommandField]:
-        """Read the first command field marker on each annotated field."""
-        result: dict[str, CommandField] = {}
-        type_hints = get_type_hints(command_type, include_extras=True)
-        for name, annotation in type_hints.items():
-            if get_origin(annotation) is not Annotated:
-                continue
-            args = get_args(annotation)
-            for metadata in args[1:]:
-                if isinstance(metadata, CommandField):
-                    result[name] = metadata
-                    break
-        return result
+    @stored_on_class("__loom_command_markers__")
+    def markers_from_annotations(command_type: type) -> Mapping[str, CommandField]:
+        """Resolve the command's effective markers once, at first use."""
+        annotations = get_type_hints(command_type, include_extras=True)
+        return MappingProxyType(
+            {
+                name: marker
+                for name, annotation in annotations.items()
+                if (marker := CommandField.from_annotation(annotation)) is not None
+            }
+        )
 
     @staticmethod
     def of(command_type: type, /) -> CommandFields:
-        """Snapshot the field markers resolved on the struct's class hierarchy."""
+        """Snapshot the resolved command markers for a struct's class hierarchy."""
         markers = getattr(command_type, "__command_fields__", {})
+        if markers is None:
+            markers = CommandFields.markers_from_annotations(command_type)
         return CommandFields(command_type, markers)
 
     @property

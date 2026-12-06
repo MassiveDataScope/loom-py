@@ -5,7 +5,7 @@ from msgspec import UNSET, UnsetType
 
 from loom.core.errors import InvalidType
 from loom.core.model.field import ColumnFieldSpec
-from loom.core.model.inference import Annotation, ClassAnnotations, FieldSource
+from loom.core.model.inference import ClassAnnotations
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
@@ -65,6 +65,7 @@ class LoomStructMeta(msgspec.StructMeta):
     Each intercepted attribute is replaced with ``UNSET`` as its default,
     and the type annotation is widened to ``T | UnsetType`` so that
     ``omit_defaults=True`` strips unloaded fields from serialisation output.
+    Column declarations with forward references are validated when read.
     """
 
     def __new__(
@@ -118,28 +119,6 @@ class LoomStructMeta(msgspec.StructMeta):
                 own_post_init or LoomStructMeta._inherited_post_init(bases)
             )
 
-        for attr_name, annotation in hints.items():
-            if attr_name in relations or attr_name in projections:
-                continue
-            try:
-                annotation = annotations.resolve(annotation)
-            except NameError:
-                continue
-            source = FieldSource(
-                attr_name,
-                attr_name,
-                annotation,
-                defaults.get(attr_name, namespace.get(attr_name, msgspec.NODEFAULT)),
-            )
-            field = source.declaration(columns.get(attr_name)).field
-            shape = Annotation(annotation)
-            field.validate_declaration(
-                f"{name}.{attr_name}",
-                python_type=shape.origin_type,
-                admits_none=shape.admits_none,
-                runtime_default=source.default,
-            )
-
         namespace.update(defaults)
         namespace["__annotations__"] = hints
         struct_cls: Any = super().__new__(cls, name, bases, namespace, **kwargs)
@@ -148,6 +127,10 @@ class LoomStructMeta(msgspec.StructMeta):
         struct_cls.__loom_projections__ = projections
         setattr(struct_cls, _DERIVES_KEY, derives_here or derives_inherited)
         struct_cls.__loom_column_names__ = ColumnNames(struct_cls)
+        try:
+            ModelDeclaration.column_sources(struct_cls)
+        except NameError:
+            return struct_cls
         return struct_cls
 
     @property

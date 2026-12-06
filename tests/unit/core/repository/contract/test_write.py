@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, time
+from threading import Barrier
 from typing import Any
 from uuid import UUID
 
 import msgspec
 import pytest
 
-from loom.core.errors import Conflict, InvalidUse, InvalidValue
+from loom.core.errors import Conflict, InvalidType, InvalidUse, InvalidValue
+from loom.core.model import BaseModel, ColumnField
+from loom.core.model.class_store import stored_on_class
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
@@ -22,7 +26,7 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.stores.sqlalchemy.schema import get_compiled
-from loom.testing import make
+from loom.testing import InMemoryRepository, make
 
 from .conftest import (
     SEED,
@@ -34,6 +38,7 @@ from .conftest import (
     DetailedCommand,
     DetailedRecord,
     GeneratedRecord,
+    OffsetRecord,
     OrderStatus,
     RecordDetail,
     StampedRecord,
@@ -217,29 +222,22 @@ class TestStoredValues:
         assert (await stored_row(seeded, 3))["note"] is None
 
     @pytest.mark.parametrize(
-        ("value", "row_id"),
+        ("change", "remove"),
         [
-            pytest.param("invalid", 1, id="A1"),
-            pytest.param(None, 1, id="C2"),
+            pytest.param({"amount": "invalid"}, (), id="A1"),
+            pytest.param({"amount": None}, (), id="C2"),
+            pytest.param({}, ("amount",), id="C1"),
+            pytest.param({}, ("id",), id="G2d"),
         ],
     )
     async def test_invalid_create_leaves_no_row(
-        self, repository: Any, stored_row: Any, value: Any, row_id: int
+        self, repository: Any, stored_row: Any, change: dict[str, Any], remove: tuple[str, ...]
     ) -> None:
-        command = msgspec.structs.asdict(_FIRST)
-        command.update(id=row_id, amount=value)
+        command = {**msgspec.structs.asdict(_FIRST), **change}
         with pytest.raises(InvalidValue):
-            await repository.create(command)
-        assert await stored_row(repository, row_id) is None
-
-    @pytest.mark.parametrize("required", ["amount", "id"], ids=["C1", "G2d"])
-    async def test_required_column_cannot_be_omitted(
-        self, repository: Any, stored_row: Any, required: str
-    ) -> None:
-        command = msgspec.structs.asdict(_FIRST)
-        del command[required]
-        with pytest.raises(InvalidValue):
-            await repository.create(command)
+            await repository.create(
+                {name: value for name, value in command.items() if name not in remove}
+            )
         assert await stored_row(repository, 1) is None
 
     @pytest.mark.parametrize(
@@ -262,6 +260,72 @@ class TestStoredValues:
         with pytest.raises(InvalidValue):
             await repository.create(command)
         assert await stored_row(repository, 1) is None
+
+    @pytest.mark.parametrize("operation", ["create", "update"], ids=["create", "patch"])
+    async def test_offset_error_names_every_invalid_column(
+        self, open_repository: Any, operation: str
+    ) -> None:
+        async with open_repository(OffsetRecord) as repository:
+            invalid = {"closed_at": datetime(2026, 1, 3, 12), "opens_at": time(8, tzinfo=UTC)}
+            with pytest.raises(InvalidValue) as error:
+                if operation == "create":
+                    await repository.create({"id": 1, **invalid})
+                else:
+                    await repository.update(1, invalid)
+
+            assert str(error.value) == (
+                "OffsetRecord.closed_at: expected a value with a UTC offset; "
+                "OffsetRecord.opens_at: expected a value without a UTC offset"
+            )
+
+
+class TestWriteSchema:
+    def test_repositories_share_one_patch_type_per_model(self) -> None:
+        first = InMemoryRepository(OffsetRecord)
+        second = InMemoryRepository(OffsetRecord)
+
+        assert first._writes._schema.patch_type is second._writes._schema.patch_type
+
+    def test_overlapping_compilers_return_the_published_value(self) -> None:
+        barrier = Barrier(2, timeout=5)
+
+        @stored_on_class("__loom_test_value__")
+        def compile_value(model: type) -> object:
+            barrier.wait()
+            return object()
+
+        class DeferredModel:
+            pass
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(compile_value, (DeferredModel, DeferredModel))
+
+        assert first is second
+
+    @pytest.mark.parametrize(
+        ("nullable", "invalid"), [(False, True), (True, False)], ids=["invalid", "valid"]
+    )
+    def test_unresolved_model_can_be_retried(self, nullable: bool, invalid: bool) -> None:
+        model = type(
+            "DeferredRecord",
+            (BaseModel,),
+            {
+                "__module__": __name__,
+                "__annotations__": {"id": int, "value": "LaterValue"},
+                "id": ColumnField(primary_key=True),
+                "value": ColumnField(nullable=nullable),
+            },
+        )
+
+        with pytest.raises(NameError, match="LaterValue"):
+            InMemoryRepository(model)
+
+        model.LaterValue = int | None
+        if invalid:
+            with pytest.raises(InvalidType, match="nullable contradicts"):
+                InMemoryRepository(model)
+        else:
+            assert InMemoryRepository(model) is not None
 
 
 class TestWriteShapes:

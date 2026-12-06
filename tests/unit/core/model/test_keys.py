@@ -15,7 +15,7 @@ import msgspec
 import pytest
 
 from loom.core.config import ConfigError
-from loom.core.errors import BoundaryValidationError, InvalidType, InvalidValue
+from loom.core.errors import BoundaryValidationError, InvalidType, InvalidUse, InvalidValue
 from loom.core.model import (
     BaseModel,
     BusinessKey,
@@ -613,7 +613,7 @@ class TestDerivedKey:
         derived = ModelKeys.derived_key(AcmeListing)
         assert derived is not None
 
-        with pytest.raises(BoundaryValidationError, match=r"\(portal\) cannot be updated"):
+        with pytest.raises(InvalidUse, match="AcmeListing.portal: cannot change derived key"):
             derived.refuse_change(["title", "portal"])
 
     def test_updating_other_fields_is_allowed(self) -> None:
@@ -836,9 +836,8 @@ class TestServerSetKeyFields:
             (datetime | None, CreatedAtField()),
             (datetime, UpdatedAtField()),
             (str, ColumnField(server_default=ServerDefault.UUID4)),
-            (int, ColumnField(autoincrement=True)),
         ],
-        ids=["created_at", "optional-created_at", "updated_at", "server-default", "autoincrement"],
+        ids=["created_at", "optional-created_at", "updated_at", "server-default"],
     )
     def test_a_field_the_store_sets_after_the_insert_cannot_feed_the_key(
         self, annotation: type, spec: Any

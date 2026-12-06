@@ -4,16 +4,18 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from datetime import datetime, time
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.enums import StoreFill
-from loom.core.model.field import ColumnFieldSpec, Field
+from loom.core.model.field import Field
 from loom.core.model.inference import (
     AnnotatedClass,
     Annotation,
+    FieldDeclaration,
     FieldSource,
     ResolvedField,
 )
@@ -22,6 +24,7 @@ from loom.core.model.keys import (
     DerivedField,
     DerivedKey,
     KeyMismatch,
+    PrimaryKey,
     is_canonical_type,
 )
 from loom.core.model.partition import RangePartition
@@ -51,9 +54,6 @@ class PartialKind(StrEnum):
     def name_prefix(self) -> str:
         """The prefix of the index name: ``uq`` for a unique index, else ``ix``."""
         return "uq" if self.is_unique else "ix"
-
-
-_NO_PRIMARY_KEY = "No primary key field found on {model}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,18 +87,11 @@ class ColumnFieldInfo:
 
     @classmethod
     def from_source(
-        cls, annotated: AnnotatedClass, source: FieldSource, declared: ColumnFieldSpec | None
+        cls, annotated: AnnotatedClass, source: FieldSource, declaration: FieldDeclaration
     ) -> ColumnFieldInfo:
         """The column info of *source*, a field of *annotated*, its ``Field`` completed."""
-        declaration = source.declaration(declared)
         resolved = annotated.resolve_field(source, declaration)
         annotation = Annotation(source.annotation)
-        declaration.field.validate_declaration(
-            f"{annotated.target.__name__}.{source.name}",
-            python_type=annotation.origin_type,
-            admits_none=resolved.nullable,
-            runtime_default=source.default,
-        )
         return cls(
             python_type=annotation.origin_type,
             resolved=resolved,
@@ -124,6 +117,23 @@ class ColumnFieldInfo:
         """The kind of the column type, ``None`` when none could be settled."""
         column_type = self.resolved.column_type
         return None if column_type is None else column_type.kind
+
+    @property
+    def takes_utc_offset(self) -> bool | None:
+        """Whether the temporal column requires an offset, or None for other columns."""
+        column_type = self.column_type
+        if column_type is None or column_type.kind not in (ColumnKind.TIME, ColumnKind.DATETIME):
+            return None
+        return bool(column_type.option("timezone"))
+
+    @staticmethod
+    def has_wrong_utc_offset(value: object, takes_offset: bool | None) -> bool:
+        """Whether a temporal value's offset disagrees with a column requirement."""
+        return (
+            takes_offset is not None
+            and isinstance(value, (datetime, time))
+            and (value.utcoffset() is not None) != takes_offset
+        )
 
 
 _NON_SCALAR_KINDS: frozenset[ColumnKind | None] = frozenset(
@@ -164,10 +174,11 @@ class ModelKeys:
     def of(model: type) -> ModelKeys:
         """The keys of *model*, derived once from its declared columns."""
         key = ModelKeys.business_key(model)
-        columns = ModelDeclaration(model).column_fields
+        declaration = ModelDeclaration(model)
+        columns = declaration.column_fields
         if key is not None:
             return ModelKeys(key.fields, {})
-        conflict = tuple(name for name, info in columns.items() if info.field.primary_key)
+        conflict = declaration.primary_key.names
         fills = ((name, columns[name].field.fill_on_create) for name in conflict)
         return ModelKeys(conflict, {name: fill for name, fill in fills if fill is not None})
 
@@ -219,7 +230,8 @@ class ModelKeys:
                 companion declares an automatic update.
             ConfigError: If a key field is set by the store after the insert.
         """
-        columns = ModelDeclaration(model).column_fields
+        declaration = ModelDeclaration(model)
+        columns = declaration.column_fields
         annotated = next(
             (name for name, info in columns.items() if info.derives_in_annotation), None
         )
@@ -237,14 +249,14 @@ class ModelKeys:
             ModelKeys._refuse_server_set_fields(model, declared)
         key = ModelKeys.business_key(model)
         prefix = f"{model.__name__}: derived key"
-        primary = tuple(name for name, info in columns.items() if info.field.primary_key)
+        primary_key = declaration.primary_key
+        primary = primary_key.names
         if len(derived) > 1 and (len(primary) != 1 or primary[0] not in derived):
             raise InvalidValue(
                 f"{prefix} is declared on {', '.join(derived)}; only one field derives"
             )
         name = primary[0] if len(derived) > 1 else next(iter(derived))
-        if not primary:
-            raise InvalidValue(_NO_PRIMARY_KEY.format(model=model.__name__))
+        primary_key.require_declared()
         if primary != (name,):
             raise InvalidValue(f"{prefix} {name!r} must be the model's single primary-key field")
         ordered = (name, *(other for other in derived if other != name))
@@ -342,15 +354,35 @@ class ModelDeclaration:
     @staticmethod
     @stored_on_class("__loom_column_fields__")
     def _column_fields(model: type) -> Mapping[str, ColumnFieldInfo]:
-        declaration = ModelDeclaration(model)
-        declared = declaration._inherited_metadata("__loom_columns__")
-        non_columns = set(declaration.relations) | set(declaration.projections)
         annotated = AnnotatedClass(model)
         return {
-            source.name: ColumnFieldInfo.from_source(annotated, source, declared.get(source.name))
-            for source in annotated.fields
-            if source.name not in non_columns
+            source.name: ColumnFieldInfo.from_source(annotated, source, declaration)
+            for source, declaration in ModelDeclaration.column_sources(model)
         }
+
+    @staticmethod
+    @stored_on_class("__loom_column_sources__")
+    def column_sources(model: type) -> tuple[tuple[FieldSource, FieldDeclaration], ...]:
+        """Validate declared columns once, retrying forward references at introspection."""
+        declaration = ModelDeclaration(model)
+        declared = declaration._inherited_metadata("__loom_columns__")
+        non_columns = declaration.relations.keys() | declaration.projections.keys()
+        columns = tuple(
+            (source, source.declaration(declared.get(source.name)))
+            for source in AnnotatedClass(model).fields
+            if source.name not in non_columns
+        )
+        primary_key_count = sum(column.field.primary_key for _, column in columns)
+        for source, column in columns:
+            annotation = Annotation(source.annotation)
+            column.field.validate_declaration(
+                f"{model.__name__}.{source.name}",
+                python_type=annotation.origin_type,
+                admits_none=annotation.admits_none,
+                runtime_default=source.default,
+                primary_key_count=primary_key_count,
+            )
+        return columns
 
     @property
     def relations(self) -> dict[str, Relation]:
@@ -368,16 +400,23 @@ class ModelDeclaration:
         return hasattr(self.model, self.STORE_ATTRIBUTE)
 
     @property
-    def id_attributes(self) -> tuple[str, ...]:
-        """The names of the primary-key fields, in declaration order.
+    def primary_key(self) -> PrimaryKey:
+        """The model's primary key, with no fields for a keyless record."""
+        return PrimaryKey(
+            self.model.__name__,
+            tuple(
+                name
+                for name, info in self._column_fields(self.model).items()
+                if info.field.primary_key
+            ),
+        )
 
-        Raises:
-            InvalidValue: If the model declares no primary-key field.
-        """
-        names = tuple(name for name, info in self.column_fields.items() if info.field.primary_key)
-        if not names:
-            raise InvalidValue(_NO_PRIMARY_KEY.format(model=self.model.__name__))
-        return names
+    @property
+    def id_attributes(self) -> tuple[str, ...]:
+        """The declared primary-key fields in key order."""
+        primary_key = self.primary_key
+        primary_key.require_declared()
+        return primary_key.names
 
     @property
     def id_attribute(self) -> str:

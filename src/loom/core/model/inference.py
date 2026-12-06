@@ -67,9 +67,14 @@ class ClassAnnotations:
             if annotate is not None:
                 namespace.pop("__annotate__", None)
                 namespace.pop("__annotate_func__", None)
-                self.hints = annotationlib.call_annotate_function(
-                    annotate, annotationlib.Format.VALUE
-                )
+                try:
+                    self.hints = annotationlib.call_annotate_function(
+                        annotate, annotationlib.Format.VALUE
+                    )
+                except NameError:
+                    self.hints = annotationlib.call_annotate_function(
+                        annotate, annotationlib.Format.STRING
+                    )
 
         module = sys.modules.get(namespace.get("__module__", ""))
         self._scope = {"typing": typing, **(vars(module) if module else {}), **namespace}

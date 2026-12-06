@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Annotated, Any, cast
@@ -16,6 +16,7 @@ from loom.core.stores.repository import (
     CursorCodec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
+from loom.core.stores.repository.query import FilterParams, PageParams
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -319,3 +320,42 @@ def stores(session_manager_at: SessionManagerAt) -> _Stores:
 @pytest.fixture
 async def audit_rows(stores: _Stores, ephemeral_cursor_codec: CursorCodec) -> _AuditRows:
     return await _AuditRows.over(stores.audit, ephemeral_cursor_codec)
+
+
+@pytest.fixture
+async def typed_session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
+    from .test_typed_columns import (
+        _Badge,
+        _Case,
+        _Customer,
+        _Doc,
+        _Mark,
+        _Pass,
+        _Slot,
+        _Swatch,
+        _Tag,
+        _Ticket,
+    )
+
+    compile_all(_Customer, _Ticket, _Tag, _Case, _Swatch, _Mark, _Slot, _Badge, _Pass)
+    return await sqlite_manager_for(_Doc)
+
+
+LookupValue = Callable[[SQLAlchemyRepository[Any, int], str, object], Awaitable[object]]
+
+
+@pytest.fixture(
+    params=["get_by", "exists_by", "list_paginated"], ids=["get_by", "exists_by", "list_paginated"]
+)
+def lookup_value(request: pytest.FixtureRequest) -> LookupValue:
+    async def lookup(repo: SQLAlchemyRepository[Any, int], field: str, value: object) -> object:
+        if request.param == "get_by":
+            return await repo.get_by(field, value)
+        if request.param == "exists_by":
+            return await repo.exists_by(field, value)
+        page = await repo.list_paginated(
+            make(PageParams, page=1, limit=10), make(FilterParams, filters={field: value})
+        )
+        return page.items
+
+    return lookup

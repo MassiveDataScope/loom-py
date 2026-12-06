@@ -141,9 +141,10 @@ class TestRowScopeReach:
     def test_c8_the_boundary_column_cannot_be_nullable(self) -> None:
         class NullableBoundary(BaseModel, RowScoped):
             __tablename__ = "nullable_boundary"
-            key: int | None = ScopedField(Integer, primary_key=True, nullable=True, scope="holder")
+            key: int = ColumnField(primary_key=True)
+            owner: int | None = ScopedField(Integer, nullable=True, scope="holder")
 
-        with pytest.raises(ValueError, match=r"C8.*NullableBoundary.*key"):
+        with pytest.raises(ValueError, match=r"C8.*NullableBoundary.*owner"):
             make(RowScope, model=NullableBoundary).columns()
 
     def test_c8_an_optional_boundary_in_the_primary_key_is_not_null_and_accepted(self) -> None:

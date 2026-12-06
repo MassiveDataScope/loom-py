@@ -23,7 +23,7 @@ from uuid import UUID
 
 import msgspec
 
-from loom.core.errors import BoundaryValidationError, InvalidType, InvalidValue
+from loom.core.errors import BoundaryValidationError, InvalidType, InvalidUse, InvalidValue
 
 CANONICAL_TYPES: tuple[type, ...] = (str, int, Decimal, date, UUID, Enum)
 """The classes a business-key field may be annotated with, ``bool`` and ``datetime`` included."""
@@ -185,6 +185,63 @@ def _as_tuple(getter: Callable[[Any], Any], count: int) -> Callable[[Any], tuple
 
 
 @dataclass(frozen=True, slots=True)
+class PrimaryKey:
+    """The primary-key fields of one model and the id form a repository takes for them.
+
+    A single-column key is its value; a composite key is a tuple holding every
+    key value in key order.
+
+    Attributes:
+        model_name: The model the key belongs to, named in refusals.
+        names: The primary-key field names, in key order.
+    """
+
+    model_name: str
+    names: tuple[str, ...]
+
+    def require_declared(self) -> None:
+        """Refuse a model without primary-key fields."""
+        if not self.names:
+            raise InvalidValue(f"No primary key field found on {self.model_name}")
+
+    def values_of(self, obj_id: Any) -> tuple[Any, ...]:
+        """Return the key values *obj_id* names, one per key field.
+
+        Raises:
+            InvalidValue: If the key is composite and *obj_id* is not a tuple of
+                one value per key field.
+        """
+        if len(self.names) == 1:
+            return (obj_id,)
+        if isinstance(obj_id, tuple) and len(obj_id) == len(self.names):
+            return obj_id
+        raise InvalidValue(
+            f"{self.model_name} has the composite primary key ({', '.join(self.names)}); "
+            f"pass a tuple of {len(self.names)} values in that order"
+        )
+
+    def values_in(self, row: Any) -> tuple[Any, ...]:
+        """Return the key values *row* holds, ``None`` for a field it lacks."""
+        return tuple(getattr(row, name, None) for name in self.names)
+
+    def id_of(self, row: Any) -> Any:
+        """Return the id of *row* in the form :meth:`values_of` accepts."""
+        values = self.values_in(row)
+        return values[0] if len(values) == 1 else values
+
+    def without_same_id(self, values: dict[str, Any], obj_id: Any) -> dict[str, Any]:
+        """Remove matching primary-key fields, refusing a different or malformed id."""
+        try:
+            identity = self.values_of(obj_id)
+        except InvalidValue as exc:
+            raise InvalidUse(str(exc)) from exc
+        for name, expected in zip(self.names, identity, strict=True):
+            if name in values and values.pop(name) != expected:
+                raise InvalidUse(f"{self.model_name}.{name}: cannot change primary key")
+        return values
+
+
+@dataclass(frozen=True, slots=True)
 class DerivedKey:
     """The primary-key field of a model and the formula that fills it from its business key.
 
@@ -318,29 +375,16 @@ class DerivedKey:
         }
         return {**values, **normalized}
 
+    @property
+    def fixed_fields(self) -> tuple[str, ...]:
+        """The business-key fields and derived companions fixed after creation."""
+        return (*self.business_key.fields, *(derived.name for derived in self.companions))
+
     def refuse_change(self, written: Iterable[str]) -> None:
-        """Refuse an update that writes a business-key field or a field derived from it.
-
-        Either would leave a derived field that no longer matches its business key.
-
-        Raises:
-            BoundaryValidationError: Naming the model and the fields.
-        """
-        companions = {derived.name for derived in self.companions}
-        changed = tuple(
-            name for name in written if name in self.business_key.fields or name in companions
-        )
+        """Refuse patches that write a business-key field or a derived companion."""
+        changed = set(self.fixed_fields).intersection(written)
         if changed:
-            raise BoundaryValidationError(
-                f"{self.model}.{self.field} is derived from its business key, so "
-                f"({', '.join(changed)}) cannot be updated; create a new row instead",
-                tuple(
-                    (name, "is derived from the business key")
-                    if name in companions
-                    else (name, "is part of the derived key")
-                    for name in changed
-                ),
-            )
+            raise InvalidUse(f"{self.model}.{min(changed)}: cannot change derived key")
 
     def verify(self, rows: Iterable[Mapping[str, Any]]) -> tuple[KeyMismatch, ...]:
         """Report each derived field of *rows* that does not hold what its business key derives."""

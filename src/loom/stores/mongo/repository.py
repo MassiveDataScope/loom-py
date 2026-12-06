@@ -214,7 +214,8 @@ class MongoRepository(
         self._model = model
         self._cursor_codec = cursor_codec
         self._collection = collection
-        self._ids: IdPolicy = id_policy if id_policy is not None else Uuid4IdPolicy()
+        self._uuid_ids = Uuid4IdPolicy()
+        self._ids = id_policy if id_policy is not None else self._uuid_ids
         self._session = session_provider
         self._id_attr = ModelDeclaration(model).single_id_attribute(
             why_single="Mongo stores one key value in _id"
@@ -490,7 +491,9 @@ class MongoRepository(
         profile: str = "default",
     ) -> PageResult[OutputT]:
         """Fetch one offset page ordered by primary key, with the total count."""
-        mongo_filter = self._compiler.compile_filter(_equality_group(filter_params))
+        mongo_filter = self._compiler.compile_filter(
+            filter_params.as_equality_group() if filter_params else FilterGroup(filters=())
+        )
         return await self._offset_page(mongo_filter, [_ID_ASCENDING], page_params)
 
     async def list_with_query(
@@ -648,7 +651,7 @@ class MongoRepository(
                 case StoreFill.UUID4 | StoreFill.OBJECT_ID if target == _ID:
                     stored[target] = self._ids.generate()
                 case StoreFill.UUID4:
-                    stored[target] = Uuid4IdPolicy().generate()
+                    stored[target] = self._uuid_ids.generate()
         return stored
 
     def _to_output(self, document: Document) -> OutputT:
@@ -660,17 +663,6 @@ class MongoRepository(
             if isinstance(value, datetime):
                 kwargs[name] = value.replace(tzinfo=None)
         return cast(OutputT, to_struct(self._model, kwargs))
-
-
-def _equality_group(filter_params: FilterParams | None) -> FilterGroup:
-    """Translate page-mode equality filters into a flat AND group."""
-    if filter_params is None:
-        return FilterGroup(filters=())
-    return FilterGroup(
-        filters=tuple(
-            FilterSpec(field, FilterOp.EQ, value) for field, value in filter_params.filters.items()
-        )
-    )
 
 
 __all__ = ["MongoCollection", "MongoFindCursor", "MongoRepository", "SessionProvider"]

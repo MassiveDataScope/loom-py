@@ -53,7 +53,13 @@ class Field:
         return StoreFill.NOW if ServerOnUpdate.is_now(self.server_onupdate) else None
 
     def validate_declaration(
-        self, name: str, *, python_type: type, admits_none: bool, runtime_default: Any
+        self,
+        name: str,
+        *,
+        python_type: type,
+        admits_none: bool,
+        runtime_default: Any,
+        primary_key_count: int,
     ) -> None:
         """Refuse inconsistent column metadata before inferring its nullability."""
         if self.server_onupdate is not None and self.fill_on_update is None:
@@ -62,8 +68,17 @@ class Field:
         update = self.fill_on_update
         if creation is not None and runtime_default is not msgspec.UNSET:
             raise InvalidType(f"{name}: a creation fill requires an UNSET default")
-        if creation is StoreFill.GENERATED_ID and python_type is not int:
-            raise InvalidType(f"{name}: autoincrement requires int")
+        if self.primary_key and self.nullable:
+            raise InvalidType(f"{name}: primary key cannot be nullable")
+        if creation is StoreFill.GENERATED_ID:
+            if not self.primary_key:
+                raise InvalidType(f"{name}: autoincrement requires a primary key")
+            if python_type is not int:
+                raise InvalidType(f"{name}: autoincrement requires int")
+        if creation is StoreFill.OBJECT_ID and (
+            not self.primary_key or primary_key_count != 1 or python_type is not str
+        ):
+            raise InvalidType(f"{name}: OBJECT_ID requires a str primary key")
         if creation is StoreFill.UUID4 and python_type not in (str, UUID):
             raise InvalidType(f"{name}: UUID4 requires str or UUID")
         if (
