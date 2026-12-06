@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, time
 from enum import StrEnum
 from typing import Annotated, Any, Final
@@ -56,32 +57,39 @@ class ColumnType:
     """Backend column type descriptor stored inside ``Annotated[...]``.
 
     It is hashable, as ``Annotated`` metadata must be: the keyword options are
-    held as ``(name, value)`` pairs.
+    held as ``(name, value)`` pairs. For temporal columns ``takes_utc_offset``
+    records whether an offset is required. Other columns use ``None``.
     """
 
     kind: ColumnKind
     args: tuple[Any, ...] = ()
     kwargs: tuple[tuple[str, Any], ...] = ()
 
+    takes_utc_offset: bool | None = dataclass_field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        takes_offset = (
+            bool(self.option("timezone"))
+            if self.kind in (ColumnKind.TIME, ColumnKind.DATETIME)
+            else None
+        )
+        object.__setattr__(self, "takes_utc_offset", takes_offset)
+
     def option(self, name: str, default: Any = None) -> Any:
         """Return the keyword option *name*, or *default* when it is not set."""
         return dict(self.kwargs).get(name, default)
 
-    @property
-    def takes_utc_offset(self) -> bool | None:
-        """Whether the temporal type requires an offset, or None for other types."""
-        if self.kind not in (ColumnKind.TIME, ColumnKind.DATETIME):
-            return None
-        return bool(self.option("timezone"))
-
-    def has_wrong_utc_offset(self, value: object) -> bool:
-        """Whether a temporal value's offset disagrees with this type's requirement."""
+    def utc_offset_refusal(self, value: object) -> str | None:
+        """Explain why a temporal value's offset disagrees with this column."""
         takes_offset = self.takes_utc_offset
-        return (
-            takes_offset is not None
-            and isinstance(value, (datetime, time))
-            and (value.utcoffset() is not None) != takes_offset
-        )
+        if (
+            takes_offset is None
+            or not isinstance(value, (datetime, time))
+            or (value.utcoffset() is not None) == takes_offset
+        ):
+            return None
+        offset = "with" if takes_offset else "without"
+        return f"expected a value {offset} a UTC offset"
 
     def portable(self) -> ColumnType | None:
         """The portable column this type is stored as outside its dialect.

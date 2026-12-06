@@ -1,3 +1,4 @@
+from contextlib import suppress
 from typing import Any, ClassVar
 
 import msgspec
@@ -109,7 +110,10 @@ class LoomStructMeta(msgspec.StructMeta):
 
             defaults[attr_name] = UNSET
             if attr_name in hints:
-                hints[attr_name] = annotations.resolve(hints[attr_name]) | UnsetType
+                hint = hints[attr_name]
+                hints[attr_name] = (
+                    annotations.resolve(hint) if isinstance(hint, str) else hint
+                ) | UnsetType
 
         derives_here = any(spec.field.derived is not None for spec in columns.values())
         derives_inherited = any(getattr(base, _DERIVES_KEY, False) for base in bases)
@@ -127,10 +131,8 @@ class LoomStructMeta(msgspec.StructMeta):
         struct_cls.__loom_projections__ = projections
         setattr(struct_cls, _DERIVES_KEY, derives_here or derives_inherited)
         struct_cls.__loom_column_names__ = ColumnNames(struct_cls)
-        try:
+        with suppress(NameError):
             ModelDeclaration.column_sources(struct_cls)
-        except NameError:
-            return struct_cls
         return struct_cls
 
     @property

@@ -23,6 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Executor
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from typing import Any, ClassVar, Generic, cast
 from uuid import uuid4
 
@@ -337,14 +338,7 @@ class DynamoDBRepository(
 
     def _stored_values(self, write: RecordWrite) -> dict[str, Any]:
         """Translate decided attributes and execute the requested fills."""
-        values = dict(write.values)
-        now = datetime.now(UTC)
-        for name, fill in write.store_fills.items():
-            match fill:
-                case StoreFill.NOW:
-                    values[name] = now
-                case StoreFill.UUID4:
-                    values[name] = uuid4()
+        values = write.materialize(partial(datetime.now, UTC), {StoreFill.UUID4: uuid4})
         return cast(dict[str, Any], msgspec.to_builtins(values))
 
     def _to_output(self, item: dict[str, Any]) -> OutputT:

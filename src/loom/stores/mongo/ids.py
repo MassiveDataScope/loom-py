@@ -2,9 +2,8 @@
 
 MongoDB has no autoincrement, so loom generates the key on ``create`` /
 ``create_many`` when the model declares generation and the input carries none.
-An :class:`IdPolicy` supplies the id's storage form and generates its value.
-The two
-built-in policies are :class:`Uuid4IdPolicy` (default) and
+An :class:`IdPolicy` supplies the id's storage form and declares compatible fills.
+The two built-in policies are :class:`Uuid4IdPolicy` (default) and
 :class:`ObjectIdPolicy` (opt-in for collections already keyed by
 ``ObjectId``).
 
@@ -16,22 +15,18 @@ entry-point load into a ``ConfigError`` naming the extra.
 
 from __future__ import annotations
 
-from typing import Protocol
-from uuid import UUID, uuid4
+from typing import ClassVar, Protocol
+from uuid import UUID
 
 from bson import ObjectId
 
+from loom.core.model.enums import StoreFill
+
 
 class IdPolicy(Protocol):
-    """How a repository mints and stores primary keys in ``_id``.
+    """Translate MongoDB keys and declare which model key fills can be stored."""
 
-    A client-supplied id always wins: :meth:`generate` is called only when
-    the input struct carries no primary-key value.
-    """
-
-    def generate(self) -> object:
-        """Return a fresh key in its ``_id`` storage form."""
-        ...
+    fills: ClassVar[frozenset[StoreFill]]
 
     def to_storage(self, value: object) -> object:
         """Convert a model-level id into the value stored in ``_id``."""
@@ -56,9 +51,7 @@ class Uuid4IdPolicy:
         )
     """
 
-    def generate(self) -> str:
-        """Return a new UUID4 as a string."""
-        return str(uuid4())
+    fills: ClassVar[frozenset[StoreFill]] = frozenset({StoreFill.UUID4})
 
     def to_storage(self, value: object) -> object:
         """Return ``value`` as a string when it is a :class:`UUID`, unchanged otherwise."""
@@ -83,9 +76,7 @@ class ObjectIdPolicy:
         )
     """
 
-    def generate(self) -> ObjectId:
-        """Return a new ``ObjectId``."""
-        return ObjectId()
+    fills: ClassVar[frozenset[StoreFill]] = frozenset({StoreFill.OBJECT_ID})
 
     def to_storage(self, value: object) -> object:
         """Return ``value`` as an ``ObjectId`` when it is a valid hex string."""

@@ -1,17 +1,15 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, time
-from threading import Barrier
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import msgspec
 import pytest
 
-from loom.core.errors import Conflict, InvalidType, InvalidUse, InvalidValue
-from loom.core.model import BaseModel, ColumnField
-from loom.core.model.class_store import stored_on_class
+from loom.core.errors import Conflict, InvalidUse, InvalidValue
+from loom.core.model import BaseModel
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
@@ -25,14 +23,15 @@ from loom.core.stores.repository import (
     Readable,
     Updatable,
 )
-from loom.stores.sqlalchemy.schema import get_compiled
-from loom.testing import InMemoryRepository, make
+from loom.testing import make
 
-from .conftest import (
+from ._doubles import (
     SEED,
+    AcmeContractOrder,
     ArrayCommand,
     BackendCase,
     CheckedRecord,
+    CreatedOnlyRecord,
     CreateOrder,
     DefaultCount,
     DetailedCommand,
@@ -42,19 +41,21 @@ from .conftest import (
     OrderStatus,
     RecordDetail,
     StampedRecord,
+    UpdateOnlyRecord,
     UpdateOrder,
     UuidRecord,
-    require,
 )
 
 _FIRST = SEED[0]
+_ORDER = msgspec.structs.asdict(_FIRST)
+_DETAIL = {"item_id": 1, "label": "new", "detail": {"amount": 3}}
 
 
 class TestContractWrite:
     async def test_create_returns_output_with_an_id(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
 
         created = await repository.create(_FIRST)
 
@@ -68,7 +69,7 @@ class TestContractWrite:
     async def test_create_stores_the_fields_left_at_their_default(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
 
         created = await repository.create(_FIRST)
 
@@ -78,7 +79,7 @@ class TestContractWrite:
     async def test_create_many_stores_the_fields_left_at_their_default(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, BulkCreatable, Readable)
+        case.require(BulkCreatable, Readable)
 
         created = await repository.create_many(SEED[:2])
 
@@ -88,7 +89,7 @@ class TestContractWrite:
     async def test_a_field_left_at_its_default_is_found_by_a_filter_on_it(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, Creatable, Listable)
+        case.require(Creatable, Listable)
         await repository.create(_FIRST)
         spec = make(
             QuerySpec, filters=FilterGroup(filters=(FilterSpec("priority", FilterOp.EQ, 0),))
@@ -101,7 +102,7 @@ class TestContractWrite:
     async def test_update_keeps_the_fields_the_caller_did_not_send(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, Creatable, Updatable, Readable)
+        case.require(Creatable, Updatable, Readable)
         sent = CreateOrder(
             id=9,
             customer="gina",
@@ -122,7 +123,7 @@ class TestContractWrite:
     async def test_create_duplicate_key_raises_conflict(
         self, case: BackendCase, repository: Any, stored_row: Any
     ) -> None:
-        require(case, Creatable)
+        case.require(Creatable)
         await repository.create(_FIRST)
 
         with pytest.raises(Conflict):
@@ -133,7 +134,7 @@ class TestContractWrite:
     async def test_update_changes_only_the_given_fields(
         self, case: BackendCase, seeded: Any
     ) -> None:
-        require(case, Updatable, Readable)
+        case.require(Updatable, Readable)
 
         updated = await seeded.update(_FIRST.id, UpdateOrder(status=OrderStatus.CANCELLED))
 
@@ -149,14 +150,14 @@ class TestContractWrite:
         assert await seeded.get_by_id(_FIRST.id) == updated
 
     async def test_update_missing_returns_none(self, case: BackendCase, seeded: Any) -> None:
-        require(case, Updatable)
+        case.require(Updatable)
 
         assert await seeded.update(404, UpdateOrder(amount=1)) is None
 
     async def test_delete_reports_whether_the_row_existed(
         self, case: BackendCase, seeded: Any
     ) -> None:
-        require(case, Deletable, Readable)
+        case.require(Deletable, Readable)
 
         assert await seeded.delete(_FIRST.id) is True
         assert await seeded.get_by_id(_FIRST.id) is None
@@ -173,10 +174,14 @@ class TestWriteRefusals:
         ],
     )
     async def test_invalid_patch_is_refused_before_lookup(
-        self, repository: Any, change: dict[str, Any], error: type[Exception]
+        self, seeded: Any, change: dict[str, Any], error: type[Exception]
     ) -> None:
+        original = await seeded.get_by_id(1)
         with pytest.raises(error):
-            await repository.update(404, change)
+            await seeded.update(404, change)
+        with pytest.raises(error):
+            await seeded.update(1, change)
+        assert await seeded.get_by_id(1) == original
 
     @pytest.mark.parametrize(
         "on_conflict", [OnConflict.ERROR, OnConflict.IGNORE], ids=["error", "ignore"]
@@ -222,23 +227,86 @@ class TestStoredValues:
         assert (await stored_row(seeded, 3))["note"] is None
 
     @pytest.mark.parametrize(
-        ("change", "remove"),
+        ("model", "command", "error", "message"),
         [
-            pytest.param({"amount": "invalid"}, (), id="A1"),
-            pytest.param({"amount": None}, (), id="C2"),
-            pytest.param({}, ("amount",), id="C1"),
-            pytest.param({}, ("id",), id="G2d"),
+            pytest.param(
+                AcmeContractOrder, {**_ORDER, "amount": "invalid"}, InvalidValue, "", id="A1"
+            ),
+            pytest.param(AcmeContractOrder, {**_ORDER, "amount": None}, InvalidValue, "", id="C2"),
+            pytest.param(
+                AcmeContractOrder,
+                {k: v for k, v in _ORDER.items() if k != "amount"},
+                InvalidValue,
+                "",
+                id="C1",
+            ),
+            pytest.param(
+                AcmeContractOrder,
+                {k: v for k, v in _ORDER.items() if k != "id"},
+                InvalidValue,
+                "",
+                id="G2d",
+            ),
+            pytest.param(
+                AcmeContractOrder,
+                {**_ORDER, "extra": 1},
+                InvalidUse,
+                "unknown write fields",
+                id="B5",
+            ),
+            pytest.param(
+                AcmeContractOrder,
+                {**_ORDER, "created_at": datetime(2026, 1, 3, 12, tzinfo=UTC)},
+                InvalidValue,
+                "without a UTC offset",
+                id="A14",
+            ),
+            pytest.param(
+                DetailedRecord,
+                {**_DETAIL, "detail": make(RecordDetail, amount=-1)},
+                InvalidValue,
+                "",
+                id="B8",
+            ),
+            pytest.param(
+                DetailedRecord,
+                {"item_id": 1, "detail": {"amount": 3}},
+                InvalidValue,
+                "",
+                id="A19",
+            ),
+            pytest.param(
+                CheckedRecord,
+                {"id": 1, "quantity": -1},
+                InvalidValue,
+                "quantity must be non-negative",
+                id="A15",
+            ),
+            *[
+                pytest.param(
+                    DetailedRecord,
+                    {**_DETAIL, "projection": value},
+                    InvalidUse,
+                    "projection is read-only",
+                    id=case_id,
+                )
+                for value, case_id in ((["x"], "populated"), (None, "null"), ([], "empty-list"))
+            ],
         ],
     )
     async def test_invalid_create_leaves_no_row(
-        self, repository: Any, stored_row: Any, change: dict[str, Any], remove: tuple[str, ...]
+        self,
+        open_repository: Any,
+        stored_row: Any,
+        model: type[BaseModel],
+        command: dict[str, Any],
+        error: type[Exception],
+        message: str,
     ) -> None:
-        command = {**msgspec.structs.asdict(_FIRST), **change}
-        with pytest.raises(InvalidValue):
-            await repository.create(
-                {name: value for name, value in command.items() if name not in remove}
-            )
-        assert await stored_row(repository, 1) is None
+        async with open_repository(model) as repository:
+            with pytest.raises(error, match=message or None):
+                await repository.create(command)
+            assert await stored_row(repository, 1) is None
 
     @pytest.mark.parametrize(
         ("payload", "note"),
@@ -252,80 +320,45 @@ class TestStoredValues:
 
         assert (await stored_row(seeded, 3))["note"] == note
 
-    async def test_A14_datetime_must_match_declared_timezone(
-        self, repository: Any, stored_row: Any
-    ) -> None:
-        command = msgspec.structs.asdict(_FIRST)
-        command["created_at"] = datetime(2026, 1, 3, 12, tzinfo=UTC)
-        with pytest.raises(InvalidValue):
-            await repository.create(command)
-        assert await stored_row(repository, 1) is None
-
     @pytest.mark.parametrize("operation", ["create", "update"], ids=["create", "patch"])
+    @pytest.mark.parametrize(
+        ("invalid", "refusal"),
+        [
+            pytest.param(
+                {"closed_at": datetime(2026, 1, 3, 12), "opens_at": time(8, tzinfo=UTC)},
+                "closed_at: expected a value with a UTC offset; "
+                "OffsetRecord.opens_at: expected a value without a UTC offset",
+                id="all-invalid-fields",
+            ),
+            pytest.param(
+                {"zoned_at": time(8, tzinfo=ZoneInfo("Europe/Madrid"))},
+                "zoned_at: expected a value with a UTC offset",
+                id="zone-without-offset",
+            ),
+            pytest.param(
+                {"zoned_at": time(8)},
+                "zoned_at: expected a value with a UTC offset",
+                id="no-zone",
+            ),
+        ],
+    )
     async def test_offset_error_names_every_invalid_column(
-        self, open_repository: Any, operation: str
+        self, open_repository: Any, operation: str, invalid: dict[str, Any], refusal: str
     ) -> None:
         async with open_repository(OffsetRecord) as repository:
-            invalid = {"closed_at": datetime(2026, 1, 3, 12), "opens_at": time(8, tzinfo=UTC)}
             with pytest.raises(InvalidValue) as error:
                 if operation == "create":
-                    await repository.create({"id": 1, **invalid})
+                    await repository.create(
+                        {
+                            "id": 1,
+                            "closed_at": datetime(2026, 1, 3, 12, tzinfo=UTC),
+                            "opens_at": time(8),
+                            **invalid,
+                        }
+                    )
                 else:
                     await repository.update(1, invalid)
-
-            assert str(error.value) == (
-                "OffsetRecord.closed_at: expected a value with a UTC offset; "
-                "OffsetRecord.opens_at: expected a value without a UTC offset"
-            )
-
-
-class TestWriteSchema:
-    def test_repositories_share_one_patch_type_per_model(self) -> None:
-        first = InMemoryRepository(OffsetRecord)
-        second = InMemoryRepository(OffsetRecord)
-
-        assert first._writes._schema.patch_type is second._writes._schema.patch_type
-
-    def test_overlapping_compilers_return_the_published_value(self) -> None:
-        barrier = Barrier(2, timeout=5)
-
-        @stored_on_class("__loom_test_value__")
-        def compile_value(model: type) -> object:
-            barrier.wait()
-            return object()
-
-        class DeferredModel:
-            pass
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            first, second = pool.map(compile_value, (DeferredModel, DeferredModel))
-
-        assert first is second
-
-    @pytest.mark.parametrize(
-        ("nullable", "invalid"), [(False, True), (True, False)], ids=["invalid", "valid"]
-    )
-    def test_unresolved_model_can_be_retried(self, nullable: bool, invalid: bool) -> None:
-        model = type(
-            "DeferredRecord",
-            (BaseModel,),
-            {
-                "__module__": __name__,
-                "__annotations__": {"id": int, "value": "LaterValue"},
-                "id": ColumnField(primary_key=True),
-                "value": ColumnField(nullable=nullable),
-            },
-        )
-
-        with pytest.raises(NameError, match="LaterValue"):
-            InMemoryRepository(model)
-
-        model.LaterValue = int | None
-        if invalid:
-            with pytest.raises(InvalidType, match="nullable contradicts"):
-                InMemoryRepository(model)
-        else:
-            assert InMemoryRepository(model) is not None
+        assert str(error.value) == f"OffsetRecord.{refusal}"
 
 
 class TestWriteShapes:
@@ -358,43 +391,14 @@ class TestWriteShapes:
             with pytest.raises(InvalidUse if name == "itemId" else InvalidValue):
                 await repository.update(1, {name: value})
 
-    async def test_B8_nested_struct_is_revalidated(
-        self, open_repository: Any, stored_row: Any
-    ) -> None:
-        detail = make(RecordDetail, amount=-1)
-        async with open_repository(DetailedRecord) as repository:
-            with pytest.raises(InvalidValue):
-                await repository.create({"item_id": 1, "label": "new", "detail": detail})
-            assert await stored_row(repository, 1) is None
-
-    async def test_A19_plain_field_is_required_on_create(
-        self, open_repository: Any, stored_row: Any
+    @pytest.mark.parametrize("value", [msgspec.UNSET, ["fallback"]], ids=["unset", "default"])
+    async def test_A18_default_projection_is_omitted(
+        self, open_repository: Any, stored_row: Any, value: Any
     ) -> None:
         async with open_repository(DetailedRecord) as repository:
-            with pytest.raises(InvalidValue):
-                await repository.create({"item_id": 1, "detail": {"amount": 3}})
-            assert await stored_row(repository, 1) is None
-
-    @pytest.mark.parametrize("empty", [msgspec.UNSET, None, []], ids=["unset", "null", "list"])
-    async def test_A18_empty_projection_is_omitted(
-        self, open_repository: Any, stored_row: Any, empty: Any
-    ) -> None:
-        async with open_repository(DetailedRecord) as repository:
-            await repository.create(
-                {"item_id": 1, "label": "first", "detail": {"amount": 3}, "projection": empty}
-            )
+            await repository.create({**_DETAIL, "projection": value})
             row = await stored_row(repository, 1)
         assert row.get("projection", msgspec.UNSET) is msgspec.UNSET
-
-    async def test_A18_projection_value_is_refused(
-        self, open_repository: Any, stored_row: Any
-    ) -> None:
-        async with open_repository(DetailedRecord) as repository:
-            with pytest.raises(InvalidUse):
-                await repository.create(
-                    {"item_id": 1, "label": "first", "detail": {"amount": 3}, "projection": ["x"]}
-                )
-            assert await stored_row(repository, 1) is None
 
     async def test_B3_array_command_in_batch_is_refused(
         self, repository: Any, stored_row: Any
@@ -447,35 +451,68 @@ class TestDestinationFills:
             "4698adca-ea44-4f89-94ba-168fef3d75b6",
         )
 
+    @pytest.mark.parametrize("operation", ["create", "create_many"], ids=["single", "bulk"])
+    @pytest.mark.parametrize("supplied", [False, True], ids=["omitted", "supplied"])
+    @pytest.mark.parametrize(
+        "model", [StampedRecord, CreatedOnlyRecord], ids=["both", "created-only"]
+    )
     async def test_A5_A7_C7_timestamp_uses_the_store_for_nonempty_operations(
-        self, open_repository: Any, stored_row: Any
+        self,
+        open_repository: Any,
+        stored_row: Any,
+        model: type[BaseModel],
+        operation: str,
+        supplied: bool,
     ) -> None:
         old = datetime(2000, 1, 1, tzinfo=UTC)
-        async with open_repository(StampedRecord) as repository:
-            await repository.create({"id": 1, "label": "first", "created_at": old})
+        command = {"id": 1, "label": "first"}
+        if supplied:
+            command["created_at"] = old
+            if model is StampedRecord:
+                command["updated_at"] = old
+        before = datetime.now(UTC).replace(microsecond=0)
+        async with open_repository(model) as repository:
+            if operation == "create":
+                created = await repository.create(command)
+            else:
+                (created,) = await repository.create_many([command])
             original = await stored_row(repository, 1)
-            await repository.update(1, {})
-            unchanged = await stored_row(repository, 1)
-            await repository.update(1, {"label": "second", "updated_at": old})
-            updated = await stored_row(repository, 1)
+            unchanged = await repository.update(1, {})
+            updated = await repository.update(
+                1,
+                {"label": "second", "updated_at": old}
+                if model is StampedRecord
+                else {"label": "second"},
+            )
+            row = await stored_row(repository, 1)
+            read = await repository.get_by_id(1)
 
-        assert (
-            str(original["created_at"])[:4] != "2000",
-            original["updated_at"] == unchanged["updated_at"],
-            str(updated["updated_at"])[:4] != "2000",
-            updated["label"],
-        ) == (True, True, True, "second")
+        assert before <= created.created_at.replace(tzinfo=UTC) <= datetime.now(UTC)
+        assert updated.created_at == created.created_at
+        assert updated.label == "second"
+        assert unchanged == created
+        assert updated == read
+        if model is StampedRecord:
+            assert created.created_at == created.updated_at
+            assert created.updated_at <= updated.updated_at
+            assert updated.updated_at.replace(tzinfo=UTC) <= datetime.now(UTC)
+        else:
+            assert "updated_at" not in row
+            assert original["created_at"] == row["created_at"]
+            assert created.created_at.utcoffset() is None
+
+    async def test_update_only_now_accepts_the_declaration_string(
+        self, open_repository: Any
+    ) -> None:
+        before = datetime.now(UTC).replace(microsecond=0)
+        async with open_repository(UpdateOnlyRecord) as repository:
+            created = await repository.create({"id": 1, "label": "first"})
+            updated = await repository.update(1, {"label": "second"})
+        assert created.touched_at is None
+        assert before <= updated.touched_at.replace(tzinfo=UTC) <= datetime.now(UTC)
 
 
 class TestReadback:
-    async def test_A15_creation_runs_the_invariant_before_writing(
-        self, open_repository: Any, stored_row: Any
-    ) -> None:
-        async with open_repository(CheckedRecord) as repository:
-            with pytest.raises(InvalidValue, match="quantity must be non-negative"):
-                await repository.create({"id": 1, "quantity": -1})
-            assert await stored_row(repository, 1) is None
-
     async def test_C9_C10_readback_failure_has_the_store_durability(
         self, case: BackendCase, open_repository: Any, stored_row: Any
     ) -> None:
@@ -484,36 +521,7 @@ class TestReadback:
             with pytest.raises(ValueError, match="quantity must be non-negative"):
                 await repository.update(1, {"quantity": -1})
             row = await stored_row(repository, 1)
-        assert row["quantity"] == (1 if case.name in {"sqlalchemy", "in-memory"} else -1)
-
-    async def test_C10_the_caller_can_roll_back_a_readback_failure(
-        self, case: BackendCase, open_repository: Any, stored_row: Any
-    ) -> None:
-        if not case.transactions or case.name == "mongo-transactional":
-            pytest.skip("requires a transaction with rollback of physical writes")
-        async with open_repository(CheckedRecord) as repository:
-            await repository.create({"id": 1, "quantity": 1})
-            with pytest.raises(ValueError, match="quantity must be non-negative"):
-                async with case.open_unit_of_work(repository):
-                    await repository.update(1, {"quantity": -1})
-            row = await stored_row(repository, 1)
-        assert row["quantity"] == 1
-
-    async def test_C10_sqlalchemy_reads_the_returned_row_in_a_joined_session(
-        self, case: BackendCase, open_repository: Any, stored_row: Any
-    ) -> None:
-        if case.name != "sqlalchemy":
-            pytest.skip("requires a SQLAlchemy identity map")
-        async with open_repository(CheckedRecord) as repository:
-            await repository.create({"id": 1, "quantity": 1})
-            manager = repository.session_manager
-            mapped = get_compiled(CheckedRecord, metadata=manager.metadata)
-            with pytest.raises(ValueError, match="quantity must be non-negative"):
-                async with case.open_unit_of_work(repository):
-                    held = await manager.active_session.get(mapped, 1)
-                    assert held is not None
-                    await repository.update(1, {"quantity": -1})
-            assert (await stored_row(repository, 1))["quantity"] == 1
+        assert row["quantity"] == (1 if case.rejects_write_on_readback_failure else -1)
 
 
 class TestGeneratedIdentity:
@@ -523,7 +531,7 @@ class TestGeneratedIdentity:
     async def test_A4_E4_integer_generation_follows_the_binding(
         self, case: BackendCase, open_repository: Any, stored_row: Any, command: dict[str, Any]
     ) -> None:
-        if case.name in {"sqlalchemy", "in-memory"}:
+        if case.generates_integer_keys:
             async with open_repository(GeneratedRecord) as repository:
                 created = await repository.create(command)
                 assert (await stored_row(repository, created.id))["label"] == "new"

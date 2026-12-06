@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import StrEnum
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
 
 from loom.core.errors import InvalidType, InvalidValue
@@ -109,24 +110,13 @@ class ColumnFieldInfo:
     def is_json(self) -> bool:
         """Whether the column holds a JSON document or a list of items."""
         kind = self.kind
-        return kind is not None and kind.is_json
+        return kind is not None and kind in ColumnKind and ColumnKind(kind).is_json
 
     @property
     def kind(self) -> ColumnKind | None:
         """The kind of the column type, ``None`` when none could be settled."""
         column_type = self.resolved.column_type
         return None if column_type is None else column_type.kind
-
-    @property
-    def takes_utc_offset(self) -> bool | None:
-        """Whether the temporal column requires an offset, or None for other columns."""
-        column_type = self.column_type
-        return None if column_type is None else column_type.takes_utc_offset
-
-    def has_wrong_utc_offset(self, value: object) -> bool:
-        """Whether a temporal value's offset disagrees with a column requirement."""
-        column_type = self.column_type
-        return column_type is not None and column_type.has_wrong_utc_offset(value)
 
 
 _NON_SCALAR_KINDS: frozenset[ColumnKind | None] = frozenset(
@@ -168,12 +158,11 @@ class ModelKeys:
         """The keys of *model*, derived once from its declared columns."""
         key = ModelKeys.business_key(model)
         declaration = ModelDeclaration(model)
-        columns = declaration.column_fields
         if key is not None:
             return ModelKeys(key.fields, {})
         conflict = declaration.primary_key.names
-        fills = ((name, columns[name].field.fill_on_create) for name in conflict)
-        return ModelKeys(conflict, {name: fill for name, fill in fills if fill is not None})
+        fills = declaration.creation_fills(model)
+        return ModelKeys(conflict, {name: fills[name] for name in conflict if name in fills})
 
     @staticmethod
     @stored_on_class("__loom_business_key__")
@@ -288,7 +277,7 @@ class ModelKeys:
             if info is None:
                 continue
             field = info.field
-            if field.fill_on_create is None and field.fill_on_update is None:
+            if not field.is_store_filled:
                 continue
             raise ConfigError(
                 f"{model.__name__}.{name} is in the business key of a derived id, but the store "
@@ -352,6 +341,18 @@ class ModelDeclaration:
             source.name: ColumnFieldInfo.from_source(annotated, source, declaration)
             for source, declaration in ModelDeclaration.column_sources(model)
         }
+
+    @staticmethod
+    @stored_on_class("__loom_creation_fills__")
+    def creation_fills(model: type) -> Mapping[str, StoreFill]:
+        """Return the store fills declared for every column on creation."""
+        return MappingProxyType(
+            {
+                name: fill
+                for name, info in ModelDeclaration._column_fields(model).items()
+                if (fill := info.field.fill_on_create) is not None
+            }
+        )
 
     @staticmethod
     @stored_on_class("__loom_column_sources__")

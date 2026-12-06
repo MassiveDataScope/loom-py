@@ -139,10 +139,7 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[Any], Generic[T]):
             return False
         column = declaration.column_field(field_meta.name)
         return (
-            column is not None
-            and column.field.fill_on_create is None
-            and column.field.fill_on_update is None
-            and column.field.derived is None
+            column is not None and not column.field.is_store_filled and column.field.derived is None
         )
 
     @classmethod

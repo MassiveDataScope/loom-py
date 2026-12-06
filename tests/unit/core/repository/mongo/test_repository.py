@@ -15,7 +15,7 @@ from pymongo.errors import AutoReconnect, BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult
 
 from loom.core.errors import Conflict, InvalidUse, UnsupportedQuery
-from loom.core.model import BaseModel, ColumnField, DateTime, TimestampedModel
+from loom.core.model import BaseModel, ColumnField, DateTime
 from loom.core.model.enums import ServerDefault
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository import (
@@ -71,14 +71,6 @@ class ArticlePublish(BaseModel):
     views: int = 0
 
 
-class ArticleWithExtra(BaseModel):
-    """Input carrying a field the model has no column for."""
-
-    slug: str
-    title: str
-    extra: str
-
-
 class AcmeMongoEvent(BaseModel):
     """Aware datetime column (the ``DateTime`` default) plus a NOW column."""
 
@@ -105,27 +97,6 @@ class InvoiceCreate(BaseModel):
     id: UUID
     amount: Decimal
     issued_on: date
-
-
-class Stamped(TimestampedModel):
-    __tablename__ = "stamped"
-
-    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
-    body: str = ColumnField(length=64)
-
-
-class StampedUpdate(BaseModel):
-    body: str
-
-
-class Audited(BaseModel):
-    """``server_onupdate`` in its string form, as the SQLAlchemy backend also accepts."""
-
-    __tablename__ = "audited"
-
-    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
-    body: str = ColumnField(length=64)
-    touched_at: datetime | None = ColumnField(server_onupdate="NOW", nullable=True, default=None)
 
 
 class CounterCreate(BaseModel):
@@ -202,22 +173,13 @@ class TestPrimaryKeyMapping:
         assert await repo.update("missing", ArticleUpdate(title="x")) is None
         assert await repo.update("missing", ArticleUpdate()) is None
 
-    async def test_update_payload_never_rewrites_the_key(self, collection: FakeCollection) -> None:
-        repo = _articles(collection)
-        await repo.create(ArticleCreate(slug="a", title="A", views=1))
-
-        with pytest.raises(InvalidUse, match="cannot change primary key"):
-            await repo.update("a", ArticleUpdate(slug="other", title="B"))
-
-        assert (await repo.get_by_id("a")) == Article(slug="a", title="A", views=1)
-        assert set(collection.documents) == {"a"}
-        assert "slug" not in collection.documents["a"]
-
     async def test_update_without_changes_returns_current(self, collection: FakeCollection) -> None:
         repo = _articles(collection)
-        await repo.create(ArticleCreate(slug="a", title="A", views=1))
+        await repo.create(make(ArticleCreate, slug="a", title="A", views=1))
 
-        assert await repo.update("a", ArticleUpdate()) == Article(slug="a", title="A", views=1)
+        assert await repo.update(
+            "a", make(ArticleUpdate, slug=msgspec.UNSET, title=msgspec.UNSET, views=msgspec.UNSET)
+        ) == make(Article, slug="a", title="A", views=1, published_at=None)
 
 
 class TestStorageForm:
@@ -273,21 +235,6 @@ class TestStorageForm:
         await repo.update("a", ArticleRetitle(title="B"))
 
         assert collection.documents["a"]["views"] == 7
-
-    async def test_only_model_columns_are_persisted(self, collection: FakeCollection) -> None:
-        with pytest.raises(InvalidUse, match="unknown write fields"):
-            await _articles(collection).create(ArticleWithExtra(slug="a", title="A", extra="x"))
-
-        assert collection.documents == {}
-
-    async def test_update_persists_only_model_columns(self, collection: FakeCollection) -> None:
-        repo = _articles(collection)
-        await repo.create(ArticleCreate(slug="a", title="A"))
-
-        with pytest.raises(InvalidUse, match="unknown write fields"):
-            await repo.update("a", ArticleWithExtra(slug="a", title="B", extra="x"))
-
-        assert collection.documents["a"]["title"] == "A"
 
     async def test_create_output_equals_a_later_read(self, collection: FakeCollection) -> None:
         """BSON keeps milliseconds and the client is tz-aware: the output takes that form."""
@@ -371,48 +318,6 @@ class TestIdGeneration:
 
         assert created.id == "client-id"
         assert "client-id" in collection.documents
-
-    async def test_server_default_now_is_applied_on_create(
-        self, collection: FakeCollection
-    ) -> None:
-        # Stamps are stored at BSON millisecond precision, so compare at that grain.
-        before = datetime.now(UTC).replace(microsecond=0)
-
-        created = await _notes(collection).create(NoteCreate(body="first"))
-
-        assert created.created_at is not None
-        assert before <= created.created_at <= datetime.now(UTC)
-
-    async def test_server_onupdate_now_is_applied_on_update(
-        self, collection: FakeCollection
-    ) -> None:
-        before = datetime.now(UTC).replace(microsecond=0)
-        repo: MongoRepository[Stamped, str] = MongoRepository(
-            Stamped, collection, cursor_codec=_CODEC
-        )
-        created = await repo.create(NoteCreate(body="first"))
-
-        updated = await repo.update(created.id, StampedUpdate(body="second"))
-
-        assert updated is not None
-        assert updated.body == "second"
-        assert updated.created_at == created.created_at
-        assert before <= created.updated_at <= updated.updated_at <= datetime.now(UTC)
-
-    async def test_server_onupdate_string_form_is_applied_on_update(
-        self, collection: FakeCollection
-    ) -> None:
-        before = datetime.now(UTC).replace(microsecond=0)
-        repo: MongoRepository[Audited, str] = MongoRepository(
-            Audited, collection, cursor_codec=_CODEC
-        )
-        created = await repo.create(NoteCreate(body="first"))
-        assert created.touched_at is None
-
-        updated = await repo.update(created.id, StampedUpdate(body="second"))
-
-        assert updated is not None
-        assert before <= updated.touched_at <= datetime.now(UTC)
 
     async def test_objectid_policy_yields_string_id(self, collection: FakeCollection) -> None:
         repo = _notes(collection, ObjectIdPolicy())

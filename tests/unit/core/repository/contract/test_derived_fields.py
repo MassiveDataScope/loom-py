@@ -14,7 +14,7 @@ from loom.core.model import ColumnField, KeyHash
 from loom.core.stores.repository import Creatable, Readable, Updatable
 from loom.testing import make
 
-from .conftest import AcmeContractListing, BackendCase, CreateListing, require
+from ._doubles import AcmeContractListing, BackendCase, CreateListing
 
 OpenRepository = Callable[..., AbstractAsyncContextManager[Any]]
 
@@ -40,7 +40,7 @@ class TestContractDerivedField:
     async def test_create_stores_the_field_derived_beside_the_id(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
 
         async with open_repository(AcmeContractCodedListing) as listings:
             created = await listings.create(_NORTH)
@@ -55,7 +55,7 @@ class TestContractDerivedField:
     async def test_update_refuses_the_derived_field_and_keeps_the_row(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Updatable, Readable)
+        case.require(Creatable, Updatable, Readable)
 
         async with open_repository(AcmeContractCodedListing) as listings:
             created = await listings.create(_NORTH)
@@ -68,7 +68,7 @@ class TestContractDerivedField:
     async def test_unrelated_update_preserves_the_derived_field(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Updatable, Readable)
+        case.require(Creatable, Updatable, Readable)
 
         async with open_repository(AcmeContractCodedListing) as listings:
             created = await listings.create(_NORTH)

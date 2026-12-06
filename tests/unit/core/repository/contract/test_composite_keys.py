@@ -16,7 +16,7 @@ from loom.core.stores.repository import (
     Updatable,
 )
 
-from .conftest import AcmeContractLine, BackendCase, CreateLine, UpdateLine, require
+from ._doubles import AcmeContractLine, BackendCase, CreateLine, UpdateLine
 
 OpenRepository = Callable[..., AbstractAsyncContextManager[Any]]
 
@@ -45,7 +45,7 @@ class TestContractCompositeKey:
     async def test_create_then_get_by_the_key_tuple(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         _require_composite(case)
 
         async with open_repository(AcmeContractLine) as lines:
@@ -57,7 +57,7 @@ class TestContractCompositeKey:
     async def test_rows_sharing_one_key_column_are_distinct(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         _require_composite(case)
 
         async with open_repository(AcmeContractLine) as lines:
@@ -69,7 +69,7 @@ class TestContractCompositeKey:
     async def test_create_conflicts_on_the_same_key_tuple(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         _require_composite(case)
 
         async with open_repository(AcmeContractLine) as lines:
@@ -83,7 +83,7 @@ class TestContractCompositeKey:
     async def test_ignore_skips_a_stored_key_tuple(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, BulkCreatable, Creatable, Readable)
+        case.require(BulkCreatable, Creatable, Readable)
         _require_composite(case)
 
         async with open_repository(AcmeContractLine) as lines:
@@ -100,7 +100,7 @@ class TestContractCompositeKey:
     async def test_create_many_conflicts_on_a_repeated_key_tuple_and_stores_nothing(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, BulkCreatable, Readable)
+        case.require(BulkCreatable, Readable)
         _require_composite(case)
 
         async with open_repository(AcmeContractLine) as lines:
@@ -112,7 +112,7 @@ class TestContractCompositeKey:
     async def test_update_and_delete_take_the_key_tuple(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Updatable, Deletable, Readable)
+        case.require(Creatable, Updatable, Deletable, Readable)
         _require_composite(case)
 
         async with open_repository(AcmeContractLine) as lines:
@@ -130,7 +130,7 @@ class TestContractCompositeKey:
     async def test_a_scalar_id_is_refused_for_a_composite_key(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Readable)
+        case.require(Readable)
         _require_composite(case)
 
         async with open_repository(AcmeContractLine) as lines:

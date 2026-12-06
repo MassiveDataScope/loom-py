@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import Any, NoReturn
 
 import pytest
@@ -35,23 +35,15 @@ def transactions(products_table: MotoTable) -> Iterator[list[int]]:
 
 
 @pytest.fixture
-def record_calls() -> Iterator[Callable[[Any], list[tuple[str, dict[str, Any]]]]]:
-    registered = []
+def record_calls(badges: MotoTable) -> Iterator[list[tuple[str, dict[str, Any]]]]:
+    """Record calls to the badge repository's DynamoDB client."""
+    with badges.record_calls() as calls:
+        yield calls
 
-    def watch(client: Any) -> list[tuple[str, dict[str, Any]]]:
-        calls: list[tuple[str, dict[str, Any]]] = []
 
-        def capture(params: dict[str, Any], model: Any, **_: Any) -> None:
-            calls.append((model.name, dict(params)))
-
-        event = "before-parameter-build.dynamodb"
-        client.meta.events.register(event, capture)
-        registered.append((client, event, capture))
-        return calls
-
-    yield watch
-    for client, event, capture in registered:
-        client.meta.events.unregister(event, capture)
+@pytest.fixture
+def badges(mocked_aws: None) -> MotoTable:
+    return MotoTable.create(moto_client("dynamodb"), "badges", key_type="S")
 
 
 @pytest.fixture

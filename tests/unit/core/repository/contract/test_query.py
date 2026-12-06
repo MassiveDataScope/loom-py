@@ -21,7 +21,8 @@ from loom.core.stores.repository import (
 )
 from loom.testing import make
 
-from .conftest import BackendCase, OrderStatus, oracle, require, seed_rows
+from ._doubles import BackendCase, OrderStatus
+from .conftest import oracle, seed_rows
 
 _ALL = 50
 
@@ -87,7 +88,7 @@ class TestContractQuery:
     async def test_filter_selects_the_oracle_rows(
         self, case: BackendCase, seeded: Any, name: str
     ) -> None:
-        require(case, Listable)
+        case.require(Listable)
         filters = _FILTERS[name]
 
         found = await _ids(seeded, make(QuerySpec, filters=filters, limit=_ALL))
@@ -98,7 +99,7 @@ class TestContractQuery:
     async def test_sort_orders_rows_like_the_oracle(
         self, case: BackendCase, seeded: Any, name: str
     ) -> None:
-        require(case, Listable)
+        case.require(Listable)
         sort = _SORTS[name]
 
         assert await _ids(seeded, make(QuerySpec, sort=sort, limit=_ALL)) == oracle(
@@ -106,7 +107,7 @@ class TestContractQuery:
         )
 
     async def test_filter_and_sort_compose(self, case: BackendCase, seeded: Any) -> None:
-        require(case, Listable)
+        case.require(Listable)
         filters = _FILTERS["gte"]
         sort = _SORTS["status-asc-amount-desc"]
 

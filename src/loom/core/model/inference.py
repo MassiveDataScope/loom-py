@@ -80,13 +80,7 @@ class ClassAnnotations:
         self._scope = {"typing": typing, **(vars(module) if module else {}), **namespace}
 
     def resolve(self, annotation: Any) -> Any:
-        """Resolve a class-body annotation in its module and class scope."""
-        if not isinstance(annotation, str):
-            return annotation
-        return self.resolve_references(annotation)
-
-    def resolve_references(self, annotation: Any) -> Any:
-        """Resolve forward references, including those nested in evaluated annotations."""
+        """Resolve class annotations, including nested forward references."""
         holder = type("_AnnotationHolder", (), {"__annotations__": {"annotation": annotation}})
         return get_type_hints(
             holder, globalns=self._scope, localns=self._scope, include_extras=True

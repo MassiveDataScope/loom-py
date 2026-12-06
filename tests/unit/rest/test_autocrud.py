@@ -170,30 +170,44 @@ class TestIdCoerce:
 
 
 @pytest.mark.parametrize(
-    ("derive", "name"),
+    ("derive", "name", "names"),
     [
-        (GeneratedCrud(_RichModel).create_input, "_RichModelCreateInput"),
-        (GeneratedCrud(_RichModel).update_input, "_RichModelUpdateInput"),
+        (GeneratedCrud(_RichModel).create_input, "_RichModelCreateInput", ("name", "customer_id")),
+        (
+            GeneratedCrud(_RichModel).update_input,
+            "_RichModelUpdateInput",
+            ("name", "customer_id"),
+        ),
     ],
     ids=["create", "update"],
 )
 class TestGeneratedWriteCommands:
     def test_only_writable_columns_appear(
-        self, derive: Callable[[], type[Command]], name: str
+        self, derive: Callable[[], type[Command]], name: str, names: tuple[str, ...]
     ) -> None:
-        assert tuple(field.name for field in msgspec.structs.fields(derive())) == (
-            "name",
-            "customer_id",
-        )
+        assert tuple(field.name for field in msgspec.structs.fields(derive())) == names
 
-    def test_name(self, derive: Callable[[], type[Command]], name: str) -> None:
+    def test_name(
+        self, derive: Callable[[], type[Command]], name: str, names: tuple[str, ...]
+    ) -> None:
         assert derive().__name__ == name
 
-    def test_is_a_command(self, derive: Callable[[], type[Command]], name: str) -> None:
+    def test_is_a_command(
+        self, derive: Callable[[], type[Command]], name: str, names: tuple[str, ...]
+    ) -> None:
         assert issubclass(derive(), Command)
 
 
 class TestWriteInputs:
+    def test_patch_excludes_update_only_filled_fields(self) -> None:
+        class AuditedRecord(BaseModel):
+            id: int = ColumnField(primary_key=True)
+            label: str
+            modified: str = ColumnField(server_onupdate="now")
+
+        fields = msgspec.structs.fields(GeneratedCrud(AuditedRecord).update_input())
+        assert tuple(field.name for field in fields) == ("label",)
+
     def test_plain_struct_fields_are_all_writable(self) -> None:
         command = GeneratedCrud(_IntItem).create_input()
 
@@ -224,11 +238,16 @@ class _CodedModel(BaseModel):
 
 class TestDerivedFieldsInWriteInputs:
     @pytest.mark.parametrize(
-        "derive",
-        [GeneratedCrud(_CodedModel).create_input, GeneratedCrud(_CodedModel).update_input],
+        ("derive", "expected"),
+        [
+            (GeneratedCrud(_CodedModel).create_input, {"portal"}),
+            (GeneratedCrud(_CodedModel).update_input, set()),
+        ],
         ids=["create", "update"],
     )
-    def test_a_field_derived_beside_the_id_is_left_out(self, derive: Any) -> None:
+    def test_a_field_derived_beside_the_id_is_left_out(
+        self, derive: Any, expected: set[str]
+    ) -> None:
         field_names = {f.name for f in msgspec.structs.fields(derive())}
 
-        assert field_names == {"portal"}
+        assert field_names == expected

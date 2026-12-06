@@ -6,7 +6,7 @@ SQLAlchemy binds ``bytes``, ``datetime``, ``date``, ``time``, ``Decimal`` and
 so its values are reduced completely.
 
 Repository writes have already checked offsets. Standalone row bindings and
-lookup bindings retain validation for SQL TIME columns outside that write path.
+lookup bindings validate model temporal columns and raw SQL TIME columns.
 """
 
 from __future__ import annotations
@@ -23,22 +23,25 @@ from loom.core.errors.codes import ErrorCode
 from loom.core.model.convert import to_column_value
 from loom.core.model.types import ColumnKind, ColumnType
 
-_OFFSET_REFUSED = "time must not carry a UTC offset"
-_OFFSET_REQUIRED = "time must carry a UTC offset"
-_TIME_TYPES = (
-    ColumnType(ColumnKind.TIME),
-    ColumnType(ColumnKind.TIME, kwargs=(("timezone", True),)),
-)
+COLUMN_TYPE_INFO = "loom_column_type"
 
 
-def _time_offset_refusal(column: Any, value: object) -> str | None:
-    if not isinstance(value, time) or is_json_column(column):
-        return None
-    column_type = getattr(column, "type", None)
-    temporal_type = _TIME_TYPES[isinstance(column_type, Time) and bool(column_type.timezone)]
-    if not temporal_type.has_wrong_utc_offset(value):
-        return None
-    return _OFFSET_REQUIRED if temporal_type.takes_utc_offset else _OFFSET_REFUSED
+def _refuse_offsets(
+    bindings: Iterable[tuple[Any, object]], code: ErrorCode = ErrorCode.BOUNDARY_VALIDATION
+) -> None:
+    violations = []
+    for column, value in bindings:
+        column_type = getattr(column, "info", {}).get(COLUMN_TYPE_INFO)
+        sql_type = getattr(column, "type", None)
+        if column_type is None and isinstance(value, time) and not is_json_column(column):
+            timezone = isinstance(sql_type, Time) and bool(sql_type.timezone)
+            column_type = ColumnType(ColumnKind.TIME, kwargs=(("timezone", timezone),))
+        if column_type is not None and (reason := column_type.utc_offset_refusal(value)):
+            violations.append((column.key, reason))
+    if violations:
+        ordered = tuple(sorted(violations))
+        message = "; ".join(f"{name}: {reason}" for name, reason in ordered)
+        raise BoundaryValidationError(message, ordered, code=code)
 
 
 def to_column_row(item: object, columns: Iterable[Any]) -> dict[str, Any]:
@@ -53,7 +56,7 @@ def to_column_row(item: object, columns: Iterable[Any]) -> dict[str, Any]:
         columns: SQLAlchemy columns.
 
     Raises:
-        BoundaryValidationError: ``boundary_validation``, for a ``time`` whose
+        BoundaryValidationError: ``boundary_validation``, for a temporal value whose
             offset its column cannot take.
     """
     bindings = [
@@ -61,16 +64,7 @@ def to_column_row(item: object, columns: Iterable[Any]) -> dict[str, Any]:
         for column in columns
         if (value := getattr(item, column.name)) is not msgspec.UNSET
     ]
-    violations = tuple(
-        sorted(
-            (column.key, reason)
-            for column, value in bindings
-            if (reason := _time_offset_refusal(column, value)) is not None
-        )
-    )
-    if violations:
-        message = "; ".join(f"{name}: {reason}" for name, reason in violations)
-        raise BoundaryValidationError(message, violations)
+    _refuse_offsets(bindings)
     return {
         column.name: to_column_value(value, json=is_json_column(column))
         for column, value in bindings
@@ -80,7 +74,7 @@ def to_column_row(item: object, columns: Iterable[Any]) -> dict[str, Any]:
 def to_comparison_value(column: Any, value: object) -> Any:
     """Return *value* in the form it is compared with *column*.
 
-    An incompatible SQL TIME comparison raises under ``query_validation``
+    An incompatible temporal comparison raises under ``query_validation``
     regardless of the value's source.
 
     Args:
@@ -88,14 +82,10 @@ def to_comparison_value(column: Any, value: object) -> Any:
         value: A filter or lookup value.
 
     Raises:
-        BoundaryValidationError: ``query_validation``, for a ``time`` whose
+        BoundaryValidationError: ``query_validation``, for a temporal value whose
             offset *column* cannot take.
     """
-    reason = _time_offset_refusal(column, value)
-    if reason is not None:
-        raise BoundaryValidationError(
-            f"{column.key}: {reason}", ((column.key, reason),), code=ErrorCode.QUERY_VALIDATION
-        )
+    _refuse_offsets(((column, value),), ErrorCode.QUERY_VALIDATION)
     return to_column_value(value, json=is_json_column(column))
 
 

@@ -292,7 +292,8 @@ class TestCreateManyChunks:
         await item_repository.create_many([_CreateItem(sku="a"), _CreateItem(sku="b")])
 
         assert inserts == [
-            "INSERT INTO bulk_items (sku, qty, note, token) VALUES (?, ?, ?, ?), (?, ?, ?, ?) "
+            "INSERT INTO bulk_items (sku, qty, note, token) "
+            "VALUES (?, ?, NULL, ?), (?, ?, NULL, ?) "
             "RETURNING id, sku, qty, note, token, created_at"
         ]
 

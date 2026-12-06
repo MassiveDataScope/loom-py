@@ -4,14 +4,28 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
+from datetime import datetime, time
+from enum import Enum, IntEnum, StrEnum
 from typing import Any
+from uuid import UUID
 
 import msgspec
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnField, ServerDefault
+from loom.core.model import (
+    JSON,
+    BaseModel,
+    ColumnField,
+    ColumnType,
+    DateTime,
+    LoomStruct,
+    ServerDefault,
+    String,
+)
+from loom.core.model.enums import Cardinality
+from loom.core.model.relation import RelationField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
@@ -122,3 +136,154 @@ class _AuditRows(SQLAlchemyRepository[_Row, int]):
     async def first_instance(self, session: AsyncSession) -> Any:
         """An ORM instance, used once the session is gone."""
         return (await session.execute(select(self._effective_sa_model))).scalars().first()
+
+
+class _Doc(BaseModel):
+    __tablename__ = "typed_docs"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    stamped_at: datetime = ColumnField(DateTime(tz=False))
+    meta: dict[str, Any] = ColumnField(JSON)
+
+
+class _CreateDoc(Command, frozen=True):
+    stamped_at: datetime
+    meta: dict[str, Any]
+
+
+class _State(StrEnum):
+    OPEN = "open"
+    CLOSED = "closed"
+
+
+class _Level(IntEnum):
+    LOW = 1
+    HIGH = 2
+
+
+class _Case(BaseModel):
+    __tablename__ = "typed_cases"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    state: _State = ColumnField(length=16)
+    level: _Level = ColumnField()
+
+
+class _CreateCase(Command, frozen=True):
+    state: _State
+    level: _Level
+
+
+class _Shade(Enum):
+    LIGHT = "light"
+    DARK = "dark"
+
+
+class _Swatch(BaseModel):
+    __tablename__ = "typed_swatches"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    shade: _Shade = ColumnField(String(16))
+
+
+class _CreateSwatch(Command, frozen=True):
+    shade: _Shade
+
+
+class _Mark(BaseModel):
+    __tablename__ = "typed_marks"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    shade: _Shade = ColumnField(JSON)
+    noted_at: datetime = ColumnField(JSON)
+
+
+class _CreateMark(Command, frozen=True):
+    shade: _Shade
+    noted_at: datetime
+
+
+class _Slot(BaseModel):
+    __tablename__ = "typed_slots"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    opens_at: time = ColumnField()
+    noted_at: time = ColumnField(JSON)
+    closes_at: time = ColumnField(ColumnType("Time", kwargs=(("timezone", True),)))
+
+
+class _CreateSlot(Command, frozen=True):
+    opens_at: time
+    noted_at: time
+    closes_at: time
+
+
+class _TypedBadge(BaseModel):
+    __tablename__ = "typed_badges"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    ref: UUID = ColumnField()
+
+
+class _CreateBadge(Command, frozen=True):
+    ref: UUID
+
+
+class _Pass(BaseModel):
+    __tablename__ = "typed_passes"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    ref: UUID
+
+
+class _CreatePass(Command, frozen=True):
+    ref: UUID
+
+
+class _CustomerOut(LoomStruct, rename="camel"):
+    id: int
+    full_name: str
+
+
+class _Customer(BaseModel):
+    __tablename__ = "typed_customers"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    full_name: str = ColumnField(length=64)
+
+
+class _Ticket(BaseModel):
+    __tablename__ = "typed_tickets"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    customer_id: int = ColumnField(foreign_key="typed_customers.id")
+    customer: _CustomerOut | None = RelationField(
+        foreign_key="typed_customers.id", cardinality=Cardinality.MANY_TO_ONE
+    )
+    tags: list[dict[str, Any]] = RelationField(
+        foreign_key="typed_tags.ticket_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+        profiles=("with_tags",),
+        depends_on=("typed_tags:ticket_id",),
+    )
+
+
+class _Tag(BaseModel):
+    __tablename__ = "typed_tags"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    ticket_id: int = ColumnField(foreign_key="typed_tickets.id")
+    label_text: str = ColumnField(length=32)
+
+
+class _CreateCustomer(Command, frozen=True):
+    full_name: str
+
+
+class _CreateTicket(Command, frozen=True):
+    customer_id: int
+
+
+class _CreateTag(Command, frozen=True):
+    ticket_id: int
+    label_text: str

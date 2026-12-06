@@ -25,6 +25,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Generic, TypeVar
 from uuid import uuid4
 
@@ -55,7 +56,6 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.record import (
     RecordLayout,
-    RecordWrite,
     RecordWrites,
     WriteSchema,
 )
@@ -183,8 +183,7 @@ class InMemoryRepository(
         Raises:
             Conflict: When the entity's primary key or business key is already stored.
         """
-        command = data if isinstance(data, (msgspec.Struct, Mapping)) else self._plain_input(data)
-        (entity,) = self._build_entities(((data, command),))
+        (entity,) = self._build_entities((data,))
         self._refuse_collisions([entity])
         self._put(entity)
         return entity
@@ -207,7 +206,7 @@ class InMemoryRepository(
             Conflict: When a primary key or business key collides outside the
                 rows ``IGNORE`` skips; nothing is stored.
         """
-        entities = self._build_entities([(item, item) for item in data])
+        entities = self._build_entities(data)
         if on_conflict is OnConflict.IGNORE:
             entities = self._without_known_targets(entities)
         self._refuse_collisions(entities)
@@ -238,7 +237,7 @@ class InMemoryRepository(
             self._entity_type,
             {
                 **RecordLayout.from_struct(type(entity)).to_values(entity),
-                **self._stored_values(write, self._next_id),
+                **write.materialize(partial(datetime.now, UTC), {StoreFill.UUID4: uuid4}),
             },
         )
         if self._business_key_fields:
@@ -303,42 +302,32 @@ class InMemoryRepository(
             for name in (*self._schema.columns, *self._schema.read_only)
         }
 
-    def _build_entities(
-        self, data: Sequence[tuple[Any, msgspec.Struct | Mapping[str, Any]]]
-    ) -> list[T]:
-        creator = self._creator
-        if creator is None:
-            writes = [self._writes.creation(command) for _, command in data]
-        else:
-            for _, command in data:
-                values = RecordLayout.command_values(command)
-                self._schema.named_values(
-                    {name: values[name] for name in self._schema.read_only & values.keys()}
-                )
-            writes = [
-                self._writes.creation(creator(item, next_id))
-                for next_id, (item, _) in enumerate(data, self._next_id)
-            ]
-        entities = [
-            to_struct(self._entity_type, self._stored_values(write, next_id))
-            for next_id, write in enumerate(writes, self._next_id)
+    def _build_entities(self, items: Sequence[Any]) -> list[T]:
+        commands = [
+            item if isinstance(item, (msgspec.Struct, Mapping)) else self._plain_input(item)
+            for item in items
         ]
-        self._next_id += len(writes)
-        return entities
+        creator = self._creator
+        if creator is not None:
+            for command in commands:
+                self._schema.refuse_read_only(RecordLayout.command_values(command))
 
-    def _stored_values(self, write: RecordWrite, next_id: int) -> dict[str, Any]:
-        """Execute fills using the repository clock, UUID generator and sequence."""
-        values = dict(write.values)
-        now = datetime.now(UTC)
-        for name, fill in write.store_fills.items():
-            match fill:
-                case StoreFill.GENERATED_ID:
-                    values[name] = next_id
-                case StoreFill.NOW:
-                    values[name] = now
-                case StoreFill.UUID4:
-                    values[name] = str(uuid4())
-        return values
+        next_id = self._next_id
+
+        def generate_id() -> int:
+            nonlocal next_id
+            value = next_id
+            next_id += 1
+            return value
+
+        entities = []
+        clock = partial(datetime.now, UTC)
+        generators = {StoreFill.GENERATED_ID: generate_id, StoreFill.UUID4: uuid4}
+        for item, command in zip(items, commands, strict=True):
+            write = self._writes.creation(command if creator is None else creator(item, next_id))
+            entities.append(to_struct(self._entity_type, write.materialize(clock, generators)))
+        self._next_id = next_id
+        return entities
 
     def _business_key_of(self, entity: T) -> tuple[Any, ...]:
         return tuple(getattr(entity, name) for name in self._business_key_fields)

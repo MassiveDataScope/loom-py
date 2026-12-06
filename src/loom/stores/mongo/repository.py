@@ -3,9 +3,9 @@
 The repository speaks to one ``AsyncCollection`` through pymongo's native
 async client, so every driver call is awaited directly. The model's primary
 key is stored as ``_id`` and mapped back on read, so a model declaring
-``slug`` as its key never sees ``_id``. The key is minted by an
-:class:`~loom.stores.mongo.ids.IdPolicy` when the input carries
-none and the model declares generation.
+``slug`` as its key never sees ``_id``. The model's declared fill selects
+key generation. An :class:`~loom.stores.mongo.ids.IdPolicy` specifies the
+compatible fills and translates the key to and from storage.
 
 Values cross the wire in their storage form
 (:mod:`loom.stores.mongo.values`): ``datetime`` native as aware UTC
@@ -28,14 +28,16 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, ClassVar, Generic, Protocol, cast
+from uuid import uuid4
 
 import msgspec
+from bson import ObjectId
 from pymongo import ReturnDocument
 from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError
 from pymongo.results import DeleteResult, InsertManyResult, InsertOneResult
 
-from loom.core.errors import Conflict, InvalidUse
+from loom.core.errors import Conflict
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration
@@ -71,9 +73,9 @@ from loom.core.stores.repository.record import (
     RecordWrites,
 )
 from loom.stores.mongo.event import MongoEvent, MongoKey
-from loom.stores.mongo.ids import IdPolicy, ObjectIdPolicy, Uuid4IdPolicy
+from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.query_compiler import MongoFilter, MongoQueryCompiler, MongoSort
-from loom.stores.mongo.values import to_storage_datetime, to_storage_value
+from loom.stores.mongo.values import to_storage_datetime
 
 Document = dict[str, Any]
 SessionProvider = Callable[[bool], AsyncClientSession | None]
@@ -214,29 +216,27 @@ class MongoRepository(
         self._model = model
         self._cursor_codec = cursor_codec
         self._collection = collection
-        self._uuid_ids = Uuid4IdPolicy()
-        self._ids = id_policy if id_policy is not None else self._uuid_ids
+        self._ids = id_policy if id_policy is not None else Uuid4IdPolicy()
         self._session = session_provider
         self._id_attr = ModelDeclaration(model).single_id_attribute(
             why_single="Mongo stores one key value in _id"
         )
         column_fields = ModelDeclaration(model).column_fields
-        generators = {StoreFill.NOW, StoreFill.UUID4}
-        if isinstance(self._ids, ObjectIdPolicy):
-            generators.add(StoreFill.OBJECT_ID)
-            if column_fields[self._id_attr].field.fill_on_create is StoreFill.UUID4:
-                raise InvalidUse(
-                    f"{model.__name__}.{self._id_attr}: ObjectId policy cannot generate a UUID4 key"
-                )
-        self._writes = RecordWrites(model, frozenset(generators))
+        self._writes = RecordWrites(
+            model,
+            frozenset({StoreFill.NOW, StoreFill.UUID4}),
+            key_generators=self._ids.fills | {StoreFill.NOW},
+        )
         self._column_fields = frozenset(column_fields)
         self._cursor_columns = ModelDeclaration(model).column_annotations()
-        self._naive_datetime_fields = frozenset(
-            name
+        datetime_columns = {
+            name: info.column_type
             for name, info in column_fields.items()
-            if info.kind is ColumnKind.DATETIME
-            and info.column_type is not None
-            and info.column_type.option("timezone") is False
+            if info.kind is ColumnKind.DATETIME and info.column_type is not None
+        }
+        self._datetime_fields = frozenset(datetime_columns)
+        self._naive_datetime_fields = frozenset(
+            name for name, column in datetime_columns.items() if column.takes_utc_offset is False
         )
         self._compiler = MongoQueryCompiler(model, self._id_attr, self._ids.to_storage)
 
@@ -638,20 +638,15 @@ class MongoRepository(
 
     def _stored_values(self, write: RecordWrite) -> Document:
         """Translate decided columns and execute the requested fills."""
-        values = msgspec.to_builtins(dict(write.values), builtin_types=_NATIVE_TYPES)
-        now = to_storage_datetime(datetime.now(UTC))
-        stored = {name: to_storage_value(value) for name, value in values.items()}
+        values = write.materialize(
+            partial(datetime.now, UTC), {StoreFill.UUID4: uuid4, StoreFill.OBJECT_ID: ObjectId}
+        )
+        stored: Document = msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES)
+        for name in self._datetime_fields & stored.keys():
+            if isinstance(stored[name], datetime):
+                stored[name] = to_storage_datetime(stored[name])
         if self._id_attr in stored:
             stored[_ID] = self._ids.to_storage(stored.pop(self._id_attr))
-        for name, fill in write.store_fills.items():
-            target = _ID if name == self._id_attr else name
-            match fill:
-                case StoreFill.NOW:
-                    stored[target] = now
-                case StoreFill.UUID4 | StoreFill.OBJECT_ID if target == _ID:
-                    stored[target] = self._ids.generate()
-                case StoreFill.UUID4:
-                    stored[target] = self._uuid_ids.generate()
         return stored
 
     def _to_output(self, document: Document) -> OutputT:

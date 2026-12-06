@@ -35,24 +35,30 @@ from loom.core.stores.repository import CursorCodec
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork
 from loom.testing import make
-from tests.unit.core.repository.contract import conftest as contract
-from tests.unit.core.repository.contract._doubles import STANDARD_CAPABILITIES
-from tests.unit.core.repository.contract.conftest import (
+from tests.unit.core.repository.contract._doubles import (
+    STANDARD_CAPABILITIES,
     AcmeContractOrder,
     BackendCase,
 )
-from tests.unit.core.repository.mongo.conftest import Article
+from tests.unit.core.repository.contract._fixtures import (
+    open_repository as open_repository,
+)
+from tests.unit.core.repository.contract._fixtures import (
+    repository as repository,
+)
+from tests.unit.core.repository.contract._fixtures import (
+    seeded as seeded,
+)
+from tests.unit.core.repository.contract._fixtures import (
+    stored_row as stored_row,
+)
+from tests.unit.core.repository.mongo.doubles import Article
 
 from ._doubles import AUDIT, Event, _Audit, _Commands
 
 URI_ENV_VAR = "LOOM_MONGO_IT_URI"
 DEFAULT_URI = "mongodb://localhost:27017/?replicaSet=rs0"
 _SERVER_SELECTION_TIMEOUT_MS = 2_000
-
-open_repository = contract.open_repository
-repository = contract.repository
-seeded = contract.seeded
-stored_row = contract.stored_row
 
 
 @dataclass(frozen=True)

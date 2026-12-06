@@ -22,14 +22,33 @@ class _CommandMeta(msgspec.StructMeta):
         cls, name: str, bases: tuple[type, ...], namespace: dict[str, Any], **kwargs: Any
     ) -> Any:
         annotations = ClassAnnotations(namespace)
+        markers = cls._inherited_markers(bases)
+        unresolved = cls._resolve_markers(annotations, namespace, markers)
+        namespace["__annotations__"] = annotations.hints
+        namespace["__command_fields__"] = MappingProxyType(markers)
+        command = cast(
+            "type[msgspec.Struct]", super().__new__(cls, name, bases, namespace, **kwargs)
+        )
+        if unresolved:
+            cls._refuse_unresolved_required(command, namespace, unresolved)
+        return command
+
+    @staticmethod
+    def _inherited_markers(bases: tuple[type, ...]) -> dict[str, CommandField]:
         markers: dict[str, CommandField] = {}
         for base in reversed(bases):
             markers.update(getattr(base, "__command_fields__", {}))
+        return markers
+
+    @staticmethod
+    def _resolve_markers(
+        annotations: ClassAnnotations, namespace: dict[str, Any], markers: dict[str, CommandField]
+    ) -> dict[str, NameError | AttributeError]:
         unresolved: dict[str, NameError | AttributeError] = {}
         for field, raw in annotations.hints.items():
             markers.pop(field, None)
             try:
-                annotation = annotations.resolve_references(raw)
+                annotation = annotations.resolve(raw)
             except (NameError, AttributeError) as exc:
                 unresolved[field] = exc
                 continue
@@ -38,22 +57,24 @@ class _CommandMeta(msgspec.StructMeta):
                 markers[field] = marker
                 if marker.patch:
                     namespace.setdefault(field, msgspec.UNSET)
-        namespace["__annotations__"] = annotations.hints
-        namespace["__command_fields__"] = MappingProxyType(markers)
-        command = super().__new__(cls, name, bases, namespace, **kwargs)
-        if unresolved:
-            fields = command.__struct_fields__
-            defaults = dict(
-                zip(reversed(fields), reversed(command.__struct_defaults__), strict=False)
-            )
-            for field, error in unresolved.items():
-                if field in fields and defaults.get(field, msgspec.NODEFAULT) is msgspec.NODEFAULT:
-                    reference = error.name or str(error)
-                    raise InvalidType(
-                        f"{name}.{field}: cannot resolve annotation {annotations.hints[field]!r}. "
-                        f"Define {reference} before the command, or write `= UNSET`."
-                    ) from error
-        return command
+        return unresolved
+
+    @staticmethod
+    def _refuse_unresolved_required(
+        command: type[msgspec.Struct],
+        namespace: dict[str, Any],
+        unresolved: dict[str, NameError | AttributeError],
+    ) -> None:
+        """Refuse an unresolved field that has no default: msgspec would make it required."""
+        for field in command.__struct_fields__:
+            if field in unresolved and field not in namespace:
+                error = unresolved[field]
+                reference = error.name or str(error)
+                annotation = namespace["__annotations__"][field]
+                raise InvalidType(
+                    f"{command.__name__}.{field}: cannot resolve annotation {annotation!r}. "
+                    f"Define {reference} before the command, or write `= UNSET`."
+                ) from error
 
 
 class Command(

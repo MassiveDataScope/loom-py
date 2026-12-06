@@ -68,5 +68,5 @@ class TestMongoGeneratedIds:
         policy: ObjectIdPolicy | None,
         ephemeral_cursor_codec: CursorCodec,
     ) -> None:
-        with pytest.raises(InvalidUse):
+        with pytest.raises(InvalidUse, match="the store cannot execute"):
             MongoRepository(model, FakeCollection(), policy, cursor_codec=ephemeral_cursor_codec)

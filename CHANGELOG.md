@@ -4,7 +4,7 @@
 
 - SQLAlchemy, MongoDB, DynamoDB, and InMemory validate
   create and patch commands before I/O, including every member of a bulk insert.
-  Unknown field names, encoded mapping keys, non-empty relations and projections,
+  Unknown field names, encoded mapping keys, populated read-only fields,
   and changed primary keys are refused with `InvalidUse`. A patch that writes a
   derived-key field or component now raises `InvalidUse` in place of
   `BoundaryValidationError`. Invalid or missing required values raise
@@ -36,6 +36,18 @@
   MongoDB and DynamoDB refuse integer autoincrement at repository construction.
   When a MongoDB application eagerly constructs those repositories, the refusal
   surfaces as a bootstrap error.
+- A read-only field can be omitted or supplied at its declared default.
+  Other values, including nulls and empty lists that differ from that default,
+  raise `InvalidUse`. Generated REST update commands exclude fixed business-key
+  fields and every column the store stamps with NOW (on create or update);
+  like `@CreationTimestamp(updatable=false)`, a patch never writes them. Standalone SQL row and query bindings use the model's UTC-offset rule
+  when available and share the repository's offset refusal wording.
+- Client-generated NOW values follow the column's declared timezone. MongoDB
+  treats a datetime type with no timezone option as naive and reports
+  incompatible key fills with the same error as other unsupported store fills.
+  Custom MongoDB ID policies declare their supported key fills via `fills`.
+  InMemory only advances its sequence for generated identities and accepts
+  attribute-based create payloads in bulk as well as single writes.
 - Bulk insert with `IGNORE` skips an existing primary key. Other unique
   violations raise `Conflict` where the destination enforces them. InMemory
   also refuses updates that collide with an existing business key.

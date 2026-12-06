@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime
@@ -255,6 +255,7 @@ class DerivedKey:
     business_key: BusinessKey
     key_hash: KeyHash
     companions: tuple[DerivedField, ...] = ()
+    fixed_fields: frozenset[str] = dataclass_field(init=False, repr=False, compare=False)
     _from_attributes: Callable[[Any], tuple[Any, ...]] = dataclass_field(
         init=False, repr=False, compare=False
     )
@@ -267,6 +268,8 @@ class DerivedKey:
 
     def __post_init__(self) -> None:
         names = self.business_key.fields
+        fixed = frozenset((*names, *(derived.name for derived in self.companions)))
+        object.__setattr__(self, "fixed_fields", fixed)
         object.__setattr__(self, "_from_attributes", _as_tuple(attrgetter(*names), len(names)))
         object.__setattr__(self, "_from_items", _as_tuple(itemgetter(*names), len(names)))
         derived_fields = (DerivedField(self.field, self.key_hash), *self.companions)
@@ -334,6 +337,14 @@ class DerivedKey:
         """
         values = self._with_normalized_text(values)
         expected = self._expected_values(values, self._derived_fields)
+        self._check_expected(values, expected)
+        return {**values, **expected}
+
+    def check(self, values: Mapping[str, Any]) -> None:
+        """Refuse a supplied derived field that disagrees with its business key."""
+        self._check_expected(values, self._expected_values(values, self._derived_fields))
+
+    def _check_expected(self, values: Mapping[str, Any], expected: Mapping[str, str]) -> None:
         for derived in self._derived_fields:
             supplied = values.get(derived.name)
             if (
@@ -342,7 +353,6 @@ class DerivedKey:
                 and str(supplied) != expected[derived.name]
             ):
                 self._refuse_mismatch(derived)
-        return {**values, **expected}
 
     def _expected_values(self, row: object, wanted: Iterable[DerivedField]) -> dict[str, str]:
         """What *row* should hold in each *wanted* derived field, the id through :meth:`id_for`."""
@@ -375,16 +385,11 @@ class DerivedKey:
         }
         return {**values, **normalized}
 
-    @property
-    def fixed_fields(self) -> tuple[str, ...]:
-        """The business-key fields and derived companions fixed after creation."""
-        return (*self.business_key.fields, *(derived.name for derived in self.companions))
-
-    def refuse_change(self, written: Iterable[str]) -> None:
+    def refuse_change(self, written: Collection[str]) -> None:
         """Refuse patches that write a business-key field or a derived companion."""
-        changed = set(self.fixed_fields).intersection(written)
-        if changed:
-            raise InvalidUse(f"{self.model}.{min(changed)}: cannot change derived key")
+        if not self.fixed_fields.isdisjoint(written):
+            name = min(self.fixed_fields.intersection(written))
+            raise InvalidUse(f"{self.model}.{name}: cannot change derived key")
 
     def verify(self, rows: Iterable[Mapping[str, Any]]) -> tuple[KeyMismatch, ...]:
         """Report each derived field of *rows* that does not hold what its business key derives."""

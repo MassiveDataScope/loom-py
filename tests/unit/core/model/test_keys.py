@@ -765,7 +765,7 @@ class TestModelDerivesItsId:
             AcmeObserved(sensor="s", observed_at=datetime(2026, 1, 1))
 
     def test_a_model_that_derives_nothing_computes_no_id(self) -> None:
-        assert AcmeSlot(portal="p", slot=1).id is msgspec.UNSET
+        assert make(AcmeSlot, portal="p", slot=1, id=msgspec.UNSET).id is msgspec.UNSET
 
 
 _NFC_JOSE = "Jos\u00e9"

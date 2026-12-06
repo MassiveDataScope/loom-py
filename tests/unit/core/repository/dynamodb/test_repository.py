@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -9,10 +7,9 @@ import msgspec
 import pytest
 
 from loom.core.errors import Conflict
-from loom.core.model import BaseModel, ColumnField, CreatedAtField, UpdatedAtField
+from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import OnConflict
 from loom.stores.dynamodb.repository import DynamoDBRepository
-from tests.helpers.aws import moto_client
 from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.dynamodb import MotoTable
 
@@ -23,33 +20,6 @@ pytestmark = pytest.mark.asyncio
 
 def _repo(client: Any) -> DynamoDBRepository[Product, int]:
     return DynamoDBRepository(client=client, table_name="products", model=Product)
-
-
-class AcmeStamped(BaseModel):
-    __tablename__ = "products"
-
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(default="")
-    created_at: datetime | None = CreatedAtField()
-    updated_at: datetime | None = UpdatedAtField()
-
-
-class AcmeCreatedOnly(BaseModel):
-    __tablename__ = "products"
-
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(default="")
-    created_at: datetime | None = CreatedAtField()
-
-
-class StampedCreate(msgspec.Struct, omit_defaults=True):
-    id: int
-    name: str = ""
-    created_at: datetime | None = None
-
-
-class StampedUpdate(msgspec.Struct, omit_defaults=True):
-    name: str = ""
 
 
 class PlainProductCreate(msgspec.Struct, omit_defaults=True):
@@ -136,11 +106,6 @@ class _BadgeUpdate(BaseModel):
 _BADGE_ID = UUID("6f1c1e0e-7a1b-4c1e-9d1e-1b2c3d4e5f60")
 
 
-@pytest.fixture
-def badges(mocked_aws: None) -> MotoTable:
-    return MotoTable.create(moto_client("dynamodb"), "badges", key_type="S")
-
-
 def _badge_repo(client: Any) -> DynamoDBRepository[AcmeDynamoDBBadge, UUID]:
     return DynamoDBRepository(client=client, table_name="badges", model=AcmeDynamoDBBadge)
 
@@ -178,11 +143,11 @@ class TestDynamoDBUuidPrimaryKey:
         assert badges.items_by_id()[str(_BADGE_ID)]["id"] == {"S": str(_BADGE_ID)}
 
     async def test_C11_update_sends_one_conditional_attribute_operation(
-        self, badges: MotoTable, record_calls: Callable[[Any], list[tuple[str, dict[str, Any]]]]
+        self, badges: MotoTable, record_calls: list[tuple[str, dict[str, Any]]]
     ) -> None:
         repo = _badge_repo(badges.client)
         await repo.create({"id": _BADGE_ID, "label": "first"})
-        calls = record_calls(badges.client)
+        record_calls.clear()
 
         await repo.update(_BADGE_ID, {"label": "second"})
 
@@ -193,7 +158,7 @@ class TestDynamoDBUuidPrimaryKey:
                 params.get("UpdateExpression"),
                 params.get("ReturnValues"),
             )
-            for operation, params in calls
+            for operation, params in record_calls
         ] == [("UpdateItem", "attribute_exists(#pk)", "SET #f0 = :v0", "ALL_NEW")]
 
     async def test_an_update_keeps_attributes_the_model_does_not_declare(
@@ -271,58 +236,3 @@ class TestDynamoDBCreateMany:
 
         assert len(created) == 150
         assert transactions == []
-
-
-class TestDynamoDBTimestamps:
-    async def test_create_stamps_the_fields_it_leaves_empty(
-        self, products_table: MotoTable
-    ) -> None:
-        repo = DynamoDBRepository(
-            client=products_table.client, table_name="products", model=AcmeStamped
-        )
-
-        created = await repo.create(StampedCreate(id=1))
-
-        assert created.created_at is not None
-        assert created.created_at == created.updated_at
-        assert created.created_at.tzinfo is not None
-
-    async def test_create_replaces_a_creation_time_the_caller_sent(
-        self, products_table: MotoTable
-    ) -> None:
-        repo = DynamoDBRepository(
-            client=products_table.client, table_name="products", model=AcmeStamped
-        )
-        sent = datetime(2020, 1, 2, 3, 4, 5, tzinfo=UTC)
-
-        created = await repo.create(StampedCreate(id=1, created_at=sent))
-
-        assert created.created_at != sent
-
-    async def test_update_stamps_the_update_time_and_keeps_the_creation_time(
-        self, products_table: MotoTable
-    ) -> None:
-        repo = DynamoDBRepository(
-            client=products_table.client, table_name="products", model=AcmeStamped
-        )
-        created = await repo.create(StampedCreate(id=1))
-
-        updated = await repo.update(1, StampedUpdate(name="renamed"))
-
-        assert updated is not None
-        assert updated.created_at == created.created_at
-        assert updated.updated_at is not None and updated.updated_at > created.updated_at
-
-    async def test_a_model_with_only_a_creation_time_is_never_stamped_on_update(
-        self, products_table: MotoTable
-    ) -> None:
-        repo = DynamoDBRepository(
-            client=products_table.client, table_name="products", model=AcmeCreatedOnly
-        )
-        created = await repo.create(StampedCreate(id=1))
-
-        updated = await repo.update(1, StampedUpdate(name="renamed"))
-
-        assert created.created_at is not None
-        assert updated is not None and updated.created_at == created.created_at
-        assert "updated_at" not in products_table.items_by_id()["1"]

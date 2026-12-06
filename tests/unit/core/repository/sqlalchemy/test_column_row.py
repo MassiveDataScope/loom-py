@@ -149,7 +149,7 @@ class TestColumnRow:
             to_column_row(reading, columns)
 
         assert refused.value.code == ErrorCode.BOUNDARY_VALIDATION
-        assert refused.value.violations == (("opens_at", "time must not carry a UTC offset"),)
+        assert refused.value.violations == (("opens_at", "expected a value without a UTC offset"),)
 
     def test_a_time_with_an_offset_is_kept_in_a_json_column(self) -> None:
         aware = time(8, 30, tzinfo=timezone(timedelta(hours=2)))

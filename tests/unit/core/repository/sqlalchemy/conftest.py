@@ -32,11 +32,21 @@ from ._doubles import (
     _Asset,
     _AuditRows,
     _Badge,
+    _Case,
     _CreateRow,
+    _Customer,
+    _Doc,
     _Item,
+    _Mark,
     _OffsetRow,
+    _Pass,
     _Row,
+    _Slot,
     _Stores,
+    _Swatch,
+    _Tag,
+    _Ticket,
+    _TypedBadge,
 )
 
 
@@ -324,20 +334,7 @@ async def audit_rows(stores: _Stores, ephemeral_cursor_codec: CursorCodec) -> _A
 
 @pytest.fixture
 async def typed_session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
-    from .test_typed_columns import (
-        _Badge,
-        _Case,
-        _Customer,
-        _Doc,
-        _Mark,
-        _Pass,
-        _Slot,
-        _Swatch,
-        _Tag,
-        _Ticket,
-    )
-
-    compile_all(_Customer, _Ticket, _Tag, _Case, _Swatch, _Mark, _Slot, _Badge, _Pass)
+    compile_all(_Customer, _Ticket, _Tag, _Case, _Swatch, _Mark, _Slot, _TypedBadge, _Pass)
     return await sqlite_manager_for(_Doc)
 
 

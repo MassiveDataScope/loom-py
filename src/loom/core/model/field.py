@@ -52,6 +52,11 @@ class Field:
         """Return the value the store is responsible for on a non-empty update."""
         return StoreFill.NOW if ServerOnUpdate.is_now(self.server_onupdate) else None
 
+    @property
+    def is_store_filled(self) -> bool:
+        """Whether the store fills this column on create or update."""
+        return self.fill_on_create is not None or self.fill_on_update is not None
+
     def validate_declaration(
         self,
         name: str,
@@ -65,7 +70,6 @@ class Field:
         if self.server_onupdate is not None and self.fill_on_update is None:
             raise InvalidType(f"{name}: server_onupdate only supports NOW")
         creation = self.fill_on_create
-        update = self.fill_on_update
         if creation is not None and runtime_default is not msgspec.UNSET:
             raise InvalidType(f"{name}: a creation fill requires an UNSET default")
         if self.primary_key and self.nullable:
@@ -83,8 +87,7 @@ class Field:
             raise InvalidType(f"{name}: UUID4 requires str or UUID")
         if (
             not self.primary_key
-            and creation is None
-            and update is None
+            and not self.is_store_filled
             and self.nullable is not None
             and self.nullable != admits_none
         ):

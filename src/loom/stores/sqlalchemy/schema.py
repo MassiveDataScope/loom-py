@@ -84,6 +84,7 @@ from loom.stores.sqlalchemy.relations import (
     RelationResolver,
 )
 from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY, GuardTable
+from loom.stores.sqlalchemy.values import COLUMN_TYPE_INFO
 
 _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
     ColumnKind.STRING: String,
@@ -456,7 +457,10 @@ class _Compilation:
         col_type = _build_sa_column_type(cast(ColumnType, info.column_type))
         if isinstance(col_type, JSON):
             col_type = type(col_type)(none_as_null=True)
-        kwargs: dict[str, Any] = {"nullable": column.nullable}
+        kwargs: dict[str, Any] = {
+            "nullable": column.nullable,
+            "info": {COLUMN_TYPE_INFO: info.column_type},
+        }
         if column.primary_key:
             kwargs["primary_key"] = True
             kwargs["autoincrement"] = column.fill_on_create is StoreFill.GENERATED_ID
@@ -601,7 +605,11 @@ def sa_table_for(struct_cls: type, name: str) -> Table:
     column_fields = ModelDeclaration(struct_cls).column_fields
     _refuse_undeclared_column_types(struct_cls, column_fields)
     columns = [
-        Column(field_name, _build_sa_column_type(cast(ColumnType, info.column_type)))
+        Column(
+            field_name,
+            _build_sa_column_type(cast(ColumnType, info.column_type)),
+            info={COLUMN_TYPE_INFO: info.column_type},
+        )
         for field_name, info in column_fields.items()
     ]
     return Table(name, MetaData(), *columns)

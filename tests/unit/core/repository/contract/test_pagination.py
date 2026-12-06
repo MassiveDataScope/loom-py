@@ -17,7 +17,8 @@ from loom.core.stores.repository import (
 )
 from loom.testing import make
 
-from .conftest import SEED, BackendCase, OrderStatus, oracle, require, seed_rows
+from ._doubles import SEED, BackendCase, OrderStatus
+from .conftest import oracle, seed_rows
 
 _PAGE = 2
 _PAID = FilterGroup(filters=(FilterSpec("status", FilterOp.EQ, OrderStatus.PAID),))
@@ -69,7 +70,7 @@ async def _walk(
 
 class TestContractPagination:
     async def test_offset_pages_carry_totals(self, case: BackendCase, seeded: Any) -> None:
-        require(case, Listable)
+        case.require(Listable)
         pages = len(SEED) // _PAGE
 
         first = await _page(seeded, 1)
@@ -90,7 +91,7 @@ class TestContractPagination:
         self, case: BackendCase, seeded: Any, name: str
     ) -> None:
         """Ties across page boundaries at limit 2 are only broken exactly by the id."""
-        require(case, Listable)
+        case.require(Listable)
         sort = _CURSOR_SORTS[name]
 
         seen: list[int] = []
@@ -107,7 +108,7 @@ class TestContractPagination:
     async def test_offset_total_reflects_the_filter(
         self, case: BackendCase, seeded: Any, filters: FilterGroup
     ) -> None:
-        require(case, Listable)
+        case.require(Listable)
         expected = oracle(seed_rows(), filters)
 
         first = await _page(seeded, 1, filters)
@@ -122,13 +123,13 @@ class TestContractPagination:
     async def test_cursor_walk_visits_every_row_once(
         self, case: BackendCase, seeded: Any, name: str
     ) -> None:
-        require(case, Listable)
+        case.require(Listable)
         sort = _CURSOR_SORTS[name]
 
         assert await _walk(seeded, sort) == oracle(seed_rows(), sort=sort)
 
     async def test_cursor_walk_honours_the_filter(self, case: BackendCase, seeded: Any) -> None:
-        require(case, Listable)
+        case.require(Listable)
         sort = _CURSOR_SORTS["single-desc"]
 
         assert await _walk(seeded, sort, _PAID) == oracle(seed_rows(), _PAID, sort)

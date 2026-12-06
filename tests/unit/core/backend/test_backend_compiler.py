@@ -1177,7 +1177,7 @@ class TestRelationPersistence:
             await relation_session.flush()
 
     @pytest.mark.usefixtures("unscoped_group")
-    async def test_repository_accepts_explicitly_empty_collection(
+    async def test_repository_accepts_the_declared_collection_default(
         self, sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]]
     ) -> None:
         row = await sql_repository_for(_doubles.Group).create(
@@ -1361,13 +1361,13 @@ class TestRepositoryRelationValues:
         memory_relation_repository: InMemoryRepository[_doubles.Request],
         memory_creator: _doubles.RequestCreator,
     ) -> None:
-        command = make(_doubles.Request, approver=[])
+        command = make(_doubles.Request, approver=None)
 
         await memory_relation_repository.create(command)
 
         assert memory_creator.commands[0] is command
 
-    async def test_memory_updates_a_row_created_with_empty_relations(
+    async def test_memory_updates_a_row_created_with_default_relations(
         self, memory_assignment_repository: InMemoryRepository[_doubles.Assignment]
     ) -> None:
         await memory_assignment_repository.create(
@@ -1511,14 +1511,14 @@ class TestRepositoryRelationValues:
         assert "kind" not in dynamo_request_table.items_by_id()["91"]
 
     @pytest.mark.usefixtures("unscoped_group")
-    async def test_sqlalchemy_bulk_create_omits_empty_relations(
+    async def test_sqlalchemy_bulk_create_omits_default_relations(
         self,
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
     ) -> None:
         repository = sql_repository_for(_doubles.Group)
         rows = [
             make(_doubles.Group, id=31, members=msgspec.UNSET),
-            make(_doubles.Group, id=32, members=None),
+            make(_doubles.Group, id=32, members=msgspec.UNSET),
             make(_doubles.Group, id=33, members=[]),
         ]
 
@@ -1547,7 +1547,7 @@ class TestRepositoryRelationValues:
             pytest.param(make(_doubles.Assignment, id=29, code=31), id="model"),
         ],
     )
-    async def test_sqlalchemy_updates_columns_and_omits_empty_relations(
+    async def test_sqlalchemy_updates_columns_and_omits_default_relations(
         self,
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
         patch: msgspec.Struct,

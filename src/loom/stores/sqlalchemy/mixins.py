@@ -31,13 +31,12 @@ from loom.core.stores.repository import (
     QuerySpec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.repository.record import RecordWrites
+from loom.core.stores.repository.record import RecordWrites, WriteSchema
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
 from loom.stores.sqlalchemy.transactional import record_mutation
 from loom.stores.sqlalchemy.values import (
-    is_json_column,
     to_comparison_value,
 )
 
@@ -57,7 +56,8 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
     cursor_codec: CursorCodec
     _writes: RecordWrites
     _sa_model: type[Any] | None = None
-    _id_attrs: tuple[str, ...] | None = None
+    _primary_key: PrimaryKey
+    _table_name: str
     _column_field_names: frozenset[str] | None = None
     _json_column_names: frozenset[str] = frozenset()
     _cursor_columns: Mapping[str, Any]
@@ -80,15 +80,18 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
             self.model, frozenset({StoreFill.GENERATED_ID, StoreFill.NOW, StoreFill.UUID4})
         )
         self._sa_model = sa
-        self._id_attrs = ModelDeclaration(self.model).id_attributes
-        column_fields = ModelDeclaration(self.model).column_fields
+        schema = WriteSchema.of(self.model)
+        declaration = ModelDeclaration(self.model)
+        self._primary_key = schema.primary_key
+        self._table_name = declaration.table_name
+        column_fields = schema.columns
         column_field_names = frozenset(column_fields.keys())
         self._column_field_names = column_field_names
         self._json_column_names = frozenset(
-            name for name in column_fields if is_json_column(getattr(sa, name, None))
+            name for name, info in column_fields.items() if info.is_json
         )
-        self._cursor_columns = ModelDeclaration(self.model).scalar_column_annotations()
-        self._relations_cache = ModelDeclaration(self.model).relations
+        self._cursor_columns = declaration.scalar_column_annotations()
+        self._relations_cache = declaration.relations
         self._core_model = get_compiled_core(self.model, metadata=metadata)
         if self._core_model is None:
             raise InvalidUse(
@@ -110,12 +113,6 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         return self.model
 
     @property
-    def _effective_id_attributes(self) -> tuple[str, ...]:
-        if self._id_attrs is not None:
-            return self._id_attrs
-        return ("id",)
-
-    @property
     def _effective_core_model(self) -> Any:
         if self._core_model is not None:
             return self._core_model
@@ -124,23 +121,16 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
     def create_object(self, data: msgspec.Struct | Mapping[str, Any]) -> Any:
         """Create a model instance from a struct without persisting it."""
         write = self._writes.creation(data)
-        values = self._encode_columns(write.values)
-        return self._effective_sa_model(
-            **{name: null() if value is None else value for name, value in values.items()}
-        )
+        return self._effective_sa_model(**self._encode_columns(write.values))
 
     @property
     def entity_name(self) -> str:
         """Return normalized entity name for mutation tracking."""
-        return ModelDeclaration(self.model).table_name
+        return self._table_name
 
     def _id_columns(self) -> tuple[Any, ...]:
         sa_model = self._effective_sa_model
-        return tuple(getattr(sa_model, name) for name in self._effective_id_attributes)
-
-    @property
-    def _primary_key(self) -> PrimaryKey:
-        return PrimaryKey(self.model.__name__, self._effective_id_attributes)
+        return tuple(getattr(sa_model, name) for name in self._primary_key.names)
 
     def _id_values(self, obj_id: Any) -> tuple[Any, ...]:
         """Return the primary-key values *obj_id* names, one per key column.
@@ -162,10 +152,14 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
 
     def _encode_columns(self, values: Mapping[str, Any]) -> dict[str, Any]:
         """Encode decided values in the form their SQL types bind."""
-        return {
-            name: to_column_value(value, json=name in self._json_column_names)
-            for name, value in values.items()
-        }
+        row: dict[str, Any] = to_column_value(dict(values))
+        if self._json_column_names:
+            for name in self._json_column_names & values.keys():
+                row[name] = to_column_value(values[name], json=True)
+        for name, value in row.items():
+            if value is None:
+                row[name] = null()
+        return row
 
     def _column_for_field(self, field: str) -> Any:
         """Resolve a model column attribute by field name.
@@ -279,12 +273,9 @@ class SQLAlchemyCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
 
     async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
         """Persist one entity and return its output struct."""
-        obj = self.create_object(data)
+        write = self._writes.creation(data)
+        obj = self._effective_sa_model(**self._encode_columns(write.values))
         async with self._session_scope(write=True) as scoped_session:
-            state = inspect(obj)
-            changed = frozenset(
-                name for name in self._output_column_keys or () if name in state.dict
-            )
             scoped_session.add(obj)
             await scoped_session.flush()
             await scoped_session.refresh(obj)
@@ -294,7 +285,7 @@ class SQLAlchemyCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
                     entity=self.entity_name,
                     op="create",
                     ids=(self._key_of(obj),),
-                    changed_fields=changed,
+                    changed_fields=frozenset(write.values),
                     tags=self._mutation_tags(obj),
                 )
             )
@@ -343,9 +334,19 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
             if statement is not None:
                 objs = []
                 for _, group in groupby(rows, key=frozenset):
-                    objs.extend(
-                        await self._insert_returning(scoped_session, statement, list(group))
-                    )
+                    batch = list(group)
+                    if (
+                        dialect.name == "sqlite"
+                        and on_conflict is OnConflict.IGNORE
+                        and not batch[0]
+                    ):
+                        objs.extend(
+                            await self._insert_sqlite_empty_ignoring_keys(
+                                scoped_session, len(batch)
+                            )
+                        )
+                    else:
+                        objs.extend(await self._insert_returning(scoped_session, statement, batch))
             elif on_conflict is OnConflict.IGNORE:
                 raise UnsupportedQuery(
                     "create_many(on_conflict=IGNORE) needs "
@@ -363,22 +364,6 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
         self, session: AsyncSession, statement: Any, rows: list[dict[str, Any]]
     ) -> list[Any]:
         """Insert *rows* with *statement*, chunk by chunk, and return the inserted rows."""
-        if isinstance(statement, sqlite.Insert) and not rows[0]:
-            inserted = []
-            for _ in rows:
-                try:
-                    result = await session.execute(
-                        insert(self._effective_sa_model).returning(self._effective_sa_model)
-                    )
-                except IntegrityError as exc:
-                    if getattr(exc.orig, "sqlite_errorname", None) not in {
-                        "SQLITE_CONSTRAINT_PRIMARYKEY",
-                        "SQLITE_CONSTRAINT_ROWID",
-                    }:
-                        raise
-                else:
-                    inserted.extend(result.scalars())
-            return inserted
         budget = session.get_bind().dialect.insertmanyvalues_max_parameters
         size = max(1, budget // len(rows[0])) if rows[0] else 1
         objs: list[Any] = []
@@ -386,6 +371,26 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
             result = await session.execute(statement.values(rows[start : start + size]))
             objs.extend(result.scalars().all())
         return objs
+
+    async def _insert_sqlite_empty_ignoring_keys(
+        self, session: AsyncSession, count: int
+    ) -> list[Any]:
+        """Insert SQLite DEFAULT VALUES rows, ignoring only duplicate primary keys."""
+        inserted = []
+        model = self._effective_sa_model
+        statement = insert(model).returning(model)
+        for _ in range(count):
+            try:
+                result = await session.execute(statement)
+            except IntegrityError as exc:
+                if getattr(exc.orig, "sqlite_errorname", None) not in {
+                    "SQLITE_CONSTRAINT_PRIMARYKEY",
+                    "SQLITE_CONSTRAINT_ROWID",
+                }:
+                    raise
+            else:
+                inserted.extend(result.scalars())
+        return inserted
 
     def _insert_statement(self, dialect_name: str, on_conflict: OnConflict) -> Any | None:
         """Return the ``INSERT ... RETURNING`` statement, without values, *on_conflict* uses.
@@ -413,10 +418,7 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
         self, session: AsyncSession, rows: list[dict[str, Any]]
     ) -> list[Any]:
         sa_model = self._effective_sa_model
-        objs = [
-            sa_model(**{name: null() if value is None else value for name, value in row.items()})
-            for row in rows
-        ]
+        objs = [sa_model(**row) for row in rows]
         session.add_all(objs)
         await session.flush()
         ids = [self._key_of(obj) for obj in objs]

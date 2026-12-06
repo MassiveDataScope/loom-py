@@ -20,7 +20,7 @@ from loom.core.stores.repository import (
 )
 from loom.testing import make
 
-from .conftest import (
+from ._doubles import (
     AcmeContractListing,
     AcmeContractSlot,
     BackendCase,
@@ -28,7 +28,6 @@ from .conftest import (
     CreateSlot,
     PartialListing,
     UpdateListing,
-    require,
 )
 
 OpenRepository = Callable[..., AbstractAsyncContextManager[Any]]
@@ -47,7 +46,7 @@ class TestContractDerivedKey:
     async def test_create_refuses_an_empty_business_key_part(
         self, case: BackendCase, open_repository: OpenRepository, many: bool
     ) -> None:
-        require(case, Creatable, BulkCreatable)
+        case.require(Creatable, BulkCreatable)
         empty = make(CreateListing, portal="north", external_id="", id=None)
 
         async with open_repository(AcmeContractListing) as listings:
@@ -57,7 +56,7 @@ class TestContractDerivedKey:
     async def test_create_fills_the_id_the_business_key_derives(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create(_IDEALISTA)
@@ -68,7 +67,7 @@ class TestContractDerivedKey:
     async def test_create_accepts_the_id_the_business_key_derives(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable)
+        case.require(Creatable)
 
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create(
@@ -80,7 +79,7 @@ class TestContractDerivedKey:
     async def test_create_refuses_an_id_the_business_key_does_not_derive(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
             with pytest.raises(InvalidValue, match=r"AcmeContractListing\.id is derived from"):
@@ -94,7 +93,7 @@ class TestContractDerivedKey:
     async def test_creating_the_same_business_key_again_conflicts(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable)
+        case.require(Creatable)
 
         async with open_repository(AcmeContractListing) as listings:
             await listings.create(_IDEALISTA)
@@ -105,7 +104,7 @@ class TestContractDerivedKey:
     async def test_update_refuses_a_business_key_field(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Updatable, Readable)
+        case.require(Creatable, Updatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create(_IDEALISTA)
@@ -118,7 +117,7 @@ class TestContractDerivedKey:
     async def test_update_changes_the_fields_outside_the_business_key(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Updatable)
+        case.require(Creatable, Updatable)
 
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create(_IDEALISTA)
@@ -130,7 +129,7 @@ class TestContractDerivedKey:
     async def test_create_many_derives_every_id(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, BulkCreatable)
+        case.require(BulkCreatable)
 
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create_many([_IDEALISTA, _FOTOCASA])
@@ -143,7 +142,7 @@ class TestContractDerivedKey:
     async def test_ignore_drops_existing_and_repeated_business_keys(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, BulkCreatable, Creatable, Readable)
+        case.require(BulkCreatable, Creatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
             existing = await listings.create(_IDEALISTA)
@@ -162,7 +161,7 @@ class TestContractNormalizedBusinessKey:
     async def test_create_stores_the_nfc_form_of_a_decomposed_key(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create(_JOSE_NFD)
@@ -176,7 +175,7 @@ class TestContractNormalizedBusinessKey:
     async def test_create_conflicts_on_the_same_key_in_the_other_form(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable)
+        case.require(Creatable)
 
         async with open_repository(AcmeContractListing) as listings:
             await listings.create(_JOSE_NFC)
@@ -187,7 +186,7 @@ class TestContractNormalizedBusinessKey:
     async def test_ignore_stores_one_row_for_both_forms_of_a_key(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, BulkCreatable, Readable)
+        case.require(BulkCreatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create_many(
@@ -205,7 +204,7 @@ class TestContractCreateCheckpoint:
     async def test_create_stores_a_model_whose_id_it_derived_on_construction(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         listing = AcmeContractListing(portal="idealista", external_id="123")
 
         async with open_repository(AcmeContractListing) as listings:
@@ -217,7 +216,7 @@ class TestContractCreateCheckpoint:
     async def test_create_refuses_a_stale_id_after_a_key_field_was_reassigned(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         listing = AcmeContractListing(portal="idealista", external_id="123")
         msgspec.structs.force_setattr(listing, "external_id", "999")
 
@@ -230,7 +229,7 @@ class TestContractCreateCheckpoint:
     async def test_create_refuses_a_row_missing_a_business_key_field(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
             with pytest.raises(InvalidValue, match="'external_id' is missing"):
@@ -239,7 +238,7 @@ class TestContractCreateCheckpoint:
     async def test_create_many_refuses_a_row_missing_a_business_key_field_and_stores_nothing(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, BulkCreatable, Readable)
+        case.require(BulkCreatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
             with pytest.raises(InvalidValue, match="'external_id' is missing"):
@@ -254,7 +253,7 @@ class TestContractUniqueBusinessKey:
     async def test_a_second_row_with_the_same_business_key_conflicts(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable)
+        case.require(Creatable)
         _require_unique(case)
 
         async with open_repository(AcmeContractSlot) as slots:
@@ -313,7 +312,7 @@ class TestContractUniqueBusinessKey:
     async def test_create_does_not_overwrite_a_stored_primary_key(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         _require_unique(case)
 
         async with open_repository(AcmeContractSlot) as slots:
@@ -327,7 +326,7 @@ class TestContractUniqueBusinessKey:
     async def test_deleting_a_row_frees_its_business_key(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        require(case, Creatable, Deletable, Readable)
+        case.require(Creatable, Deletable, Readable)
         _require_unique(case)
 
         async with open_repository(AcmeContractSlot) as slots:

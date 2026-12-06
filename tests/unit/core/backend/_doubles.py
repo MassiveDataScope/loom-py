@@ -252,6 +252,7 @@ class Assignment(BaseModel):
         foreign_key="assigned_items.owner_code",
         cardinality=Cardinality.ONE_TO_MANY,
         profiles=("default", "with_items"),
+        default=[],
     )
     linked_items: list[AssignedItem] = RelationField(
         foreign_key="owner_code",
@@ -442,6 +443,7 @@ class Group(BaseModel):
         foreign_key="group_id",
         cardinality=Cardinality.MANY_TO_MANY,
         secondary="group_memberships",
+        default=[],
     )
 
 

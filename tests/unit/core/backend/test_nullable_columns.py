@@ -146,51 +146,63 @@ class TestOptionalNullColumns:
 
 class TestColumnDeclarations:
     @pytest.mark.parametrize(
-        ("annotation", "column", "message"),
+        ("annotation", "column", "message", "other_key"),
         [
-            pytest.param(int, ColumnField(nullable=True), "nullable contradicts", id="A10"),
+            pytest.param(int, ColumnField(nullable=True), "nullable contradicts", False, id="A10"),
             pytest.param(
                 int | None,
                 ColumnField(primary_key=True, nullable=True),
                 "primary key cannot be nullable",
+                False,
                 id="nullable-key",
             ),
             pytest.param(
                 int,
                 ColumnField(autoincrement=True),
                 "autoincrement requires a primary key",
+                False,
                 id="autoincrement-without-key",
             ),
             pytest.param(
                 int,
                 ColumnField(primary_key=True, server_default=ServerDefault.OBJECT_ID),
                 "OBJECT_ID requires a str primary key",
+                False,
                 id="object-id-type",
             ),
             pytest.param(
-                int, ColumnField(server_onupdate="tomorrow"), "only supports NOW", id="A8"
+                str,
+                ColumnField(primary_key=True, server_default=ServerDefault.OBJECT_ID),
+                "OBJECT_ID requires a str primary key",
+                True,
+                id="object-id-composite",
+            ),
+            pytest.param(
+                str,
+                ColumnField(server_default=ServerDefault.OBJECT_ID),
+                "OBJECT_ID requires a str primary key",
+                False,
+                id="object-id-non-key",
+            ),
+            pytest.param(
+                int, ColumnField(server_onupdate="tomorrow"), "only supports NOW", False, id="A8"
             ),
             pytest.param(
                 int,
                 ColumnField(primary_key=True, autoincrement=True, default=0),
                 "requires an UNSET default",
+                False,
                 id="E3",
             ),
         ],
     )
     def test_inconsistent_declaration_raises(
-        self, annotation: object, column: object, message: str
+        self, annotation: object, column: object, message: str, other_key: bool
     ) -> None:
+        hints = {"value": annotation}
+        namespace = {"__annotations__": hints, "value": column}
+        if other_key:
+            hints["tenant"] = int
+            namespace["tenant"] = ColumnField(primary_key=True)
         with pytest.raises(InvalidType, match=message):
-            type(
-                "InvalidColumn",
-                (BaseModel,),
-                {"__annotations__": {"value": annotation}, "value": column},
-            )
-
-    def test_object_id_requires_a_single_primary_key(self) -> None:
-        with pytest.raises(InvalidType, match="OBJECT_ID requires a str primary key"):
-
-            class InvalidCompositeKey(BaseModel):
-                id: str = ColumnField(primary_key=True, server_default=ServerDefault.OBJECT_ID)
-                tenant: int = ColumnField(primary_key=True)
+            type("InvalidColumn", (BaseModel,), namespace)

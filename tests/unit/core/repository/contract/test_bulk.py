@@ -8,14 +8,14 @@ import pytest
 from loom.core.errors import Conflict
 from loom.core.stores.repository import BulkCreatable, Countable, OnConflict, Readable
 
-from .conftest import SEED, BackendCase, require
+from ._doubles import SEED, BackendCase
 
 
 class TestContractBulkCreate:
     async def test_create_many_returns_outputs_in_input_order(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, BulkCreatable, Readable)
+        case.require(BulkCreatable, Readable)
 
         created = await repository.create_many(list(reversed(SEED)))
 
@@ -28,14 +28,14 @@ class TestContractBulkCreate:
     async def test_create_many_with_empty_input_returns_nothing(
         self, case: BackendCase, repository: Any, on_conflict: OnConflict
     ) -> None:
-        require(case, BulkCreatable)
+        case.require(BulkCreatable)
 
         assert await repository.create_many([], on_conflict=on_conflict) == ()
 
     async def test_create_many_with_a_duplicate_persists_nothing(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, BulkCreatable, Countable)
+        case.require(BulkCreatable, Countable)
 
         with pytest.raises(Conflict):
             await repository.create_many([SEED[0], SEED[1], SEED[0]])
@@ -45,7 +45,7 @@ class TestContractBulkCreate:
     async def test_create_many_with_a_duplicate_stores_no_row_of_the_batch(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, BulkCreatable, Readable)
+        case.require(BulkCreatable, Readable)
 
         with pytest.raises(Conflict):
             await repository.create_many([SEED[0], SEED[1], SEED[0]])
@@ -55,7 +55,7 @@ class TestContractBulkCreate:
     async def test_create_many_with_an_existing_key_stores_no_row_of_the_batch(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, BulkCreatable, Readable)
+        case.require(BulkCreatable, Readable)
         await repository.create(SEED[1])
 
         with pytest.raises(Conflict):
@@ -66,7 +66,7 @@ class TestContractBulkCreate:
     async def test_ignore_skips_existing_and_repeated_keys_in_input_order(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, BulkCreatable, Readable)
+        case.require(BulkCreatable, Readable)
         existing = await repository.create(SEED[1])
 
         created = await repository.create_many(
@@ -88,7 +88,7 @@ class TestContractBulkCreate:
     async def test_ignore_with_every_key_present_returns_nothing(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, BulkCreatable)
+        case.require(BulkCreatable)
         await repository.create(SEED[0])
 
         assert await repository.create_many([SEED[0]], on_conflict=OnConflict.IGNORE) == ()
@@ -96,7 +96,7 @@ class TestContractBulkCreate:
     async def test_ignore_inside_a_unit_of_work_skips_existing_keys(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, BulkCreatable, Readable)
+        case.require(BulkCreatable, Readable)
         await repository.create(SEED[1])
 
         async with case.open_unit_of_work(repository):
