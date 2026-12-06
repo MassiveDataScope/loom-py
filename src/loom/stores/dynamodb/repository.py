@@ -338,8 +338,6 @@ class DynamoDBRepository(
         a ``ServerDefault.NOW`` field left empty holds the current UTC time.
         """
         values = self._writes.creation_values(data)
-        if isinstance(data, msgspec.Struct):
-            values = self._writes.with_derived_key(values)
         stamped = self._stamps.with_create_stamps(values, datetime.now(UTC))
         return cast(dict[str, Any], msgspec.to_builtins(stamped))
 

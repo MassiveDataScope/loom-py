@@ -19,10 +19,10 @@
 
 - **SQLAlchemy:** Store preparation and Alembic schema loading raise
   `InvalidType` for relation or projection dependencies assigned to another store.
-  The check uses the resolved models, including staged relations, staged
-  projection dependencies and association tables. A managed batch checks both
-  ends against the supplied store key. Direct compilation without a store key
-  checks dependencies when both models declare their stores.
+  Before registering tables, a managed batch checks roots, discovered model
+  dependencies and staged models against the supplied store key. A mismatch
+  names the model, its store and the supplied store. Direct compilation without a
+  store key checks dependencies when both models declare their stores.
   A direct relation without a model annotation always needs `table.column`.
   Typed relations accept a bare column. For many-to-one it names a column on
   the owner and that column's `ColumnField` foreign key supplies the target.
@@ -81,12 +81,18 @@
 - **repositories:** SQLAlchemy, MongoDB, DynamoDB and the in-memory repository
   drop relation fields with `UNSET`, `None` or an empty list during `create`,
   `create_many` and `update`. Any other relation value raises `InvalidUse`
-  naming the offending field and the write route. The many-to-one diagnostic
-  names the relation's declared foreign key when present.
+  naming the offending field and the write route before encoding. The
+  many-to-one diagnostic names the local column for a bare key, or the
+  foreign-key column that references a qualified key.
   Struct updates use the fields msgspec sends, honoring renamed fields and its
-  default omission rules while preserving the original field values.
-  In-memory creation hooks receive the original command after relation
-  validation. The same relation policy applies to the entity the hook returns.
+  default omission rules while preserving the original field values. Array-like
+  structs raise `InvalidUse` as write commands. A tagged command contributes its
+  tag only when the model declares the tag field. In-memory creation leaves
+  relations unset, as the real stores return them, and later scalar updates keep
+  them unset. In-memory creators receive the original command after relation
+  validation, and their returned entities follow the same relation policy. A
+  bulk write validates all commands before invoking any creator and stores rows
+  only after the entire batch has been prepared.
   **Migration:** Send only column values in write commands. Set the owner's
   foreign-key column, write children directly, or write association rows to
   change membership.

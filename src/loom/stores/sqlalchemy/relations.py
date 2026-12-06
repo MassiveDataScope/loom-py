@@ -17,7 +17,6 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import RelationshipProperty
 
     from loom.core.model.relation import Relation
-    from loom.core.stores.catalog import StoreKey
     from loom.stores.sqlalchemy.schema import _Compilation
 
 
@@ -52,13 +51,13 @@ class RelationResolver:
     relation: Relation
     hint: Any
 
-    def step(self, store: StoreKey | None = None) -> CoreRelationStep:
+    def step(self) -> CoreRelationStep:
         """Build the join shared by ORM mapping and Core reads."""
         model = self._persistible_target()
         join = (
-            self._through_secondary(model, store)
+            self._through_secondary(model)
             if self.relation.cardinality is Cardinality.MANY_TO_MANY
-            else self._direct_join(model, store)
+            else self._direct_join(model)
         )
         table = self.compilation.model_tables[join.target]
         fields = ModelDeclaration(join.target).column_fields
@@ -97,9 +96,9 @@ class RelationResolver:
             )
         return declaration.persistible_model
 
-    def _direct_join(self, model: type | None, store: StoreKey | None) -> _RelationJoin:
+    def _direct_join(self, model: type | None) -> _RelationJoin:
         target = self._annotated_target(model) if model is not None else self._foreign_key_target()
-        self.compilation.require_same_store(self.owner, target, self.name, store)
+        self.compilation.require_same_store(self.owner, target, self.name)
         table = self.compilation.model_tables[target]
         owner = self.compilation.model_tables[self.owner]
         column = self._foreign_key.column
@@ -164,16 +163,16 @@ class RelationResolver:
             )
         return target
 
-    def _through_secondary(self, model: type | None, store: StoreKey | None) -> _RelationJoin:
+    def _through_secondary(self, model: type | None) -> _RelationJoin:
         association = self._secondary_model()
-        self.compilation.require_same_store(self.owner, association, self.name, store)
+        self.compilation.require_same_store(self.owner, association, self.name)
         secondary = self.compilation.model_tables[association]
         owner_pairs = self._secondary_owner_pairs(secondary)
         target_fk, reference = self._secondary_target_reference(
             association, secondary, owner_pairs[0][0].key
         )
         target = self._compiled_secondary_target(secondary, reference)
-        self.compilation.require_same_store(self.owner, target, self.name, store)
+        self.compilation.require_same_store(self.owner, target, self.name)
         if model is not None and model is not target:
             raise InvalidType(
                 f"{self._field} targets {model.__name__}, "

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import msgspec
 
@@ -56,19 +56,19 @@ class RecordLayout:
             values[self._tag[0]] = self._tag[1]
         return values
 
-    def sent_values(self, row: msgspec.Struct) -> dict[str, Any]:
-        """Return the original values of the fields msgspec sends."""
+    def write_values(self, row: msgspec.Struct) -> dict[str, Any]:
+        """Read a write command's raw values before any encoding."""
         if type(row).__struct_config__.array_like:
-            return self.to_values(row)
-        encoded = msgspec.to_builtins(row)
-        values = {
-            field_name: getattr(row, field_name)
-            for encode_name in encoded
-            if (field_name := self._field_names.get(encode_name)) is not None
+            raise InvalidUse("array-like structs cannot be write commands")
+        return self.to_values(row)
+
+    def sent_values(self, row: msgspec.Struct, values: dict[str, Any]) -> dict[str, Any]:
+        """Keep the prepared values whose keys msgspec sends."""
+        return {
+            name: values[name]
+            for encoded in msgspec.to_builtins(row)
+            if (name := self._field_names.get(encoded, encoded)) in values
         }
-        if self._tag is not None:
-            values[self._tag[0]] = self._tag[1]
-        return values
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,38 +78,54 @@ class RecordWrites:
     model: type
 
     def creation_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
-        """Return writable column values for creation, including scalar defaults."""
-        values = (
-            RecordLayout.from_struct(type(row)).to_values(row)
-            if isinstance(row, msgspec.Struct)
-            else dict(row)
-        )
-        return self._without_relations(values)
+        """Return writable column values for creation, with defaults and the struct's derived id."""
+        values = self.command_values(row)
+        return self.with_derived_key(values) if isinstance(row, msgspec.Struct) else values
 
     def update_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
         """Return writable column values sent by a patch."""
-        values = (
-            RecordLayout.from_struct(type(row)).sent_values(row)
-            if isinstance(row, msgspec.Struct)
-            else dict(row)
-        )
-        return self._without_relations(values)
+        values = self.command_values(row)
+        if isinstance(row, msgspec.Struct):
+            return RecordLayout.from_struct(type(row)).sent_values(row, values)
+        return values
 
-    def _without_relations(self, values: dict[str, Any]) -> dict[str, Any]:
+    def command_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
+        """Read an unencoded command and refuse values for read-only relations."""
+        values = self._raw_values(row)
+        self._drop_relations(values)
+        return {name: value for name, value in values.items() if value is not msgspec.UNSET}
+
+    def refuse_invalid_command(self, row: msgspec.Struct | Mapping[str, Any]) -> None:
+        """Refuse an invalid write command before a creation hook receives it."""
+        self._drop_relations(self._raw_values(row))
+
+    def _raw_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
+        if isinstance(row, msgspec.Struct):
+            values = RecordLayout.from_struct(type(row)).write_values(row)
+            tag = type(row).__struct_config__.tag_field
+            if (
+                tag is not None
+                and tag not in cast(type[msgspec.Struct], self.model).__struct_fields__
+            ):
+                del values[tag]
+        else:
+            values = dict(row)
+        return values
+
+    def _drop_relations(self, values: dict[str, Any]) -> None:
         for name, relation in ModelDeclaration(self.model).relations.items():
             value = values.pop(name, msgspec.UNSET)
             if value is msgspec.UNSET or value is None or (isinstance(value, list) and not value):
                 continue
             raise self._relation_error(name, relation)
-        return {name: value for name, value in values.items() if value is not msgspec.UNSET}
 
     def _relation_error(self, name: str, relation: Relation) -> InvalidUse:
         match relation.cardinality:
             case Cardinality.MANY_TO_ONE:
                 route = (
-                    f"set `{relation.foreign_key}`"
-                    if relation.foreign_key
-                    else "set the foreign-key column"
+                    f"set the foreign-key column that references `{relation.foreign_key}`"
+                    if "." in relation.foreign_key
+                    else f"set `{relation.foreign_key}`"
                 )
             case Cardinality.MANY_TO_MANY:
                 route = f"write `{relation.secondary}` rows"

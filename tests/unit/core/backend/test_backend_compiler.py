@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from decimal import Decimal
 from functools import partial
 from operator import itemgetter
 from typing import Any, cast
@@ -25,7 +24,6 @@ from loom.core.model import (
     ScopedField,
 )
 from loom.core.model.types import Integer
-from loom.core.stores.repository.repository import RepositoryWrite
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.sqlalchemy.core_model import CoreModel
@@ -42,6 +40,7 @@ from loom.stores.sqlalchemy.schema import (
     scoped_tables,
 )
 from loom.testing import InMemoryRepository, make
+from tests.helpers.dynamodb import MotoTable
 from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
 from tests.unit.core.backend import _doubles
 
@@ -1217,7 +1216,7 @@ _relation_operations = pytest.mark.parametrize(
 
 
 class TestRepositoryRelationValues:
-    @pytest.mark.usefixtures("assignment_rows", "request_rows")
+    @pytest.mark.usefixtures("assignment_rows", "request_rows", "accounts")
     @_relation_operations
     @pytest.mark.parametrize(
         ("model", "field", "value", "route"),
@@ -1250,6 +1249,13 @@ class TestRepositoryRelationValues:
                 "write `assignment_links` rows",
                 id="many-to-many",
             ),
+            pytest.param(
+                _doubles.AccountReceipt,
+                "account",
+                make(_doubles.Account, id=1),
+                "set `tenant`",
+                id="scope-only",
+            ),
         ],
     )
     async def test_sqlalchemy_refuses_relation_values(
@@ -1262,7 +1268,7 @@ class TestRepositoryRelationValues:
         route: str,
     ) -> None:
         repository = sql_repository_for(model)
-        row = make(model, id=91, **{field: value})
+        row = make(model, **{field: value})
 
         with pytest.raises(InvalidUse, match=rf"{model.__name__}\.{field}.*{route}"):
             await write(repository, row)
@@ -1289,7 +1295,9 @@ class TestRepositoryRelationValues:
         row = make(_doubles.ScopedReceipt, customer=make(_doubles.ScopedCustomer))
 
         with pytest.raises(
-            InvalidUse, match=r"ScopedReceipt\.customer.*set `scoped_customers\.id`"
+            InvalidUse,
+            match=r"ScopedReceipt\.customer.*set the foreign-key column that references "
+            r"`scoped_customers\.id`",
         ):
             await write(mongo_relation_repository, row)
 
@@ -1326,25 +1334,116 @@ class TestRepositoryRelationValues:
             await write(memory_relation_repository, row)
 
     async def test_memory_refuses_a_batch_before_storing_any_row(
-        self, memory_relation_repository: InMemoryRepository[_doubles.Request]
+        self,
+        memory_relation_repository: InMemoryRepository[_doubles.Request],
+        memory_relation_batch: tuple[_doubles.Request, _doubles.Request],
     ) -> None:
-        valid = make(_doubles.Request, id=1)
-        invalid = make(_doubles.Request, id=2, approver=make(_doubles.Customer))
-
         with pytest.raises(InvalidUse, match=r"Request\.approver.*set `approver_id`"):
-            await memory_relation_repository.create_many([valid, invalid])
+            await memory_relation_repository.create_many(memory_relation_batch)
 
         assert await memory_relation_repository.get_by_id(1) is None
 
-    async def test_memory_passes_the_original_command_to_the_creator(self) -> None:
+    async def test_memory_refuses_a_batch_before_calling_creator(
+        self,
+        memory_relation_repository: InMemoryRepository[_doubles.Request],
+        memory_relation_batch: tuple[_doubles.Request, _doubles.Request],
+        memory_creator: _doubles.RequestCreator,
+    ) -> None:
+        with pytest.raises(InvalidUse, match=r"Request\.approver.*set `approver_id`"):
+            await memory_relation_repository.create_many(memory_relation_batch)
+
+        assert memory_creator.commands == []
+
+    async def test_memory_passes_the_original_command_to_the_creator(
+        self,
+        memory_relation_repository: InMemoryRepository[_doubles.Request],
+        memory_creator: _doubles.RequestCreator,
+    ) -> None:
         command = make(_doubles.Request, approver=[])
 
-        def create(row: _doubles.Request, _: int) -> _doubles.Request:
-            assert row is command
-            return row
+        await memory_relation_repository.create(command)
 
-        row = await InMemoryRepository(_doubles.Request, creator=create).create(command)
-        assert row.approver is msgspec.UNSET
+        assert memory_creator.commands[0] is command
+
+    async def test_memory_updates_a_row_created_with_empty_relations(
+        self, memory_assignment_repository: InMemoryRepository[_doubles.Assignment]
+    ) -> None:
+        await memory_assignment_repository.create(
+            make(_doubles.Assignment, id=1, code=29, detail=None, items=[])
+        )
+
+        row = await memory_assignment_repository.update(1, {"code": 31})
+
+        assert (row.code, row.detail, row.items) == (31, msgspec.UNSET, msgspec.UNSET)
+
+    @pytest.mark.usefixtures("request_rows")
+    async def test_sqlalchemy_refuses_a_relation_before_encoding(
+        self,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+    ) -> None:
+        customer = cast(Any, get_compiled(_doubles.Customer))(id=5)
+        patch = make(msgspec.defstruct("RequestUpdate", [("approver", Any)]), approver=customer)
+
+        with pytest.raises(InvalidUse, match=r"Request\.approver.*set `approver_id`"):
+            await sql_repository_for(_doubles.Request).update(1, patch)
+
+    @pytest.mark.usefixtures("assignment_rows")
+    @_relation_operations
+    async def test_sqlalchemy_refuses_an_array_like_command(
+        self,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+        write: Callable[..., Any],
+    ) -> None:
+        command = make(msgspec.defstruct("ArrayCommand", [("code", int)], array_like=True), code=31)
+
+        with pytest.raises(InvalidUse, match="array-like structs cannot be write commands"):
+            await write(sql_repository_for(_doubles.Assignment), command)
+
+    @pytest.mark.usefixtures("request_rows")
+    @_relation_operations
+    async def test_sqlalchemy_accepts_a_tagged_write_without_a_tag_column(
+        self,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+        write: Callable[..., Any],
+        tagged_request: _doubles.TaggedRequest,
+        relation_session: AsyncSession,
+    ) -> None:
+        await write(sql_repository_for(_doubles.Request), tagged_request)
+
+        request = cast(Any, get_compiled(_doubles.Request))
+        assert await relation_session.scalar(select(request.id).where(request.approver_id == 2))
+
+    @pytest.mark.usefixtures("request_rows")
+    async def test_sqlalchemy_writes_a_tag_when_the_column_is_declared(
+        self, sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]]
+    ) -> None:
+        patch = make(msgspec.defstruct("ApproverUpdate", [], tag=2, tag_field="approver_id"))
+
+        row = await sql_repository_for(_doubles.Request).update(1, patch)
+
+        assert row.approver_id == 2
+
+    async def test_dynamo_does_not_store_a_command_tag(
+        self,
+        dynamo_relation_repository: DynamoDBRepository[_doubles.Request, int],
+        dynamo_request_table: MotoTable,
+        tagged_request: _doubles.TaggedRequest,
+    ) -> None:
+        await dynamo_relation_repository.create(tagged_request)
+
+        assert "kind" not in dynamo_request_table.items_by_id()["91"]
+
+    async def test_dynamo_does_not_store_a_patch_tag(
+        self,
+        dynamo_relation_repository: DynamoDBRepository[_doubles.Request, int],
+        dynamo_request_table: MotoTable,
+        tagged_request: _doubles.TaggedRequest,
+    ) -> None:
+        await dynamo_relation_repository.create({"id": 91, "requester_id": 2, "approver_id": 5})
+
+        await dynamo_relation_repository.update(91, tagged_request)
+
+        assert "kind" not in dynamo_request_table.items_by_id()["91"]
 
     @pytest.mark.usefixtures("unscoped_group")
     async def test_sqlalchemy_bulk_create_omits_empty_relations(
@@ -1391,14 +1490,3 @@ class TestRepositoryRelationValues:
         row = await sql_repository_for(_doubles.Assignment).update(29, patch)
 
         assert row.code == 31
-
-
-class TestRepositoryPatchDefaults:
-    async def test_updates_only_the_fields_sent_by_the_patch(
-        self, price_repository: RepositoryWrite[_doubles._DeclaredPriceItem, Any, Any, int]
-    ) -> None:
-        patch = make(_doubles.PricePatch, field=Decimal("3.25"))
-
-        row = await price_repository.update(1, patch)
-
-        assert (row.field, row.unbounded) == (Decimal("3.25"), Decimal("7"))

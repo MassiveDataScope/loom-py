@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
@@ -315,7 +315,7 @@ class StoreCatalog:
                     )
             groups.setdefault(key, []).append(model)
         for key, grouped in groups.items():
-            StoreModels(key, grouped).index_by_table()
+            StoreModels(key, grouped).refuse_duplicate_tables()
         return {key: tuple(groups[key]) for key in (DEFAULT_STORE, *self.specs) if key in groups}
 
 
@@ -332,6 +332,14 @@ class StoreModels:
         Raises:
             ConfigError: If two distinct models serve the same table.
         """
+        return dict(self._unique_table_entries())
+
+    def refuse_duplicate_tables(self) -> None:
+        """Refuse two distinct models serving the same table in this store."""
+        for _ in self._unique_table_entries():
+            pass
+
+    def _unique_table_entries(self) -> Iterator[tuple[str, type[BaseModel]]]:
         by_table: dict[str, type[BaseModel]] = {}
         for model in self.models:
             table = ModelDeclaration(model).table_name
@@ -341,7 +349,7 @@ class StoreModels:
                     f"Store {self.store!r} serves table {table!r} twice: "
                     f"{qualified_name(previous)} and {qualified_name(model)}"
                 )
-        return by_table
+            yield table, model
 
 
 def store_of(model: type[Any]) -> StoreKey:

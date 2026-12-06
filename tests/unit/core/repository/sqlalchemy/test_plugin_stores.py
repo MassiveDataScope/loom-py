@@ -45,7 +45,7 @@ from tests.unit.core.backend._doubles import (
 )
 from tests.unit.core.locator_fixtures.cross_store import (
     AUDIT_STORE,
-    DEFAULT_STORE_RELATION_ERROR,
+    DEFAULT_STORE_MEMBERSHIP_ERROR,
     SQLITE_STORE,
     Local,
     Remote,
@@ -57,6 +57,7 @@ _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 
 class _Entry(BaseModel, RowScoped):
     __tablename__ = "store_audit_entries"
+    __store__ = AUDIT_STORE
 
     holder: int = ScopedField(Integer, primary_key=True, scope="holder")
     id: int = ColumnField(Integer, primary_key=True)
@@ -118,6 +119,13 @@ class AuditReceipt(BaseModel):
     )
 
 
+class UntypedAuditReceipt(AuditReceipt):
+    __tablename__ = AuditReceipt.__tablename__
+    parent: dict[str, object] | None = RelationField(
+        foreign_key="parents.id", cardinality=Cardinality.MANY_TO_ONE
+    )
+
+
 class LocalProjection(BaseModel):
     __store__ = _MAIN
     __tablename__ = "local_projections"
@@ -174,21 +182,19 @@ class TestBackendStores:
             pytest.param(
                 Local,
                 DEFAULT_STORE,
-                DEFAULT_STORE_RELATION_ERROR,
+                DEFAULT_STORE_MEMBERSHIP_ERROR,
                 id="implicit-default-owner",
             ),
             pytest.param(
                 AuditReceipt,
                 AUDIT_STORE,
-                r"AuditReceipt\.parent targets Local in store 'default', "
-                r"but the owner is in store 'audit'",
+                r"Local belongs to store 'default'.*for store 'audit'",
                 id="implicit-default-target",
             ),
             pytest.param(
                 LocalProjection,
                 _MAIN,
-                r"LocalProjection\.has_children targets Remote in store 'audit', "
-                r"but the owner is in store 'main'",
+                r"Remote belongs to store 'audit'.*for store 'main'",
                 id="projection",
             ),
         ],
@@ -225,11 +231,22 @@ class TestBackendStores:
         ):
             compile_all(UntypedLocal, Remote, metadata=MetaData())
 
+    def test_managed_compilation_checks_an_existing_resolved_target(self) -> None:
+        metadata = MetaData()
+        compile_all(Local, metadata=metadata)
+
+        with pytest.raises(
+            InvalidType, match=r"UntypedAuditReceipt\.parent targets Local in store 'default'"
+        ):
+            compile_all(UntypedAuditReceipt, store=AUDIT_STORE, metadata=metadata)
+
     def test_publication_checks_the_store_of_a_staged_model(self) -> None:
         metadata = MetaData()
         compile_model(Local, metadata=metadata)
 
-        with pytest.raises(InvalidType, match=DEFAULT_STORE_RELATION_ERROR):
+        with pytest.raises(
+            InvalidType, match=r"Local belongs to store 'default'.*for store 'audit'"
+        ):
             compile_all(Remote, store=AUDIT_STORE, metadata=metadata)
 
     def test_many_to_many_cannot_resolve_an_association_in_another_store(self) -> None:
@@ -240,11 +257,24 @@ class TestBackendStores:
         ):
             compile_all(MainAssignment, AuditLink, metadata=MetaData())
 
-    def test_managed_compilation_refuses_models_outside_the_supplied_store(self) -> None:
+    @pytest.mark.parametrize(
+        "models",
+        [
+            pytest.param((Customer,), id="relation-free"),
+            pytest.param((Remote, Customer), id="mixed"),
+            pytest.param((Request,), id="related"),
+        ],
+    )
+    def test_managed_compilation_refuses_models_outside_the_supplied_store(
+        self, models: tuple[type, ...]
+    ) -> None:
         metadata = MetaData()
 
-        with pytest.raises(InvalidType, match=r"Request.*store 'audit'"):
-            compile_all(Request, store=AUDIT_STORE, metadata=metadata)
+        with pytest.raises(
+            InvalidType,
+            match=rf"{models[-1].__name__} belongs to store 'default'.*for store 'audit'",
+        ):
+            compile_all(*models, store=AUDIT_STORE, metadata=metadata)
 
         assert not metadata.tables
 
@@ -252,7 +282,7 @@ class TestBackendStores:
         metadata = MetaData()
         compile_model(AuditProjectionRequest, metadata=metadata)
 
-        with pytest.raises(InvalidType, match=r"AuditProjectionRequest\.has_approver.*'audit'"):
+        with pytest.raises(InvalidType, match=DEFAULT_STORE_MEMBERSHIP_ERROR):
             compile_all(Customer, store=DEFAULT_STORE, metadata=metadata)
 
     def test_many_to_many_checks_the_resolved_target_store(self) -> None:

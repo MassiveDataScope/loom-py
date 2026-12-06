@@ -142,6 +142,21 @@ async def two_servers(create_store: StoreFactory) -> TwoServers:
     return TwoServers(databases)
 
 
+class _AuditNote(notes.Note):
+    __tablename__ = notes.Note.__tablename__
+    __store__ = AUDIT
+
+
+class _AuditNoteItem(notes.NoteItem):
+    __tablename__ = notes.NoteItem.__tablename__
+    __store__ = AUDIT
+
+
+class _AuditNoteEvent(notes.NoteEvent):
+    __tablename__ = notes.NoteEvent.__tablename__
+    __store__ = AUDIT
+
+
 @dataclass(frozen=True)
 class Store:
     """One store as its backend wires it: the wiring, its session manager and a repository."""
@@ -151,6 +166,25 @@ class Store:
     manager: SessionManager
     notes: SQLAlchemyRepository
     elevation: StoreElevation | None
+
+    @classmethod
+    def from_config(cls, ctx: ConfigContext, key: StoreKey) -> Store:
+        models = (_AuditNote, _AuditNoteItem, _AuditNoteEvent) if key == AUDIT else notes.MODELS
+        wiring = build_backend(SQLAlchemyStorePlugin(), ctx, models, store=key)
+        wiring.prepare_models(models)
+        container = LoomContainer()
+        wiring.repo_registration_module(container)
+        manager = container.resolve(store_binding(SessionManager, key))
+        repository = SQLAlchemyRepository(
+            manager, models[0], cursor_codec=container.resolve(CursorCodec)
+        )
+        return cls(
+            key=key,
+            wiring=wiring,
+            manager=manager,
+            notes=repository,
+            elevation=wiring.elevation,
+        )
 
     def unit_of_work(self) -> UnitOfWork:
         factory = self.wiring.uow_factory
@@ -172,28 +206,10 @@ class Store:
         return pool.checkedout()
 
 
-def _build(ctx: ConfigContext, key: StoreKey) -> Store:
-    wiring = build_backend(SQLAlchemyStorePlugin(), ctx, notes.MODELS, store=key)
-    wiring.prepare_models(notes.MODELS)
-    container = LoomContainer()
-    wiring.repo_registration_module(container)
-    manager = container.resolve(store_binding(SessionManager, key))
-    repository = SQLAlchemyRepository(
-        manager, notes.Note, cursor_codec=container.resolve(CursorCodec)
-    )
-    return Store(
-        key=key,
-        wiring=wiring,
-        manager=manager,
-        notes=repository,
-        elevation=wiring.elevation,
-    )
-
-
 @asynccontextmanager
 async def _wired(ctx: ConfigContext) -> AsyncIterator[dict[StoreKey, Store]]:
     """Both stores built from one catalog, not started; their engines disposed after."""
-    stores = {key: _build(ctx, key) for key in STORES}
+    stores = {key: Store.from_config(ctx, key) for key in STORES}
     try:
         yield stores
     finally:

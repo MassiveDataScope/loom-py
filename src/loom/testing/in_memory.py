@@ -52,6 +52,7 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.record import (
     PrimaryKey,
+    RecordLayout,
     RecordWrites,
     ServerStamps,
 )
@@ -180,7 +181,7 @@ class InMemoryRepository(
         Raises:
             Conflict: When the entity's primary key or business key is already stored.
         """
-        entity = self._build_entity(data, self._creation_values(data))
+        (entity,) = self._build_entities((data,))
         self._refuse_collisions([entity])
         self._put(entity)
         return entity
@@ -204,8 +205,7 @@ class InMemoryRepository(
             Conflict: When a primary key or business key collides outside the
                 rows ``IGNORE`` skips; nothing is stored.
         """
-        values = [self._creation_values(item) for item in data]
-        entities = [self._build_entity(item, row) for item, row in zip(data, values, strict=True)]
+        entities = self._build_entities(data)
         if on_conflict is OnConflict.IGNORE:
             entities = self._without_known_targets(entities)
         self._refuse_collisions(entities)
@@ -232,13 +232,13 @@ class InMemoryRepository(
         entity = self._store.get(store_key)
         if entity is None:
             return None
-        current = msgspec.structs.asdict(entity)
+        current = RecordLayout.from_struct(type(entity)).to_values(entity)
         changes = {
             k: v
             for k, v in updates.items()
             if v is not None
             and v is not msgspec.UNSET
-            and k in current
+            and k in type(entity).__struct_fields__
             and k not in self._key.names
         }
         self._writes.refuse_key_change(changes)
@@ -295,22 +295,34 @@ class InMemoryRepository(
             for i, entity in enumerate(entities)
         ]
 
-    def _creation_values(self, data: Any) -> dict[str, Any]:
-        row = data
-        if not isinstance(data, (msgspec.Struct, Mapping)):
-            row = {
-                field.name: getattr(data, field.name, msgspec.UNSET)
-                for field in msgspec.structs.fields(self._entity_type)
-            }
-        return self._writes.creation_values(row)
+    def _command(self, data: Any) -> msgspec.Struct | Mapping[str, Any]:
+        if isinstance(data, (msgspec.Struct, Mapping)):
+            return data
+        return {
+            name: getattr(data, name, msgspec.UNSET) for name in self._entity_type.__struct_fields__
+        }
 
-    def _build_entity(self, data: Any, values: dict[str, Any]) -> T:
-        """Build the entity *data* creates, with the server stamps a store fills."""
-        if self._creator is None:
-            values = self._with_created_key(values)
-        else:
-            entity = self._creator(data, self._next_id)
-            values = self._writes.creation_values(entity)
+    def _build_entities(self, data: Sequence[Any]) -> list[T]:
+        creator = self._creator
+        if creator is None:
+            values = [self._creation_values(item) for item in data]
+            return [self._build_entity(self._with_auto_id(row)) for row in values]
+        for item in data:
+            self._writes.refuse_invalid_command(self._command(item))
+        return [
+            self._build_entity(self._writes.command_values(creator(item, self._next_id)))
+            for item in data
+        ]
+
+    def _creation_values(self, data: Any) -> dict[str, Any]:
+        command = self._command(data)
+        values = self._writes.creation_values(command)
+        if not isinstance(command, msgspec.Struct):
+            values = self._writes.with_derived_key(values)
+        return values
+
+    def _build_entity(self, values: dict[str, Any]) -> T:
+        """Build the entity from its prepared values and server stamps."""
         self._next_id += 1
         stamped = self._stamps.with_create_stamps(values, datetime.now(UTC))
         return to_struct(self._entity_type, stamped)
@@ -377,12 +389,8 @@ class InMemoryRepository(
                 )
             business_keys.add(business_key)
 
-    def _with_created_key(self, values: dict[str, Any]) -> dict[str, Any]:
-        """Keep entity fields and fill the derived or auto-increment id."""
-        fields = msgspec.structs.fields(self._entity_type)
-        values = self._writes.with_derived_key(
-            {field.name: values[field.name] for field in fields if field.name in values}
-        )
+    def _with_auto_id(self, values: dict[str, Any]) -> dict[str, Any]:
+        """Fill an omitted single-column id from the repository sequence."""
         match self._key.names:
             case (name,) if values.get(name) is None:
                 values[name] = self._next_id

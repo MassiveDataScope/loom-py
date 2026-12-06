@@ -5,8 +5,8 @@ from loom.core.stores.catalog import StoreKey
 
 AUDIT_STORE = StoreKey("audit")
 SQLITE_STORE = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}
-DEFAULT_STORE_RELATION_ERROR = (
-    r"Local\.children targets Remote in store 'audit', but the owner is in store 'default'"
+DEFAULT_STORE_MEMBERSHIP_ERROR = (
+    "Remote belongs to store 'audit', but compilation is for store 'default'"
 )
 
 

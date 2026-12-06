@@ -662,8 +662,6 @@ class MongoRepository(
         Every field that is not ``msgspec.UNSET`` is included, defaults too.
         """
         values = self._writes.creation_values(data)
-        if isinstance(data, msgspec.Struct):
-            values = self._writes.with_derived_key(values)
         return self._stored_columns(msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES))
 
     def _stored_columns(self, internal: dict[str, Any]) -> Document:

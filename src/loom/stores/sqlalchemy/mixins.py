@@ -170,10 +170,9 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         A struct includes scalar defaults and its derived id. Both input forms
         go through the model's relation write policy.
         """
-        writes = RecordWrites(self.model)
-        values = writes.creation_values(data)
+        values = RecordWrites(self.model).creation_values(data)
         if isinstance(data, msgspec.Struct):
-            return self._checked_columns(to_column_value(writes.with_derived_key(values)))
+            return self._checked_columns(to_column_value(values))
         return values
 
     def _checked_columns(self, values: dict[str, Any]) -> dict[str, Any]:

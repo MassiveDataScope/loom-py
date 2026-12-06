@@ -2,12 +2,10 @@
 
 from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import asynccontextmanager
-from decimal import Decimal
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
 
-import msgspec
 import pytest
 from sqlalchemy import ForeignKeyConstraint, MetaData, event
 from sqlalchemy.exc import InvalidRequestError
@@ -19,7 +17,6 @@ from loom.core.errors import InvalidUse
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository import CursorCodec
-from loom.core.stores.repository.repository import RepositoryWrite
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.sqlalchemy.core_model import CoreModel
@@ -353,33 +350,51 @@ def mongo_relation_repository() -> MongoRepository[_doubles.ScopedReceipt, int]:
 
 
 @pytest.fixture
-def dynamo_relation_repository(mocked_aws: None) -> DynamoDBRepository[_doubles.Request, int]:
-    table = MotoTable.create(moto_client("dynamodb"), "requests")
-    return DynamoDBRepository(table.client, "requests", _doubles.Request)
+def tagged_request() -> _doubles.TaggedRequest:
+    return make(_doubles.TaggedRequest, id=91, requester_id=2, approver_id=2)
 
 
 @pytest.fixture
-def memory_relation_repository() -> InMemoryRepository[_doubles.Request]:
-    def create(row: _doubles.Request, _: int) -> _doubles.Request:
-        assert row.approver is msgspec.UNSET
-        return row
+def dynamo_request_table(mocked_aws: None) -> MotoTable:
+    return MotoTable.create(moto_client("dynamodb"), "requests")
 
-    return InMemoryRepository(_doubles.Request, creator=create)
+
+@pytest.fixture
+def dynamo_relation_repository(
+    dynamo_request_table: MotoTable,
+) -> DynamoDBRepository[_doubles.Request, int]:
+    return DynamoDBRepository(
+        dynamo_request_table.client, dynamo_request_table.name, _doubles.Request
+    )
+
+
+@pytest.fixture
+def memory_relation_batch() -> tuple[_doubles.Request, _doubles.Request]:
+    return (
+        make(_doubles.Request, id=1),
+        make(_doubles.Request, id=2, approver=make(_doubles.Customer)),
+    )
+
+
+@pytest.fixture
+def memory_creator() -> _doubles.RequestCreator:
+    return _doubles.RequestCreator()
+
+
+@pytest.fixture
+def memory_relation_repository(
+    memory_creator: _doubles.RequestCreator,
+) -> InMemoryRepository[_doubles.Request]:
+    return InMemoryRepository(_doubles.Request, creator=memory_creator)
 
 
 @pytest.fixture(
-    params=[pytest.param("sqlalchemy", id="sqlalchemy"), pytest.param("memory", id="memory")]
+    params=[
+        pytest.param({}, id="default"),
+        pytest.param({"creator": lambda row, _: row}, id="custom"),
+    ]
 )
-async def price_repository(
+def memory_assignment_repository(
     request: pytest.FixtureRequest,
-    seeded_relations: _doubles.SeededRelations,
-    sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
-) -> RepositoryWrite[_doubles._DeclaredPriceItem, Any, Any, int]:
-    model = _doubles._DeclaredPriceItem
-    values = {"id": 1, "annotated": Decimal("12"), "unbounded": Decimal("7")}
-    if request.param == "sqlalchemy":
-        await seeded_relations.seed(model, [(model, values)])
-        return sql_repository_for(model)
-    repository = InMemoryRepository(model)
-    repository.seed(make(model, **values))
-    return repository
+) -> InMemoryRepository[_doubles.Assignment]:
+    return InMemoryRepository(_doubles.Assignment, **request.param)

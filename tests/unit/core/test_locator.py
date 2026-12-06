@@ -16,7 +16,7 @@ from loom.core.stores.event import StoresKey
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.rls import SchemaNames
-from tests.unit.core.locator_fixtures.cross_store import DEFAULT_STORE_RELATION_ERROR
+from tests.unit.core.locator_fixtures.cross_store import DEFAULT_STORE_MEMBERSHIP_ERROR
 
 SCOPED_MODULE = "tests.integration.agnosticism.notes"
 PLAIN_MODULE = "tests.unit.core.locator_fixtures.plain"
@@ -475,7 +475,7 @@ class TestStoreSchemaMetadata:
     ) -> None:
         with pytest.raises(
             InvalidType,
-            match=DEFAULT_STORE_RELATION_ERROR,
+            match=DEFAULT_STORE_MEMBERSHIP_ERROR,
         ):
             StoreSchema.from_config(cross_store_config)
 
