@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from decimal import Decimal
 from functools import partial
 from operator import itemgetter
 from typing import Any, cast
@@ -24,6 +25,7 @@ from loom.core.model import (
     ScopedField,
 )
 from loom.core.model.types import Integer
+from loom.core.stores.repository.repository import RepositoryWrite
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.sqlalchemy.core_model import CoreModel
@@ -1334,11 +1336,14 @@ class TestRepositoryRelationValues:
 
         assert await memory_relation_repository.get_by_id(1) is None
 
-    async def test_memory_drops_empty_relations(
-        self, memory_relation_repository: InMemoryRepository[_doubles.Request]
-    ) -> None:
-        row = await memory_relation_repository.create(make(_doubles.Request, approver=[]))
+    async def test_memory_passes_the_original_command_to_the_creator(self) -> None:
+        command = make(_doubles.Request, approver=[])
 
+        def create(row: _doubles.Request, _: int) -> _doubles.Request:
+            assert row is command
+            return row
+
+        row = await InMemoryRepository(_doubles.Request, creator=create).create(command)
         assert row.approver is msgspec.UNSET
 
     @pytest.mark.usefixtures("unscoped_group")
@@ -1386,3 +1391,14 @@ class TestRepositoryRelationValues:
         row = await sql_repository_for(_doubles.Assignment).update(29, patch)
 
         assert row.code == 31
+
+
+class TestRepositoryPatchDefaults:
+    async def test_updates_only_the_fields_sent_by_the_patch(
+        self, price_repository: RepositoryWrite[_doubles._DeclaredPriceItem, Any, Any, int]
+    ) -> None:
+        patch = make(_doubles.PricePatch, field=Decimal("3.25"))
+
+        row = await price_repository.update(1, patch)
+
+        assert (row.field, row.unbounded) == (Decimal("3.25"), Decimal("7"))

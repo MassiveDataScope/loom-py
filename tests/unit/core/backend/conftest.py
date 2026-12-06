@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
@@ -18,6 +19,7 @@ from loom.core.errors import InvalidUse
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository import CursorCodec
+from loom.core.stores.repository.repository import RepositoryWrite
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.sqlalchemy.core_model import CoreModel
@@ -363,3 +365,21 @@ def memory_relation_repository() -> InMemoryRepository[_doubles.Request]:
         return row
 
     return InMemoryRepository(_doubles.Request, creator=create)
+
+
+@pytest.fixture(
+    params=[pytest.param("sqlalchemy", id="sqlalchemy"), pytest.param("memory", id="memory")]
+)
+async def price_repository(
+    request: pytest.FixtureRequest,
+    seeded_relations: _doubles.SeededRelations,
+    sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+) -> RepositoryWrite[_doubles._DeclaredPriceItem, Any, Any, int]:
+    model = _doubles._DeclaredPriceItem
+    values = {"id": 1, "annotated": Decimal("12"), "unbounded": Decimal("7")}
+    if request.param == "sqlalchemy":
+        await seeded_relations.seed(model, [(model, values)])
+        return sql_repository_for(model)
+    repository = InMemoryRepository(model)
+    repository.seed(make(model, **values))
+    return repository

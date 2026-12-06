@@ -28,7 +28,7 @@ from loom.core.stores.repository import (
     QuerySpec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.repository.record import PrimaryKey, RecordWrites, WriteOperation
+from loom.core.stores.repository.record import PrimaryKey, RecordWrites
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
@@ -159,7 +159,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
 
     def _serialize_input(self, data: msgspec.Struct | dict[str, Any]) -> dict[str, Any]:
         """Prepare a patch and encode its SQL column values."""
-        values = RecordWrites(self.model).values_to_write(data, WriteOperation.UPDATE)
+        values = RecordWrites(self.model).update_values(data)
         if isinstance(data, msgspec.Struct):
             return self._checked_columns(to_column_value(values))
         return values
@@ -171,7 +171,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         go through the model's relation write policy.
         """
         writes = RecordWrites(self.model)
-        values = writes.values_to_write(data, WriteOperation.CREATE)
+        values = writes.creation_values(data)
         if isinstance(data, msgspec.Struct):
             return self._checked_columns(to_column_value(writes.with_derived_key(values)))
         return values

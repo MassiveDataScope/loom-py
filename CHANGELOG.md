@@ -83,6 +83,10 @@
   `create_many` and `update`. Any other relation value raises `InvalidUse`
   naming the offending field and the write route. The many-to-one diagnostic
   names the relation's declared foreign key when present.
+  Struct updates use the fields msgspec sends, honoring renamed fields and its
+  default omission rules while preserving the original field values.
+  In-memory creation hooks receive the original command after relation
+  validation. The same relation policy applies to the entity the hook returns.
   **Migration:** Send only column values in write commands. Set the owner's
   foreign-key column, write children directly, or write association rows to
   change membership.

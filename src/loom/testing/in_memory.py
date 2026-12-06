@@ -54,7 +54,6 @@ from loom.core.stores.repository.record import (
     PrimaryKey,
     RecordWrites,
     ServerStamps,
-    WriteOperation,
 )
 
 T = TypeVar("T", bound=msgspec.Struct)
@@ -228,7 +227,7 @@ class InMemoryRepository(
         Returns:
             The updated entity, or ``None`` if no entity has that id.
         """
-        updates = self._writes.values_to_write(data, WriteOperation.UPDATE)
+        updates = self._writes.update_values(data)
         store_key = self._key.values_of(obj_id)
         entity = self._store.get(store_key)
         if entity is None:
@@ -303,20 +302,15 @@ class InMemoryRepository(
                 field.name: getattr(data, field.name, msgspec.UNSET)
                 for field in msgspec.structs.fields(self._entity_type)
             }
-        return self._writes.values_to_write(row, WriteOperation.CREATE)
+        return self._writes.creation_values(row)
 
     def _build_entity(self, data: Any, values: dict[str, Any]) -> T:
         """Build the entity *data* creates, with the server stamps a store fills."""
         if self._creator is None:
             values = self._with_created_key(values)
         else:
-            if isinstance(data, msgspec.Struct):
-                omitted = dict.fromkeys(set(data.__struct_fields__) - values.keys(), msgspec.UNSET)
-                data = msgspec.structs.replace(data, **omitted)
-            elif isinstance(data, Mapping):
-                data = values
             entity = self._creator(data, self._next_id)
-            values = self._writes.values_to_write(entity, WriteOperation.CREATE)
+            values = self._writes.creation_values(entity)
         self._next_id += 1
         stamped = self._stamps.with_create_stamps(values, datetime.now(UTC))
         return to_struct(self._entity_type, stamped)

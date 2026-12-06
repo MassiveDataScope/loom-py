@@ -68,7 +68,6 @@ from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
     RecordWrites,
     ServerStamps,
-    WriteOperation,
 )
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
@@ -470,7 +469,7 @@ class MongoRepository(
             Conflict: If the change repeats the fields of another document
                 under a unique index.
         """
-        values = self._writes.values_to_write(data, WriteOperation.UPDATE)
+        values = self._writes.update_values(data)
         key = self._key(obj_id)
         session = self._write_session()
         internal = self._stored_columns(msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES))
@@ -662,7 +661,7 @@ class MongoRepository(
 
         Every field that is not ``msgspec.UNSET`` is included, defaults too.
         """
-        values = self._writes.values_to_write(data, WriteOperation.CREATE)
+        values = self._writes.creation_values(data)
         if isinstance(data, msgspec.Struct):
             values = self._writes.with_derived_key(values)
         return self._stored_columns(msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES))

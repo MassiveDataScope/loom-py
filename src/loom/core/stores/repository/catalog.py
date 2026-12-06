@@ -35,7 +35,7 @@ class RepositoryCatalog:
         self._stores = tuple(models)
         self._tables: dict[str, dict[StoreKey, type[BaseModel]]] = {}
         for store, served in models.items():
-            for table, model in StoreModels(store, served).validate_and_index_tables().items():
+            for table, model in StoreModels(store, served).index_by_table().items():
                 self._tables.setdefault(table, {})[store] = model
 
     @classmethod

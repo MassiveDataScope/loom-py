@@ -513,6 +513,11 @@ class _DeclaredPriceItem(BaseModel):
     unbounded: Annotated[Decimal, Numeric()] = Decimal("0")
 
 
+class PricePatch(msgspec.Struct, omit_defaults=True, rename={"field": "newPrice"}):
+    field: Decimal
+    unbounded: Decimal = Decimal("0")
+
+
 class SeededRelations:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -520,7 +525,7 @@ class SeededRelations:
     async def seed(
         self,
         model: type,
-        rows: list[tuple[type, dict[str, int | None]]],
+        rows: list[tuple[type, dict[str, Any]]],
         *other_models: type,
         metadata: MetaData | None = None,
     ) -> None:

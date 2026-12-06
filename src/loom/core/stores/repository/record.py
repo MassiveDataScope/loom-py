@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
 from typing import Any, ClassVar
 
 import msgspec
@@ -18,7 +17,7 @@ from loom.core.model.relation import Relation
 
 
 class RecordLayout:
-    """The write layout of one struct type, including its tag and patch defaults."""
+    """The field names and tag of one struct type."""
 
     _layouts: ClassVar[dict[type[msgspec.Struct], RecordLayout]] = {}
 
@@ -26,7 +25,7 @@ class RecordLayout:
         config = struct_type.__struct_config__
         self._tag = None if config.tag_field is None else (config.tag_field, config.tag)
         fields = msgspec.structs.fields(struct_type)
-        self._defaults = {field.name: field for field in fields} if config.omit_defaults else {}
+        self._field_names = {field.encode_name: field.name for field in fields}
 
         self._unsettable = tuple(
             field.name
@@ -57,24 +56,19 @@ class RecordLayout:
             values[self._tag[0]] = self._tag[1]
         return values
 
-    def omit_patch_defaults(self, values: dict[str, Any]) -> None:
-        """Drop scalar defaults the struct omits on the wire."""
-        for name, field in self._defaults.items():
-            value = values.get(name, msgspec.NODEFAULT)
-            if value is msgspec.NODEFAULT:
-                continue
-            factory = field.default_factory
-            if value is field.default or (
-                factory in (list, dict, set) and type(value) is factory and not value
-            ):
-                del values[name]
-
-
-class WriteOperation(StrEnum):
-    """The write routes with distinct handling for scalar defaults."""
-
-    CREATE = "create"
-    UPDATE = "update"
+    def sent_values(self, row: msgspec.Struct) -> dict[str, Any]:
+        """Return the original values of the fields msgspec sends."""
+        if type(row).__struct_config__.array_like:
+            return self.to_values(row)
+        encoded = msgspec.to_builtins(row)
+        values = {
+            field_name: getattr(row, field_name)
+            for encode_name in encoded
+            if (field_name := self._field_names.get(encode_name)) is not None
+        }
+        if self._tag is not None:
+            values[self._tag[0]] = self._tag[1]
+        return values
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,24 +77,31 @@ class RecordWrites:
 
     model: type
 
-    def values_to_write(
-        self, row: msgspec.Struct | Mapping[str, Any], operation: WriteOperation
-    ) -> dict[str, Any]:
-        """Read a write command once, discarding omitted relations and refusing real values."""
-        layout = None
-        if isinstance(row, msgspec.Struct):
-            layout = RecordLayout.from_struct(type(row))
-            values = layout.to_values(row)
-        else:
-            values = {name: value for name, value in row.items() if value is not msgspec.UNSET}
+    def creation_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
+        """Return writable column values for creation, including scalar defaults."""
+        values = (
+            RecordLayout.from_struct(type(row)).to_values(row)
+            if isinstance(row, msgspec.Struct)
+            else dict(row)
+        )
+        return self._without_relations(values)
+
+    def update_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
+        """Return writable column values sent by a patch."""
+        values = (
+            RecordLayout.from_struct(type(row)).sent_values(row)
+            if isinstance(row, msgspec.Struct)
+            else dict(row)
+        )
+        return self._without_relations(values)
+
+    def _without_relations(self, values: dict[str, Any]) -> dict[str, Any]:
         for name, relation in ModelDeclaration(self.model).relations.items():
             value = values.pop(name, msgspec.UNSET)
             if value is msgspec.UNSET or value is None or (isinstance(value, list) and not value):
                 continue
             raise self._relation_error(name, relation)
-        if layout is not None and operation is WriteOperation.UPDATE:
-            layout.omit_patch_defaults(values)
-        return values
+        return {name: value for name, value in values.items() if value is not msgspec.UNSET}
 
     def _relation_error(self, name: str, relation: Relation) -> InvalidUse:
         match relation.cardinality:

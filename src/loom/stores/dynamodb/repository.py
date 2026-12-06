@@ -47,7 +47,6 @@ from loom.core.stores.repository import (
 from loom.core.stores.repository.record import (
     RecordWrites,
     ServerStamps,
-    WriteOperation,
 )
 from loom.core.stores.uow.coordinator import Participant
 from loom.core.stores.uow.scope import InvocationScope, current_scope
@@ -207,7 +206,7 @@ class DynamoDBRepository(
         ``None`` when no item exists for ``obj_id`` — whether detected by the
         initial read or by the conditional write losing the race.
         """
-        values = self._writes.values_to_write(data, WriteOperation.UPDATE)
+        values = self._writes.update_values(data)
         self._check_write()
         response = await run_in_executor(
             self._executor,
@@ -338,7 +337,7 @@ class DynamoDBRepository(
         Every field that is not ``msgspec.UNSET`` is included, defaults too, and
         a ``ServerDefault.NOW`` field left empty holds the current UTC time.
         """
-        values = self._writes.values_to_write(data, WriteOperation.CREATE)
+        values = self._writes.creation_values(data)
         if isinstance(data, msgspec.Struct):
             values = self._writes.with_derived_key(values)
         stamped = self._stamps.with_create_stamps(values, datetime.now(UTC))
