@@ -20,11 +20,11 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, NewType, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Generic, NewType, TypeVar
 
 from loom.core.config import (
     ConfigContext,
@@ -35,6 +35,7 @@ from loom.core.config import (
 )
 from loom.core.config.loader import convert_section
 from loom.core.connections import ConnectionSettings
+from loom.core.errors import InvalidType
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.plugins.entrypoints import registered_names
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
     from loom.core.stores.plugin import StorePlugin
 
 T = TypeVar("T")
+ModelType = TypeVar("ModelType", bound=type)
 
 StoreKey = NewType("StoreKey", str)
 """Name of a store: the ``<name>`` of its ``stores.<name>`` section."""
@@ -320,27 +322,37 @@ class StoreCatalog:
 
 
 @dataclass(frozen=True, slots=True)
-class StoreModels:
+class StoreModels(Generic[ModelType]):
     """The models served by one store and their table names."""
 
     store: StoreKey
-    models: Sequence[type[BaseModel]]
+    models: Sequence[ModelType]
 
-    def index_by_table(self) -> dict[str, type[BaseModel]]:
+    def index_by_table(self) -> dict[str, ModelType]:
         """Index the models by table.
 
         Raises:
             ConfigError: If two distinct models serve the same table.
         """
-        return dict(self._unique_table_entries())
+        by_table: dict[str, ModelType] = {}
+        self._index_tables(by_table)
+        return by_table
 
     def refuse_duplicate_tables(self) -> None:
         """Refuse two distinct models serving the same table in this store."""
-        for _ in self._unique_table_entries():
-            pass
+        self._index_tables({})
 
-    def _unique_table_entries(self) -> Iterator[tuple[str, type[BaseModel]]]:
-        by_table: dict[str, type[BaseModel]] = {}
+    def require_membership(self) -> None:
+        """Refuse a model outside this compilation's supplied store."""
+        for model in self.models:
+            model_store = store_of(model)
+            if model_store != self.store:
+                raise InvalidType(
+                    f"{model.__name__} belongs to store {model_store!r}, "
+                    f"but compilation is for store {self.store!r}"
+                )
+
+    def _index_tables(self, by_table: dict[str, ModelType]) -> None:
         for model in self.models:
             table = ModelDeclaration(model).table_name
             previous = by_table.setdefault(table, model)
@@ -349,7 +361,6 @@ class StoreModels:
                     f"Store {self.store!r} serves table {table!r} twice: "
                     f"{qualified_name(previous)} and {qualified_name(model)}"
                 )
-            yield table, model
 
 
 def store_of(model: type[Any]) -> StoreKey:

@@ -210,6 +210,21 @@ async def request_rows(seeded_relations: _doubles.SeededRelations) -> None:
 
 
 @pytest.fixture
+async def write_order_row(seeded_relations: _doubles.SeededRelations) -> None:
+    await seeded_relations.seed(_doubles.WriteOrder, [(_doubles.WriteOrder, {"id": 1})])
+
+
+@pytest.fixture
+def memory_write_order() -> InMemoryRepository[_doubles.WriteOrder]:
+    return InMemoryRepository(_doubles.WriteOrder)
+
+
+@pytest.fixture
+def memory_write_listing() -> InMemoryRepository[_doubles.WriteListing]:
+    return InMemoryRepository(_doubles.WriteListing)
+
+
+@pytest.fixture
 def warehouse_metadata() -> MetaData:
     return MetaData(schema="warehouse")
 
@@ -347,6 +362,41 @@ def mongo_relation_repository() -> MongoRepository[_doubles.ScopedReceipt, int]:
     return MongoRepository(
         _doubles.ScopedReceipt, FakeCollection(), cursor_codec=CursorCodec(signing="ephemeral")
     )
+
+
+@pytest.fixture(
+    params=[
+        pytest.param("sqlalchemy", id="sqlalchemy"),
+        pytest.param("mongo", id="mongo"),
+        pytest.param("dynamodb", id="dynamodb"),
+        pytest.param("memory", id="memory"),
+    ]
+)
+def scope_only_repository(
+    request: pytest.FixtureRequest,
+    accounts: None,
+    sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+    mocked_aws: None,
+) -> Any:
+    model = _doubles.AccountReceipt
+    match request.param:
+        case "sqlalchemy":
+            return sql_repository_for(model)
+        case "mongo":
+            return MongoRepository(
+                model, FakeCollection(), cursor_codec=CursorCodec(signing="ephemeral")
+            )
+        case "dynamodb":
+            client = moto_client("dynamodb")
+            client.create_table(
+                TableName="account_receipts",
+                KeySchema=[{"AttributeName": "tenant", "KeyType": "HASH"}],
+                AttributeDefinitions=[{"AttributeName": "tenant", "AttributeType": "N"}],
+                BillingMode="PAY_PER_REQUEST",
+            )
+            return DynamoDBRepository(client, "account_receipts", model)
+        case _:
+            return InMemoryRepository(model)
 
 
 @pytest.fixture

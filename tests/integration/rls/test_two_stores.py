@@ -157,6 +157,12 @@ class _AuditNoteEvent(notes.NoteEvent):
     __store__ = AUDIT
 
 
+_STORE_MODELS = {
+    DEFAULT_STORE: notes.MODELS,
+    AUDIT: (_AuditNote, _AuditNoteItem, _AuditNoteEvent),
+}
+
+
 @dataclass(frozen=True)
 class Store:
     """One store as its backend wires it: the wiring, its session manager and a repository."""
@@ -168,15 +174,17 @@ class Store:
     elevation: StoreElevation | None
 
     @classmethod
-    def from_config(cls, ctx: ConfigContext, key: StoreKey) -> Store:
-        models = (_AuditNote, _AuditNoteItem, _AuditNoteEvent) if key == AUDIT else notes.MODELS
+    def from_config(
+        cls, ctx: ConfigContext, key: StoreKey, note_model: type[notes.Note], *related_models: type
+    ) -> Store:
+        models = (note_model, *related_models)
         wiring = build_backend(SQLAlchemyStorePlugin(), ctx, models, store=key)
         wiring.prepare_models(models)
         container = LoomContainer()
         wiring.repo_registration_module(container)
         manager = container.resolve(store_binding(SessionManager, key))
         repository = SQLAlchemyRepository(
-            manager, models[0], cursor_codec=container.resolve(CursorCodec)
+            manager, note_model, cursor_codec=container.resolve(CursorCodec)
         )
         return cls(
             key=key,
@@ -209,7 +217,7 @@ class Store:
 @asynccontextmanager
 async def _wired(ctx: ConfigContext) -> AsyncIterator[dict[StoreKey, Store]]:
     """Both stores built from one catalog, not started; their engines disposed after."""
-    stores = {key: Store.from_config(ctx, key) for key in STORES}
+    stores = {key: Store.from_config(ctx, key, *_STORE_MODELS[key]) for key in STORES}
     try:
         yield stores
     finally:

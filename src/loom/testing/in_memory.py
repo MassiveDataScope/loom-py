@@ -52,7 +52,6 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.record import (
     PrimaryKey,
-    RecordLayout,
     RecordWrites,
     ServerStamps,
 )
@@ -70,10 +69,10 @@ class InMemoryRepository(
     ``delete``, ``list_paginated``) without any database dependency.
 
     The ``create`` method derives entity fields from the command automatically
-    when no ``creator`` callable is provided: fields present on the command
-    are copied to the entity, and the id field is the one the model derives from
-    its business key, else the command's when it carries one, else an internal
-    auto-increment counter's; a ``creator`` fills the id itself. As the SQL store's
+    when no ``creator`` callable is provided: fields with matching internal names
+    are copied to the entity. Struct commands derive an id from their business
+    key when the model declares one. Otherwise, creation uses the supplied id
+    or the repository's counter. A ``creator`` fills the id itself. As the SQL store's
     server defaults do, a ``NOW`` field the command, or the ``creator``'s entity,
     leaves unset or ``None`` holds the current UTC time, and every update stamps
     the ``NOW`` on-update fields.
@@ -232,19 +231,14 @@ class InMemoryRepository(
         entity = self._store.get(store_key)
         if entity is None:
             return None
-        current = RecordLayout.from_struct(type(entity)).to_values(entity)
         changes = {
             k: v
             for k, v in updates.items()
-            if v is not None
-            and v is not msgspec.UNSET
-            and k in type(entity).__struct_fields__
-            and k not in self._key.names
+            if v is not None and k in type(entity).__struct_fields__ and k not in self._key.names
         }
         self._writes.refuse_key_change(changes)
-        current.update(changes)
-        updated = to_struct(
-            self._entity_type, self._stamps.with_update_stamps(current, datetime.now(UTC))
+        updated = msgspec.structs.replace(
+            entity, **self._stamps.with_update_stamps(changes, datetime.now(UTC))
         )
         self._put(updated)
         return updated
@@ -315,11 +309,10 @@ class InMemoryRepository(
         ]
 
     def _creation_values(self, data: Any) -> dict[str, Any]:
-        command = self._command(data)
-        values = self._writes.creation_values(command)
-        if not isinstance(command, msgspec.Struct):
-            values = self._writes.with_derived_key(values)
-        return values
+        values = self._writes.creation_values(self._command(data))
+        return {
+            name: values[name] for name in self._entity_type.__struct_fields__ if name in values
+        }
 
     def _build_entity(self, values: dict[str, Any]) -> T:
         """Build the entity from its prepared values and server stamps."""

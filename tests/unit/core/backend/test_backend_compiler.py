@@ -1216,7 +1216,7 @@ _relation_operations = pytest.mark.parametrize(
 
 
 class TestRepositoryRelationValues:
-    @pytest.mark.usefixtures("assignment_rows", "request_rows", "accounts")
+    @pytest.mark.usefixtures("assignment_rows", "request_rows")
     @_relation_operations
     @pytest.mark.parametrize(
         ("model", "field", "value", "route"),
@@ -1249,13 +1249,6 @@ class TestRepositoryRelationValues:
                 "write `assignment_links` rows",
                 id="many-to-many",
             ),
-            pytest.param(
-                _doubles.AccountReceipt,
-                "account",
-                make(_doubles.Account, id=1),
-                "set `tenant`",
-                id="scope-only",
-            ),
         ],
     )
     async def test_sqlalchemy_refuses_relation_values(
@@ -1273,13 +1266,22 @@ class TestRepositoryRelationValues:
         with pytest.raises(InvalidUse, match=rf"{model.__name__}\.{field}.*{route}"):
             await write(repository, row)
 
+    @_relation_operations
+    async def test_repositories_refuse_scope_only_relation_values(
+        self, scope_only_repository: Any, write: Callable[..., Any]
+    ) -> None:
+        row = make(_doubles.AccountReceipt, account=make(_doubles.Account, id=1))
+
+        with pytest.raises(InvalidUse, match=r"AccountReceipt\.account.*set `tenant`"):
+            await write(scope_only_repository, row)
+
     @pytest.mark.usefixtures("memberships")
     async def test_sqlalchemy_names_the_child_table_for_an_untyped_relation(
         self,
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
     ) -> None:
         repository = sql_repository_for(_doubles.ScopedGroup)
-        patch = make(msgspec.defstruct("GroupUpdate", [("links", Any)]), links=[{}])
+        patch = make(_doubles.GroupUpdate, links=[{}])
 
         with pytest.raises(
             InvalidUse, match=r"ScopedGroup\.links.*write `scoped_memberships` rows"
@@ -1382,7 +1384,7 @@ class TestRepositoryRelationValues:
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
     ) -> None:
         customer = cast(Any, get_compiled(_doubles.Customer))(id=5)
-        patch = make(msgspec.defstruct("RequestUpdate", [("approver", Any)]), approver=customer)
+        patch = make(_doubles.RequestUpdate, approver=customer)
 
         with pytest.raises(InvalidUse, match=r"Request\.approver.*set `approver_id`"):
             await sql_repository_for(_doubles.Request).update(1, patch)
@@ -1394,7 +1396,7 @@ class TestRepositoryRelationValues:
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
         write: Callable[..., Any],
     ) -> None:
-        command = make(msgspec.defstruct("ArrayCommand", [("code", int)], array_like=True), code=31)
+        command = make(_doubles.ArrayCommand, code=31)
 
         with pytest.raises(InvalidUse, match="array-like structs cannot be write commands"):
             await write(sql_repository_for(_doubles.Assignment), command)
@@ -1413,15 +1415,63 @@ class TestRepositoryRelationValues:
         request = cast(Any, get_compiled(_doubles.Request))
         assert await relation_session.scalar(select(request.id).where(request.approver_id == 2))
 
-    @pytest.mark.usefixtures("request_rows")
-    async def test_sqlalchemy_writes_a_tag_when_the_column_is_declared(
-        self, sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]]
+    @pytest.mark.usefixtures("write_order_row")
+    @pytest.mark.parametrize(
+        ("value", "expected"), [pytest.param(99, 99, id="sent"), pytest.param(10, 17, id="omitted")]
+    )
+    async def test_sqlalchemy_uses_sent_fields_when_a_wire_tag_shares_their_name(
+        self,
+        sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
+        value: int,
+        expected: int,
     ) -> None:
-        patch = make(msgspec.defstruct("ApproverUpdate", [], tag=2, tag_field="approver_id"))
+        patch = make(_doubles.TaggedOrderUpdate, order_code=value)
 
-        row = await sql_repository_for(_doubles.Request).update(1, patch)
+        row = await sql_repository_for(_doubles.WriteOrder).update(1, patch)
 
-        assert row.approver_id == 2
+        assert row.order_code == expected
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            pytest.param(lambda repo, row: repo.create(row), id="create"),
+            pytest.param(lambda repo, row: repo.create_many([row]), id="create_many"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            pytest.param({"orderParts": [{"id": 2, "orderId": 1}]}, id="encoded-relation"),
+            pytest.param({"orderCode": 99}, id="encoded-column"),
+            pytest.param({"transport_only": True}, id="unknown"),
+        ],
+    )
+    async def test_memory_creation_uses_only_internal_field_names(
+        self,
+        memory_write_order: InMemoryRepository[_doubles.WriteOrder],
+        write: Callable[..., Any],
+        extra: dict[str, Any],
+    ) -> None:
+        await write(memory_write_order, {"id": 1, **extra})
+
+        row = await memory_write_order.get_by_id(1)
+        assert (row.order_code, row.order_parts) == (17, msgspec.UNSET)
+
+    async def test_memory_update_keeps_a_field_sharing_the_wire_tags_name(
+        self, memory_write_order: InMemoryRepository[_doubles.WriteOrder]
+    ) -> None:
+        memory_write_order.seed(make(_doubles.WriteOrder, id=1, order_code=17))
+
+        row = await memory_write_order.update(1, {"amount": 20})
+
+        assert (row.order_code, row.amount) == (17, 20)
+
+    async def test_memory_creation_keeps_the_mapping_key(
+        self, memory_write_listing: InMemoryRepository[_doubles.WriteListing]
+    ) -> None:
+        row = await memory_write_listing.create({"id": "supplied", "code": "listing"})
+
+        assert row.id == "supplied"
 
     async def test_dynamo_does_not_store_a_command_tag(
         self,
@@ -1461,16 +1511,16 @@ class TestRepositoryRelationValues:
 
         assert tuple(row.id for row in created) == (31, 32, 33)
 
-    @pytest.mark.usefixtures("assignment_rows")
-    async def test_sqlalchemy_update_refuses_a_tag_using_a_relation_key(
+    @pytest.mark.usefixtures("write_order_row")
+    async def test_sqlalchemy_update_ignores_a_wire_tag_named_like_a_relation(
         self,
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
     ) -> None:
-        repository = sql_repository_for(_doubles.Assignment)
-        patch = make(msgspec.defstruct("TaggedUpdate", [], tag="replace", tag_field="items"))
+        patch = make(_doubles.TaggedRelationUpdate, amount=20)
 
-        with pytest.raises(InvalidUse, match=r"Assignment\.items is read-only"):
-            await repository.update(1, patch)
+        row = await sql_repository_for(_doubles.WriteOrder).update(1, patch)
+
+        assert row.amount == 20
 
     @pytest.mark.usefixtures("assignment_rows")
     @pytest.mark.parametrize(

@@ -13,6 +13,7 @@ from loom.core.command import Command
 from loom.core.model import BaseModel, Cardinality, ColumnField, RelationField
 from loom.core.stores.repository.record import RecordLayout
 from loom.rest.autocrud import GeneratedCrud
+from loom.testing import make
 
 
 class _Shade(StrEnum):
@@ -137,11 +138,8 @@ class TestRecordLayout:
     ) -> None:
         assert RecordLayout.from_struct(struct_type).to_values(row) == values
 
-    def test_a_tagged_struct_keeps_its_tag_field(self) -> None:
-        assert RecordLayout.from_struct(_Tagged).to_values(_Tagged()) == {
-            "kind": "tagged",
-            "size": 1,
-        }
+    def test_a_tagged_struct_returns_only_its_fields(self) -> None:
+        assert RecordLayout.from_struct(_Tagged).to_values(make(_Tagged)) == {"size": 1}
 
     def test_a_derived_create_input_keeps_its_defaulted_fields(self) -> None:
         create_input: type[Any] = GeneratedCrud(_Tray).create_input()

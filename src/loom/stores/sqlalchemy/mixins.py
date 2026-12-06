@@ -53,6 +53,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
     model: type[Any]
     session_manager: SessionManager
     cursor_codec: CursorCodec
+    _writes: RecordWrites
     _sa_model: type[Any] | None = None
     _id_attrs: tuple[str, ...] | None = None
     _column_field_names: frozenset[str] | None = None
@@ -74,6 +75,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
                 f"Model {self.model.__name__} has not been compiled. "
                 f"Call compile_model() or compile_all() before creating a repository."
             )
+        self._writes = RecordWrites(self.model, encode_struct=self._checked_columns)
         self._sa_model = sa
         self._id_attrs = ModelDeclaration(self.model).id_attributes
         column_fields = ModelDeclaration(self.model).column_fields
@@ -159,10 +161,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
 
     def _serialize_input(self, data: msgspec.Struct | dict[str, Any]) -> dict[str, Any]:
         """Prepare a patch and encode its SQL column values."""
-        values = RecordWrites(self.model).update_values(data)
-        if isinstance(data, msgspec.Struct):
-            return self._checked_columns(to_column_value(values))
-        return values
+        return self._writes.update_values(data)
 
     def _creation_values(self, data: msgspec.Struct | dict[str, Any]) -> dict[str, Any]:
         """Return the column values to insert for *data*, keyed by internal field name.
@@ -170,14 +169,11 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         A struct includes scalar defaults and its derived id. Both input forms
         go through the model's relation write policy.
         """
-        values = RecordWrites(self.model).creation_values(data)
-        if isinstance(data, msgspec.Struct):
-            return self._checked_columns(to_column_value(values))
-        return values
+        return self._writes.creation_values(data)
 
     def _checked_columns(self, values: dict[str, Any]) -> dict[str, Any]:
         """Encode the JSON columns of *values* and check the time offsets of its columns."""
-        values = self._encode_json_columns(values)
+        values = self._encode_json_columns(to_column_value(values))
         sa_model = self._effective_sa_model
         names = (self._column_field_names or frozenset()).intersection(values)
         check_time_offsets(
@@ -726,7 +722,7 @@ class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
                 every key value.
         """
         serialized = self._serialize_input(data)
-        RecordWrites(self.model).refuse_key_change(serialized)
+        self._writes.refuse_key_change(serialized)
         id_attrs = self._effective_id_attributes
         values = {key: val for key, val in serialized.items() if key not in id_attrs}
         full_values = {**values, **(self._onupdate_columns or {})}

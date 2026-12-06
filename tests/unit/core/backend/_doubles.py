@@ -6,6 +6,7 @@ from datetime import date, time
 from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional, cast
+from uuid import UUID
 
 import msgspec
 from sqlalchemy import text
@@ -22,6 +23,7 @@ from loom.core.model import (
     ScopedField,
     TimestampedModel,
 )
+from loom.core.model.keys import BusinessKey, KeyHash
 from loom.core.model.types import Integer, Numeric, String
 from loom.core.projection.loaders import CountLoader, ExistsLoader, JoinFieldsLoader
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled, get_metadata
@@ -526,6 +528,53 @@ class TaggedRequest(msgspec.Struct, tag="request", tag_field="kind", rename="cam
     id: int
     requester_id: int
     approver_id: int
+
+
+class GroupUpdate(msgspec.Struct):
+    links: Any
+
+
+class RequestUpdate(msgspec.Struct):
+    approver: Any
+
+
+class ArrayCommand(msgspec.Struct, array_like=True):
+    code: int
+
+
+class TaggedRelationUpdate(msgspec.Struct, tag="replace", tag_field="order_parts"):
+    amount: int
+
+
+class TaggedOrderUpdate(
+    msgspec.Struct, tag="order-update", tag_field="order_code", rename="camel", omit_defaults=True
+):
+    order_code: int = 10
+
+
+class OrderPart(BaseModel):
+    __tablename__ = "write_order_parts"
+    id: int = ColumnField(primary_key=True)
+    order_id: int = ColumnField(foreign_key="write_orders.id")
+
+
+class WriteOrder(BaseModel, tag=99, tag_field="order_code", forbid_unknown_fields=True):
+    __tablename__ = "write_orders"
+    id: int = ColumnField(primary_key=True)
+    order_code: int = ColumnField(default=17)
+    amount: int = ColumnField(default=10)
+    order_parts: list[OrderPart] = RelationField(
+        foreign_key="write_order_parts.order_id", cardinality=Cardinality.ONE_TO_MANY
+    )
+
+
+class WriteListing(BaseModel):
+    __tablename__ = "write_listings"
+    __business_key__ = BusinessKey("code")
+    id: str = ColumnField(
+        primary_key=True, derived=KeyHash.uuid5(UUID("00000000-0000-0000-0000-000000000001"))
+    )
+    code: str = ColumnField()
 
 
 class SeededRelations:

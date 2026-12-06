@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar, cast
@@ -17,13 +17,12 @@ from loom.core.model.relation import Relation
 
 
 class RecordLayout:
-    """The field names and tag of one struct type."""
+    """The internal and encoded field names of one struct type."""
 
     _layouts: ClassVar[dict[type[msgspec.Struct], RecordLayout]] = {}
 
     def __init__(self, struct_type: type[msgspec.Struct]) -> None:
-        config = struct_type.__struct_config__
-        self._tag = None if config.tag_field is None else (config.tag_field, config.tag)
+        self._array_like = struct_type.__struct_config__.array_like
         fields = msgspec.structs.fields(struct_type)
         self._field_names = {field.encode_name: field.name for field in fields}
 
@@ -45,20 +44,17 @@ class RecordLayout:
         """Return the field values of *row* keyed by field name, ``UNSET`` fields left out.
 
         A field left at its default is included, whatever ``omit_defaults``
-        the struct declares, and a tagged struct carries its tag field. Values
-        are not converted.
+        the struct declares. Values are not converted.
         """
         values = msgspec.structs.asdict(row)
         for name in self._unsettable:
             if values[name] is msgspec.UNSET:
                 del values[name]
-        if self._tag is not None:
-            values[self._tag[0]] = self._tag[1]
         return values
 
     def write_values(self, row: msgspec.Struct) -> dict[str, Any]:
         """Read a write command's raw values before any encoding."""
-        if type(row).__struct_config__.array_like:
+        if self._array_like:
             raise InvalidUse("array-like structs cannot be write commands")
         return self.to_values(row)
 
@@ -67,7 +63,7 @@ class RecordLayout:
         return {
             name: values[name]
             for encoded in msgspec.to_builtins(row)
-            if (name := self._field_names.get(encoded, encoded)) in values
+            if (name := self._field_names.get(encoded)) in values
         }
 
 
@@ -76,43 +72,48 @@ class RecordWrites:
     """Prepare a model's column writes and refuse values for its read-only relations."""
 
     model: type
+    encode_struct: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def creation_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
         """Return writable column values for creation, with defaults and the struct's derived id."""
-        values = self.command_values(row)
-        return self.with_derived_key(values) if isinstance(row, msgspec.Struct) else values
+        values, layout = self._command(row)
+        if layout is None:
+            return values
+        derived = ModelKeys.derived_key(self.model)
+        return self._encode(derived.complete(values) if derived is not None else values)
 
     def update_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
         """Return writable column values sent by a patch."""
-        values = self.command_values(row)
-        if isinstance(row, msgspec.Struct):
-            return RecordLayout.from_struct(type(row)).sent_values(row, values)
-        return values
+        values, layout = self._command(row)
+        if layout is None:
+            return values
+        return self._encode(layout.sent_values(cast(msgspec.Struct, row), values))
 
     def command_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
         """Read an unencoded command and refuse values for read-only relations."""
-        values = self._raw_values(row)
-        self._drop_relations(values)
-        return {name: value for name, value in values.items() if value is not msgspec.UNSET}
+        values, _ = self._command(row)
+        return values
 
     def refuse_invalid_command(self, row: msgspec.Struct | Mapping[str, Any]) -> None:
         """Refuse an invalid write command before a creation hook receives it."""
-        self._drop_relations(self._raw_values(row))
+        self._command(row)
 
-    def _raw_values(self, row: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
+    def _command(
+        self, row: msgspec.Struct | Mapping[str, Any]
+    ) -> tuple[dict[str, Any], RecordLayout | None]:
         if isinstance(row, msgspec.Struct):
-            values = RecordLayout.from_struct(type(row)).write_values(row)
-            tag = type(row).__struct_config__.tag_field
-            if (
-                tag is not None
-                and tag not in cast(type[msgspec.Struct], self.model).__struct_fields__
-            ):
-                del values[tag]
+            layout = RecordLayout.from_struct(type(row))
+            values = layout.write_values(row)
         else:
+            layout = None
             values = dict(row)
-        return values
+        self._remove_empty_relations_or_refuse(values)
+        return {name: value for name, value in values.items() if value is not msgspec.UNSET}, layout
 
-    def _drop_relations(self, values: dict[str, Any]) -> None:
+    def _encode(self, values: dict[str, Any]) -> dict[str, Any]:
+        return self.encode_struct(values) if self.encode_struct is not None else values
+
+    def _remove_empty_relations_or_refuse(self, values: dict[str, Any]) -> None:
         for name, relation in ModelDeclaration(self.model).relations.items():
             value = values.pop(name, msgspec.UNSET)
             if value is msgspec.UNSET or value is None or (isinstance(value, list) and not value):
@@ -141,11 +142,6 @@ class RecordWrites:
                 rows = f"`{child}` rows" if child else "the related rows"
                 route = f"write {rows} with their repository"
         return InvalidUse(f"{self.model.__name__}.{name} is read-only; {route}")
-
-    def with_derived_key(self, values: dict[str, Any]) -> dict[str, Any]:
-        """Fill the id the model derives from its business key."""
-        derived = ModelKeys.derived_key(self.model)
-        return values if derived is None else derived.complete(values)
 
     def refuse_key_change(self, written: Iterable[str]) -> None:
         """Refuse an update that writes a field of a derived key."""

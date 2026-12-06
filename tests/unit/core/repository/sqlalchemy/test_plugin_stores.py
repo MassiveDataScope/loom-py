@@ -66,6 +66,7 @@ class _Entry(BaseModel, RowScoped):
 class ExplicitLocal(Local):
     __tablename__ = Local.__tablename__
     __store__ = _MAIN
+    has_children: bool = ProjectionField(loader=make(ExistsLoader, model=Remote), default=False)
 
 
 class UntypedLocal(BaseModel):
@@ -109,19 +110,18 @@ class AuditProjectionRequest(Request):
     )
 
 
+class ProjectionOnlyRequest(BaseModel):
+    __tablename__ = "projection_only_requests"
+    id: int = ColumnField(primary_key=True)
+    has_approver: bool = ProjectionField(loader=make(ExistsLoader, model=Remote), default=False)
+
+
 class AuditReceipt(BaseModel):
     __tablename__ = "audit_receipts"
     __store__ = AUDIT_STORE
     id: int = ColumnField(primary_key=True)
     parent_id: int = ColumnField(foreign_key="parents.id")
     parent: Local | None = RelationField(
-        foreign_key="parents.id", cardinality=Cardinality.MANY_TO_ONE
-    )
-
-
-class UntypedAuditReceipt(AuditReceipt):
-    __tablename__ = AuditReceipt.__tablename__
-    parent: dict[str, object] | None = RelationField(
         foreign_key="parents.id", cardinality=Cardinality.MANY_TO_ONE
     )
 
@@ -217,6 +217,14 @@ class TestBackendStores:
         ):
             compile_all(ExplicitLocal, metadata=MetaData())
 
+    def test_direct_compilation_checks_projections_before_resolving_untyped_relations(self) -> None:
+        with pytest.raises(
+            InvalidType,
+            match=r"LocalProjection\.has_children targets Remote in store 'audit', "
+            r"but the owner is in store 'main'",
+        ):
+            compile_all(LocalProjection, metadata=MetaData())
+
     def test_direct_compilation_accepts_an_unassigned_target(self) -> None:
         metadata = MetaData()
         compile_all(AuditReceipt, metadata=metadata)
@@ -230,15 +238,6 @@ class TestBackendStores:
             r"but the owner is in store 'main'",
         ):
             compile_all(UntypedLocal, Remote, metadata=MetaData())
-
-    def test_managed_compilation_checks_an_existing_resolved_target(self) -> None:
-        metadata = MetaData()
-        compile_all(Local, metadata=metadata)
-
-        with pytest.raises(
-            InvalidType, match=r"UntypedAuditReceipt\.parent targets Local in store 'default'"
-        ):
-            compile_all(UntypedAuditReceipt, store=AUDIT_STORE, metadata=metadata)
 
     def test_publication_checks_the_store_of_a_staged_model(self) -> None:
         metadata = MetaData()
@@ -258,29 +257,36 @@ class TestBackendStores:
             compile_all(MainAssignment, AuditLink, metadata=MetaData())
 
     @pytest.mark.parametrize(
-        "models",
+        ("models", "name"),
         [
-            pytest.param((Customer,), id="relation-free"),
-            pytest.param((Remote, Customer), id="mixed"),
-            pytest.param((Request,), id="related"),
+            pytest.param((Customer,), "Customer", id="relation-free"),
+            pytest.param((Remote, Customer), "Customer", id="mixed"),
+            pytest.param((Request,), "Request", id="related"),
         ],
     )
     def test_managed_compilation_refuses_models_outside_the_supplied_store(
-        self, models: tuple[type, ...]
+        self, models: tuple[type, ...], name: str
     ) -> None:
         metadata = MetaData()
 
         with pytest.raises(
             InvalidType,
-            match=rf"{models[-1].__name__} belongs to store 'default'.*for store 'audit'",
+            match=rf"{name} belongs to store 'default'.*for store 'audit'",
         ):
             compile_all(*models, store=AUDIT_STORE, metadata=metadata)
 
         assert not metadata.tables
 
-    def test_publication_checks_the_store_of_a_staged_projection(self) -> None:
+    @pytest.mark.parametrize(
+        "model",
+        [
+            pytest.param(AuditProjectionRequest, id="with-relation"),
+            pytest.param(ProjectionOnlyRequest, id="without-relation"),
+        ],
+    )
+    def test_publication_checks_the_store_of_a_staged_projection(self, model: type) -> None:
         metadata = MetaData()
-        compile_model(AuditProjectionRequest, metadata=metadata)
+        compile_model(model, metadata=metadata)
 
         with pytest.raises(InvalidType, match=DEFAULT_STORE_MEMBERSHIP_ERROR):
             compile_all(Customer, store=DEFAULT_STORE, metadata=metadata)

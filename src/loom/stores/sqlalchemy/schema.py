@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -73,7 +73,7 @@ from loom.core.projection.loaders import (
 )
 from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
-from loom.core.stores.catalog import StoreKey, store_of
+from loom.core.stores.catalog import StoreKey, StoreModels, store_of
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
 from loom.stores.sqlalchemy.loaders import SqlProjection
 from loom.stores.sqlalchemy.relations import (
@@ -235,15 +235,20 @@ class _Compilation:
             dependencies = candidate._compile_dependencies(classes)
             staged = self._staged_models()
             models = dict.fromkeys(dependencies) | staged
+            staged_projections = {cls: candidate._projection_dependencies(cls) for cls in staged}
             if store is not None:
-                staged_targets = {
-                    target: None
-                    for cls in staged
-                    if cls not in dependencies and ModelDeclaration(cls).relations
-                    for target in candidate._projection_dependencies(cls).values()
-                }
-                candidate._require_store(models | staged_targets, store)
-            ordered = _topological_sort(list(dependencies), dependencies)
+                targets = dict.fromkeys(
+                    target for links in staged_projections.values() for target in links.values()
+                )
+                StoreModels(store, tuple(models | targets)).require_membership()
+            for cls in models:
+                links = dependencies.get(cls, staged_projections.get(cls, {}))
+                for name, target in links.items():
+                    candidate.require_same_store(cls, target, name)
+            ordered = _topological_sort(
+                list(dependencies),
+                {cls: frozenset(links.values()) for cls, links in dependencies.items()},
+            )
             models_by_table = {
                 candidate.table_fullname(ModelDeclaration(cls).table_name): cls for cls in ordered
             }
@@ -252,8 +257,6 @@ class _Compilation:
 
             planned = candidate._plan_models(models)
             steps = {cls: planned[cls] for cls in staged | dict.fromkeys(ordered)}
-            if store is not None:
-                candidate._refuse_cross_store_external_relations(steps, models)
             mappings = {
                 cls: relations
                 for cls, relations in steps.items()
@@ -261,24 +264,12 @@ class _Compilation:
             }
             for cls, relations in steps.items():
                 if cls in dependencies or cls in mappings:
-                    if store is None:
-                        candidate._refuse_cross_store_projections(cls)
                     candidate._compile_core_model(cls, relations)
             candidate._map_models(mappings)
 
     def _staged_models(self) -> dict[type, None]:
         """Columns-only mappings awaiting a Core plan, in publication order."""
         return {cls: None for cls in self.compiled if cls not in self.core}
-
-    def _require_store(self, models: Iterable[type], store: StoreKey) -> None:
-        """Refuse a model outside the catalog store before registering tables."""
-        for model in models:
-            model_store = store_of(model)
-            if model_store != store:
-                raise InvalidType(
-                    f"{model.__name__} belongs to store {model_store!r}, "
-                    f"but compilation is for store {store!r}"
-                )
 
     def _plan_models(self, models: dict[type, None]) -> dict[type, dict[str, CoreRelationStep]]:
         steps: dict[type, dict[str, CoreRelationStep]] = {}
@@ -310,9 +301,9 @@ class _Compilation:
             self._attach_relations(cls, relations)
         registry.configure(cascade=True)
 
-    def _compile_dependencies(self, roots: tuple[type, ...]) -> dict[type, frozenset[type]]:
-        """Find relation and projection dependencies in discovery order."""
-        all_deps: dict[type, frozenset[type]] = {}
+    def _compile_dependencies(self, roots: tuple[type, ...]) -> dict[type, dict[str, type]]:
+        """Find named relation and projection edges in discovery order."""
+        all_deps: dict[type, dict[str, type]] = {}
         queue: deque[type] = deque(roots)
 
         while queue:
@@ -321,20 +312,20 @@ class _Compilation:
                 continue
             direct = self._collect_direct_deps(cls)
             all_deps[cls] = direct
-            queue.extend(dep for dep in direct if dep not in all_deps)
+            queue.extend(dep for dep in frozenset(direct.values()) if dep not in all_deps)
 
         return all_deps
 
-    def _collect_direct_deps(self, struct_cls: type) -> frozenset[type]:
+    def _collect_direct_deps(self, struct_cls: type) -> dict[str, type]:
         hints = AnnotatedClass(struct_cls).type_hints()
         declaration = ModelDeclaration(struct_cls)
         dependencies = {
-            model
+            name: model
             for name in declaration.relations
             if (model := Annotation(hints.get(name)).model_type()) is not None
             and ModelDeclaration(model).persistible_model is not None
         }
-        return frozenset(dependencies.union(self._projection_dependencies(struct_cls).values()))
+        return dependencies | self._projection_dependencies(struct_cls)
 
     def _projection_dependencies(self, owner: type) -> dict[str, type]:
         return {
@@ -344,28 +335,10 @@ class _Compilation:
             and ModelDeclaration(target).persistible_model is not None
         }
 
-    def _refuse_cross_store_projections(self, owner: type) -> None:
-        for name, target in self._projection_dependencies(owner).items():
-            self.require_same_store(owner, target, name)
-
-    def _refuse_cross_store_external_relations(
-        self, steps: dict[type, dict[str, CoreRelationStep]], batch: dict[type, None]
-    ) -> None:
-        """Check resolved links to previously published models outside the batch."""
-        for owner, relations in steps.items():
-            for name, step in relations.items():
-                secondary = step.secondary_table
-                association = self.models[secondary.fullname] if secondary is not None else None
-                for target in (step.related_struct, association):
-                    if target is not None and target not in batch:
-                        self._refuse_cross_store(owner, target, name)
-
     def require_same_store(self, owner: type, target: type, name: str) -> None:
         """Refuse a resolved dependency between models declaring different stores."""
-        if ModelDeclaration(owner).declares_store and ModelDeclaration(target).declares_store:
-            self._refuse_cross_store(owner, target, name)
-
-    def _refuse_cross_store(self, owner: type, target: type, name: str) -> None:
+        if not (ModelDeclaration(owner).declares_store and ModelDeclaration(target).declares_store):
+            return
         owner_store = store_of(owner)
         target_store = store_of(target)
         if target_store != owner_store:
