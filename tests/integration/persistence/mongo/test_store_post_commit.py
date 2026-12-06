@@ -126,23 +126,23 @@ class TestStorePostCommit:
         ran: list[str],
         error: type[BaseException] | None,
         stored: int,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         collection = mongo_client[mongo_database.name][f"entries_{uuid4().hex}"]
         # A transaction cannot create the collection implicitly on 4.2.
         await collection.database.create_collection(collection.name)
-        codec = CursorCodec(signing="ephemeral")
         entries = MongoRepository(
             _Entry,
             collection,
             session_provider=MongoSessions(mongo_client, AUDIT),
-            cursor_codec=codec,
+            cursor_codec=ephemeral_cursor_codec,
         )
         coordinator = OrderedCommits(
             {DEFAULT_STORE: SQLAlchemyUnitOfWorkFactory(sql), AUDIT: _Mongo(mongo_client, refuse)}
         )
         executor = UseCaseExecutor(UseCaseCompiler(), coordinator=coordinator)
         labels: list[str] = []
-        orders = SQLAlchemyRepository(sql, _Order, cursor_codec=codec)
+        orders = SQLAlchemyRepository(sql, _Order, cursor_codec=ephemeral_cursor_codec)
         use_case = _WriteOrderThenEntry(executor, orders, _WriteEntry(entries, labels))
 
         with nullcontext() if error is None else pytest.raises(error):

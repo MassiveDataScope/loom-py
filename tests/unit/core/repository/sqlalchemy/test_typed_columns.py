@@ -206,12 +206,12 @@ async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionM
 
 class TestJsonColumns:
     async def test_datetime_and_decimal_inside_a_json_column_round_trip(
-        self, session_manager: SessionManager
+        self, session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         repo: SQLAlchemyRepository[_Doc, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Doc,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
 
         created = await repo.create(_CreateDoc(stamped_at=_STAMP, meta=_META))
@@ -225,12 +225,12 @@ class TestJsonColumns:
 
 class TestEnumColumns:
     async def test_enum_values_are_stored_read_back_and_filtered_by_equality(
-        self, session_manager: SessionManager
+        self, session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         repo: SQLAlchemyRepository[_Case, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Case,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         created = await repo.create(_CreateCase(state=_State.CLOSED, level=_Level.HIGH))
         await repo.create(_CreateCase(state=_State.OPEN, level=_Level.LOW))
@@ -584,12 +584,12 @@ class TestLookupValues:
 
 class TestRelatedStructs:
     def test_output_renames_fields_of_a_loaded_related_struct(
-        self, session_manager: SessionManager
+        self, session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         repo: SQLAlchemyRepository[_Ticket, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Ticket,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         ticket_sa = get_compiled(_Ticket)
         customer_sa = get_compiled(_Customer)
@@ -603,22 +603,22 @@ class TestRelatedStructs:
         assert output.customer == _CustomerOut(id=7, full_name="Ann")
 
     async def test_dict_annotated_relation_has_the_same_keys_on_read_and_write(
-        self, session_manager: SessionManager
+        self, session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         tickets: SQLAlchemyRepository[_Ticket, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Ticket,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         customers: SQLAlchemyRepository[_Customer, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Customer,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         tags: SQLAlchemyRepository[_Tag, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Tag,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         customer = await customers.create(_CreateCustomer(full_name="Ann"))
         ticket = await tickets.create(_CreateTicket(customer_id=customer.id))
@@ -649,12 +649,16 @@ class TestFilterValues:
         ],
     )
     async def test_a_plain_enum_filter_value_matches_what_the_write_stored(
-        self, session_manager: SessionManager, op: FilterOp, value: Any
+        self,
+        session_manager: SessionManager,
+        op: FilterOp,
+        value: Any,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         repo: SQLAlchemyRepository[_Swatch, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Swatch,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         await repo.create(_CreateSwatch(shade=_Shade.LIGHT))
         dark = await repo.create(_CreateSwatch(shade=_Shade.DARK))
@@ -670,12 +674,16 @@ class TestFilterValues:
 
     @pytest.mark.parametrize(("field", "value"), [("shade", _Shade.DARK), ("noted_at", _STAMP)])
     def test_a_json_column_filter_binds_the_value_the_write_hands_sqlalchemy(
-        self, session_manager: SessionManager, field: str, value: Any
+        self,
+        session_manager: SessionManager,
+        field: str,
+        value: Any,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         repo: SQLAlchemyRepository[_Mark, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Mark,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         written = repo._serialize_input(_CreateMark(shade=_Shade.DARK, noted_at=_STAMP))[field]
 

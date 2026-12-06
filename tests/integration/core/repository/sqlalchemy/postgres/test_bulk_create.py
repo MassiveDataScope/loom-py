@@ -21,14 +21,9 @@ from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_regis
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.persistence import open_session_manager_at
 
+from ._doubles import AcmeBulkSku
+
 pytestmark = pytest.mark.integration
-
-
-class AcmeBulkSku(BaseModel):
-    __tablename__ = "loom_it_bulk_skus"
-
-    id: int = ColumnField(primary_key=True)
-    code: str = ColumnField(length=32, unique=True)
 
 
 class CreateSku(Command, frozen=True):
@@ -68,13 +63,6 @@ async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
 
 
 @pytest.fixture
-def skus(manager: SessionManager) -> SQLAlchemyRepository[AcmeBulkSku, int]:
-    return SQLAlchemyRepository(
-        session_manager=manager, model=AcmeBulkSku, cursor_codec=CursorCodec(signing="ephemeral")
-    )
-
-
-@pytest.fixture
 def mutations(monkeypatch: pytest.MonkeyPatch) -> list[MutationEvent]:
     events: list[MutationEvent] = []
     monkeypatch.setattr("loom.stores.sqlalchemy.mixins.record_mutation", events.append)
@@ -109,12 +97,12 @@ def statements(manager: SessionManager) -> Iterator[list[str]]:
 class TestPostgresCreateManyOrder:
     @pytest.mark.parametrize("on_conflict", list(OnConflict))
     async def test_generated_and_explicit_keys_keep_input_order(
-        self, manager: SessionManager, on_conflict: OnConflict
+        self, manager: SessionManager, on_conflict: OnConflict, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         tags: SQLAlchemyRepository[AcmeBulkTag, UUID] = SQLAlchemyRepository(
             session_manager=manager,
             model=AcmeBulkTag,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         explicit = UUID(int=1)
 

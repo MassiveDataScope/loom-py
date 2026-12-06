@@ -61,21 +61,22 @@ class TestManyToManyTargetKey:
     async def test_a_composite_key_target_is_joined_on_the_referenced_column(
         self,
         session_manager: SessionManager,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         devices = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Device,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         tags = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Tag,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         links = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_TagDevice,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         # Device "A" is (account 1, id 7) and "B" is (account 7, id 1): joining on the
         # first key column, account_id, would pick "B" for the link to device id 7.

@@ -19,11 +19,9 @@ class AcmeMongoLine(BaseModel):
 
 
 class TestMongoCompositeKey:
-    def test_a_composite_primary_key_is_refused(self) -> None:
+    def test_a_composite_primary_key_is_refused(self, ephemeral_cursor_codec: CursorCodec) -> None:
         collection = FakeCollection()
         with pytest.raises(
             ConfigError, match=r"AcmeMongoLine has the composite primary key \(order_id, id\)"
         ):
-            MongoRepository(
-                AcmeMongoLine, collection, cursor_codec=CursorCodec(signing="ephemeral")
-            )
+            MongoRepository(AcmeMongoLine, collection, cursor_codec=ephemeral_cursor_codec)

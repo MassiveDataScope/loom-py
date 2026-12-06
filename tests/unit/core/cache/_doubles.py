@@ -19,8 +19,13 @@ from uuid import UUID
 
 import msgspec
 
-from loom.core.cache import CacheConfig, CachedRepository, GenerationalDependencyResolver
+from loom.core.cache import (
+    CacheConfig,
+    CachedRepository,
+    GenerationalDependencyResolver,
+)
 from loom.core.cache.decorators import cache_query, cached
+from loom.core.command import Command
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
 from loom.core.model.introspection import ModelDeclaration
@@ -42,6 +47,7 @@ from loom.core.stores.repository.query import (
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.sqlalchemy.query_compiler import UnsafeFilterError
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import make
 from tests.unit.core._doubles import ExternalReview, RecordEvent
 from tests.unit.core.uow._coordinator_fakes import (
@@ -901,3 +907,45 @@ class ReadOnlyWidgetRepository:
 
     async def get_by_id(self, obj_id: int, profile: str = "default") -> AcmeCacheWidget | None:
         return next((row for row in self.rows if row.id == obj_id), None)
+
+
+_Key = tuple[int, int]
+
+
+# Account 7 holds two rows, so the first key column alone repeats.
+_KEYS: list[_Key] = [(7, 1), (7, 2), (8, 1)]
+
+
+class AcmeCachedEntry(BaseModel):
+    __tablename__ = "cached_composite_entries"
+
+    account_id: int = ColumnField(primary_key=True)
+    id: int = ColumnField(primary_key=True)
+    rank: int = ColumnField()
+
+
+class AcmeCreateEntry(Command, frozen=True):
+    account_id: int
+    id: int
+    rank: int
+
+
+class AcmePatchEntry(Command, frozen=True):
+    rank: int
+
+
+class _EntryRepository(SQLAlchemyRepository[AcmeCachedEntry, _Key]):
+    @cache_query(scope="entity")
+    async def rank_of(self, key: _Key) -> int:
+        entry = await self.get_by_id(key)
+        return -1 if entry is None else entry.rank
+
+
+_Cached = CachedRepository[AcmeCachedEntry, AcmeCreateEntry, AcmePatchEntry, _Key]
+
+
+class AcmeCompositeCacheEnv(NamedTuple):
+    wrapper: _Cached
+    backend: CountingCacheStore
+    resolver: GenerationalDependencyResolver
+    statements: list[str]

@@ -102,6 +102,13 @@
   foreign-key column, write children directly, or write association rows to
   change membership.
 
+- **model:** Frozen struct subclasses with no `__post_init__` declaration inherit the
+  hook Python lookup selects when it is a Loom hook.
+  When lookup selects a foreign hook or finds no hook, Loom uses its redaction-only
+  fallback. Inherited Loom hooks check redaction on the concrete subclass. Constructors
+  and decoders can now reject previously accepted input through an ancestor's validator.
+  **Migration:** Supply values that satisfy inherited validators when constructing or decoding a subclass.
+
 - **stores:** Registered bindings follow explicit model order, followed by any remaining
   registered models in the store's model order.
   **Migration:** Replace `build_repository_registration_module` with

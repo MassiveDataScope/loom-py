@@ -37,8 +37,13 @@ from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWork
 from loom.testing import make
 from tests.unit.core.repository.contract import conftest as contract
 from tests.unit.core.repository.contract._doubles import STANDARD_CAPABILITIES
-from tests.unit.core.repository.contract.conftest import AcmeContractOrder, BackendCase
+from tests.unit.core.repository.contract.conftest import (
+    AcmeContractOrder,
+    BackendCase,
+)
 from tests.unit.core.repository.mongo.conftest import Article
+
+from ._doubles import AUDIT, Event, _Audit, _Commands
 
 URI_ENV_VAR = "LOOM_MONGO_IT_URI"
 DEFAULT_URI = "mongodb://localhost:27017/?replicaSet=rs0"
@@ -102,16 +107,23 @@ async def mongo_client(mongo_database: _SessionDatabase) -> AsyncIterator[AsyncM
         await client.close()
 
 
+@pytest.fixture
 def repository_over(
-    client: AsyncMongoClient[Any], collection: AsyncCollection[Any], model: type[BaseModel]
-) -> MongoRepository[Any, Any]:
-    """The repository of *model* over *collection*, its sessions from *client*."""
-    return MongoRepository(
-        model,
-        collection,
-        session_provider=MongoSessions(client, store=DEFAULT_STORE),
-        cursor_codec=CursorCodec(signing="ephemeral"),
-    )
+    mongo_client: AsyncMongoClient[Any], ephemeral_cursor_codec: CursorCodec
+) -> Callable[[AsyncCollection[Any], type[BaseModel]], MongoRepository[Any, Any]]:
+    """Build repositories over collections using this test's client and codec."""
+
+    def build(
+        collection: AsyncCollection[Any], model: type[BaseModel]
+    ) -> MongoRepository[Any, Any]:
+        return MongoRepository(
+            model,
+            collection,
+            session_provider=MongoSessions(mongo_client, store=DEFAULT_STORE),
+            cursor_codec=ephemeral_cursor_codec,
+        )
+
+    return build
 
 
 @pytest.fixture
@@ -130,25 +142,26 @@ def fresh_collection(
 
 @pytest.fixture
 async def articles(
-    mongo_client: AsyncMongoClient[Any],
     fresh_collection: Callable[[type[BaseModel]], AsyncCollection[Any]],
+    repository_over: Callable[[AsyncCollection[Any], type[BaseModel]], MongoRepository[Any, Any]],
 ) -> MongoRepository[Any, Any]:
     """An ``Article`` repository whose collection has a unique index on ``title``."""
     collection = fresh_collection(Article)
     await collection.create_index("title", unique=True)
-    return repository_over(mongo_client, collection, Article)
+    return repository_over(collection, Article)
 
 
 @pytest.fixture
 def case(
     mongo_client: AsyncMongoClient[Any],
     fresh_collection: Callable[[type[BaseModel]], AsyncCollection[Any]],
+    repository_over: Callable[[AsyncCollection[Any], type[BaseModel]], MongoRepository[Any, Any]],
 ) -> BackendCase:
     @asynccontextmanager
     async def open_repository(
         model: type[BaseModel] = AcmeContractOrder,
     ) -> AsyncIterator[MongoRepository[Any, Any]]:
-        yield repository_over(mongo_client, fresh_collection(model), model)
+        yield repository_over(fresh_collection(model), model)
 
     return BackendCase(
         name="mongo",
@@ -158,3 +171,43 @@ def case(
         transactions=True,
         unit_of_work=lambda _repository: MongoUnitOfWork(mongo_client, store=DEFAULT_STORE),
     )
+
+
+@pytest.fixture
+async def events(
+    mongo_client: AsyncMongoClient[Any],
+    mongo_database: _SessionDatabase,
+    ephemeral_cursor_codec: CursorCodec,
+) -> MongoRepository[Event, str]:
+    return MongoRepository(
+        Event,
+        mongo_client[mongo_database.name]["events"],
+        cursor_codec=ephemeral_cursor_codec,
+    )
+
+
+@pytest.fixture
+async def audit(mongo_database: Any, ephemeral_cursor_codec: CursorCodec) -> AsyncIterator[_Audit]:
+    if mongo_database.skip_reason is not None:
+        pytest.skip(mongo_database.skip_reason)
+    commands = _Commands()
+    client: AsyncMongoClient[Any] = AsyncMongoClient(
+        mongo_database.uri,
+        tz_aware=True,
+        serverSelectionTimeoutMS=2_000,
+        event_listeners=[commands],
+    )
+    collection = client[mongo_database.name][f"audit_{uuid4().hex}"]
+    # A transaction cannot create the collection implicitly on 4.2.
+    await collection.database.create_collection(collection.name)
+    orders = MongoRepository(
+        AcmeContractOrder,
+        collection,
+        session_provider=MongoSessions(client, AUDIT),
+        cursor_codec=ephemeral_cursor_codec,
+    )
+    commands.names.clear()
+    try:
+        yield _Audit(client, commands, orders)
+    finally:
+        await client.close()

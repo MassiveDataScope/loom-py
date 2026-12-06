@@ -11,41 +11,18 @@ from typing import Any
 
 import msgspec
 import pytest
-from pymongo import AsyncMongoClient
 
-from loom.core.model import BaseModel, ColumnField, ServerDefault
-from loom.core.stores.repository import CursorCodec
+from loom.core.model import BaseModel
 from loom.stores.mongo.repository import MongoRepository
 from tests.unit.core.repository.contract.conftest import SEED
 
-from .conftest import _SessionDatabase
+from ._doubles import Event
 
 pytestmark = [pytest.mark.integration, pytest.mark.mongo]
 
 
-class Event(BaseModel):
-    __tablename__ = "events"
-
-    id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
-    at: datetime = ColumnField()
-    created_at: datetime | None = ColumnField(
-        server_default=ServerDefault.NOW, nullable=True, default=None
-    )
-
-
 class EventCreate(BaseModel):
     at: datetime
-
-
-@pytest.fixture
-async def events(
-    mongo_client: AsyncMongoClient[Any], mongo_database: _SessionDatabase
-) -> MongoRepository[Event, str]:
-    return MongoRepository(
-        Event,
-        mongo_client[mongo_database.name]["events"],
-        cursor_codec=CursorCodec(signing="ephemeral"),
-    )
 
 
 class TestDatetime:
