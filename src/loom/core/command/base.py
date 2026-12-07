@@ -30,7 +30,7 @@ class _CommandMeta(msgspec.StructMeta):
             "type[msgspec.Struct]", super().__new__(cls, name, bases, namespace, **kwargs)
         )
         if unresolved:
-            cls._refuse_unresolved_required(command, namespace, unresolved)
+            cls._refuse_unresolved_fields(command, namespace, unresolved)
         return command
 
     @staticmethod
@@ -43,13 +43,13 @@ class _CommandMeta(msgspec.StructMeta):
     @staticmethod
     def _resolve_markers(
         annotations: ClassAnnotations, namespace: dict[str, Any], markers: dict[str, CommandField]
-    ) -> dict[str, NameError | AttributeError]:
-        unresolved: dict[str, NameError | AttributeError] = {}
+    ) -> dict[str, Exception]:
+        unresolved: dict[str, Exception] = {}
         for field, raw in annotations.hints.items():
             markers.pop(field, None)
             try:
                 annotation = annotations.resolve(raw)
-            except (NameError, AttributeError) as exc:
+            except (NameError, AttributeError, TypeError, SyntaxError) as exc:
                 unresolved[field] = exc
                 continue
             marker = CommandField.from_annotation(annotation)
@@ -60,20 +60,20 @@ class _CommandMeta(msgspec.StructMeta):
         return unresolved
 
     @staticmethod
-    def _refuse_unresolved_required(
+    def _refuse_unresolved_fields(
         command: type[msgspec.Struct],
         namespace: dict[str, Any],
-        unresolved: dict[str, NameError | AttributeError],
+        unresolved: dict[str, Exception],
     ) -> None:
-        """Refuse an unresolved field that has no default: msgspec would make it required."""
+        """Refuse a command field whose annotation or marker could not be compiled."""
         for field in command.__struct_fields__:
-            if field in unresolved and field not in namespace:
+            if field in unresolved:
                 error = unresolved[field]
-                reference = error.name or str(error)
+                reference = getattr(error, "name", None) or "referenced types"
                 annotation = namespace["__annotations__"][field]
                 raise InvalidType(
                     f"{command.__name__}.{field}: cannot resolve annotation {annotation!r}. "
-                    f"Define {reference} before the command, or write `= UNSET`."
+                    f"Define {reference} before the command."
                 ) from error
 
 

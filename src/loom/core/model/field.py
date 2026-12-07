@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from datetime import date, datetime, time
 from typing import Any, Literal, cast
 from uuid import UUID
 
@@ -10,9 +11,11 @@ import msgspec
 from loom.core.errors import InvalidType
 from loom.core.model.enums import OnDelete, ServerDefault, ServerOnUpdate, StoreFill
 from loom.core.model.keys import KeyHash
-from loom.core.model.types import ColumnType
+from loom.core.model.types import ColumnKind, ColumnType
 
 Reach = Literal["read", "write", "both"]
+
+_NOW_COLUMN_KINDS = {date: ColumnKind.DATE, time: ColumnKind.TIME, datetime: ColumnKind.DATETIME}
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,7 +24,8 @@ class Field:
 
     ``nullable`` left as ``None`` follows the annotation: the column is nullable
     when the field admits ``None`` and is not part of the primary key. A
-    declared ``True`` or ``False`` overrides that.
+    contradictory explicit declaration raises ``InvalidType`` on ordinary
+    columns. Primary keys cannot be nullable.
     """
 
     primary_key: bool = False
@@ -62,6 +66,7 @@ class Field:
         name: str,
         *,
         python_type: type,
+        column_type: ColumnType | None,
         admits_none: bool,
         runtime_default: Any,
         primary_key_count: int,
@@ -69,7 +74,25 @@ class Field:
         """Refuse inconsistent column metadata before inferring its nullability."""
         if self.server_onupdate is not None and self.fill_on_update is None:
             raise InvalidType(f"{name}: server_onupdate only supports NOW")
+        producers = sum(
+            (self.derived is not None, self.autoincrement, self.server_default is not None)
+        )
+        if producers > 1:
+            raise InvalidType(
+                f"{name}: derived, autoincrement and server_default are mutually exclusive"
+            )
+        update = self.fill_on_update
+        if update is not None and (self.primary_key or self.derived is not None):
+            raise InvalidType(
+                f"{name}: primary-key and derived fields cannot declare server_onupdate"
+            )
         creation = self.fill_on_create
+        if StoreFill.NOW in (creation, update):
+            kind = _NOW_COLUMN_KINDS.get(python_type)
+            if kind is None or (column_type is not None and column_type.kind != kind):
+                raise InvalidType(
+                    f"{name}: NOW requires date, time or datetime matching the column type"
+                )
         if creation is not None and runtime_default is not msgspec.UNSET:
             raise InvalidType(f"{name}: a creation fill requires an UNSET default")
         if self.primary_key and self.nullable:

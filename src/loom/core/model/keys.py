@@ -340,19 +340,26 @@ class DerivedKey:
         self._check_expected(values, expected)
         return {**values, **expected}
 
-    def check(self, values: Mapping[str, Any]) -> None:
-        """Refuse a supplied derived field that disagrees with its business key."""
-        self._check_expected(values, self._expected_values(values, self._derived_fields))
+    def check_creation(self, supplied: Mapping[str, Any], columns: Mapping[str, Any]) -> None:
+        """Check supplied derived values and diagnose an incomplete business key."""
+        if self.field not in columns:
+            self._canonical_values(columns)
+        requested = tuple(
+            field for field in self._derived_fields if supplied.get(field.name) is not None
+        )
+        if requested:
+            self._check_expected(columns, self._expected_values(columns, requested))
 
     def _check_expected(self, values: Mapping[str, Any], expected: Mapping[str, str]) -> None:
         for derived in self._derived_fields:
-            supplied = values.get(derived.name)
-            if (
-                supplied is not None
-                and supplied is not msgspec.UNSET
-                and str(supplied) != expected[derived.name]
-            ):
-                self._refuse_mismatch(derived)
+            if derived.name in expected:
+                supplied = values.get(derived.name)
+                if (
+                    supplied is not None
+                    and supplied is not msgspec.UNSET
+                    and str(supplied) != expected[derived.name]
+                ):
+                    self._refuse_mismatch(derived)
 
     def _expected_values(self, row: object, wanted: Iterable[DerivedField]) -> dict[str, str]:
         """What *row* should hold in each *wanted* derived field, the id through :meth:`id_for`."""

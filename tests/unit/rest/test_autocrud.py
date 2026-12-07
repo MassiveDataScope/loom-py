@@ -1,6 +1,7 @@
 """Unit tests for loom.rest.autocrud."""
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any, get_args, get_origin
 from uuid import NAMESPACE_URL
 
@@ -9,6 +10,7 @@ import pytest
 
 from loom.core.command import Command
 from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.errors import BoundaryValidationError, InvalidValue
 from loom.core.model import BaseModel, BusinessKey, ColumnField, KeyHash, LoomStruct
 from loom.core.model.enums import Cardinality, ServerDefault
 from loom.core.model.relation import RelationField
@@ -16,6 +18,8 @@ from loom.core.use_case.constants import CrudOp
 from loom.core.use_case.use_case import UseCase
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import RestRoute
+from loom.rest.parser import PydanticCommandParser
+from loom.testing import InMemoryRepository
 
 
 class _IntItem(LoomStruct):
@@ -39,7 +43,7 @@ class _RichModel(BaseModel):
 
     id: int = ColumnField(primary_key=True, autoincrement=True)
     name: str = ColumnField(length=100)
-    created_at: str | None = ColumnField(server_default=ServerDefault.NOW)
+    created_at: datetime | None = ColumnField(server_default=ServerDefault.NOW)
     customer_id: int = ColumnField(foreign_key="customers.id")
     customer: list[Any] = RelationField(
         foreign_key="customer_id",
@@ -53,6 +57,14 @@ class _FactoryModel(BaseModel):
     id: int = ColumnField(primary_key=True, autoincrement=True)
     name: str = ColumnField(length=100)
     tags: list[str] = []
+
+
+class _CallerKeyModel(BaseModel):
+    __tablename__ = "test_caller_key_autocrud"
+
+    id: str = ColumnField(primary_key=True)
+    code: str = ColumnField(server_default=ServerDefault.UUID4)
+    created_at: datetime = ColumnField(server_default=ServerDefault.NOW)
 
 
 class _CompositeModel(BaseModel):
@@ -199,11 +211,39 @@ class TestGeneratedWriteCommands:
 
 
 class TestWriteInputs:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            ({"id": "caller", "code": "override"}, "override"),
+            ({"id": "caller"}, msgspec.UNSET),
+        ],
+        ids=["overridden", "omitted"],
+    )
+    async def test_generated_create_accepts_caller_key(
+        self, payload: dict[str, str], expected: Any
+    ) -> None:
+        command, _ = PydanticCommandParser().parse(
+            GeneratedCrud(_CallerKeyModel).create_input(), payload
+        )
+        assert command.code == expected
+        result = await InMemoryRepository(_CallerKeyModel).create(command)
+
+        assert result.id == "caller"
+
+    @pytest.mark.asyncio
+    async def test_write_response_translates_invalid_value(self) -> None:
+        async def rejected() -> None:
+            raise InvalidValue("invalid quantity")
+
+        with pytest.raises(BoundaryValidationError, match="invalid quantity"):
+            await GeneratedCrud._write_response(rejected())
+
     def test_patch_excludes_update_only_filled_fields(self) -> None:
         class AuditedRecord(BaseModel):
             id: int = ColumnField(primary_key=True)
             label: str
-            modified: str = ColumnField(server_onupdate="now")
+            modified: datetime = ColumnField(server_onupdate="now")
 
         fields = msgspec.structs.fields(GeneratedCrud(AuditedRecord).update_input())
         assert tuple(field.name for field in fields) == ("label",)

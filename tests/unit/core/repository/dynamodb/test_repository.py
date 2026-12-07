@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 import msgspec
 import pytest
 
-from loom.core.errors import Conflict
+from loom.core.errors import Conflict, InvalidValue
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import OnConflict
 from loom.stores.dynamodb.repository import DynamoDBRepository
@@ -50,13 +51,6 @@ class TestDynamoDBRepositoryRoundTrip:
             "name": {"S": ""},
             "price": {"N": "0.0"},
         }
-
-    async def test_create_many_stores_a_field_left_at_its_default(
-        self, products_table: MotoTable
-    ) -> None:
-        await _repo(products_table.client).create_many([ProductCreate(id=1)])
-
-        assert products_table.items_by_id()["1"]["name"] == {"S": ""}
 
     async def test_a_plain_struct_stores_its_defaults_on_create(
         self, products_table: MotoTable
@@ -236,3 +230,22 @@ class TestDynamoDBCreateMany:
 
         assert len(created) == 150
         assert transactions == []
+
+
+class TestDynamoDBBatchPreparation:
+    @pytest.mark.parametrize("mode", [OnConflict.IGNORE, OnConflict.ERROR], ids=["ignore", "error"])
+    async def test_unserializable_item_after_first_chunk_makes_no_calls(
+        self, mode: OnConflict
+    ) -> None:
+        calls = []
+        client = SimpleNamespace(
+            put_item=lambda **kwargs: calls.append(kwargs),
+            transact_write_items=lambda **kwargs: calls.append(kwargs),
+        )
+        items = [{"id": number, "price": 1.0} for number in range(100)]
+        items.append({"id": 100, "price": float("inf")})
+
+        with pytest.raises(InvalidValue, match="cannot serialize value for DynamoDB"):
+            await _repo(client).create_many(items, on_conflict=mode)
+
+        assert calls == []

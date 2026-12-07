@@ -16,6 +16,7 @@ import weakref
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any, cast
+from uuid import UUID
 
 import pytest
 
@@ -141,7 +142,7 @@ async def _dynamodb_repository(
 ) -> AsyncIterator[DynamoDBRepository[Any, Any]]:
     declaration = make(ModelDeclaration, model=model)
     key = declaration.id_attribute
-    key_type = "S" if declaration.column_fields[key].python_type is str else "N"
+    key_type = "S" if declaration.column_fields[key].python_type in (str, UUID) else "N"
     table_name = declaration.table_name
     client = moto_client("dynamodb")
     MotoTable.create(client, table_name, key_type=key_type, key=key)
@@ -217,6 +218,7 @@ CASES: tuple[BackendCase, ...] = (
     make(
         BackendCase,
         name="sqlalchemy",
+        keeps_datetime_offsets=False,
         repository_factory=_sqlalchemy_repository,
         model=AcmeContractOrder,
         capabilities=STANDARD_CAPABILITIES[SQLAlchemyRepository],
@@ -242,6 +244,7 @@ CASES: tuple[BackendCase, ...] = (
     make(
         BackendCase,
         name="mongo",
+        supports_object_id=True,
         repository_factory=_mongo_repository,
         model=AcmeContractOrder,
         capabilities=STANDARD_CAPABILITIES[MongoRepository],
@@ -251,6 +254,9 @@ CASES: tuple[BackendCase, ...] = (
     make(
         BackendCase,
         name="mongo-transactional",
+        supports_object_id=True,
+        joins_caller_transaction=True,
+        rejects_write_on_readback_failure=True,
         repository_factory=_mongo_transactional_repository,
         model=AcmeContractOrder,
         capabilities=STANDARD_CAPABILITIES[MongoRepository],

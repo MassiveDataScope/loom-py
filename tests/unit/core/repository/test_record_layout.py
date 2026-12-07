@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import gc
+import weakref
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
 from unittest.mock import patch
@@ -11,6 +14,7 @@ import pytest
 
 from loom.core.command import Command
 from loom.core.model import BaseModel, Cardinality, ColumnField, RelationField
+from loom.core.model.convert import to_struct
 from loom.core.stores.repository.record import RecordLayout
 from loom.rest.autocrud import GeneratedCrud
 from loom.testing import make
@@ -67,6 +71,21 @@ class _Tray(BaseModel):
 
 
 class TestRecordLayout:
+    @pytest.mark.parametrize(
+        "compile_fields",
+        [RecordLayout.from_struct, lambda model: to_struct(model, {"value": 1})],
+        ids=["record-layout", "conversion-plan"],
+    )
+    def test_field_metadata_dies_with_the_struct(
+        self, compile_fields: Callable[[type[msgspec.Struct]], object]
+    ) -> None:
+        model = msgspec.defstruct("Temporary", [("value", int)])
+        reference = weakref.ref(model)
+        compile_fields(model)
+        del model
+        gc.collect()
+        assert reference() is None
+
     def test_a_field_left_at_its_default_is_included(self) -> None:
         values = RecordLayout.from_struct(_Gift).to_values(_Gift(gift_name="a"))
 

@@ -31,7 +31,7 @@ from uuid import uuid4
 
 import msgspec
 
-from loom.core.errors import Conflict, InvalidValue
+from loom.core.errors import Conflict, InvalidUse, InvalidValue
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
@@ -57,7 +57,6 @@ from loom.core.stores.repository import (
 from loom.core.stores.repository.record import (
     RecordLayout,
     RecordWrites,
-    WriteSchema,
 )
 
 T = TypeVar("T", bound=msgspec.Struct)
@@ -118,14 +117,15 @@ class InMemoryRepository(
         creator: Callable[[Any, int], T] | None = None,
     ) -> None:
         self._entity_type = entity_type
-        self._schema = WriteSchema.of(entity_type)
-        self._key: PrimaryKey = self._schema.primary_key
         business_key = ModelKeys.business_key(entity_type)
         self._business_key_fields = () if business_key is None else business_key.fields
         self._creator = creator
         self._writes = RecordWrites(
-            entity_type, frozenset({StoreFill.GENERATED_ID, StoreFill.NOW, StoreFill.UUID4})
+            entity_type,
+            {StoreFill.NOW: partial(datetime.now, UTC), StoreFill.UUID4: uuid4},
+            destination_fills=frozenset({StoreFill.GENERATED_ID}),
         )
+        self._key: PrimaryKey = self._writes.schema.primary_key
         self._store: dict[tuple[Any, ...], T] = {}
         self._key_by_business_key: dict[tuple[Any, ...], tuple[Any, ...]] = {}
         self._next_id: int = 1
@@ -194,7 +194,7 @@ class InMemoryRepository(
         """Create and store the entities of *data* in one step.
 
         Args:
-            data: Named structs or mappings carrying entity fields.
+            data: Named structs, mappings, or objects exposing model fields as attributes.
             on_conflict: ``ERROR`` raises on a key that is stored or repeated;
                 ``IGNORE`` skips the rows whose primary key is stored or came earlier in *data*.
 
@@ -237,7 +237,7 @@ class InMemoryRepository(
             self._entity_type,
             {
                 **RecordLayout.from_struct(type(entity)).to_values(entity),
-                **write.materialize(partial(datetime.now, UTC), {StoreFill.UUID4: uuid4}),
+                **self._writes.materialize(write),
             },
         )
         if self._business_key_fields:
@@ -297,10 +297,18 @@ class InMemoryRepository(
 
     def _plain_input(self, command: object) -> dict[str, Any]:
         """Read model attributes from an in-memory single-create payload."""
+        if type(command).__module__ == "builtins":
+            raise InvalidUse("write commands must carry named fields")
+        schema = self._writes.schema
         return {
             name: getattr(command, name, msgspec.UNSET)
-            for name in (*self._schema.columns, *self._schema.read_only)
+            for name in (*schema.columns, *schema.read_only)
         }
+
+    def _reserve_id(self) -> int:
+        value = self._next_id
+        self._next_id += 1
+        return value
 
     def _build_entities(self, items: Sequence[Any]) -> list[T]:
         commands = [
@@ -310,23 +318,27 @@ class InMemoryRepository(
         creator = self._creator
         if creator is not None:
             for command in commands:
-                self._schema.refuse_read_only(RecordLayout.command_values(command))
-
-        next_id = self._next_id
-
-        def generate_id() -> int:
-            nonlocal next_id
-            value = next_id
-            next_id += 1
-            return value
+                self._writes.refuse_read_only(command)
 
         entities = []
-        clock = partial(datetime.now, UTC)
-        generators = {StoreFill.GENERATED_ID: generate_id, StoreFill.UUID4: uuid4}
+        next_id = self._next_id
         for item, command in zip(items, commands, strict=True):
-            write = self._writes.creation(command if creator is None else creator(item, next_id))
-            entities.append(to_struct(self._entity_type, write.materialize(clock, generators)))
-        self._next_id = next_id
+            reserved = None
+            if creator is not None:
+                reserved = self._reserve_id()
+                command = creator(item, reserved)
+            write = self._writes.creation(command)
+            values = dict(self._writes.materialize(write))
+            for name, fill in write.store_fills.items():
+                if fill is StoreFill.GENERATED_ID:
+                    if reserved is None:
+                        values[name] = next_id
+                        next_id += 1
+                    else:
+                        values[name] = reserved
+            entities.append(to_struct(self._entity_type, values))
+        if creator is None:
+            self._next_id = next_id
         return entities
 
     def _business_key_of(self, entity: T) -> tuple[Any, ...]:

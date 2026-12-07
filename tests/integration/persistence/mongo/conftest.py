@@ -172,6 +172,9 @@ def case(
 
     return BackendCase(
         name="mongo",
+        supports_object_id=True,
+        joins_caller_transaction=True,
+        rejects_write_on_readback_failure=True,
         repository_factory=open_repository,
         model=AcmeContractOrder,
         capabilities=STANDARD_CAPABILITIES[MongoRepository],

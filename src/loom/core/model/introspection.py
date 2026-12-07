@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from datetime import date, datetime, time
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
@@ -105,6 +106,16 @@ class ColumnFieldInfo:
     def column_type(self) -> ColumnType | None:
         """The column type, ``None`` when none could be settled."""
         return self.resolved.column_type
+
+    def now_value(self, now: datetime) -> datetime | date | time:
+        """Represent one clock instant using this temporal field's declaration."""
+        column_type = self.column_type
+        takes_offset = column_type.takes_utc_offset if column_type is not None else None
+        if self.python_type is date:
+            return now.date()
+        if self.python_type is time:
+            return now.timetz() if takes_offset else now.time()
+        return now.replace(tzinfo=None) if takes_offset is False else now
 
     @property
     def is_json(self) -> bool:
@@ -250,11 +261,6 @@ class ModelKeys:
         in_key = next((field for field in ordered if field in key.fields), None)
         if in_key is not None:
             raise InvalidValue(f"{prefix} {in_key!r} cannot be part of its own business key")
-        for field in ordered[1:]:
-            if derived[field].field.fill_on_update is not None:
-                raise InvalidValue(
-                    f"{model.__name__}.{field}: a derived field cannot declare server_onupdate"
-                )
         return DerivedKey(
             model.__name__,
             name,
@@ -372,6 +378,7 @@ class ModelDeclaration:
             column.field.validate_declaration(
                 f"{model.__name__}.{source.name}",
                 python_type=annotation.origin_type,
+                column_type=column.column_type,
                 admits_none=annotation.admits_none,
                 runtime_default=source.default,
                 primary_key_count=primary_key_count,

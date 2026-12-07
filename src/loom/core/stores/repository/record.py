@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
-from datetime import datetime
 from itertools import chain
 from types import MappingProxyType
 from typing import Any, cast
@@ -86,55 +84,17 @@ class RecordLayout:
         return value
 
 
-@dataclass(frozen=True, slots=True, init=False)
+@dataclass(frozen=True, slots=True)
 class RecordWrite:
     """The validated column values and declared fills of one operation."""
 
     values: Mapping[str, Any]
     store_fills: Mapping[str, StoreFill]
-    _schema: WriteSchema = dataclass_field(repr=False, compare=False)
-
-    @classmethod
-    def _from_owned(
-        cls, values: dict[str, Any], fills: Mapping[str, StoreFill], schema: WriteSchema
-    ) -> RecordWrite:
-        write = object.__new__(cls)
-        object.__setattr__(write, "values", MappingProxyType(values))
-        object.__setattr__(
-            write, "store_fills", MappingProxyType(fills) if isinstance(fills, dict) else fills
-        )
-        object.__setattr__(write, "_schema", schema)
-        return write
 
     @property
     def is_empty(self) -> bool:
         """Whether the operation has no writes to perform."""
         return not self.values and not self.store_fills
-
-    def materialize(
-        self, clock: Callable[[], datetime], generators: Mapping[StoreFill, Callable[[], Any]]
-    ) -> dict[str, Any]:
-        """Execute the declared client fills and return model-level column values."""
-        values = dict(self.values)
-        now = None
-        for name, fill in self.store_fills.items():
-            column = self._schema.columns[name]
-            value: Any
-            if fill is StoreFill.NOW:
-                if now is None:
-                    now = clock()
-                column_type = column.column_type
-                value = (
-                    now.replace(tzinfo=None)
-                    if column_type is not None and column_type.takes_utc_offset is False
-                    else now
-                )
-            else:
-                value = generators[fill]()
-                if fill in (StoreFill.UUID4, StoreFill.OBJECT_ID) and column.python_type is str:
-                    value = str(value)
-            values[name] = value
-        return values
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +105,7 @@ class WriteSchema:
     columns: Mapping[str, ColumnFieldInfo]
     primary_key: PrimaryKey
     derived: DerivedKey | None
-    read_only: Mapping[str, Any]
+    read_only: frozenset[str]
     non_nullable: frozenset[str]
     temporal: Mapping[str, ColumnType]
     creation_fills: Mapping[str, StoreFill]
@@ -177,10 +137,6 @@ class WriteSchema:
         if derived is not None:
             fixed.update(derived.fixed_fields)
         fields = msgspec.structs.fields(model)
-        read_only = {
-            name: field.default
-            for name, field in (declaration.relations | declaration.projections).items()
-        }
         patch_type = msgspec.defstruct(
             f"{model.__name__}Patch",
             [
@@ -199,7 +155,7 @@ class WriteSchema:
             columns=MappingProxyType(columns),
             primary_key=primary_key,
             derived=derived,
-            read_only=MappingProxyType(read_only),
+            read_only=frozenset(declaration.relations.keys() | declaration.projections.keys()),
             non_nullable=frozenset(
                 name for name, info in columns.items() if not info.field.nullable
             ),
@@ -228,46 +184,58 @@ class WriteSchema:
     def named_values(self, command: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
         """Read a named command and refuse populated read-only fields or unknown names."""
         values = RecordLayout.command_values(command)
-        self.refuse_read_only(values)
-        for name in self.read_only.keys() & values.keys():
-            del values[name]
+        for name in self.read_only & values.keys():
+            self._check_read_only(name, values.pop(name))
         unknown = values.keys() - self.columns.keys()
         if unknown:
             raise InvalidUse(
                 f"{self.model.__name__}: unknown write fields: {sorted(map(repr, unknown))}"
             )
-        if isinstance(command, Mapping):
-            return {name: value for name, value in values.items() if value is not msgspec.UNSET}
-        return values
+        return {name: value for name, value in values.items() if value is not msgspec.UNSET}
 
     def refuse_read_only(self, values: Mapping[str, Any]) -> None:
-        """Refuse a read-only field whose value differs from its declared default."""
-        for name in self.read_only.keys() & values.keys():
-            value = values[name]
-            if value is not msgspec.UNSET and value != self.read_only[name]:
-                raise InvalidUse(ModelDeclaration(self.model).read_only_message(name))
+        """Refuse populated relation or projection fields on an input."""
+        for name in self.read_only & values.keys():
+            self._check_read_only(name, values[name])
+
+    def _check_read_only(self, name: str, value: Any) -> None:
+        if value is msgspec.UNSET or value is None or (isinstance(value, list) and not value):
+            return
+        raise InvalidUse(ModelDeclaration(self.model).read_only_message(name))
 
     @property
     def create_input_names(self) -> set[str]:
         """Return the columns exposed in a generated create command."""
-        excluded = set(self.primary_key.names) | self.creation_fills.keys()
-        if self.derived is not None:
-            excluded.update(field.name for field in self.derived.companions)
-        return self.columns.keys() - excluded
+        excluded = {
+            name
+            for name, fill in self.creation_fills.items()
+            if fill is not StoreFill.UUID4 or name in self.primary_key.names
+        }
+        excluded.update(name for name, info in self.columns.items() if info.field.derived)
+        return self.columns.keys() - excluded - self.stamped
 
-    def check(self, columns: Mapping[str, Any]) -> None:
-        """Refuse nulls on non-nullable columns and report every mismatched UTC offset."""
-        nulls = {name for name in self.non_nullable if columns.get(name, msgspec.UNSET) is None}
+    def refuse_nulls(self, columns: Mapping[str, Any]) -> None:
+        """Report all null values supplied for non-nullable columns."""
+        nulls = sorted(
+            name for name, value in columns.items() if value is None and name in self.non_nullable
+        )
         if nulls:
-            name = next(name for name in columns if name in nulls)
-            raise InvalidValue(f"{self.model.__name__}.{name}: expected a non-null value")
-        offset_errors = [
+            raise InvalidValue(
+                "; ".join(
+                    f"{self.model.__name__}.{name}: expected a non-null value" for name in nulls
+                )
+            )
+
+    def check_offsets(self, columns: Mapping[str, Any]) -> None:
+        """Report every mismatched UTC offset on the supplied columns."""
+        errors = [
             f"{self.model.__name__}.{name}: {refusal}"
-            for name, column_type in self.temporal.items()
-            if (refusal := column_type.utc_offset_refusal(columns.get(name))) is not None
+            for name, value in columns.items()
+            if (column_type := self.temporal.get(name)) is not None
+            and (refusal := column_type.utc_offset_refusal(value)) is not None
         ]
-        if offset_errors:
-            raise InvalidValue("; ".join(sorted(offset_errors)))
+        if errors:
+            raise InvalidValue("; ".join(sorted(errors)))
 
     def prepare_creation(self, values: dict[str, Any]) -> dict[str, StoreFill]:
         """Remove omitted identities and selected store values, returning the selected fills."""
@@ -293,27 +261,32 @@ class RecordWrites:
     def __init__(
         self,
         model: type[msgspec.Struct],
-        generators: frozenset[StoreFill],
+        generators: Mapping[StoreFill, Callable[[], Any]],
         *,
+        destination_fills: frozenset[StoreFill] = frozenset(),
         key_generators: frozenset[StoreFill] | None = None,
     ) -> None:
-        self._schema = WriteSchema.of(model)
-        self._schema.primary_key.require_declared()
+        self.schema = WriteSchema.of(model)
+        self.schema.primary_key.require_declared()
+        self._generators = MappingProxyType(dict(generators))
+        supported = self._generators.keys() | destination_fills
         for name, fill in chain(
-            self._schema.creation_fills.items(), self._schema.update_fills.items()
+            self.schema.creation_fills.items(), self.schema.update_fills.items()
         ):
-            supported = generators
-            if key_generators is not None and name in self._schema.primary_key.names:
-                supported = key_generators
-            if fill not in supported:
+            if fill not in supported or (
+                key_generators is not None
+                and name in self.schema.primary_key.names
+                and fill not in key_generators
+            ):
                 raise InvalidUse(f"{model.__name__}.{name}: the store cannot execute {fill}")
 
     def creation(self, command: msgspec.Struct | Mapping[str, Any]) -> RecordWrite:
         """Validate a creation with the full model and identify destination values."""
-        schema = self._schema
+        schema = self.schema
         values = schema.named_values(command)
         fills = schema.prepare_creation(values)
         derived = schema.derived
+        schema.refuse_nulls(values)
         try:
             model = to_struct(schema.model, RecordLayout.validation_input(values))
             columns = {
@@ -322,7 +295,7 @@ class RecordWrites:
                 if name not in fills and (value := getattr(model, name)) is not msgspec.UNSET
             }
             if derived is not None:
-                derived.check(columns)
+                derived.check_creation(values, columns)
         except (ValueError, BoundaryValidationError) as exc:
             raise InvalidValue(str(exc)) from exc
 
@@ -331,21 +304,52 @@ class RecordWrites:
             raise InvalidValue(
                 f"{schema.model.__name__}: required columns missing: {', '.join(sorted(missing))}"
             )
-        schema.check(columns)
-        return RecordWrite._from_owned(columns, fills, schema)
+        schema.refuse_nulls(columns)
+        schema.check_offsets(columns)
+        return RecordWrite(MappingProxyType(columns), MappingProxyType(fills))
 
     def patch(self, obj_id: Any, command: msgspec.Struct | Mapping[str, Any]) -> RecordWrite:
         """Validate a column patch and reject changes to the record's identity."""
-        schema = self._schema
+        schema = self.schema
         values = schema.primary_key.without_same_id(schema.named_values(command), obj_id)
         if schema.derived is not None:
             schema.derived.refuse_change(values)
-        for name in schema.stamped:
-            values.pop(name, None)
+        for name in schema.stamped & values.keys():
+            del values[name]
+        if not values:
+            return RecordWrite(MappingProxyType({}), MappingProxyType({}))
+        schema.refuse_nulls(values)
         try:
             partial = to_struct(schema.patch_type, RecordLayout.validation_input(values))
         except (ValueError, BoundaryValidationError) as exc:
             raise InvalidValue(str(exc)) from exc
         columns = {name: getattr(partial, name) for name in values}
-        schema.check(columns)
-        return RecordWrite._from_owned(columns, schema.update_fills if columns else {}, schema)
+        schema.check_offsets(columns)
+        return RecordWrite(MappingProxyType(columns), schema.update_fills)
+
+    def refuse_read_only(self, command: msgspec.Struct | Mapping[str, Any]) -> None:
+        """Check read-only fields before an input is handed to a custom creator."""
+        self.schema.refuse_read_only(RecordLayout.command_values(command))
+
+    def materialize(self, write: RecordWrite) -> Mapping[str, Any]:
+        """Execute client fills, leaving destination fills to the adapter."""
+        if not write.store_fills:
+            return write.values
+        values = dict(write.values)
+        now = None
+        for name, fill in write.store_fills.items():
+            generate = self._generators.get(fill)
+            if generate is None:
+                continue
+            column = self.schema.columns[name]
+            value: Any
+            if fill is StoreFill.NOW:
+                if now is None:
+                    now = generate()
+                value = column.now_value(now)
+            else:
+                value = generate()
+                if fill in (StoreFill.UUID4, StoreFill.OBJECT_ID) and column.python_type is str:
+                    value = str(value)
+            values[name] = value
+        return values

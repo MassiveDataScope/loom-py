@@ -13,10 +13,9 @@ holds. No driver import: the query compiler uses it without the extra.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
-from decimal import Decimal
-from enum import Enum
-from uuid import UUID
+from datetime import UTC, datetime
+
+import msgspec
 
 _MICROSECONDS_PER_MILLISECOND = 1000
 
@@ -43,18 +42,12 @@ def to_storage_value(value: object) -> object:
         value: A model field value or a filter value.
 
     Returns:
-        ``value`` converted per its type; values of any other type are
-        returned unchanged.
+        The document's BSON value. ISO time strings use msgspec's spelling,
+        including the ``Z`` suffix on already-stored UTC times.
     """
-    if isinstance(value, Enum):
-        value = value.value
     if isinstance(value, datetime):
         return to_storage_datetime(value)
-    if isinstance(value, date | time):
-        return value.isoformat()
-    if isinstance(value, Decimal | UUID):
-        return str(value)
-    return value
+    return msgspec.to_builtins(value, builtin_types=(datetime,))
 
 
 __all__ = ["to_storage_datetime", "to_storage_value"]

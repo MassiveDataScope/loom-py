@@ -47,7 +47,7 @@ def sqlstate_of(exc: DBAPIError) -> str | None:
 
 
 @dataclass(frozen=True, slots=True)
-class _Violation:
+class IntegrityViolation:
     """What the driver reports about a constraint violation, by name only.
 
     Each field is empty when the driver does not give it.
@@ -69,7 +69,7 @@ class _Violation:
     result_code: str
 
     @classmethod
-    def from_integrity_error(cls, exc: IntegrityError) -> _Violation:
+    def from_integrity_error(cls, exc: IntegrityError) -> IntegrityViolation:
         """Read the names from psycopg's ``diag``, the wrapped asyncpg error or SQLite's code."""
         orig = exc.orig
         wrapped = getattr(orig, "__cause__", None)
@@ -83,6 +83,12 @@ class _Violation:
             column=getattr(names, "column_name", None) or "",
             driver=type(wrapped or orig).__qualname__,
             result_code=result_code,
+        )
+
+    def is_primary_key(self, constraint: str | None) -> bool:
+        """Whether the driver identifies a duplicate of this table's primary key."""
+        return self.result_code in {"SQLITE_CONSTRAINT_PRIMARYKEY", "SQLITE_CONSTRAINT_ROWID"} or (
+            self.sqlstate == "23505" and constraint is not None and self.constraint == constraint
         )
 
     def error(self) -> CodedError:
@@ -126,4 +132,4 @@ async def translate_integrity_errors() -> AsyncGenerator[None]:
     try:
         yield
     except IntegrityError as exc:
-        raise _Violation.from_integrity_error(exc).error() from None
+        raise IntegrityViolation.from_integrity_error(exc).error() from None

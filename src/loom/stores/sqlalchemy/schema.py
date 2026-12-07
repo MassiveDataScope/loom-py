@@ -42,9 +42,7 @@ from sqlalchemy.dialects.postgresql import INET as PG_INET
 from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB
 from sqlalchemy.dialects.postgresql import TSVECTOR as PG_TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import registry as sa_registry
-from sqlalchemy.sql.functions import GenericFunction
 from sqlalchemy.sql.naming import conv
 from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 
@@ -110,28 +108,8 @@ _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
 }
 
 
-class _Uuid4Default(GenericFunction[str]):
-    """UUID4 generation in the destination's INSERT default."""
-
-    name = "gen_random_uuid"
-    inherit_cache = True
-
-    def sqlite_sql(self, compiler: Any, **kwargs: Any) -> str:
-        """Render the SQLite equivalent with RFC version and variant bits."""
-        return (
-            "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || "
-            "substr(hex(randomblob(2)), 2) || '-' || "
-            "substr('89ab', (random() & 3) + 1, 1) || substr(hex(randomblob(2)), 2) || "
-            "'-' || hex(randomblob(6))))"
-        )
-
-
-compiles(_Uuid4Default, "sqlite")(_Uuid4Default.sqlite_sql)
-
-
 _SERVER_DEFAULT_MAP = {
     StoreFill.NOW: func.now,
-    StoreFill.UUID4: _Uuid4Default,
 }
 
 

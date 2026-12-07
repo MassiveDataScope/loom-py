@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast
+from uuid import uuid4
 
 import msgspec
 from sqlalchemy import and_, exists, func, insert, inspect, null, select, tuple_
@@ -31,7 +32,8 @@ from loom.core.stores.repository import (
     QuerySpec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.repository.record import RecordWrites, WriteSchema
+from loom.core.stores.repository.record import RecordWrites
+from loom.stores.sqlalchemy.integrity import IntegrityViolation
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
@@ -45,6 +47,7 @@ if TYPE_CHECKING:
 
 _SENTINEL = object()
 _TOTAL_COUNT_ALIAS = "__loom_total_count"
+_UPDATE_FILLS = {StoreFill.NOW: func.now}
 
 
 class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
@@ -77,10 +80,12 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
                 f"Call compile_model() or compile_all() before creating a repository."
             )
         self._writes = RecordWrites(
-            self.model, frozenset({StoreFill.GENERATED_ID, StoreFill.NOW, StoreFill.UUID4})
+            self.model,
+            {StoreFill.UUID4: uuid4},
+            destination_fills=frozenset({StoreFill.GENERATED_ID, StoreFill.NOW}),
         )
         self._sa_model = sa
-        schema = WriteSchema.of(self.model)
+        schema = self._writes.schema
         declaration = ModelDeclaration(self.model)
         self._primary_key = schema.primary_key
         self._table_name = declaration.table_name
@@ -119,9 +124,14 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         raise InvalidUse("Core model metadata is not initialized")
 
     def create_object(self, data: msgspec.Struct | Mapping[str, Any]) -> Any:
-        """Create a model instance from a struct without persisting it."""
+        """Build an ORM instance from a named struct or mapping without persisting it.
+
+        Raises:
+            InvalidUse: If the input contains an unknown or read-only field.
+            InvalidValue: If the input is invalid for creation.
+        """
         write = self._writes.creation(data)
-        return self._effective_sa_model(**self._encode_columns(write.values))
+        return self._effective_sa_model(**self._encode_columns(self._writes.materialize(write)))
 
     @property
     def entity_name(self) -> str:
@@ -152,14 +162,12 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
 
     def _encode_columns(self, values: Mapping[str, Any]) -> dict[str, Any]:
         """Encode decided values in the form their SQL types bind."""
-        row: dict[str, Any] = to_column_value(dict(values))
-        if self._json_column_names:
-            for name in self._json_column_names & values.keys():
-                row[name] = to_column_value(values[name], json=True)
-        for name, value in row.items():
-            if value is None:
-                row[name] = null()
-        return row
+        return {
+            name: null()
+            if value is None
+            else to_column_value(value, json=name in self._json_column_names)
+            for name, value in values.items()
+        }
 
     def _column_for_field(self, field: str) -> Any:
         """Resolve a model column attribute by field name.
@@ -243,7 +251,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         return msgspec.convert(dict(payload), type=self.model)
 
     def _mutation_tags(self, obj: Any) -> frozenset[str]:
-        table_name = ModelDeclaration(self.model).table_name
+        table_name = self._table_name
         obj_id = self._key_of(obj)
         tags: set[str] = {f"{table_name}:list"}
         if obj_id is not None:
@@ -274,7 +282,7 @@ class SQLAlchemyCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
     async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
         """Persist one entity and return its output struct."""
         write = self._writes.creation(data)
-        obj = self._effective_sa_model(**self._encode_columns(write.values))
+        obj = self._effective_sa_model(**self._encode_columns(self._writes.materialize(write)))
         async with self._session_scope(write=True) as scoped_session:
             scoped_session.add(obj)
             await scoped_session.flush()
@@ -321,7 +329,10 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
             UnsupportedQuery: With ``IGNORE``, on a dialect other than
                 PostgreSQL and SQLite or on a dialect without RETURNING.
         """
-        rows = [self._encode_columns(self._writes.creation(item).values) for item in data]
+        rows = [
+            self._encode_columns(self._writes.materialize(self._writes.creation(item)))
+            for item in data
+        ]
         if not rows:
             return ()
         async with self._session_scope(write=True) as scoped_session:
@@ -336,15 +347,11 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
                 for _, group in groupby(rows, key=frozenset):
                     batch = list(group)
                     if (
-                        dialect.name == "sqlite"
-                        and on_conflict is OnConflict.IGNORE
+                        on_conflict is OnConflict.IGNORE
                         and not batch[0]
+                        and dialect.name == "sqlite"
                     ):
-                        objs.extend(
-                            await self._insert_sqlite_empty_ignoring_keys(
-                                scoped_session, len(batch)
-                            )
-                        )
+                        objs.extend(await self._insert_default_rows(scoped_session, len(batch)))
                     else:
                         objs.extend(await self._insert_returning(scoped_session, statement, batch))
             elif on_conflict is OnConflict.IGNORE:
@@ -372,24 +379,22 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
             objs.extend(result.scalars().all())
         return objs
 
-    async def _insert_sqlite_empty_ignoring_keys(
-        self, session: AsyncSession, count: int
-    ) -> list[Any]:
-        """Insert SQLite DEFAULT VALUES rows, ignoring only duplicate primary keys."""
+    async def _insert_default_rows(self, session: AsyncSession, count: int) -> list[Any]:
+        """Insert rows where DEFAULT VALUES cannot take a targeted conflict clause."""
+        table = self._effective_sa_model.__table__
+        statement = insert(self._effective_sa_model).returning(self._effective_sa_model)
         inserted = []
-        model = self._effective_sa_model
-        statement = insert(model).returning(model)
         for _ in range(count):
             try:
                 result = await session.execute(statement)
+                row = result.scalar_one()
             except IntegrityError as exc:
-                if getattr(exc.orig, "sqlite_errorname", None) not in {
-                    "SQLITE_CONSTRAINT_PRIMARYKEY",
-                    "SQLITE_CONSTRAINT_ROWID",
-                }:
+                if not IntegrityViolation.from_integrity_error(exc).is_primary_key(
+                    table.primary_key.name
+                ):
                     raise
             else:
-                inserted.extend(result.scalars())
+                inserted.append(row)
         return inserted
 
     def _insert_statement(self, dialect_name: str, on_conflict: OnConflict) -> Any | None:
@@ -666,14 +671,15 @@ class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
         Args:
             obj_id: Primary key of the entity to update; a tuple of every key
                 value, in key order, when the key is composite.
-            data: Partial update payload struct.
+            data: Named struct or mapping carrying the partial update.
 
         Returns:
             The updated entity output struct, or ``None`` if not found.
 
         Raises:
             InvalidUse: If the key is composite and *obj_id* does not hold
-                every key value.
+                every key value, or if the patch writes an unknown or fixed field.
+            InvalidValue: If a supplied value violates the column contract.
         """
         write = self._writes.patch(obj_id, data)
         values = self._encode_columns(write.values)
@@ -686,7 +692,12 @@ class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
             stmt = (
                 sa_update(sa_model)
                 .where(self._id_clause(obj_id))
-                .values({**values, **dict.fromkeys(write.store_fills, func.now())})
+                .values(
+                    {
+                        **values,
+                        **{name: _UPDATE_FILLS[fill]() for name, fill in write.store_fills.items()},
+                    }
+                )
                 .returning(sa_model)
                 .execution_options(synchronize_session=False, populate_existing=True)
             )

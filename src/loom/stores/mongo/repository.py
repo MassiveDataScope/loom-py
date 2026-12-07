@@ -75,7 +75,6 @@ from loom.core.stores.repository.record import (
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.query_compiler import MongoFilter, MongoQueryCompiler, MongoSort
-from loom.stores.mongo.values import to_storage_datetime
 
 Document = dict[str, Any]
 SessionProvider = Callable[[bool], AsyncClientSession | None]
@@ -86,7 +85,7 @@ _log = logging.getLogger(__name__)
 _ID = "_id"
 _ID_ASCENDING: tuple[str, int] = (_ID, 1)
 _DUPLICATE_KEY = 11000
-_NATIVE_TYPES = (datetime,)
+_UTC_NOW = partial(datetime.now, UTC)
 
 
 def _no_session(write: bool) -> AsyncClientSession | None:
@@ -212,6 +211,7 @@ class MongoRepository(
         session_provider: SessionProvider = _no_session,
         *,
         cursor_codec: CursorCodec,
+        clock: Callable[[], datetime] = _UTC_NOW,
     ) -> None:
         self._model = model
         self._cursor_codec = cursor_codec
@@ -224,7 +224,7 @@ class MongoRepository(
         column_fields = ModelDeclaration(model).column_fields
         self._writes = RecordWrites(
             model,
-            frozenset({StoreFill.NOW, StoreFill.UUID4}),
+            {StoreFill.NOW: clock, StoreFill.UUID4: uuid4, StoreFill.OBJECT_ID: ObjectId},
             key_generators=self._ids.fills | {StoreFill.NOW},
         )
         self._column_fields = frozenset(column_fields)
@@ -234,7 +234,6 @@ class MongoRepository(
             for name, info in column_fields.items()
             if info.kind is ColumnKind.DATETIME and info.column_type is not None
         }
-        self._datetime_fields = frozenset(datetime_columns)
         self._naive_datetime_fields = frozenset(
             name for name, column in datetime_columns.items() if column.takes_utc_offset is False
         )
@@ -638,16 +637,11 @@ class MongoRepository(
 
     def _stored_values(self, write: RecordWrite) -> Document:
         """Translate decided columns and execute the requested fills."""
-        values = write.materialize(
-            partial(datetime.now, UTC), {StoreFill.UUID4: uuid4, StoreFill.OBJECT_ID: ObjectId}
-        )
-        stored: Document = msgspec.to_builtins(values, builtin_types=_NATIVE_TYPES)
-        for name in self._datetime_fields & stored.keys():
-            if isinstance(stored[name], datetime):
-                stored[name] = to_storage_datetime(stored[name])
-        if self._id_attr in stored:
-            stored[_ID] = self._ids.to_storage(stored.pop(self._id_attr))
-        return stored
+        values = self._writes.materialize(write)
+        return {
+            _ID if name == self._id_attr else name: self._compiler.storage_value(name, value)
+            for name, value in values.items()
+        }
 
     def _to_output(self, document: Document) -> OutputT:
         """Build the output struct: ``_id`` back to the key field, unknown keys dropped."""

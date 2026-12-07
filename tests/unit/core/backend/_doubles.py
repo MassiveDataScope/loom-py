@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Optional, cast
@@ -463,7 +463,7 @@ class _AuditEntity(TimestampedModel):
 class _LegacyAuditEntity(BaseModel):
     __tablename__ = "test_legacy_audit_entities"
     id: int = ColumnField(primary_key=True, autoincrement=True)
-    updated_at: str = ColumnField(server_onupdate="now", nullable=True)
+    updated_at: datetime = ColumnField(server_onupdate="now", nullable=True)
 
 
 class _Shift(BaseModel):

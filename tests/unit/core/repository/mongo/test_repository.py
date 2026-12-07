@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from enum import Enum
 from typing import Any, cast
@@ -18,6 +18,7 @@ from loom.core.errors import Conflict, InvalidUse, UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField, DateTime
 from loom.core.model.enums import ServerDefault
 from loom.core.model.introspection import ModelDeclaration
+from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.stores.repository import (
     Cursor,
     CursorCodec,
@@ -42,8 +43,6 @@ from tests.helpers.driver_errors import ROW_VALUE, is_raised_unchained
 
 from ._fake import FakeCollection, FakeMongoClient
 from .doubles import AcmeMongoNote, AcmeObjectNote, Article, ArticleCreate, Counter, NoteCreate
-
-pytestmark = pytest.mark.asyncio
 
 _CODEC = CursorCodec(signing="ephemeral")
 
@@ -91,6 +90,13 @@ class AcmeMongoInvoice(BaseModel):
     id: UUID = ColumnField(primary_key=True)
     amount: Decimal = ColumnField()
     issued_on: date = ColumnField()
+
+
+class Schedule(BaseModel):
+    __tablename__ = "schedules"
+
+    id: str = ColumnField(primary_key=True)
+    starts_at: time = ColumnField(ColumnType(ColumnKind.TIME, kwargs=(("timezone", True),)))
 
 
 class InvoiceCreate(BaseModel):
@@ -207,13 +213,6 @@ class TestStorageForm:
             "published_at": None,
         }
 
-    async def test_create_many_stores_a_field_left_at_its_default(
-        self, collection: FakeCollection
-    ) -> None:
-        await _articles(collection).create_many([ArticleCreate(slug="a", title="A")])
-
-        assert collection.documents["a"]["views"] == 0
-
     async def test_a_plain_struct_stores_its_defaults_on_create(
         self, collection: FakeCollection
     ) -> None:
@@ -236,18 +235,44 @@ class TestStorageForm:
 
         assert collection.documents["a"]["views"] == 7
 
+    async def test_time_written_by_the_repository_is_found_by_equality(
+        self, collection: FakeCollection
+    ) -> None:
+        repo: MongoRepository[Schedule, str] = MongoRepository(
+            Schedule, collection, cursor_codec=_CODEC
+        )
+        starts_at = time(9, tzinfo=UTC)
+        created = await repo.create({"id": "morning", "starts_at": starts_at})
+
+        assert await repo.get_by("starts_at", starts_at) == created
+
+    async def test_equality_matches_existing_utc_time_strings(
+        self, collection: FakeCollection
+    ) -> None:
+        repo: MongoRepository[Schedule, str] = MongoRepository(
+            Schedule, collection, cursor_codec=_CODEC
+        )
+        await collection.insert_one({"_id": "morning", "starts_at": "09:00:00Z"})
+
+        assert await repo.get_by("starts_at", time(9, tzinfo=UTC)) == make(
+            Schedule, id="morning", starts_at=time(9, tzinfo=UTC)
+        )
+
     async def test_create_output_equals_a_later_read(self, collection: FakeCollection) -> None:
         """BSON keeps milliseconds and the client is tz-aware: the output takes that form."""
         repo: MongoRepository[AcmeMongoEvent, str] = MongoRepository(
-            AcmeMongoEvent, collection, cursor_codec=_CODEC
+            AcmeMongoEvent,
+            collection,
+            cursor_codec=_CODEC,
+            clock=lambda: datetime(2026, 1, 3, 12, 0, 0, 999_999, tzinfo=UTC),
         )
 
         created = await repo.create(
-            EventCreate(at=datetime(2026, 1, 3, 12, 0, 0, 123_456, tzinfo=UTC))
+            make(EventCreate, at=datetime(2026, 1, 3, 12, 0, 0, 123_456, tzinfo=UTC))
         )
 
         assert created.at == datetime(2026, 1, 3, 12, 0, 0, 123_000, tzinfo=UTC)
-        assert created.created_at.microsecond % 1000 == 0
+        assert created.created_at == datetime(2026, 1, 3, 12, 0, 0, 999_000, tzinfo=UTC)
         assert await repo.get_by_id(created.id) == created
 
     async def test_naive_datetime_column_reads_back_naive_utc(

@@ -10,6 +10,7 @@ import msgspec
 import pytest
 from msgspec import UnsetType
 
+from loom.core.errors import InvalidUse
 from loom.core.model import (
     BaseModel,
     Cardinality,
@@ -368,6 +369,13 @@ class TestGeneratedSequence:
 
         assert tuple(row.id for row in made) == (50, 1)
 
+    async def test_invalid_batch_without_creator_keeps_the_sequence(self) -> None:
+        repository = InMemoryRepository(Widget)
+        with pytest.raises(InvalidUse, match="unknown write fields"):
+            await repository.create_many([{"name": "valid"}, {"unknown": "invalid"}])
+
+        assert (await repository.create({"name": "next"})).id == 1
+
     async def test_batch_uses_the_same_attribute_payload_as_single_create(self) -> None:
         repository = InMemoryRepository(Widget)
 
@@ -377,6 +385,37 @@ class TestGeneratedSequence:
 
 
 class TestCreatorFills:
+    @pytest.mark.parametrize("value", ["not a command", 42, None], ids=["text", "number", "null"])
+    async def test_scalar_is_not_an_empty_command(self, value: Any) -> None:
+        with pytest.raises(InvalidUse, match="commands must carry named fields"):
+            await InMemoryRepository(Widget).create(value)
+
+    async def test_creator_and_generated_id_share_the_reserved_value(self) -> None:
+        repo = InMemoryRepository(
+            Widget,
+            creator=lambda command, number: make(
+                Widget, name=f"{command['name']}-{number}", id=msgspec.UNSET
+            ),
+        )
+
+        created = await repo.create_many([{"name": "first"}, {"name": "second"}])
+
+        assert [(row.id, row.name) for row in created] == [(1, "first-1"), (2, "second-2")]
+
+    @pytest.mark.parametrize("batch", [False, True], ids=["successive", "batch"])
+    async def test_each_creator_invocation_reserves_an_id(self, batch: bool) -> None:
+        repo = InMemoryRepository(_Stamped, creator=_NoteCmd.to_entity)
+        first = make(_NoteCmd, note="first")
+        second = make(_NoteCmd, note="second")
+
+        created = (
+            await repo.create_many([first, second])
+            if batch
+            else (await repo.create(first), await repo.create(second))
+        )
+
+        assert tuple(row.key for row in created) == ("k1", "k2")
+
     async def test_a_creator_entity_is_stamped_like_a_command_one(self) -> None:
         repo = InMemoryRepository(_Stamped, creator=_NoteCmd.to_entity)
         before = datetime.now(UTC)

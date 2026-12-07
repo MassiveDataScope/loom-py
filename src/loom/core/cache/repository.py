@@ -64,8 +64,8 @@ from loom.core.stores.repository.session_scope import (
 from loom.core.stores.uow.scope import InvocationScope
 
 OutputT = TypeVar("OutputT", bound=msgspec.Struct)
-CreateT = TypeVar("CreateT", bound=msgspec.Struct)
-UpdateT = TypeVar("UpdateT", bound=msgspec.Struct)
+CreateT = TypeVar("CreateT", bound=msgspec.Struct | Mapping[str, Any])
+UpdateT = TypeVar("UpdateT", bound=msgspec.Struct | Mapping[str, Any])
 IdT = TypeVar("IdT")
 
 
@@ -634,7 +634,7 @@ class CachedRepository(
                 entity=self.entity_name,
                 op="create",
                 ids=() if entity_id is None else (entity_id,),
-                changed_fields=frozenset(self._struct_keys(data)),
+                changed_fields=frozenset(self._write_fields(data)),
             )
         )
         return created
@@ -648,7 +648,7 @@ class CachedRepository(
                 entity=self.entity_name,
                 op="update",
                 ids=(obj_id,),
-                changed_fields=frozenset(self._struct_keys(data)),
+                changed_fields=frozenset(self._write_fields(data)),
             )
         )
         return updated
@@ -798,7 +798,10 @@ class CachedRepository(
         return values[0] if len(values) == 1 else values
 
     async def _create_many(
-        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
+        self,
+        data: Sequence[msgspec.Struct | Mapping[str, Any]],
+        *,
+        on_conflict: OnConflict = OnConflict.ERROR,
     ) -> tuple[OutputT, ...]:
         if not data:
             return ()
@@ -812,7 +815,7 @@ class CachedRepository(
             for entity_id in [self._extract_entity_id(item)]
             if entity_id is not None
         )
-        changed_fields = frozenset(key for item in data for key in self._struct_keys(item))
+        changed_fields = frozenset(key for item in data for key in self._write_fields(item))
         await self._publish_invalidation(
             MutationEvent(
                 entity=self.entity_name,
@@ -1267,7 +1270,9 @@ class CachedRepository(
             ],
         }
 
-    def _struct_keys(self, payload: msgspec.Struct) -> list[str]:
+    def _write_fields(self, payload: msgspec.Struct | Mapping[str, Any]) -> list[str]:
+        if isinstance(payload, Mapping):
+            return [name for name, value in payload.items() if value is not msgspec.UNSET]
         data = msgspec.to_builtins(payload)
         if isinstance(data, dict):
             return list(data.keys())

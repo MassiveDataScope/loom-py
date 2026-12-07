@@ -20,9 +20,8 @@
   the Loom model.
 - Build dynamic `Command` subclasses with `Command.define`. The command
   metaclass supplies implicit patch defaults. An unresolved annotation on a
-  required command field raises `InvalidType` when the class is defined.
-  Define referenced types before the command to compile their field markers,
-  or use an explicit default such as `= UNSET` to allow a forward reference.
+  command field raises `InvalidType` when the class is defined, including fields
+  with defaults. Define referenced types before the command.
 - The store supplies NOW on insert, including when a
   command supplies a timestamp. Fill declarations that require generation on
   create must default to `UNSET`, including autoincrement keys. A contradictory
@@ -31,14 +30,18 @@
   non-key column, or OBJECT_ID on a field other than the sole string primary key
   raises `InvalidType` at declaration. For forward annotations, model column
   introspection completes declaration validation when the types resolve.
-  UUID4 generation works on keys and ordinary
-  columns. MongoDB requires declared ID generation and a compatible policy.
+  A column may declare only one creation producer among derived values,
+  autoincrement and server defaults. A primary-key or derived column cannot have
+  an update fill. NOW requires a date, time or datetime field. UUID4 is generated
+  by Loom on the client for keys and ordinary columns in every repository.
+  MongoDB requires declared ID generation and a compatible policy.
   MongoDB and DynamoDB refuse integer autoincrement at repository construction.
   When a MongoDB application eagerly constructs those repositories, the refusal
   surfaces as a bootstrap error.
-- A read-only field can be omitted or supplied at its declared default.
-  Other values, including nulls and empty lists that differ from that default,
-  raise `InvalidUse`. Generated REST update commands exclude fixed business-key
+- Relation and projection values of `UNSET`, `None` and `[]` are omitted on create
+  and patch. Other values raise `InvalidUse`. Generated REST create commands
+  expose caller-assigned keys and optional overrides for non-key UUID4 defaults.
+  Generated REST update commands exclude fixed business-key
   fields and every column the store stamps with NOW (on create or update);
   like `@CreationTimestamp(updatable=false)`, a patch never writes them. Standalone SQL row and query bindings use the model's UTC-offset rule
   when available and share the repository's offset refusal wording.
@@ -46,8 +49,18 @@
   treats a datetime type with no timezone option as naive and reports
   incompatible key fills with the same error as other unsupported store fills.
   Custom MongoDB ID policies declare their supported key fills via `fills`.
-  InMemory only advances its sequence for generated identities and accepts
-  attribute-based create payloads in bulk as well as single writes.
+  InMemory reserves one sequence value per custom creator invocation and reuses
+  it for a generated identity. Explicit ids without a creator leave the sequence
+  alone. Attribute-based create payloads work for single and bulk writes.
+  Built-in scalars raise `InvalidUse`.
+- DynamoDB validates low-level serialization of every bulk item before the first
+  request. Unrepresentable values raise `InvalidValue`. Null errors name all
+  affected columns, and write validation uses the tag to select a tagged union arm.
+- MongoDB time filters use the same encoding as writes, including the `Z` suffix
+  stored for UTC times. SQLite returns naive datetimes without a UTC offset,
+  including for columns declared with `DateTime(tz=True)`.
+- The create, bulk create and update capabilities accept named structs and
+  mappings. The cached repository supports both input forms.
 - Bulk insert with `IGNORE` skips an existing primary key. Other unique
   violations raise `Conflict` where the destination enforces them. InMemory
   also refuses updates that collide with an existing business key.

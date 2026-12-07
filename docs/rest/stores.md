@@ -601,6 +601,10 @@ operations one of its processes runs at once:
   front of it, so a connection the other side dropped is never reused.
 - In-memory SQLite (`sqlite+aiosqlite:///`) holds a single shared connection:
   `size`, `max_overflow` and `timeout` do not apply to it and are left out.
+- SQLite is intended for development and tests. Its datetime storage does not
+  retain a UTC offset, including on columns declared with `DateTime(tz=True)`.
+  SQLite reads these values back as naive datetimes. The SQL `NOW` fill emits
+  a full timestamp on SQLite, which its `Date` and `Time` columns cannot read.
 - Unknown keys under `stores.<name>.pool` stop startup naming the key. The flat
   keys this section once took (`pool_size`, `max_overflow`, `pool_timeout`,
   `pool_recycle`, `pool_pre_ping`) stop startup naming their `pool.`

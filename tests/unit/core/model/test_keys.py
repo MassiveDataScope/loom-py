@@ -427,17 +427,15 @@ class TestDerivedDeclaration:
     def test_a_derived_companion_cannot_declare_an_automatic_update(
         self, on_update: ServerOnUpdate | str
     ) -> None:
-        model = _model(
-            __annotations__={"id": str, "code": str, "portal": str},
-            id=ColumnField(primary_key=True, derived=UUID5),
-            code=ColumnField(derived=SHA256, server_onupdate=on_update),
-            __business_key__=BusinessKey("portal"),
-        )
-
         with pytest.raises(
-            InvalidValue, match=r"AcmeDraft\.code: a derived field cannot declare server_onupdate"
+            InvalidType, match=r"AcmeDraft\.code: .* cannot declare server_onupdate"
         ):
-            ModelKeys.derived_key(model)
+            _model(
+                __annotations__={"id": str, "code": str, "portal": str},
+                id=ColumnField(primary_key=True, derived=UUID5),
+                code=ColumnField(derived=SHA256, server_onupdate=on_update),
+                __business_key__=BusinessKey("portal"),
+            )
 
     @pytest.mark.parametrize(
         ("annotations", "columns", "field"),

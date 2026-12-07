@@ -35,11 +35,8 @@ def _nested_struct(annotation: Any) -> type[msgspec.Struct] | None:
     origin = get_origin(annotation)
     if isinstance(origin, type) and issubclass(origin, Mapping):
         return None
-    for arg in get_args(annotation):
-        nested = _nested_struct(arg)
-        if nested is not None:
-            return nested
-    return None
+    candidates = {_nested_struct(arg) for arg in get_args(annotation)} - {None}
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 @stored_on_class("__loom_column_conversion_plan__")

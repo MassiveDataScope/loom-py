@@ -20,7 +20,8 @@ def stored_on_class(attribute: str) -> Callable[[ClassFunction], ClassFunction]:
     the class lives and dies with it, so classes built at run time can be collected.
     A parent's stored value is never read for a subclass. A class that refuses new
     attributes, as a builtin or a class whose metaclass freezes it, recomputes the
-    value on each call. If cold calls overlap, they return the same published value.
+    value on each call. Overlapping cold calls may compute concurrently, but a
+    class that accepts the attribute has one published instance.
     """
 
     def memoise(compute: ClassFunction) -> ClassFunction:

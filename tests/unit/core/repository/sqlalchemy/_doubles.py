@@ -49,7 +49,7 @@ class _Item(BaseModel):
     qty: int = ColumnField(default=0)
     note: str | None = ColumnField(nullable=True, default=None)
     token: str = ColumnField(length=32, default=_next_token)
-    created_at: str = ColumnField(length=32, server_default=ServerDefault.NOW)
+    created_at: datetime = ColumnField(server_default=ServerDefault.NOW)
 
 
 class _Asset(BaseModel):

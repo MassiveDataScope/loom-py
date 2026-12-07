@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import Enum
 from typing import Annotated, Literal
 
@@ -19,6 +20,7 @@ from loom.core.model import (
     ColumnField,
     Field,
     Integer,
+    KeyHash,
     LoomStruct,
     ModelDeclaration,
     ServerDefault,
@@ -183,6 +185,52 @@ class TestColumnDeclarations:
                 "OBJECT_ID requires a str primary key",
                 False,
                 id="object-id-non-key",
+            ),
+            pytest.param(
+                int,
+                ColumnField(server_onupdate="NOW"),
+                "NOW requires date, time or datetime",
+                False,
+                id="now-update-type",
+            ),
+            pytest.param(
+                int,
+                ColumnField(server_default=ServerDefault.NOW),
+                "NOW requires date, time or datetime",
+                False,
+                id="now-create-type",
+            ),
+            pytest.param(
+                datetime,
+                ColumnField(Integer, server_default=ServerDefault.NOW),
+                "matching the column type",
+                False,
+                id="now-mismatched-column",
+            ),
+            pytest.param(
+                datetime,
+                ColumnField(primary_key=True, server_onupdate="NOW"),
+                "cannot declare server_onupdate",
+                True,
+                id="now-composite-key-update",
+            ),
+            pytest.param(
+                int,
+                ColumnField(
+                    primary_key=True, autoincrement=True, server_default=ServerDefault.UUID4
+                ),
+                "mutually exclusive",
+                False,
+                id="two-store-producers",
+            ),
+            pytest.param(
+                str,
+                ColumnField(
+                    primary_key=True, derived=KeyHash.sha256(), server_default=ServerDefault.UUID4
+                ),
+                "mutually exclusive",
+                False,
+                id="derived-and-server-default",
             ),
             pytest.param(
                 int, ColumnField(server_onupdate="tomorrow"), "only supports NOW", False, id="A8"

@@ -137,19 +137,22 @@ class RecordingRepository(RepoFor[T], Generic[T]):
         self._receive("list_with_query", query=query, profile=profile)
         return await self._inner.list_with_query(query, profile)
 
-    async def create(self, data: msgspec.Struct) -> T:
+    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> T:
         """Record the call, then forward it."""
         self._receive("create", data=data)
         return await self._inner.create(data)
 
     async def create_many(
-        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
+        self,
+        data: Sequence[msgspec.Struct | Mapping[str, Any]],
+        *,
+        on_conflict: OnConflict = OnConflict.ERROR,
     ) -> tuple[T, ...]:
         """Record the call with a copy of *data*, then forward it."""
         self._receive("create_many", data=tuple(data), on_conflict=on_conflict)
         return await self._inner.create_many(data, on_conflict=on_conflict)
 
-    async def update(self, obj_id: Any, data: msgspec.Struct) -> T | None:
+    async def update(self, obj_id: Any, data: msgspec.Struct | Mapping[str, Any]) -> T | None:
         """Record the call, then forward it."""
         self._receive("update", obj_id=obj_id, data=data)
         return await self._inner.update(obj_id, data)

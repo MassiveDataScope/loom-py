@@ -32,13 +32,15 @@ from ._doubles import (
 
 OpenRepository = Callable[..., AbstractAsyncContextManager[Any]]
 
-_IDEALISTA = CreateListing(portal="idealista", external_id="123", title="flat")
-_FOTOCASA = CreateListing(portal="fotocasa", external_id="123", title="house")
+_NORTH_LISTING = make(CreateListing, portal="north", external_id="123", title="First")
+_SOUTH_LISTING = make(CreateListing, portal="south", external_id="123", title="Second")
 _NFC_JOSE = "Jos\u00e9"
 _NFD_JOSE = "Jose\u0301"
-_JOSE_NFC = CreateListing(portal="idealista", external_id=_NFC_JOSE)
-_JOSE_NFD = CreateListing(portal="idealista", external_id=_NFD_JOSE)
-_DERIVED_ID = "f90f18f3-4e23-5dcc-b138-8fa5956aecbe"
+_NORMALIZED_ID = "1b70994b-5a91-5ba6-9b2e-cd557ec28b91"
+_JOSE_NFC = make(CreateListing, portal="north", external_id=_NFC_JOSE)
+_JOSE_NFD = make(CreateListing, portal="north", external_id=_NFD_JOSE)
+_DERIVED_ID = "fa6b7a3d-fc89-5458-83ea-4b13559f3816"
+_SECOND_DERIVED_ID = "7663726d-11ff-5331-ae2d-1687547d0b0c"
 
 
 class TestContractDerivedKey:
@@ -59,9 +61,9 @@ class TestContractDerivedKey:
         case.require(Creatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
-            created = await listings.create(_IDEALISTA)
+            created = await listings.create(_NORTH_LISTING)
 
-            assert created.id == AcmeContractListing.key_for(_IDEALISTA) == _DERIVED_ID
+            assert created.id == _DERIVED_ID
             assert await listings.get_by_id(_DERIVED_ID) == created
 
     async def test_create_accepts_the_id_the_business_key_derives(
@@ -71,7 +73,7 @@ class TestContractDerivedKey:
 
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create(
-                CreateListing(portal="idealista", external_id="123", id=_DERIVED_ID)
+                make(CreateListing, portal="north", external_id="123", id=_DERIVED_ID)
             )
 
         assert created.id == _DERIVED_ID
@@ -84,7 +86,7 @@ class TestContractDerivedKey:
         async with open_repository(AcmeContractListing) as listings:
             with pytest.raises(InvalidValue, match=r"AcmeContractListing\.id is derived from"):
                 await listings.create(
-                    CreateListing(portal="idealista", external_id="123", id="chosen")
+                    make(CreateListing, portal="north", external_id="123", id="chosen")
                 )
 
             assert await listings.get_by_id("chosen") is None
@@ -96,10 +98,10 @@ class TestContractDerivedKey:
         case.require(Creatable)
 
         async with open_repository(AcmeContractListing) as listings:
-            await listings.create(_IDEALISTA)
+            await listings.create(_NORTH_LISTING)
 
             with pytest.raises(Conflict):
-                await listings.create(_IDEALISTA)
+                await listings.create(_NORTH_LISTING)
 
     async def test_update_refuses_a_business_key_field(
         self, case: BackendCase, open_repository: OpenRepository
@@ -107,10 +109,10 @@ class TestContractDerivedKey:
         case.require(Creatable, Updatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
-            created = await listings.create(_IDEALISTA)
+            created = await listings.create(_NORTH_LISTING)
 
             with pytest.raises(InvalidUse, match="cannot change derived key"):
-                await listings.update(created.id, UpdateListing(portal="fotocasa"))
+                await listings.update(created.id, make(UpdateListing, portal="south"))
 
             assert await listings.get_by_id(created.id) == created
 
@@ -120,9 +122,9 @@ class TestContractDerivedKey:
         case.require(Creatable, Updatable)
 
         async with open_repository(AcmeContractListing) as listings:
-            created = await listings.create(_IDEALISTA)
+            created = await listings.create(_NORTH_LISTING)
 
-            updated = await listings.update(created.id, UpdateListing(title="penthouse"))
+            updated = await listings.update(created.id, make(UpdateListing, title="penthouse"))
 
         assert (updated.id, updated.title) == (created.id, "penthouse")
 
@@ -132,12 +134,9 @@ class TestContractDerivedKey:
         case.require(BulkCreatable)
 
         async with open_repository(AcmeContractListing) as listings:
-            created = await listings.create_many([_IDEALISTA, _FOTOCASA])
+            created = await listings.create_many([_NORTH_LISTING, _SOUTH_LISTING])
 
-        assert [row.id for row in created] == [
-            AcmeContractListing.key_for(_IDEALISTA),
-            AcmeContractListing.key_for(_FOTOCASA),
-        ]
+        assert [row.id for row in created] == [_DERIVED_ID, _SECOND_DERIVED_ID]
 
     async def test_ignore_drops_existing_and_repeated_business_keys(
         self, case: BackendCase, open_repository: OpenRepository
@@ -145,13 +144,13 @@ class TestContractDerivedKey:
         case.require(BulkCreatable, Creatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
-            existing = await listings.create(_IDEALISTA)
+            existing = await listings.create(_NORTH_LISTING)
 
             created = await listings.create_many(
-                [_IDEALISTA, _FOTOCASA, _FOTOCASA], on_conflict=OnConflict.IGNORE
+                [_NORTH_LISTING, _SOUTH_LISTING, _SOUTH_LISTING], on_conflict=OnConflict.IGNORE
             )
 
-            assert [row.portal for row in created] == ["fotocasa"]
+            assert [row.portal for row in created] == ["south"]
             assert await listings.get_by_id(existing.id) == existing
 
 
@@ -168,7 +167,7 @@ class TestContractNormalizedBusinessKey:
 
             stored = await listings.get_by_id(created.id)
 
-        assert created.id == AcmeContractListing.key_for(_JOSE_NFC)
+        assert created.id == _NORMALIZED_ID
         assert stored is not None
         assert stored.external_id == _NFC_JOSE
 
@@ -193,7 +192,7 @@ class TestContractNormalizedBusinessKey:
                 [_JOSE_NFC, _JOSE_NFD], on_conflict=OnConflict.IGNORE
             )
 
-            stored = await listings.get_by_id(AcmeContractListing.key_for(_JOSE_NFC))
+            stored = await listings.get_by_id(_NORMALIZED_ID)
 
         assert len(created) == 1
         assert stored is not None
@@ -205,7 +204,7 @@ class TestContractCreateCheckpoint:
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
         case.require(Creatable, Readable)
-        listing = AcmeContractListing(portal="idealista", external_id="123")
+        listing = make(AcmeContractListing, portal="north", external_id="123")
 
         async with open_repository(AcmeContractListing) as listings:
             created = await listings.create(listing)
@@ -217,7 +216,7 @@ class TestContractCreateCheckpoint:
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
         case.require(Creatable, Readable)
-        listing = AcmeContractListing(portal="idealista", external_id="123")
+        listing = make(AcmeContractListing, portal="north", external_id="123")
         msgspec.structs.force_setattr(listing, "external_id", "999")
 
         async with open_repository(AcmeContractListing) as listings:
@@ -233,7 +232,7 @@ class TestContractCreateCheckpoint:
 
         async with open_repository(AcmeContractListing) as listings:
             with pytest.raises(InvalidValue, match="'external_id' is missing"):
-                await listings.create(PartialListing(portal="idealista"))
+                await listings.create(make(PartialListing, portal="north"))
 
     async def test_create_many_refuses_a_row_missing_a_business_key_field_and_stores_nothing(
         self, case: BackendCase, open_repository: OpenRepository
@@ -242,7 +241,7 @@ class TestContractCreateCheckpoint:
 
         async with open_repository(AcmeContractListing) as listings:
             with pytest.raises(InvalidValue, match="'external_id' is missing"):
-                await listings.create_many([_IDEALISTA, PartialListing(portal="fotocasa")])
+                await listings.create_many([_NORTH_LISTING, make(PartialListing, portal="south")])
 
             assert await listings.get_by_id(_DERIVED_ID) is None
 
@@ -257,10 +256,10 @@ class TestContractUniqueBusinessKey:
         _require_unique(case)
 
         async with open_repository(AcmeContractSlot) as slots:
-            await slots.create(CreateSlot(id=str(uuid4()), portal="idealista", slot=1))
+            await slots.create(make(CreateSlot, id=str(uuid4()), portal="north", slot=1))
 
             with pytest.raises(Conflict):
-                await slots.create(CreateSlot(id=str(uuid4()), portal="idealista", slot=1))
+                await slots.create(make(CreateSlot, id=str(uuid4()), portal="north", slot=1))
 
     async def test_G2b_ignore_refuses_an_existing_business_key(
         self, case: BackendCase, open_repository: OpenRepository
@@ -316,10 +315,10 @@ class TestContractUniqueBusinessKey:
         _require_unique(case)
 
         async with open_repository(AcmeContractSlot) as slots:
-            stored = await slots.create(CreateSlot(id="1", portal="idealista", slot=1))
+            stored = await slots.create(make(CreateSlot, id="1", portal="north", slot=1))
 
             with pytest.raises(Conflict):
-                await slots.create(CreateSlot(id="1", portal="idealista", slot=2))
+                await slots.create(make(CreateSlot, id="1", portal="north", slot=2))
 
             assert await slots.get_by_id("1") == stored
 
@@ -330,10 +329,10 @@ class TestContractUniqueBusinessKey:
         _require_unique(case)
 
         async with open_repository(AcmeContractSlot) as slots:
-            await slots.create(CreateSlot(id="1", portal="idealista", slot=1))
+            await slots.create(make(CreateSlot, id="1", portal="north", slot=1))
             await slots.delete("1")
 
-            recreated = await slots.create(CreateSlot(id="2", portal="idealista", slot=1))
+            recreated = await slots.create(make(CreateSlot, id="2", portal="north", slot=1))
 
             assert await slots.get_by_id("2") == recreated
 

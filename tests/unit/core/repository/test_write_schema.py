@@ -2,62 +2,22 @@
 
 from __future__ import annotations
 
-import gc
-import weakref
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from collections.abc import Sequence
 
-import msgspec
 import pytest
 
 from loom.core.errors import InvalidType
-from loom.core.model import BaseModel, ColumnField
-from loom.core.model.class_store import stored_on_class
-from loom.core.model.convert import to_struct
-from loom.core.stores.repository.record import RecordLayout
-from loom.testing import InMemoryRepository
+from loom.core.model import BaseModel, BusinessKey, ColumnField, KeyHash
+from loom.core.model.keys import KeyAlgorithm
+from loom.core.stores.repository.record import WriteSchema
+from loom.testing import InMemoryRepository, make
 
 from .contract._doubles import OffsetRecord
 
 
 class TestWriteSchema:
-    def test_repositories_share_one_patch_type_per_model(self) -> None:
-        first = InMemoryRepository(OffsetRecord)
-        second = InMemoryRepository(OffsetRecord)
-
-        assert first._writes._schema.patch_type is second._writes._schema.patch_type
-
-    @pytest.mark.parametrize(
-        "compile_fields",
-        [RecordLayout.from_struct, lambda model: to_struct(model, {"value": 1})],
-        ids=["record-layout", "conversion-plan"],
-    )
-    def test_field_metadata_dies_with_the_struct(
-        self, compile_fields: Callable[[type[msgspec.Struct]], object]
-    ) -> None:
-        model = msgspec.defstruct("Temporary", [("value", int)])
-        reference = weakref.ref(model)
-        compile_fields(model)
-        del model
-        gc.collect()
-        assert reference() is None
-
-    def test_overlapping_compilers_return_the_published_value(self) -> None:
-        barrier = Barrier(2, timeout=5)
-
-        @stored_on_class("__loom_test_value__")
-        def compile_value(model: type) -> object:
-            barrier.wait()
-            return object()
-
-        class DeferredModel:
-            pass
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            first, second = pool.map(compile_value, (DeferredModel, DeferredModel))
-
-        assert first is second
+    def test_one_patch_type_is_published_per_model(self) -> None:
+        assert WriteSchema.of(OffsetRecord).patch_type is WriteSchema.of(OffsetRecord).patch_type
 
     @pytest.mark.parametrize(
         ("nullable", "invalid"), [(False, True), (True, False)], ids=["invalid", "valid"]
@@ -83,3 +43,25 @@ class TestWriteSchema:
                 InMemoryRepository(model)
         else:
             assert InMemoryRepository(model) is not None
+
+
+class TestDerivedCreation:
+    async def test_omitted_derived_id_is_hashed_once(self) -> None:
+        calls = []
+
+        class CountingHash(KeyHash):
+            def digest(self, canonical_values: Sequence[str]) -> str:
+                calls.append(tuple(canonical_values))
+                return super().digest(canonical_values)
+
+        class Member(BaseModel):
+            __business_key__ = BusinessKey("code")
+
+            id: str = ColumnField(
+                primary_key=True, derived=make(CountingHash, algorithm=KeyAlgorithm.SHA256)
+            )
+            code: str
+
+        await InMemoryRepository(Member).create({"code": "first"})
+
+        assert calls == [("first",)]

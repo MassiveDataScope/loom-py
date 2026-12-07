@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 import msgspec
 import pytest
 
-from loom.core.command import Command, Internal, Patch
+from loom.core.command import Command, Computed, Internal, Patch
 from loom.core.errors import InvalidType
+from loom.rest.parser import PydanticCommandParser
 from loom.testing import make
 
 
@@ -57,7 +59,7 @@ class TestPatchCommand:
     def test_unresolved_patch_type_fails_at_definition(self, annotation: object) -> None:
         with pytest.raises(
             InvalidType,
-            match=r"UpdateLabel\.label.*annotation.*MissingLabel.*Define MissingLabel.*= UNSET",
+            match=r"UpdateLabel\.label.*annotation.*MissingLabel.*Define MissingLabel",
         ):
             Command.define(
                 "UpdateLabel",
@@ -65,15 +67,24 @@ class TestPatchCommand:
                 module=__name__,
             )
 
-    @pytest.mark.parametrize("default", [msgspec.UNSET, "initial"], ids=["unset", "value"])
-    def test_explicit_default_allows_a_forward_reference(self, default: object) -> None:
-        command_type = Command.define(
-            "UpdateLabel",
-            [("label", "Patch[LaterLabel]", default)],
-            module=__name__,
-        )
+    @pytest.mark.parametrize(
+        "marker", [Internal, Computed, Patch], ids=["internal", "computed", "patch"]
+    )
+    @pytest.mark.parametrize(
+        "default", [msgspec.NODEFAULT, msgspec.UNSET, "initial"], ids=["required", "unset", "value"]
+    )
+    def test_unresolved_marker_fails_even_with_default(self, marker: Any, default: object) -> None:
+        with pytest.raises(InvalidType, match=r"UpdateLabel\.label.*Define LaterLabel"):
+            Command.define(
+                "UpdateLabel",
+                [("label", marker["LaterLabel"], default)],
+                module=__name__,
+            )
 
-        assert command_type().label == default
+    def test_parser_does_not_accept_internal_values(self) -> None:
+        command, _ = PydanticCommandParser().parse(AcmePatchUser, {"tenant_id": 42})
+
+        assert command.tenant_id == 0
 
     def test_json_schema_lists_only_required_fields_as_required(self) -> None:
         command_type = Command.define(

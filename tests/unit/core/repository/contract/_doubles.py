@@ -264,8 +264,37 @@ class UuidRecord(BaseModel):
     __tablename__ = "contract_uuid_records"
 
     id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
+    label: str = "first"
     optional_code: UUID | None = ColumnField(server_default=ServerDefault.UUID4)
     code: UUID = ColumnField(server_default=ServerDefault.UUID4)
+
+
+class NativeUuidRecord(BaseModel):
+    __tablename__ = "contract_native_uuid_records"
+
+    id: UUID = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
+    label: str = "first"
+
+
+class ObjectIdRecord(BaseModel):
+    __tablename__ = "contract_object_id_records"
+
+    id: str = ColumnField(primary_key=True, server_default=ServerDefault.OBJECT_ID)
+
+
+class CountDetail(LoomStruct, tag="count"):
+    count: int
+
+
+class AmountDetail(LoomStruct, tag="amount"):
+    amount: Annotated[int, msgspec.Meta(ge=0)]
+
+
+class TaggedDetailRecord(BaseModel):
+    __tablename__ = "contract_tagged_detail_records"
+
+    id: int = ColumnField(primary_key=True)
+    detail: CountDetail | AmountDetail
 
 
 class RecordDetail(LoomStruct):
@@ -355,6 +384,9 @@ class BackendCase:
     composite_keys: bool = False
     generates_integer_keys: bool = False
     rejects_write_on_readback_failure: bool = False
+    joins_caller_transaction: bool = False
+    keeps_datetime_offsets: bool = True
+    supports_object_id: bool = False
 
     def require(self, *capabilities: type) -> None:
         """Skip the current test unless this case declares every capability."""

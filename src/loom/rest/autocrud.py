@@ -113,16 +113,15 @@ class GeneratedCrud:
     def create_input(self) -> type[Command]:
         """Derive a ``{ModelName}CreateInput`` command with only user-writable fields.
 
-        Excluded: primary keys, autoincrement columns, server-default columns,
-        relations, and projections.  Types are taken from ``get_type_hints(model)``
-        without ``include_extras`` so that ``Annotated`` metadata is stripped while
-        ``Optional`` unions are preserved.
+        Caller-assigned keys are included. Generated keys, derived values and
+        store-owned timestamps are excluded. Other UUID4 defaults may be overridden.
 
         Returns:
             A ``Command`` subclass named ``{ModelName}CreateInput``.
         """
         model = self._model
-        writable_names = WriteSchema.of(model).create_input_names
+        schema = WriteSchema.of(model)
+        writable_names = schema.create_input_names
         hints = get_type_hints(model)
         field_defs: list[tuple[str, Any, Any]] = []
         for field in msgspec.structs.fields(model):
@@ -132,9 +131,13 @@ class GeneratedCrud:
             default = field.default
             if field.default_factory is not msgspec.NODEFAULT:
                 default = msgspec.field(default_factory=field.default_factory)
-            elif default is msgspec.UNSET:
-                default = msgspec.NODEFAULT
-            field_defs.append((name, hints[name], default))
+            annotation = hints[name]
+            if default is msgspec.UNSET:
+                if name in schema.required and name not in schema.creation_fills:
+                    default = msgspec.NODEFAULT
+                else:
+                    annotation |= msgspec.UnsetType
+            field_defs.append((name, annotation, default))
         return Command.define(f"{model.__name__}CreateInput", field_defs, module=__name__)
 
     def update_input(self) -> type[Command]:

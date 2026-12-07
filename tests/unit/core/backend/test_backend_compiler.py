@@ -1518,7 +1518,7 @@ class TestRepositoryRelationValues:
         repository = sql_repository_for(_doubles.Group)
         rows = [
             make(_doubles.Group, id=31, members=msgspec.UNSET),
-            make(_doubles.Group, id=32, members=msgspec.UNSET),
+            make(_doubles.Group, id=32, members=None),
             make(_doubles.Group, id=33, members=[]),
         ]
 
