@@ -2,6 +2,13 @@
 
 ## 💥 Breaking
 
+- **REST:** construct `RestApiDefaults` with keywords. It is a frozen Loom
+  struct that rejects unknown fields on decode. Decoded `max_limit` must be
+  positive. Direct construction skips field validation.
+- **REST compilation:** A directly constructed `CompiledApi` requires its
+  resolved `defaults`, and `CompiledRoute` requires `effective_max_limit`.
+  Invalid route-source types now report that REST compilation requires
+  `RouteSources`.
 - **REST composition:** Use `CompiledApi.from_kernel` in place of
   `loom.rest.fastapi.app.compile_api`. The request stack is mounted with
   `RestDeclaration.mount_request_stack(app, scrape_app=...)`.
@@ -581,6 +588,13 @@
 
 ## ✨ Features
 
+- **REST:** FastAPI and Lambda read `app.rest.defaults` for pagination mode,
+  pagination override, default profile, allowed profiles and maximum page size.
+  Route settings take precedence over interface settings and then global
+  defaults. Both adapters clamp omitted and excessive limits to the configured
+  ceiling, and FastAPI advertises the same limit and effective default in
+  OpenAPI. Startup rejects any effective cursor route without a configured
+  codec. A route declaring offset can serve without a codec.
 - **model:** `Real` (`loom.core.model`, `ColumnKind.REAL`) declares a single-precision floating column, portable across SQL dialects (SQL `REAL`) and stored in the lake as Float32. It also serves as an array item: `Postgres.ARRAY(Real)` compiles to `real[]`.
 - **model (keys):** a `str` field other than the primary key may declare `derived=KeyHash...` beside a derived single primary key: it is filled from the same `__business_key__` with its own formula, by the model when it is built and by every repository at create given a struct (a plain `dict` given to the SQLAlchemy repository's `create` or `create_many` is written as given); a supplied value that does not match is refused ("`<Model>.<field> is derived from (<fields>) with <formula>; the value given does not match the derived one`", violation "`does not match the derived value`"), an update that writes it is refused (violation "`is derived from the business key`"), and `ModelKeys.verify` reports it when it drifted. `DerivedKey.companions` lists those fields as `DerivedField(name, key_hash)` (`loom.core.model`). A derived field beside it follows the id's rules: `str`, outside its own business key. The auto-CRUD create and update inputs leave it out, as they leave out the id.
 - **stores (sqlalchemy):** `stores.<name>.isolation_level` pins the transaction isolation of every connection of a relational store: one of `SERIALIZABLE`, `REPEATABLE READ`, `READ COMMITTED` or `READ UNCOMMITTED` (`IsolationLevel`, `loom.core.stores.database`), spelt as SQLAlchemy spells them; any other value, `AUTOCOMMIT` included since a store session is transactional, is a `ConfigError` naming the key, and an `InvalidValue` when `DatabaseConfig` is built directly. `create_store_engine` passes it to the engine. `with_url` keeps it, so migrations and admin tools connect at the section's level. A dialect may support fewer levels (SQLite: `READ UNCOMMITTED` and `SERIALIZABLE` only); another one fails at the first connection. The Postgres store-section integration tests (`test_store_section.py`) are now marked `integration`, so CI's Postgres lane runs the `read_timeout` test too.

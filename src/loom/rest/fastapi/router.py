@@ -65,7 +65,7 @@ from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.outcome import Created
 from loom.http.asgi import MALFORMED_BODY_ERRORS, BodyTooLarge, HttpErrorResponse
 from loom.rest.compiler import CompiledRoute
-from loom.rest.constants import LIMIT_DEFAULT, QueryParam
+from loom.rest.constants import QueryParam
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent
 from loom.rest.fastapi.openapi import (
@@ -546,9 +546,8 @@ class _ResolvedRoute:
     def _query_spec(self, query_params: QueryParams) -> QuerySpec:
         compiled_route = self.compiled_route
         page = _positive_int(query_params, QueryParam.PAGE, _DEFAULT_PAGE)
-        limit = min(
-            _positive_int(query_params, QueryParam.LIMIT, LIMIT_DEFAULT),
-            compiled_route.effective_max_limit,
+        limit = compiled_route.clamp_limit(
+            _positive_int(query_params, QueryParam.LIMIT, compiled_route.default_limit)
         )
         if (page - 1) * limit > _MAX_OFFSET:
             raise BoundaryValidationError(

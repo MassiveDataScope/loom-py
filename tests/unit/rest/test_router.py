@@ -24,6 +24,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
+from loom.core.errors import InvalidType
 from loom.core.model import BaseModel, ColumnField, LoomStruct, String
 from loom.core.observability.event import EventKind as ObservabilityEventKind
 from loom.core.observability.event import LifecycleEvent as ObservabilityLifecycleEvent
@@ -1195,6 +1196,12 @@ class TestOpenApiPydanticSchemas:
 
 
 class TestCreateFastApiApp:
+    def test_invalid_route_sources_report_a_rest_compilation_error(self) -> None:
+        kernel = _bootstrap(AcmePingUseCase)
+
+        with pytest.raises(InvalidType, match="REST compilation requires routes as RouteSources"):
+            create_fastapi_app(kernel, routes=[])  # type: ignore[arg-type]
+
     def test_create_fastapi_app_returns_fastapi_instance(
         self,
     ) -> None:

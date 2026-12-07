@@ -178,7 +178,7 @@ class LambdaHTTPHandler:
         cls, declared: RestDeclaration, application: Application
     ) -> LambdaHTTPHandler:
         """Mount the configured HTTP application and open it for requests."""
-        api = CompiledApi.from_kernel(application.kernel, declared.routes)
+        api = declared.compile(application.kernel)
         app = Starlette(
             routes=[
                 _RouteEndpoint(compiled, api, application.observability).as_route()

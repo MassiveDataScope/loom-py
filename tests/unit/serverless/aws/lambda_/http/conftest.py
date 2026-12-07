@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from typing import Unpack, cast
@@ -15,6 +16,7 @@ from fastapi.testclient import TestClient
 from loom.composition import create_app
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
+from loom.testing import make
 from tests.helpers.aws import REGION, build_moto_client
 from tests.helpers.composition import application_openings
 from tests.helpers.dynamodb import MotoTable
@@ -26,8 +28,10 @@ from tests.unit.serverless.aws.lambda_.http._clients import (
 )
 from tests.unit.serverless.aws.lambda_.http._contract_app import write_contract_project
 from tests.unit.serverless.aws.lambda_.http.doubles import (
+    REST_DEFAULTS,
     ContractOptions,
     ContractProject,
+    DefaultsCase,
     NamedProject,
     OpenLambda,
     OpenNamedProject,
@@ -55,35 +59,31 @@ def contract_config(contract_project: ContractProject) -> str:
 
 
 @pytest.fixture(scope="module")
-def served_as() -> Callable[[str, str], object]:
-    """Compose *config* as a deployment does: only ``LOOM__APP__ENTRY`` picks the adapter."""
+def open_http() -> Iterator[Callable[[str, str], Client]]:
+    """Open and close real clients with the adapter selected as in deployment."""
+    with ExitStack() as stack:
 
-    def compose(entry: str, config: str) -> object:
-        with pytest.MonkeyPatch.context() as env:
-            env.setenv("LOOM__APP__ENTRY", entry)
-            return create_app(config, environment="test")
+        def open_client(entry: str, config: str) -> Client:
+            with pytest.MonkeyPatch.context() as env:
+                env.setenv("LOOM__APP__ENTRY", entry)
+                app = create_app(config, environment="test")
+            if isinstance(app, FastAPI):
+                return driven_by(stack.enter_context(TestClient(app)))
+            assert isinstance(app, LambdaHTTPHandler)
+            stack.callback(app.close)
+            return lambda_client(app)
 
-    return compose
-
-
-@pytest.fixture(scope="module")
-def fastapi_served(
-    contract_config: str, served_as: Callable[[str, str], object]
-) -> Iterator[Client]:
-    app = served_as("fastapi", contract_config)
-    assert isinstance(app, FastAPI)
-    with TestClient(app) as test_client:
-        yield driven_by(test_client)
+        yield open_client
 
 
 @pytest.fixture(scope="module")
-def lambda_served(
-    contract_config: str, served_as: Callable[[str, str], object]
-) -> Iterator[Client]:
-    handler = served_as("lambda", contract_config)
-    assert isinstance(handler, LambdaHTTPHandler)
-    yield lambda_client(handler)
-    handler.close()
+def fastapi_served(contract_config: str, open_http: Callable[[str, str], Client]) -> Client:
+    return open_http("fastapi", contract_config)
+
+
+@pytest.fixture(scope="module")
+def lambda_served(contract_config: str, open_http: Callable[[str, str], Client]) -> Client:
+    return open_http("lambda", contract_config)
 
 
 @pytest.fixture(params=["fastapi_served", "lambda_served"], ids=["fastapi", "lambda"])
@@ -205,3 +205,37 @@ class Others(RestInterface[Record]):
     path = tmp_path / "app.yaml"
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
     return str(path)
+
+
+@pytest.fixture(scope="module")
+def defaults_path(tmp_path_factory: pytest.TempPathFactory) -> str:
+    return make(
+        DefaultsCase,
+        defaults=REST_DEFAULTS,
+        has_cursor_codec=True,
+        interfaces=("items", "local"),
+    ).write(tmp_path_factory.mktemp("defaults"))
+
+
+@pytest.fixture(scope="module")
+def fastapi_defaults(defaults_path: str, open_http: Callable[[str, str], Client]) -> Client:
+    return open_http("fastapi", defaults_path)
+
+
+@pytest.fixture(scope="module")
+def lambda_defaults(defaults_path: str, open_http: Callable[[str, str], Client]) -> Client:
+    return open_http("lambda", defaults_path)
+
+
+@pytest.fixture(
+    scope="module",
+    params=["fastapi_defaults", "lambda_defaults"],
+    ids=["fastapi", "lambda"],
+)
+def defaults_served(request: pytest.FixtureRequest) -> Client:
+    return cast(Client, request.getfixturevalue(request.param))
+
+
+@pytest.fixture
+def defaults_config(tmp_path: Path, request: pytest.FixtureRequest) -> str:
+    return cast(DefaultsCase, request.param).write(tmp_path)

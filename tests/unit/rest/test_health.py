@@ -21,16 +21,15 @@ from fastapi.testclient import TestClient
 import loom.core.plugins.entrypoints as entrypoints_module
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
-from loom.core.identity import Identity
 from loom.core.model import BaseModel
 from loom.core.stores import NullStorePlugin, StoreWiring
 from loom.core.stores.catalog import NO_CAPABILITIES, StoreCapabilities, StoreSpec
 from loom.core.stores.profile import StorePluginContext
-from loom.rest.auth import RequestCredentials
 from loom.rest.compiler import InterfaceCompilationError
 from loom.rest.fastapi import health as health_module
 from loom.rest.fastapi.auto import create_app
 from tests.unit.rest._fixture_app import write_project
+from tests.unit.rest.doubles import RefusingAuthenticator
 
 _HEALTH = "/health"
 _PING = "/ping/"
@@ -54,17 +53,6 @@ def _get(app: FastAPI, path: str) -> tuple[int, Any]:
     with TestClient(app) as client:
         response = client.get(path)
         return response.status_code, response.json()
-
-
-class AcmeHealthRefusingAuthenticator:
-    """Authenticator that never accepts anyone: a served route is an excluded one."""
-
-    name = "never"
-    provides_roles = False
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        del credentials
-        return None
 
 
 class _ProbedBackend:
@@ -157,9 +145,7 @@ class TestHealthAuthentication:
         self, tmp_path: Path
     ) -> None:
         rest = {**_NO_DOCS, "auth": {"custom": True}}
-        app = create_app(
-            write_project(tmp_path, rest=rest), authenticator=AcmeHealthRefusingAuthenticator()
-        )
+        app = create_app(write_project(tmp_path, rest=rest), authenticator=RefusingAuthenticator())
 
         with TestClient(app) as client:
             assert client.get(_HEALTH).status_code == 200
