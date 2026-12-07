@@ -8,7 +8,7 @@ from typing import Any, Protocol, TypedDict, Unpack
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import Response
+from httpx2 import Response
 from typing_extensions import override
 
 from loom.composition import Project

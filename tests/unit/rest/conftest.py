@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Unpack, cast
 import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
+from httpx2 import Response as ClientResponse
 from starlette.middleware.base import RequestResponseEndpoint
 
 from loom.composition import Project
@@ -292,7 +293,7 @@ def get_report(mounted_app: MountedApp) -> GetReport:
         *,
         route_roles: tuple[str, ...] = (),
         interface_roles: tuple[str, ...] = (),
-    ) -> Response:
+    ) -> ClientResponse:
         class ReportInterface(RestInterface[str]):
             prefix = "/reports"
             requires_roles = interface_roles
