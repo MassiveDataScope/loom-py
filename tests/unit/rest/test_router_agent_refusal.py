@@ -10,19 +10,13 @@ import pytest
 from fastapi import FastAPI
 
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
-from loom.core.di.container import LoomContainer
-from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import UseCaseExecutor
-from loom.core.identity import ANONYMOUS, Identity, reset_identity, set_identity
-from loom.core.observability.observability import Observability
-from loom.core.stores.repository.registration import classify_key
-from loom.core.use_case.factory import UseCaseFactory, main_repository
+from loom.core.identity import ANONYMOUS, Identity
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
+from tests.unit.rest.doubles import MountedApp
 
-ANA = Identity(subject="ana", mechanism="test")
+ANA = make(Identity, subject="ana", mechanism="test")
 
 
 class RefusedRunUseCase(UseCase[Any, None]):
@@ -36,38 +30,16 @@ class RefusedRunUseCase(UseCase[Any, None]):
 
 class RefusedRunInterface(RestInterface[str]):
     prefix = "/runs"
-    routes = (RestRoute(use_case=RefusedRunUseCase, method="GET", path="/"),)
-
-
-def _app(caller: Identity) -> FastAPI:
-    compiler = UseCaseCompiler()
-    compiler.compile(RefusedRunUseCase)
-    factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
-    factory.register(RefusedRunUseCase)
-    app = FastAPI()
-    FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-        RestInterfaceCompiler(compiler).compile(RefusedRunInterface)
-    )
-
-    @app.middleware("http")
-    async def acting_as(request: Any, call_next: Any) -> Any:
-        token = set_identity(caller)
-        try:
-            return await call_next(request)
-        finally:
-            reset_identity(token)
-
-    return app
-
-
-async def _get(caller: Identity) -> httpx.Response:
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=_app(caller)), base_url="http://testserver"
-    ) as client:
-        return await client.get("/runs/")
+    routes = (make(RestRoute, use_case=RefusedRunUseCase, method="GET", path="/"),)
 
 
 class TestAnAgentRunRefusal:
+    async def _get(self, app: FastAPI) -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            return await client.get("/runs/")
+
     @pytest.mark.parametrize(
         ("caller", "status"),
         [
@@ -75,8 +47,11 @@ class TestAnAgentRunRefusal:
             pytest.param(ANA, HTTPStatus.FORBIDDEN, id="authenticated"),
         ],
     )
-    async def test_answers_the_caller_denial(self, caller: Identity, status: HTTPStatus) -> None:
-        response = await _get(caller)
+    async def test_answers_the_caller_denial(
+        self, mounted_app: MountedApp, caller: Identity, status: HTTPStatus
+    ) -> None:
+        app = mounted_app(RefusedRunInterface, identity=caller)
+        response = await self._get(app)
 
         assert response.status_code == status
         assert "triage" not in response.text
@@ -85,8 +60,10 @@ class TestAnAgentRunRefusal:
         "code", [AgentRunErrorCode.RUN_TIMEOUT, AgentRunErrorCode.MCP_GRANT_UNKNOWN]
     )
     async def test_leaves_any_other_run_failure_a_500(
-        self, monkeypatch: pytest.MonkeyPatch, code: AgentRunErrorCode
+        self, mounted_app: MountedApp, monkeypatch: pytest.MonkeyPatch, code: AgentRunErrorCode
     ) -> None:
         monkeypatch.setattr(RefusedRunUseCase, "code", code)
 
-        assert (await _get(ANONYMOUS)).status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        app = mounted_app(RefusedRunInterface, identity=ANONYMOUS)
+
+        assert (await self._get(app)).status_code == HTTPStatus.INTERNAL_SERVER_ERROR

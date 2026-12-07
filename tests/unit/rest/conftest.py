@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Unpack, cast
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
+from starlette.middleware.base import RequestResponseEndpoint
 
 from loom.composition import Project
 from loom.core.di.container import LoomContainer
@@ -17,6 +18,7 @@ from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.environment import Environment
+from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.model import BaseModel
 from loom.core.observability.observability import Observability
 from loom.core.stores import StorePlugin
@@ -40,18 +42,21 @@ from tests.helpers.served_error import ServedError
 from tests.unit.rest._composition import store_context
 from tests.unit.rest._fixture_app import write_project
 from tests.unit.rest.doubles import (
+    BUILDS,
     Book,
     CompileBooks,
     CompileColumns,
     CompileRoute,
     CorsClient,
     CreateUserUseCase,
+    GetReport,
     GetUserUseCase,
     ListingProject,
     ListingProjectFactory,
     ListUsersUseCase,
-    MakeRouterApp,
+    MountedApp,
     PrepareRoute,
+    ReportUseCase,
     RestInterfaceFactory,
     RestInterfaceOptions,
 )
@@ -244,10 +249,11 @@ def recording_store(tmp_path: Path) -> type[_RecordingBackend]:
 
 
 @pytest.fixture
-def make_router_app() -> MakeRouterApp:
-    """Build a FastAPI app from compiled routes."""
+def mounted_app(compile_columns: CompileColumns) -> MountedApp:
+    """Mount an interface with an optional fixed caller identity."""
 
-    def build(*routes: CompiledRoute) -> FastAPI:
+    def build(interface: type[RestInterface[Any]], *, identity: Identity | None = None) -> FastAPI:
+        routes = compile_columns(interface)
         compiler = UseCaseCompiler()
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
         factory = UseCaseFactory(container)
@@ -259,9 +265,49 @@ def make_router_app() -> MakeRouterApp:
         app = FastAPI()
         components = FastAPIRouter(
             app, factory, UseCaseExecutor(compiler), Observability.noop()
-        ).mount(list(routes))
+        ).mount(routes)
         if components:
             CompiledApi._register_openapi_components(app, components)
+        if identity is not None:
+
+            @app.middleware("http")
+            async def acting_as(request: Request, call_next: RequestResponseEndpoint) -> Response:
+                token = set_identity(identity)
+                try:
+                    return await call_next(request)
+                finally:
+                    reset_identity(token)
+
         return app
 
     return build
+
+
+@pytest.fixture
+def get_report(mounted_app: MountedApp) -> GetReport:
+    """Request a report with independently declared route and interface roles."""
+
+    def get(
+        identity: Identity | None,
+        *,
+        route_roles: tuple[str, ...] = (),
+        interface_roles: tuple[str, ...] = (),
+    ) -> Response:
+        class ReportInterface(RestInterface[str]):
+            prefix = "/reports"
+            requires_roles = interface_roles
+            routes = (
+                make(
+                    RestRoute,
+                    use_case=ReportUseCase,
+                    method="GET",
+                    path="/",
+                    requires_roles=route_roles,
+                ),
+            )
+
+        BUILDS.clear()
+        app = mounted_app(ReportInterface, identity=identity)
+        return TestClient(app, raise_server_exceptions=False).get("/reports/")
+
+    return get

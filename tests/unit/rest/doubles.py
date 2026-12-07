@@ -8,6 +8,7 @@ from typing import Any, Protocol, TypedDict, Unpack
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Response
 from typing_extensions import override
 
 from loom.composition import Project
@@ -81,8 +82,33 @@ class CompileBooks(Protocol):
     ) -> list[CompiledRoute]: ...
 
 
-class MakeRouterApp(Protocol):
-    def __call__(self, *routes: CompiledRoute) -> FastAPI: ...
+class MountedApp(Protocol):
+    def __call__(
+        self, interface: type[RestInterface[Any]], *, identity: Identity | None = None
+    ) -> FastAPI: ...
+
+
+BUILDS: list[str] = []
+
+
+class ReportUseCase(UseCase[Any, dict[str, str]]):
+    """Records its own construction so denials can be proven to skip it."""
+
+    def __init__(self) -> None:
+        BUILDS.append(type(self).__name__)
+
+    async def execute(self) -> dict[str, str]:
+        return {"status": "ok"}
+
+
+class GetReport(Protocol):
+    def __call__(
+        self,
+        identity: Identity | None,
+        *,
+        route_roles: tuple[str, ...] = (),
+        interface_roles: tuple[str, ...] = (),
+    ) -> Response: ...
 
 
 class CompileColumns(Protocol):
