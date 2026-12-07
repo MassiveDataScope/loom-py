@@ -49,7 +49,7 @@ from loom.rest.compiler import (
     RouteSources,
 )
 from loom.rest.fastapi.app import CompiledApi, create_fastapi_app
-from loom.rest.fastapi.router import mount_interfaces, path_param_annotation
+from loom.rest.fastapi.router import FastAPIRouter, path_param_annotation
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
@@ -354,13 +354,9 @@ def _make_app(
     factory = _factory(uc_comp, *types)
     executor = UseCaseExecutor(uc_comp)
     app = FastAPI()
-    component_registry = mount_interfaces(
-        app,
-        list(compiled_routes),
-        factory,
-        executor,
-        observability=observability or Observability.noop(),
-    )
+    component_registry = FastAPIRouter(
+        app, factory, executor, observability or Observability.noop()
+    ).mount(list(compiled_routes))
     if component_registry:
         CompiledApi._register_openapi_components(app, component_registry)
     return app

@@ -11,11 +11,11 @@ from loom.core.config import ConfigError
 from loom.core.identity import ON_BEHALF_OF_ATTRIBUTE
 from loom.serverless.aws.lambda_.functions import (
     EventBridgeTrigger,
+    EventTrigger,
     S3Trigger,
     _check_event_trigger,
 )
-from loom.serverless.aws.lambda_.handler import _event_reader
-from loom.serverless.aws.lambda_.triggers import eventbridge, s3
+from loom.serverless.aws.lambda_.handler import _EventReader
 
 PRINCIPAL = "AWS:AIDAEXAMPLE"
 ARN = "arn:aws:iam::123456789012:user/ana"
@@ -35,10 +35,8 @@ def _s3_event(**record: Any) -> dict[str, Any]:
     }
 
 
-def _attributes(
-    trigger: Any, decoders: dict[str, Any], event: dict[str, Any], *, direct: bool = True
-) -> dict[str, str]:
-    read = _event_reader("importer", trigger, decoders, trusts_requester=direct)
+def _attributes(trigger: EventTrigger, event: dict[str, Any]) -> dict[str, str]:
+    read = _EventReader("importer", trigger)
     ((envelope, _),) = read(event)
     assert envelope.identity is not None
     assert envelope.identity["subject"] == "svc:importer"
@@ -50,22 +48,24 @@ class TestDelegatedIdentity:
         trigger = msgspec.convert({"job": "Import", "identity": IDENTITY}, S3Trigger)
         event = _s3_event(userIdentity={"principalId": PRINCIPAL})
 
-        attributes = _attributes(trigger, {"s3": s3.decode}, event)
+        attributes = _attributes(trigger, event)
 
         assert attributes[ON_BEHALF_OF_ATTRIBUTE] == PRINCIPAL
 
     def test_a_queued_event_names_nobody_whatever_its_body_claims(self) -> None:
-        trigger = msgspec.convert({"job": "Import", "identity": IDENTITY}, S3Trigger)
+        trigger = msgspec.convert(
+            {"job": "Import", "identity": IDENTITY, "queue": {"name": "events"}}, S3Trigger
+        )
         forged = _s3_event(userIdentity={"principalId": PRINCIPAL})
 
-        attributes = _attributes(trigger, {"s3": s3.decode}, forged, direct=False)
+        attributes = _attributes(trigger, forged)
 
         assert ON_BEHALF_OF_ATTRIBUTE not in attributes
 
     def test_an_s3_record_without_uploader_delegates_for_nobody(self) -> None:
         trigger = msgspec.convert({"job": "Import", "identity": IDENTITY}, S3Trigger)
 
-        attributes = _attributes(trigger, {"s3": s3.decode}, _s3_event())
+        attributes = _attributes(trigger, _s3_event())
 
         assert ON_BEHALF_OF_ATTRIBUTE not in attributes
 
@@ -73,7 +73,7 @@ class TestDelegatedIdentity:
         trigger = msgspec.convert({"job": "Import", "identity": IDENTITY}, EventBridgeTrigger)
         event = {"id": "e-1", "source": "aws.s3", "detail": {"userIdentity": {"arn": ARN}}}
 
-        attributes = _attributes(trigger, {"eventbridge": eventbridge.decode}, event)
+        attributes = _attributes(trigger, event)
 
         assert attributes[ON_BEHALF_OF_ATTRIBUTE] == ARN
 
@@ -81,7 +81,7 @@ class TestDelegatedIdentity:
         trigger = msgspec.convert({"job": "Import", "identity": IDENTITY}, EventBridgeTrigger)
         event = {"id": "e-1", "source": "orders", "detail": {"userIdentity": {"arn": ARN}}}
 
-        attributes = _attributes(trigger, {"eventbridge": eventbridge.decode}, event)
+        attributes = _attributes(trigger, event)
 
         assert ON_BEHALF_OF_ATTRIBUTE not in attributes
 

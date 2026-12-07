@@ -62,7 +62,6 @@ from loom.rest.compiler import RouteSources
 from loom.rest.config import (
     DisableRouteConfig,
     RestInterfaceConfig,
-    build_interfaces_from_config,
     validate_disable_routes_config,
     validate_interfaces_config,
 )
@@ -163,7 +162,7 @@ class RestRoutes:
         self._project = project
         interfaces, disabled = self._route_config()
         self._configured = dict(
-            zip(interfaces, build_interfaces_from_config(interfaces), strict=True)
+            zip(interfaces, RestInterfaceConfig.build_interfaces(interfaces), strict=True)
         )
         discovered = project.discovered
         self._python = interfaces_in(discovered)

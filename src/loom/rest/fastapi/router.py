@@ -31,8 +31,9 @@ import inspect
 import logging
 import re
 import typing
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from http import HTTPStatus
 from typing import Any, Protocol, runtime_checkable
 
@@ -70,9 +71,7 @@ from loom.rest.errors import HttpErrorMapper
 from loom.rest.event import RestEvent
 from loom.rest.fastapi.openapi import (
     QUERY_SPEC_PARAMETER_NAMES,
-    build_query_parameters_schema,
-    build_request_body_schema,
-    build_success_responses,
+    RouteOpenAPI,
     has_profile_parameter,
 )
 from loom.rest.fastapi.response import MsgspecJSONResponse
@@ -89,6 +88,7 @@ _UNSUPPORTED_QUERY_MESSAGE = (
 )
 _INVALID_PROFILE_MESSAGE = "Not a profile this route allows."
 _NOT_AN_OBJECT_MESSAGE = "Request body must be a JSON object"
+_unsupported_query = partial(CodedError, code=ErrorCode.UNSUPPORTED_QUERY)
 
 
 @runtime_checkable
@@ -102,31 +102,6 @@ class _CallerRefusal(Protocol):
     def refusal_for(self, caller: Identity) -> CodedError | None:
         """Return the core denial this failure stands for, or ``None``."""
         ...
-
-
-def _authorize_route(identity: Identity, required_roles: tuple[str, ...], route: str) -> None:
-    """Refuse callers holding none of the roles the route declares.
-
-    Holding **any** declared role grants access.  The refusal is a ``403`` for
-    an anonymous caller too: whether authenticating would have helped is part
-    of the route's policy, and the response must not become an oracle for it.
-    The message stays generic; the audit trail is server-side.
-
-    Args:
-        identity: Verified caller of the request.
-        required_roles: Roles resolved for the route at compile time.
-        route: Full path, recorded in the audit log.
-
-    Raises:
-        Forbidden: When the caller holds none of *required_roles*.
-    """
-    if not required_roles or any(identity.has_role(role) for role in required_roles):
-        return
-    _logger.warning(
-        RestEvent.AUTHORIZATION_DENIED,
-        extra={LogField.HTTP_ROUTE: route, **SubjectHasher.installed().fields(identity.subject)},
-    )
-    raise Forbidden(_NOT_AUTHORIZED_MESSAGE)
 
 
 def _extract_path_params(path: str) -> list[str]:
@@ -158,34 +133,84 @@ _RESERVED_QUERY_KEYS = frozenset((*QUERY_SPEC_PARAMETER_NAMES, QueryParam.PROFIL
 _FILTER_OP_VALUES = frozenset(item.value for item in FilterOp)
 
 
-def _camel_to_snake(value: str) -> str:
-    s = re.sub(r"([a-z\d])([A-Z])", r"\1_\2", value)
-    s = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", s)
-    return s.lower()
-
-
 def _normalize_field_name(value: str) -> str:
     if any(char.isupper() for char in value):
-        return _camel_to_snake(value)
+        value = re.sub(r"([a-z\d])([A-Z])", r"\1_\2", value)
+        return re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", value).lower()
     return value
 
 
-def _query_validation(exc: BoundaryValidationError) -> BoundaryValidationError:
-    """Re-issue a query-string validation failure under ``query_validation`` (``400``)."""
-    return BoundaryValidationError(exc.message, exc.violations, code=ErrorCode.QUERY_VALIDATION)
+@dataclass(frozen=True, slots=True)
+class _QueryDecoder:
+    """Decode query fields and issue boundary failures with the query error code."""
+
+    target: LoomType
+
+    def decode(self, values: Mapping[str, str]) -> Any:
+        try:
+            return self.target.from_query(values)
+        except BoundaryValidationError as exc:
+            raise BoundaryValidationError(
+                exc.message, exc.violations, code=ErrorCode.QUERY_VALIDATION
+            ) from exc
 
 
 @dataclass(frozen=True, slots=True)
 class _FilterValues:
     """Refuses filters the route does not allow and types the values of the others.
 
-    ``decoder`` is a struct with one field per column the route declares
-    filterable; ``text_columns`` are those of them annotated ``str``.
+    ``decoder`` validates one struct field per filterable column.
+    ``text_columns`` are the filterable columns annotated ``str``.
     """
 
-    decoder: LoomType
+    decoder: _QueryDecoder
     columns: frozenset[str]
     text_columns: frozenset[str]
+
+    @classmethod
+    def from_fields(cls, fields: Sequence[tuple[str, Any]]) -> _FilterValues:
+        """Compile the route's filter decoder from its declared columns and annotations."""
+        struct = msgspec.defstruct(
+            "FilterValues", [(column, annotation, None) for column, annotation in fields]
+        )
+        return cls(
+            decoder=_QueryDecoder(msgspec_type(struct)),
+            columns=frozenset(column for column, _ in fields),
+            text_columns=frozenset(
+                column
+                for column, annotation in fields
+                if Annotation(annotation).without_optional is str
+            ),
+        )
+
+    def parse(self, query_params: QueryParams) -> list[FilterSpec]:
+        """Read the filters of a query and validate their operators and values."""
+        filters: list[FilterSpec] = []
+        for key, raw_value in query_params.items():
+            if key in _RESERVED_QUERY_KEYS:
+                continue
+
+            parts = [part for part in key.split("__") if part]
+            if not parts:
+                continue
+
+            maybe_op = parts[-1].lower()
+            if maybe_op in _FILTER_OP_VALUES:
+                op = FilterOp(maybe_op)
+                field_parts = parts[:-1]
+            else:
+                op = FilterOp.EQ
+                field_parts = parts
+
+            if not field_parts:
+                raise HTTPException(
+                    status_code=HTTPStatus.BAD_REQUEST, detail=f"Invalid filter field: {key!r}."
+                )
+            field = ".".join(_normalize_field_name(part) for part in field_parts)
+
+            value = self.convert(field, op, raw_value)
+            filters.append(FilterSpec(field=field, op=op, value=value))
+        return filters
 
     def convert(self, field: str, op: FilterOp, raw: str) -> Any:
         """Return the filter value of *op* on *field*, typed by the field.
@@ -210,10 +235,7 @@ class _FilterValues:
         return self._typed(field, raw)
 
     def _typed(self, field: str, text: str) -> Any:
-        try:
-            return getattr(self.decoder.from_query({field: text}), field)
-        except BoundaryValidationError as exc:
-            raise _query_validation(exc) from exc
+        return getattr(self.decoder.decode({field: text}), field)
 
 
 _RELATION_OPS = frozenset((FilterOp.EXISTS, FilterOp.NOT_EXISTS))
@@ -221,116 +243,6 @@ _PATTERN_OPS = frozenset((FilterOp.LIKE, FilterOp.ILIKE))
 _TYPED_OPS = frozenset(
     (FilterOp.EQ, FilterOp.NE, FilterOp.GT, FilterOp.GTE, FilterOp.LT, FilterOp.LTE, FilterOp.IN)
 )
-
-
-def _unsupported_query(message: str) -> CodedError:
-    return CodedError(message, code=ErrorCode.UNSUPPORTED_QUERY)
-
-
-def _filter_values(fields: Sequence[tuple[str, Any]]) -> _FilterValues:
-    """Compile the filter value decoder of a route from its declared ``(column, annotation)``."""
-    struct = msgspec.defstruct(
-        "FilterValues", [(column, annotation, None) for column, annotation in fields]
-    )
-    return _FilterValues(
-        decoder=msgspec_type(struct),
-        columns=frozenset(column for column, _ in fields),
-        text_columns=frozenset(
-            column
-            for column, annotation in fields
-            if Annotation(annotation).without_optional is str
-        ),
-    )
-
-
-def _parse_pagination_mode(
-    raw: str | None,
-    cursor: str | None,
-    *,
-    default_mode: PaginationMode,
-    allow_override: bool,
-) -> PaginationMode:
-    if not allow_override:
-        if raw is not None and raw.lower() != default_mode.value:
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_REQUEST,
-                detail=(
-                    "Query parameter 'pagination' cannot override this route's "
-                    f"default mode ({default_mode.value!r})."
-                ),
-            )
-        if cursor is not None and default_mode is PaginationMode.OFFSET:
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_REQUEST,
-                detail=(
-                    "Cursor parameters are not allowed when pagination mode is fixed to 'offset'."
-                ),
-            )
-        return default_mode
-
-    if raw is None:
-        if cursor is not None:
-            return PaginationMode.CURSOR
-        return default_mode
-    try:
-        return PaginationMode(raw.lower())
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail=f"Invalid pagination mode: {raw!r}.",
-        ) from exc
-
-
-def _parse_sort(
-    sort_field: str | None, direction_raw: str, sortable: Collection[str]
-) -> SortSpec | None:
-    """Read ``sort`` and ``direction``, refusing a column the route does not let clients sort by.
-
-    The refusal is the same whether or not the column exists, so it does not
-    reveal the model's columns.
-    """
-    direction = direction_raw.upper()
-    if direction not in {"ASC", "DESC"}:
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST, detail="direction must be 'ASC' or 'DESC'."
-        )
-    if not sort_field:
-        return None
-    field = _normalize_field_name(sort_field)
-    if field not in sortable:
-        raise _unsupported_query(f"Sorting on field {sort_field!r} is not allowed by this route.")
-    return SortSpec(field=field, direction=typing.cast(Any, direction))
-
-
-def _parse_filter_specs(
-    query_params: QueryParams, filter_values: _FilterValues
-) -> list[FilterSpec]:
-    filters: list[FilterSpec] = []
-    for key, raw_value in query_params.items():
-        if key in _RESERVED_QUERY_KEYS:
-            continue
-
-        parts = [part for part in key.split("__") if part]
-        if not parts:
-            continue
-
-        maybe_op = parts[-1].lower()
-        if maybe_op in _FILTER_OP_VALUES:
-            op = FilterOp(maybe_op)
-            field_parts = parts[:-1]
-        else:
-            op = FilterOp.EQ
-            field_parts = parts
-
-        if not field_parts:
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_REQUEST, detail=f"Invalid filter field: {key!r}."
-            )
-        field = ".".join(_normalize_field_name(part) for part in field_parts)
-
-        value = filter_values.convert(field, op, raw_value)
-        filters.append(FilterSpec(field=field, op=op, value=value))
-    return filters
 
 
 def _positive_int(query_params: QueryParams, name: str, default: int) -> int:
@@ -356,40 +268,12 @@ def _positive_int(query_params: QueryParams, name: str, default: int) -> int:
     return value
 
 
-def _resolve_query_param_name(uc_type: type[Any]) -> str | None:
-    execute_sig = inspect.signature(uc_type.execute)
-    hints = typing.get_type_hints(uc_type.execute)
-    for name, param in execute_sig.parameters.items():
-        if name == "self":
-            continue
-        if Annotation(hints.get(name, param.annotation)).admits(QuerySpec):
-            return name
-    return None
-
-
-def _route_docs(compiled_route: CompiledRoute) -> tuple[str | None, str | None]:
-    """Resolve OpenAPI summary/description from route metadata or UseCase docs."""
-    summary = compiled_route.route.summary.strip()
-    description = compiled_route.route.description.strip()
-    if summary or description:
-        return summary or None, description or None
-
-    uc_doc = inspect.getdoc(compiled_route.route.use_case) or ""
-    cleaned_lines = tuple(line.strip() for line in uc_doc.splitlines() if line.strip())
-    if not cleaned_lines:
-        return None, None
-
-    auto_summary, *rest = cleaned_lines
-    auto_description = "\n".join(rest) if rest else None
-    return auto_summary, auto_description
-
-
 @dataclass(frozen=True, slots=True)
 class _DeclaredQuery:
     param_name: str
     accepted: frozenset[str]
     profiles: frozenset[str]
-    decoder: LoomType
+    decoder: _QueryDecoder
 
     def decode(self, query_params: QueryParams) -> Any:
         """Build the typed query, refusing a key the route does not accept or repeats.
@@ -414,12 +298,9 @@ class _DeclaredQuery:
                 ((QueryParam.PROFILE, _INVALID_PROFILE_MESSAGE),),
                 code=ErrorCode.QUERY_VALIDATION,
             )
-        try:
-            return self.decoder.from_query(
-                {key: value for key, value in query_params.items() if key != QueryParam.PROFILE}
-            )
-        except BoundaryValidationError as exc:
-            raise _query_validation(exc) from exc
+        return self.decoder.decode(
+            {key: value for key, value in query_params.items() if key != QueryParam.PROFILE}
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,17 +334,27 @@ class _ResolvedRoute:
                 param_name=query_binding.name,
                 accepted=frozenset(accepted),
                 profiles=frozenset(compiled_route.effective_allowed_profiles),
-                decoder=loom_type(query_binding.query_type),
+                decoder=_QueryDecoder(loom_type(query_binding.query_type)),
             )
+        path_params = tuple(_extract_path_params(compiled_route.route.path))
+        query_param_name = None
+        query_parameters = inspect.signature(uc_type.execute).parameters
+        hints = typing.get_type_hints(uc_type.execute)
+        for name, parameter in query_parameters.items():
+            if name != "self" and Annotation(hints.get(name, parameter.annotation)).admits(
+                QuerySpec
+            ):
+                query_param_name = name
+                break
         return cls(
             compiled_route=compiled_route,
             use_case_type=uc_type,
-            path_params=tuple(_extract_path_params(compiled_route.route.path)),
+            path_params=path_params,
             accepts_profile_param=QueryParam.PROFILE in execute_parameters,
-            query_param_name=_resolve_query_param_name(uc_type),
+            query_param_name=query_param_name,
             has_input_binding=plan is not None and plan.input_binding is not None,
             declared_query=declared_query,
-            filter_values=_filter_values(compiled_route.filter_fields),
+            filter_values=_FilterValues.from_fields(compiled_route.filter_fields),
         )
 
     def signature(self) -> inspect.Signature:
@@ -543,6 +434,59 @@ class _ResolvedRoute:
             )
         return requested
 
+    def _parse_pagination_mode(self, raw: str | None, cursor: str | None) -> PaginationMode:
+        default_mode = self.compiled_route.effective_pagination_mode
+        if not self.compiled_route.effective_allow_pagination_override:
+            if raw is not None and raw.lower() != default_mode.value:
+                raise HTTPException(
+                    status_code=HTTPStatus.BAD_REQUEST,
+                    detail=(
+                        "Query parameter 'pagination' cannot override this route's "
+                        f"default mode ({default_mode.value!r})."
+                    ),
+                )
+            if cursor is not None and default_mode is PaginationMode.OFFSET:
+                raise HTTPException(
+                    status_code=HTTPStatus.BAD_REQUEST,
+                    detail=(
+                        "Cursor parameters are not allowed when pagination mode "
+                        "is fixed to 'offset'."
+                    ),
+                )
+            return default_mode
+
+        if raw is None:
+            if cursor is not None:
+                return PaginationMode.CURSOR
+            return default_mode
+        try:
+            return PaginationMode(raw.lower())
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=HTTPStatus.BAD_REQUEST,
+                detail=f"Invalid pagination mode: {raw!r}.",
+            ) from exc
+
+    def _parse_sort(self, sort_field: str | None, direction_raw: str) -> SortSpec | None:
+        """Read ``sort`` and ``direction``, requiring the route to allow the column.
+
+        The refusal is the same whether or not the column exists, so it does not
+        reveal the model's columns.
+        """
+        direction = direction_raw.upper()
+        if direction not in {"ASC", "DESC"}:
+            raise HTTPException(
+                status_code=HTTPStatus.BAD_REQUEST, detail="direction must be 'ASC' or 'DESC'."
+            )
+        if not sort_field:
+            return None
+        field = _normalize_field_name(sort_field)
+        if field not in self.compiled_route.sort_fields:
+            raise _unsupported_query(
+                f"Sorting on field {sort_field!r} is not allowed by this route."
+            )
+        return SortSpec(field=field, direction=typing.cast(Any, direction))
+
     def _query_spec(self, query_params: QueryParams) -> QuerySpec:
         compiled_route = self.compiled_route
         page = _positive_int(query_params, QueryParam.PAGE, _DEFAULT_PAGE)
@@ -557,18 +501,15 @@ class _ResolvedRoute:
             )
         after = query_params.get(QueryParam.AFTER)
         cursor = after if after is not None else query_params.get(QueryParam.CURSOR)
-        pagination = _parse_pagination_mode(
+        pagination = self._parse_pagination_mode(
             query_params.get(QueryParam.PAGINATION),
             cursor,
-            default_mode=compiled_route.effective_pagination_mode,
-            allow_override=compiled_route.effective_allow_pagination_override,
         )
-        sort = _parse_sort(
+        sort = self._parse_sort(
             query_params.get(QueryParam.SORT),
             query_params.get(QueryParam.DIRECTION, "ASC"),
-            compiled_route.sort_fields,
         )
-        filters = _parse_filter_specs(query_params, self.filter_values)
+        filters = self.filter_values.parse(query_params)
         return QuerySpec(
             filters=FilterGroup(filters=tuple(filters)) if filters else None,
             sort=() if sort is None else (sort,),
@@ -603,6 +544,22 @@ class _RouteHandler:
         self._factory = factory
         self._executor = executor
         self._observability = observability
+
+    def _authorize(self, identity: Identity) -> None:
+        """Require any declared role and audit a denial before refusing the request."""
+        compiled_route = self._runtime.compiled_route
+        required_roles = compiled_route.effective_requires_roles
+        route = compiled_route.full_path
+        if not required_roles or any(identity.has_role(role) for role in required_roles):
+            return
+        _logger.warning(
+            RestEvent.AUTHORIZATION_DENIED,
+            extra={
+                LogField.HTTP_ROUTE: route,
+                **SubjectHasher.installed().fields(identity.subject),
+            },
+        )
+        raise Forbidden(_NOT_AUTHORIZED_MESSAGE)
 
     def endpoint(self) -> Callable[..., Awaitable[Response]]:
         """Coroutine function serving this route, named and typed for FastAPI.
@@ -664,9 +621,7 @@ class _RouteHandler:
             status_code=status_code,
             read_only=compiled_route.read_only,
         ):
-            _authorize_route(
-                identity, compiled_route.effective_requires_roles, compiled_route.full_path
-            )
+            self._authorize(identity)
             params = runtime.params(request, path_kwargs)
             payload = await runtime.payload(request)
             result = await self._executor.run(
@@ -682,78 +637,56 @@ class _RouteHandler:
         return MsgspecJSONResponse(content=result, status_code=status_code)
 
 
-def mount_interfaces(
-    app: FastAPI,
-    compiled_routes: Sequence[CompiledRoute],
-    factory: UseCaseFactory,
-    executor: UseCaseExecutor,
-    observability: Observability,
-) -> dict[str, Any]:
-    """Register compiled routes on a FastAPI application.
+class FastAPIRouter:
+    """Bind the compiled routes and their dependencies to a FastAPI application."""
 
-    For each :class:`~loom.rest.compiler.CompiledRoute`, creates a dynamic
-    async handler and registers it via ``app.add_api_route``.  Path parameters
-    are inferred from the route path template and exposed in the handler
-    signature so FastAPI validates and documents them correctly.
+    def __init__(
+        self,
+        app: FastAPI,
+        factory: UseCaseFactory,
+        executor: UseCaseExecutor,
+        observability: Observability,
+    ) -> None:
+        self._app = app
+        self._factory = factory
+        self._executor = executor
+        self._observability = observability
 
-    Nested JSON Schema ``$defs`` produced by msgspec/pydantic are collected
-    into a shared component registry and returned.  The caller is responsible
-    for injecting these into ``components.schemas`` of the OpenAPI document.
+    def mount(self, compiled_routes: Sequence[CompiledRoute]) -> dict[str, Any]:
+        """Register routes in order and return their shared OpenAPI components."""
+        component_registry: dict[str, Any] = {}
 
-    Args:
-        app: FastAPI application instance to register routes on.
-        compiled_routes: Ordered list of fully resolved routes produced by
-            :class:`~loom.rest.compiler.RestInterfaceCompiler`.
-        factory: Use-case factory for constructing instances per request.
-        executor: Runtime executor that drives the use-case pipeline.
-        observability: Shared runtime used to emit request lifecycle
-            events around each handler execution.
+        for cr in compiled_routes:
+            handler = _RouteHandler(
+                _ResolvedRoute.from_compiled_route(cr),
+                self._factory,
+                self._executor,
+                self._observability,
+            )
+            schema = RouteOpenAPI(cr, component_registry)
+            summary, description = schema.summary_and_description()
+            request_body = schema.request_body()
+            responses = schema.success_responses()
 
-    Returns:
-        Mapping of schema name → JSON Schema fragment for all collected
-        ``$defs`` that should appear under ``components.schemas``.
+            openapi_extra: dict[str, Any] | None = None
+            query_parameters = schema.query_parameters()
+            if request_body is not None or query_parameters:
+                openapi_extra = {}
+                if request_body is not None:
+                    openapi_extra["requestBody"] = request_body
+                if query_parameters:
+                    openapi_extra["parameters"] = query_parameters
 
-    Example::
+            self._app.add_api_route(
+                path=cr.full_path,
+                endpoint=handler.endpoint(),
+                methods=[cr.route.method.upper()],
+                summary=summary,
+                description=description,
+                status_code=cr.route.status_code,
+                tags=list(cr.interface_tags),
+                responses=responses,
+                openapi_extra=openapi_extra,
+            )
 
-        compiler = RestInterfaceCompiler(use_case_compiler)
-        routes = compiler.compile(UserRestInterface)
-        component_schemas = mount_interfaces(
-            app,
-            routes,
-            factory,
-            executor,
-            observability=Observability.noop(),
-        )
-    """
-    component_registry: dict[str, Any] = {}
-
-    for cr in compiled_routes:
-        handler = _RouteHandler(
-            _ResolvedRoute.from_compiled_route(cr), factory, executor, observability
-        )
-        summary, description = _route_docs(cr)
-        request_body = build_request_body_schema(cr, component_registry)
-        responses = build_success_responses(cr, component_registry)
-
-        openapi_extra: dict[str, Any] | None = None
-        query_parameters = build_query_parameters_schema(cr, component_registry)
-        if request_body is not None or query_parameters:
-            openapi_extra = {}
-            if request_body is not None:
-                openapi_extra["requestBody"] = request_body
-            if query_parameters:
-                openapi_extra["parameters"] = query_parameters
-
-        app.add_api_route(
-            path=cr.full_path,
-            endpoint=handler.endpoint(),
-            methods=[cr.route.method.upper()],
-            summary=summary,
-            description=description,
-            status_code=cr.route.status_code,
-            tags=list(cr.interface_tags),
-            responses=responses,
-            openapi_extra=openapi_extra,
-        )
-
-    return component_registry
+        return component_registry

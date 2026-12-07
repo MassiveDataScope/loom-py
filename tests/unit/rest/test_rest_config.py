@@ -18,7 +18,6 @@ from loom.rest.config import (
     RestInterfaceConfig,
     RestInterfaceConfigError,
     RestRouteConfig,
-    build_interfaces_from_config,
     validate_disable_routes_config,
     validate_interfaces_config,
 )
@@ -127,7 +126,7 @@ class TestBuildInterfacesFromConfig:
             )
         }
 
-        built = build_interfaces_from_config(cfg)
+        built = RestInterfaceConfig.build_interfaces(cfg)
 
         assert len(built) == 1
         (interface,) = built
@@ -142,7 +141,7 @@ class TestBuildInterfacesFromConfig:
             "tickets": RestInterfaceConfig(prefix="/tickets", auto=True, model=f"{_MODULE}:Ticket")
         }
 
-        (interface,) = build_interfaces_from_config(cfg)
+        (interface,) = RestInterfaceConfig.build_interfaces(cfg)
 
         assert interface.auto_crud_model is Ticket
         assert len(interface.routes) == 5
@@ -159,7 +158,7 @@ class TestBuildInterfacesFromConfig:
             )
         }
 
-        (interface,) = build_interfaces_from_config(cfg)
+        (interface,) = RestInterfaceConfig.build_interfaces(cfg)
 
         assert len(interface.routes) == 1
         assert interface.auto_crud_model is None
@@ -175,7 +174,7 @@ class TestReferenceErrors:
         }
 
         with pytest.raises(RestInterfaceConfigError, match="pings"):
-            build_interfaces_from_config(cfg)
+            RestInterfaceConfig.build_interfaces(cfg)
 
     def test_use_case_reference_resolving_to_a_non_use_case_raises(self) -> None:
         cfg = {
@@ -188,13 +187,13 @@ class TestReferenceErrors:
         }
 
         with pytest.raises(RestInterfaceConfigError, match="UseCase subclass"):
-            build_interfaces_from_config(cfg)
+            RestInterfaceConfig.build_interfaces(cfg)
 
     def test_auto_without_a_model_reference_raises(self) -> None:
         cfg = {"tickets": RestInterfaceConfig(prefix="/tickets", auto=True)}
 
         with pytest.raises(RestInterfaceConfigError, match="'model'"):
-            build_interfaces_from_config(cfg)
+            RestInterfaceConfig.build_interfaces(cfg)
 
     def test_model_reference_resolving_to_a_non_type_raises(self) -> None:
         cfg = {
@@ -202,7 +201,7 @@ class TestReferenceErrors:
         }
 
         with pytest.raises(RestInterfaceConfigError, match="does not resolve to a class"):
-            build_interfaces_from_config(cfg)
+            RestInterfaceConfig.build_interfaces(cfg)
 
 
 class TestStructuralErrorsNameTheConfigEntry:
@@ -219,7 +218,7 @@ class TestStructuralErrorsNameTheConfigEntry:
         }
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            RestInterfaceConfig.build_interfaces(cfg)
         message = str(excinfo.value)
         assert "app.rest.interfaces.pings" in message
         assert "'prefix'" in message
@@ -231,7 +230,7 @@ class TestStructuralErrorsNameTheConfigEntry:
         cfg = {"pings": RestInterfaceConfig(prefix="/pings")}
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            RestInterfaceConfig.build_interfaces(cfg)
         message = str(excinfo.value)
         assert "app.rest.interfaces.pings" in message
         assert "'routes'" in message
@@ -243,7 +242,7 @@ class TestStructuralErrorsNameTheConfigEntry:
             "tickets": RestInterfaceConfig(prefix="/tickets", auto=True, model=f"{_MODULE}:Ticket")
         }
 
-        (interface,) = build_interfaces_from_config(cfg)
+        (interface,) = RestInterfaceConfig.build_interfaces(cfg)
 
         assert len(interface.routes) == 5
 
@@ -259,7 +258,7 @@ class TestStructuralErrorsNameTheConfigEntry:
         }
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            RestInterfaceConfig.build_interfaces(cfg)
         message = str(excinfo.value)
         assert "app.rest.interfaces.tickets" in message
         assert "'include'" in message
@@ -278,7 +277,7 @@ class TestStructuralErrorsNameTheConfigEntry:
         }
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            RestInterfaceConfig.build_interfaces(cfg)
         message = str(excinfo.value)
         assert "app.rest.interfaces.tickets" in message
         assert "'include'" in message
@@ -298,7 +297,7 @@ class TestStructuralErrorsNameTheConfigEntry:
         }
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
-            build_interfaces_from_config(cfg)
+            RestInterfaceConfig.build_interfaces(cfg)
         message = str(excinfo.value)
         assert "app.rest.interfaces.tickets" in message
         assert "'model'" in message
@@ -428,7 +427,7 @@ class TestGeneratedClassNamesAreDistinct:
             ),
         }
 
-        first, second = build_interfaces_from_config(cfg)
+        first, second = RestInterfaceConfig.build_interfaces(cfg)
 
         assert first.__qualname__ != second.__qualname__
 
@@ -452,7 +451,7 @@ class TestGeneratedClassNamesAreDistinct:
                 ),
             ),
         }
-        first, second = build_interfaces_from_config(cfg)
+        first, second = RestInterfaceConfig.build_interfaces(cfg)
 
         sources = RouteSources(config=(first, second))
         with pytest.raises(InterfaceCompilationError) as excinfo:
@@ -476,7 +475,7 @@ class TestGeneratedClassesReportTheirOwnModule:
             )
         }
 
-        (interface,) = build_interfaces_from_config(cfg)
+        (interface,) = RestInterfaceConfig.build_interfaces(cfg)
 
         assert interface.__module__ == "loom.rest.config"
 
@@ -490,7 +489,7 @@ class TestGeneratedClassesReportTheirOwnModule:
             )
         }
 
-        (interface,) = build_interfaces_from_config(cfg)
+        (interface,) = RestInterfaceConfig.build_interfaces(cfg)
 
         assert interface.__qualname__ == interface.__name__ == "pingsRestInterface"
 
@@ -504,7 +503,7 @@ class TestGeneratedClassesReportTheirOwnModule:
             )
         }
 
-        (interface,) = build_interfaces_from_config(cfg)
+        (interface,) = RestInterfaceConfig.build_interfaces(cfg)
 
         assert interface.__doc__ is not None
         assert "app.rest.interfaces.pings" in interface.__doc__
@@ -530,7 +529,7 @@ class TestFieldDefaultsMatchThePythonRoute:
             )
         }
 
-        (interface,) = build_interfaces_from_config(cfg)
+        (interface,) = RestInterfaceConfig.build_interfaces(cfg)
         built_route = interface.routes[0]
         reference_route = RestRoute(use_case=PingUseCase, method="GET", path="/")
 
@@ -565,7 +564,7 @@ class TestFieldDefaultsMatchThePythonRoute:
             )
         }
 
-        (interface,) = build_interfaces_from_config(cfg)
+        (interface,) = RestInterfaceConfig.build_interfaces(cfg)
 
         for field_name in _interface_field_names() - {"prefix", "routes"}:
             assert getattr(interface, field_name) == getattr(RestInterface, field_name), field_name
@@ -619,7 +618,7 @@ class TestDeclaredColumns:
             ],
         }
 
-        (interface,) = build_interfaces_from_config(
+        (interface,) = RestInterfaceConfig.build_interfaces(
             {"pings": msgspec.convert(raw, RestInterfaceConfig)}
         )
         (route,) = interface.routes
