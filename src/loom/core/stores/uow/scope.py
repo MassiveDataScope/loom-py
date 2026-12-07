@@ -52,6 +52,7 @@ from loom.core.stores.uow.coordinator import (
     Coordinator,
     InvocationOutcome,
     NonTransactional,
+    OrderedCommits,
     Participant,
     RolledBack,
     StoreOutcome,
@@ -108,6 +109,8 @@ class InvocationScope:
             may write.
         mutations: What the repositories wrote in it, once ``@transactional``
             set it to collect them for its hooks.
+        opened_over: The ambient scope when a decorated read opens its own
+            read-only scope. The ambient scope still answers for its stores.
     """
 
     owner_task: asyncio.Task[Any] | None
@@ -121,6 +124,7 @@ class InvocationScope:
     store_channels: dict[frozenset[StoreKey], PostCommitChannel] = field(default_factory=dict)
     read_only: bool = False
     mutations: list[MutationEvent] | None = None
+    opened_over: InvocationScope | None = None
     _writes: itertools.count[int] = field(default_factory=itertools.count, init=False, repr=False)
 
     def require_owner(self) -> None:
@@ -138,6 +142,64 @@ class InvocationScope:
     def is_owned_here(self) -> bool:
         """Whether the caller may touch this scope's participants (:meth:`require_owner` passes)."""
         return self._ownership_problem() is None
+
+    @asynccontextmanager
+    async def holding(self, participant: Participant) -> AsyncGenerator[None]:
+        """Register a participant under a read-only frame until the block exits.
+
+        The participant's store joins its session for the block. The caller
+        begins and ends the session. Other participants and the invocation's
+        outcome are unaffected.
+
+        Raises:
+            ScopeOwnershipError: When the caller cannot touch this scope.
+            ForeignSessionError: When the store already has a participant.
+                The existing participant stays registered.
+        """
+        key = participant.key
+        async with self.frame(Frame(None)):
+            existing = self.participants.get(key)
+            if existing is not None:
+                raise ForeignSessionError.between(
+                    ForeignSessionError.side(key, participant.physical.target),
+                    ForeignSessionError.side(key, existing.physical.target),
+                )
+            self.participants[key] = participant
+            try:
+                yield
+            finally:
+                del self.participants[key]
+
+    @classmethod
+    @asynccontextmanager
+    async def owned_or_read_only(cls) -> AsyncGenerator[InvocationScope]:
+        """Yield the open scope this task owns, or open a read-only invocation.
+
+        The new invocation remembers the ambient scope so its owner keeps
+        ownership of the stores it holds.
+        """
+        scope = current_scope()
+        if scope is not None and scope.is_owned_here():
+            yield scope
+            return
+        async with invocation(OrderedCommits({}), read_only=True) as own:
+            own.opened_over = scope
+            yield own
+
+    @staticmethod
+    def holds_a_session() -> bool:
+        """Whether this task owns an open scope whose participant holds a session.
+
+        Custom query code may need to re-enter that session and see state
+        private to it. This includes a writer's transaction and a session held
+        by a decorated read.
+        """
+        scope = current_scope()
+        return (
+            scope is not None
+            and scope.is_owned_here()
+            and any(participant.handle is not None for participant in scope.participants.values())
+        )
 
     async def finish_if_open(self, error: BaseException | None) -> None:
         """End participants the owner has not already settled."""
@@ -215,7 +277,8 @@ class InvocationScope:
 
         Raises:
             ScopeOwnershipError: When the caller may not touch the scope
-                (:meth:`require_owner`).
+                (:meth:`require_owner`), including when the scope this read
+                opened over holds ``key``.
             ForeignSessionError: When the participant is phased and its
                 sessions come from another owner.
             UndeclaredStoreWrite: When a write targets a store outside the
@@ -223,6 +286,8 @@ class InvocationScope:
         """
         participant = self.participants.get(key)
         if not write and (participant is None or not participant.is_phased):
+            if self.opened_over is not None:
+                return self.opened_over.participant_for(key, owner, write=False)
             return None
         self.require_owner()
         if participant is not None and not participant.accepts(owner):

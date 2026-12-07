@@ -20,7 +20,6 @@ from sqlalchemy.pool import QueuePool
 from loom.core.command import Command
 from loom.core.errors import (
     Conflict,
-    ForeignSessionError,
     ScopeOwnershipError,
     UndeclaredStoreWrite,
 )
@@ -266,6 +265,13 @@ class _InvocationFailed(Exception):
 class TestWithSessionScope:
     """A custom method declares its write intent (T079)."""
 
+    async def test_a_caller_supplied_session_is_an_unexpected_keyword(
+        self, stores: _Stores, audit_rows: _AuditRows
+    ) -> None:
+        async with stores.audit.session() as session:
+            with pytest.raises(TypeError, match="unexpected keyword argument 'session'"):
+                await audit_rows.insert_raw(ROW_VALUE, session=session)
+
     async def test_a_custom_write_to_an_undeclared_store_is_refused_and_persists_nothing(
         self, stores: _Stores, audit_rows: _AuditRows
     ) -> None:
@@ -469,15 +475,6 @@ class TestIntegrityViolation:
             async with context(stores):
                 await audit_rows.insert_raw(ROW_VALUE)
 
-    async def test_a_custom_write_in_a_handed_in_session_raises_conflict(
-        self, stores: _Stores, audit_rows: _AuditRows
-    ) -> None:
-        await audit_rows.insert_raw(ROW_VALUE)
-
-        async with stores.audit.session() as session:
-            with pytest.raises(Conflict):
-                await audit_rows.insert_raw(ROW_VALUE, session=session)
-
     async def test_the_rollback_log_names_the_conflict_without_driver_text(
         self, audit_rows: _AuditRows, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -490,52 +487,6 @@ class TestIntegrityViolation:
         assert logged == [Conflict]
         assert ROW_VALUE not in caplog.text
         assert "INSERT INTO" not in caplog.text
-
-
-class TestHandedInSession:
-    """A ``session=`` passed by hand must come from the repository's own store (T105)."""
-
-    async def test_a_session_of_another_store_is_refused_and_persists_nothing(
-        self, stores: _Stores, audit_rows: _AuditRows, ephemeral_cursor_codec: CursorCodec
-    ) -> None:
-        default_rows = await _AuditRows.over(stores.default, ephemeral_cursor_codec)
-        async with stores.default.session() as foreign:
-            with pytest.raises(ForeignSessionError, match="store 'audit'"):
-                await audit_rows.insert_raw("foreign", session=foreign)
-            await foreign.commit()
-
-        assert (await audit_rows.count(), await default_rows.count()) == (0, 0)
-
-    async def test_a_session_of_another_engine_is_refused_without_its_secrets(
-        self, audit_rows: _AuditRows, session_manager_at: SessionManagerAt
-    ) -> None:
-        url = "postgresql+asyncpg://loom:s3cret@db.internal/x?sslpassword=hunter2"
-        manager = session_manager_at(url, store=AUDIT)
-
-        async with manager.session() as foreign:
-            with pytest.raises(ForeignSessionError, match="another engine") as raised:
-                await audit_rows.insert_raw("foreign", session=foreign)
-
-        message = str(raised.value)
-        assert "s3cret" not in message
-        assert "hunter2" not in message
-
-    async def test_a_session_outside_the_invocation_is_refused_and_persists_nothing(
-        self, stores: _Stores, audit_rows: _AuditRows
-    ) -> None:
-        with pytest.raises(_InvocationFailed):
-            await _hand_in_another_session_then_fail(stores, audit_rows)
-
-        assert await audit_rows.count() == 0
-
-    async def test_a_session_of_its_own_store_is_used(
-        self, stores: _Stores, audit_rows: _AuditRows
-    ) -> None:
-        async with stores.audit.session() as own:
-            await audit_rows.insert_raw("own", session=own)
-            await own.commit()
-
-        assert await audit_rows.count() == 1
 
 
 class TestCloseAfterRollback:
@@ -578,17 +529,6 @@ async def _write_joined(coordinator: OrderedCommits, audit: _AuditRows, *, fail:
         await audit.insert_raw("joined")
         if fail:
             raise _InvocationFailed
-
-
-async def _hand_in_another_session_then_fail(stores: _Stores, audit: _AuditRows) -> None:
-    """Write through audit's participant, hand in another audit session and commit it, then fail."""
-    async with invocation(stores.coordinator()) as scope, scope.frame(JOINED_AUDIT):
-        await audit.insert_raw("joined")
-        async with stores.audit.session() as other:
-            with pytest.raises(ForeignSessionError, match="did not open"):
-                await audit.insert_raw("other", session=other)
-            await other.commit()
-        raise _InvocationFailed
 
 
 async def _write_joined_then_fail(stores: _Stores, audit: _AuditRows) -> None:

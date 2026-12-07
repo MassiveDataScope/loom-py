@@ -2,6 +2,24 @@
 
 ## 💥 Breaking
 
+- SQLAlchemy repository methods decorated with `@with_session_scope` take
+  their store's session from the current task. Passing `session=` raises
+  `TypeError` before opening a session. A standalone writer owns a unit of
+  work. An uncertain commit raises `StoresNotCommittedError` and a failed
+  post-commit action raises `PostCommitError`. Writes to another store require
+  an execution that declared it,
+  and repository calls from a child task, including `asyncio.gather`, cannot
+  join a session the parent task holds. This applies even when the child
+  opens its own decorated read on a different store.
+- A decorated read that opens its own session refuses repository writes and
+  post-commit job dispatch. The existing detached dispatch path still applies
+  to tasks whose inherited execution has already ended. Calling `single_store`
+  inside an open invocation raises `UnitOfWorkInsideScope`.
+- Custom cached queries run inline without cache lookup, storage, or miss
+  coalescing while their task holds a session, including inside a decorated
+  read. In the two-store PostgreSQL probe, each bypass cost two application
+  SELECTs compared with a warm hit.
+
 - SQLAlchemy, MongoDB, DynamoDB, and InMemory share their create, bulk create,
   and update operations. An empty patch uses the normal read path and no longer
   raises `UndeclaredStoreWrite`. Missing rows still return `None`.

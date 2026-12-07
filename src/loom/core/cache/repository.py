@@ -855,7 +855,11 @@ class CachedRepository(
 
         @wraps(method)
         async def wrapped(*args: Any, **kwargs: Any) -> Any:
-            if _passes_a_session(signature, args, kwargs) or self.has_caller_scoped_session():
+            if (
+                _passes_a_session(signature, args, kwargs)
+                or self.has_caller_scoped_session()
+                or InvocationScope.holds_a_session()
+            ):
                 return await method(*args, **kwargs)
             scope = self.cache_scope()
             key, ttl = await self._custom_cache_entry(method_name, metadata, args, kwargs, scope)

@@ -24,6 +24,7 @@ from loom.core.stores.repository import (
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
 from tests.unit.core._doubles import RepositoryRegistrationFactory
+from tests.unit.core.conftest import SessionManagerFactory
 
 from ._doubles import (
     _KEYS,
@@ -37,6 +38,7 @@ from ._doubles import (
     CodeWidget,
     CountingCacheStore,
     PlainCodeWidgetRepository,
+    SessionScopedWidgetRepository,
     SpyBuilder,
     _Cached,
     _EntryRepository,
@@ -47,6 +49,25 @@ from ._doubles import (
 def cache_config() -> CacheConfig:
     """Cache configuration with short, explicit TTLs."""
     return CacheConfig(enabled=True, default_ttl=100, default_list_ttl=50)
+
+
+@pytest.fixture
+async def cached_sql_widgets(
+    sqlite_manager_for: SessionManagerFactory,
+    cache_config: CacheConfig,
+    ephemeral_cursor_codec: CursorCodec,
+) -> tuple[SessionScopedWidgetRepository, CachedRepository[AcmeCacheWidget, Any, Any, int]]:
+    manager = await sqlite_manager_for(AcmeCacheWidget)
+    repository = SessionScopedWidgetRepository(manager, cursor_codec=ephemeral_cursor_codec)
+    await repository.create({"id": 1, "name": "a"})
+    backend = CountingCacheStore()
+    wrapper = CachedRepository(
+        repository,
+        config=cache_config,
+        cache=backend,
+        dependency_resolver=GenerationalDependencyResolver(backend),
+    )
+    return repository, wrapper
 
 
 @pytest.fixture

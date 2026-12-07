@@ -214,10 +214,12 @@ class SessionProbe:
         self.allow_close = asyncio.Event()
         self.allow_close.set()
         self.loans = 0
+        self.checkouts = 0
         self.peak = 0
 
     def checkout(self, *args: object) -> None:
         self.loans += 1
+        self.checkouts += 1
         self.peak = max(self.peak, self.loans)
 
     def checkin(self, *args: object) -> None:

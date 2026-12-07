@@ -46,10 +46,12 @@ async def single_store(
         The open scope.
 
     Raises:
+        UnitOfWorkInsideScope: When an invocation scope is already open.
         StoresNotCommittedError: When the commit's result is unknown.
         PostCommitError: When a post-commit action failed after the commit.
         Exception: What the commit failed with, when the block did not raise.
     """
+    refuse_inside_open_scope(unit_of_work)
     coordinator = OrderedCommits({key: _Given(unit_of_work)})
     unowned, settled = post_commit or PostCommitChannel(), PostCommitChannel()
     error: BaseException | None = None
@@ -98,7 +100,6 @@ class EntersAlone:
             UnitOfWorkInsideScope: Inside an open invocation scope, where
                 this transaction would commit on its own, outside the invocation.
         """
-        refuse_inside_open_scope(self)
         alone = single_store(self._store, cast("UnitOfWork", self))
         await alone.__aenter__()
         self._alone = alone
