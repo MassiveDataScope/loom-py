@@ -3,15 +3,17 @@ from __future__ import annotations
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from decimal import Decimal
 from itertools import groupby
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast
 
 import msgspec
-from sqlalchemy import Integer, String, Uuid, and_, exists, func, insert, inspect, select, tuple_
+from sqlalchemy import and_, exists, func, insert, inspect, select, tuple_
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import sqltypes
 
 from loom.core.errors import InvalidUse, UnknownKey, UnsupportedQuery
 from loom.core.model.convert import to_column_value, to_struct
@@ -48,6 +50,9 @@ from loom.stores.sqlalchemy.values import (
 )
 
 if TYPE_CHECKING:
+    from sqlalchemy.engine import Dialect
+    from sqlalchemy.types import TypeEngine
+
     from loom.stores.sqlalchemy.session_manager import SessionManager
 
 _SENTINEL = object()
@@ -302,53 +307,79 @@ class SQLAlchemyWriteMixin(
         rows: list[dict[str, Any]],
         on_conflict: OnConflict,
     ) -> list[Any]:
-        """Correlate RETURNING rows with inputs, omitting rows skipped on conflict.
-
-        Supplied keys stored without coercion serve as insert sentinels.
-        Generated keys use SQLAlchemy's ordered executemany when no rows may
-        be skipped. Otherwise, rows without a stable sentinel execute individually.
-        """
+        """Return inserted rows in parameter order, omitting skipped conflicts."""
         model = self._effective_sa_model
-        columns = rows[0].keys()
-        has_keys = all(name in columns for name in self._primary_key.names)
+        if len(rows) == 1:
+            return list(await session.scalars(statement.values(rows[0]).returning(model)))
+
         dialect = session.get_bind().dialect
-        size = max(1, dialect.insertmanyvalues_max_parameters // max(1, len(columns)))
-        objs: list[Any] = []
+        has_keys = all(name in rows[0] for name in self._primary_key.names)
+        comparable = has_keys and self._insert_keys_round_trip(rows, dialect)
+        supplied_rowid = (
+            has_keys
+            and dialect.name == "sqlite"
+            and model.__table__.autoincrement_column is not None
+        )
         if (
-            not has_keys
-            and columns
-            and on_conflict is OnConflict.ERROR
-            and dialect.use_insertmanyvalues
+            dialect.use_insertmanyvalues
             and dialect.insert_executemany_returning_sort_by_parameter_order
+            and ((on_conflict is OnConflict.ERROR and not supplied_rowid) or not comparable)
         ):
-            statement = statement.returning(model, sort_by_parameter_order=True)
-            for start in range(0, len(rows), size):
-                result = await session.execute(
-                    statement,
-                    rows[start : start + size],
-                    execution_options={"render_nulls": True},
-                )
-                objs.extend(result.scalars())
-            return objs
+            options: dict[str, Any] = {"render_nulls": True}
+            if has_keys and not comparable:
+                options["insertmanyvalues_page_size"] = 1
+            returning = statement.returning(
+                model, sort_by_parameter_order=comparable or not has_keys
+            )
+            return list(await session.scalars(returning, rows, execution_options=options))
+
+        if not has_keys and on_conflict is OnConflict.ERROR:
+            return await self._insert_and_reselect(session, rows)
 
         statement = statement.returning(model)
-        if not has_keys or not all(
-            isinstance(column.type, (Integer, String, Uuid)) for column in self._id_columns()
-        ):
-            for row in rows:
-                result = await session.execute(statement.values(row))
-                objs.extend(result.scalars())
-            return objs
-
         key_of = itemgetter(*self._primary_key.names)
+        size = max(1, dialect.insertmanyvalues_max_parameters // len(rows[0])) if comparable else 1
+        objs: list[Any] = []
         for start in range(0, len(rows), size):
             chunk = rows[start : start + size]
-            result = await session.execute(statement.values(chunk))
-            positions: dict[Any, int] = {}
-            for position, row in enumerate(chunk):
-                positions.setdefault(key_of(row), position)
-            objs.extend(sorted(result.scalars(), key=lambda obj: positions[self._key_of(obj)]))
+            inserted = await session.scalars(statement.values(chunk))
+            if size > 1:
+                positions: dict[Any, int] = {}
+                for index, row in enumerate(chunk):
+                    positions.setdefault(key_of(row), index)
+                objs.extend(sorted(inserted, key=lambda obj: positions[self._key_of(obj)]))
+            else:
+                objs.extend(inserted)
         return objs
+
+    def _insert_keys_round_trip(self, rows: list[dict[str, Any]], dialect: Dialect) -> bool:
+        """Check storage conversions that can change supplied key values."""
+        for column in self._id_columns():
+            name, sql_type = column.key, column.type
+            if isinstance(sql_type, sqltypes.Numeric):
+                if not dialect.supports_native_decimal:
+                    read = cast("TypeEngine[Any]", sql_type).result_processor(dialect, None)
+                    if read and any(read(float(row[name])) != row[name] for row in rows):
+                        return False
+                elif sql_type.precision is not None:
+                    scale = sql_type.scale or 0
+                    for row in rows:
+                        _, digits, exponent = Decimal(row[name]).as_tuple()
+                        if not isinstance(exponent, int):
+                            return False
+                        if any(digits[max(0, len(digits) + exponent + scale) :]):
+                            return False
+            if isinstance(sql_type, (postgresql.INET, postgresql.TSVECTOR)) or (
+                dialect.name == "postgresql" and isinstance(sql_type, sqltypes.REAL)
+            ):
+                return False
+            if (
+                dialect.name == "sqlite"
+                and isinstance(sql_type, (sqltypes.DateTime, sqltypes.Time))
+                and any(row[name].tzinfo is not None for row in rows)
+            ):
+                return False
+        return True
 
     def _insert_statement(self, dialect_name: str, on_conflict: OnConflict) -> Any | None:
         """Return the INSERT statement, without values, *on_conflict* uses.

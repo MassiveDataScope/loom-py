@@ -17,8 +17,6 @@
   InMemory refuses writes during a read-only invocation or from a task that
   does not own the active invocation. MongoDB `IGNORE` propagates a write-concern failure even
   when its write errors are duplicate identities.
-- Generated-key batches use ordered executemany RETURNING only when the
-  dialect supports it and otherwise preserve input order through per-row inserts.
 - MongoDB singleton creates use the ordered bulk insert path. DynamoDB
   singleton batches use conditional `PutItem`.
 - InMemory no longer accepts a `creator` constructor argument. To translate a
@@ -582,6 +580,11 @@
 - **discovery:** a group of `app.entry_points` can be declared optional: each item is a string (required, as before) or `{group: <name>, optional: true}`. An empty optional group gives no `loom.discovery.W001`, so silencing it no longer hides a typo in another group; an empty required group still warns, and an optional group with installed entry points is scanned. The item is decoded once into `EntryPointGroup` (`loom.core.config.entry_points`), which `AppConfig.entry_points`, `PackageScanner(entry_points=...)`, the W001 check and `loom check` share; a key other than `group` and `optional` is a `ConfigError` naming it. `PackageScanner` takes `EntryPointGroup` items instead of strings.
 
 ## Changed
+
+- SQLAlchemy bulk creates use ordered insertmanyvalues for stable supplied keys,
+  including date and composite keys, and for generated keys where the dialect
+  can correlate them. Supplied-key conflict skipping remains batched. Keys
+  that change on database readback use single-row pages to preserve order.
 
 - **rest:** a Lambda function no longer reports REST compilation errors at startup for an
   interface it does not serve. The function serving that interface reports its compilation errors;

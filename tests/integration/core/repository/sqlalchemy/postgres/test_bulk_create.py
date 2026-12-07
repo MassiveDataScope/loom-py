@@ -59,6 +59,22 @@ class TestPostgresWriteResults:
 
 
 class TestPostgresCreateManyIgnore:
+    async def test_generated_batch_skips_conflicts_in_one_insert(
+        self, tags: SQLAlchemyRepository[AcmeBulkTag, int], statements: list[str]
+    ) -> None:
+        await tags.create({"id": 2, "label": "existing"})
+        statements.clear()
+
+        created = await tags.create_many(
+            [{"label": "first"}, {"label": "conflict"}, {"label": "last"}],
+            on_conflict=OnConflict.IGNORE,
+        )
+
+        assert (
+            [(row.id, row.label) for row in created],
+            sum(statement.startswith("INSERT") for statement in statements),
+        ) == ([(1, "first"), (3, "last")], 1)
+
     async def test_default_rows_skip_only_the_generated_key_collision(
         self, generated_rows: SQLAlchemyRepository[GeneratedRow, int]
     ) -> None:
@@ -189,8 +205,8 @@ class TestPostgresWriteSessions:
                 "normal",
                 _MIXED_RESULT,
                 1,
-                4,
-                ["BEGIN", "INSERT", "INSERT", "INSERT", "INSERT", "COMMIT"],
+                3,
+                ["BEGIN", "INSERT", "INSERT", "INSERT", "COMMIT"],
                 id="mixed-ignore",
             ),
             pytest.param(
