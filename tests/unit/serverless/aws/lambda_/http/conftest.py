@@ -209,12 +209,8 @@ class Others(RestInterface[Record]):
 
 @pytest.fixture(scope="module")
 def defaults_path(tmp_path_factory: pytest.TempPathFactory) -> str:
-    return make(
-        DefaultsCase,
-        defaults=REST_DEFAULTS,
-        has_cursor_codec=True,
-        interfaces=("items", "local"),
-    ).write(tmp_path_factory.mktemp("defaults"))
+    case = make(DefaultsCase, defaults=REST_DEFAULTS, interfaces=("items", "local"))
+    return case.write(tmp_path_factory.mktemp("defaults"))
 
 
 @pytest.fixture(scope="module")

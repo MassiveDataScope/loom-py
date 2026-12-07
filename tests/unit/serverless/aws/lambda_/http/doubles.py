@@ -24,8 +24,8 @@ class DefaultsCase:
     """Input settings and declared interfaces of an application defaults case."""
 
     defaults: Mapping[str, object]
-    has_cursor_codec: bool
-    interfaces: tuple[str, ...]
+    has_cursor_codec: bool = True
+    interfaces: tuple[str, ...] = ("items",)
 
     def write(self, directory: Path) -> str:
         """Write the chosen interfaces and defaults as a deployment config."""

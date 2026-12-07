@@ -13,9 +13,7 @@ from loom.testing import make
 from tests.unit.serverless.aws.lambda_.http._clients import Client
 from tests.unit.serverless.aws.lambda_.http.doubles import REST_DEFAULTS, DefaultsCase
 
-_WITHOUT_CODEC = make(
-    DefaultsCase, defaults=REST_DEFAULTS, has_cursor_codec=False, interfaces=("items",)
-)
+_WITHOUT_CODEC = make(DefaultsCase, defaults=REST_DEFAULTS, has_cursor_codec=False)
 _EXPLICIT_OFFSET = make(
     DefaultsCase, defaults=REST_DEFAULTS, has_cursor_codec=False, interfaces=("offset",)
 )
@@ -120,35 +118,35 @@ class TestRestDefaults:
         ]
 
     @pytest.mark.parametrize(
+        ("path", "modes"),
+        [
+            pytest.param("/items/", ["cursor"], id="fixed-cursor"),
+            pytest.param("/local/", ["offset", "cursor"], id="override-allowed"),
+        ],
+    )
+    def test_fastapi_advertises_accepted_pagination_modes(
+        self, fastapi_defaults: Client, path: str, modes: list[str]
+    ) -> None:
+        reply = fastapi_defaults("GET", "/openapi.json")
+
+        parameters = reply.json()["paths"][path]["get"]["parameters"]
+        assert [p["schema"]["enum"] for p in parameters if p["name"] == "pagination"] == [modes]
+
+    @pytest.mark.parametrize(
         ("defaults_config", "message"),
         [
             pytest.param(
-                make(
-                    DefaultsCase,
-                    defaults={"unknown": True},
-                    has_cursor_codec=True,
-                    interfaces=("items",),
-                ),
+                make(DefaultsCase, defaults={"unknown": True}),
                 "unknown field `unknown`",
                 id="unknown-key",
             ),
             pytest.param(
-                make(
-                    DefaultsCase,
-                    defaults={"max_limit": 0},
-                    has_cursor_codec=True,
-                    interfaces=("items",),
-                ),
+                make(DefaultsCase, defaults={"max_limit": 0}),
                 "max_limit",
                 id="zero",
             ),
             pytest.param(
-                make(
-                    DefaultsCase,
-                    defaults={"max_limit": -1},
-                    has_cursor_codec=True,
-                    interfaces=("items",),
-                ),
+                make(DefaultsCase, defaults={"max_limit": -1}),
                 "max_limit",
                 id="negative",
             ),

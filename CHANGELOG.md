@@ -625,6 +625,9 @@
 
 ## 🐛 Fixes
 
+- **FastAPI:** The OpenAPI `pagination` query parameter lists only the
+  effective mode when a route disallows pagination overrides.
+
 - A DynamoDB write interrupted by caller cancellation settles as `Uncertain`.
   The original cancellation explains that the write may still land.
 

@@ -418,6 +418,13 @@ class CompiledRoute:
     created_type: Any = None
 
     @property
+    def accepted_pagination_modes(self) -> tuple[PaginationMode, ...]:
+        """Return the query pagination modes allowed by the resolved route policy."""
+        if self.effective_allow_pagination_override:
+            return tuple(PaginationMode)
+        return (self.effective_pagination_mode,)
+
+    @property
     def default_limit(self) -> int:
         """Return the effective page size when no limit is requested."""
         return self.clamp_limit(LIMIT_DEFAULT)
