@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Protocol, TypeGuard
 
@@ -124,7 +124,11 @@ class InvocationOutcome:
     @property
     def has_succeeded(self) -> bool:
         """Whether every store committed or is non-transactional."""
-        return all(_is_success(store) for store in self.stores)
+        return all(self._is_success(store) for store in self.stores)
+
+    @staticmethod
+    def _is_success(outcome: StoreOutcome | None) -> bool:
+        return isinstance(outcome, Committed | NonTransactional)
 
 
 class CommitUncertain(Exception):
@@ -140,6 +144,11 @@ class CommitUncertain(Exception):
     def __init__(self, cause: BaseException) -> None:
         super().__init__("commit result unknown")
         self.cause = cause
+
+    @staticmethod
+    def underlying(error: BaseException) -> BaseException:
+        """Return the underlying cause if the commit error wraps one."""
+        return error.cause if isinstance(error, CommitUncertain) else error
 
 
 class PhasedUnitOfWork(UnitOfWork, Protocol):
@@ -183,11 +192,6 @@ class PhasedUnitOfWork(UnitOfWork, Protocol):
     async def close(self) -> None:
         """Release the session."""
         ...
-
-
-def _is_phased(uow: UnitOfWork) -> TypeGuard[PhasedUnitOfWork]:
-    """Whether ``uow`` opted into phased driving with the ``is_phased`` marker."""
-    return getattr(type(uow), "is_phased", False) is True
 
 
 class _Driver(Protocol):
@@ -344,9 +348,15 @@ class Participant:
         self.first_write: int | None = None
         self.wrote = False
         self.poisoned: BaseException | None = None
+        self._uncertain_write: BaseException | None = None
         self._driver: _Driver = (
-            _PhasedDriver(key, uow) if _is_phased(uow) else _SinglePhaseDriver(uow)
+            _PhasedDriver(key, uow) if self._opts_into_phases(uow) else _SinglePhaseDriver(uow)
         )
+
+    @staticmethod
+    def _opts_into_phases(uow: UnitOfWork) -> TypeGuard[PhasedUnitOfWork]:
+        """Whether the unit of work declares the phased driving marker."""
+        return getattr(type(uow), "is_phased", False) is True
 
     @property
     def is_phased(self) -> bool:
@@ -385,6 +395,12 @@ class Participant:
             self.first_write = order
         self.wrote = True
 
+    def record_uncertain_write(self, cause: BaseException) -> None:
+        """Retain the first unacknowledged write and prevent the invocation from committing."""
+        if self._uncertain_write is None:
+            self._uncertain_write = cause
+        self.poison(cause)
+
     def poison(self, cause: BaseException) -> None:
         """Forbid the invocation to commit: :meth:`OrderedCommits.finish` rolls every store back.
 
@@ -421,6 +437,32 @@ class Participant:
     async def close(self) -> None:
         """Release the unit of work."""
         await self._driver.close()
+
+    def committed_outcome(self) -> StoreOutcome:
+        """Report a successful commit or the writes that were already durable."""
+        if self.is_transactional:
+            return Committed(self.key)
+        return NonTransactional(self.key, self.wrote)
+
+    def rollback_outcome(self, cause: BaseException) -> StoreOutcome:
+        """Report the fate of this store's writes when the invocation rolls back."""
+        if self._uncertain_write is not None:
+            return Uncertain(self.key, self._uncertain_write)
+        if self.is_transactional:
+            return RolledBack(self.key, cause)
+        return NonTransactional(self.key, self.wrote)
+
+    def failed_commit_outcome(self, error: BaseException) -> StoreOutcome:
+        """Classify a commit that raised ``error``.
+
+        A defined failure is a rollback when the store can roll back or never
+        wrote. A lost acknowledgement, an interruption, or a failure after a
+        non-transactional write is uncertain.
+        """
+        defined = isinstance(error, Exception) and not isinstance(error, CommitUncertain)
+        if defined and (self.is_transactional or not self.wrote):
+            return RolledBack(self.key, error)
+        return Uncertain(self.key, CommitUncertain.underlying(error))
 
 
 class ParticipantScope(Protocol):
@@ -529,46 +571,13 @@ class OrderedCommits:
         settlement = _Settlement(tuple(scope.participants.values()), error, self._rollback_timeout)
         outcome = await settlement.run()
         scope.outcome, scope.closed = outcome, True
-        _log_outcome(outcome, scope.participants)
+        stores = [f"{store.key}:{type(store).__name__}" for store in outcome.stores]
+        if outcome.has_succeeded:
+            _log.debug(UowEvent.INVOCATION_SETTLED, extra={StoresKey.OUTCOMES: stores})
+        else:
+            _log.warning(UowEvent.INVOCATION_SETTLED, extra={StoresKey.OUTCOMES: stores})
         settlement.raise_interrupt()
         return outcome
-
-
-def _commit_order(participants: Iterable[Participant]) -> list[Participant]:
-    return sorted(participants, key=lambda p: (p.first_write is None, p.first_write or 0))
-
-
-def _cause(error: BaseException) -> BaseException:
-    return error.cause if isinstance(error, CommitUncertain) else error
-
-
-def _is_success(outcome: StoreOutcome | None) -> bool:
-    return isinstance(outcome, Committed | NonTransactional)
-
-
-def _succeeded(participant: Participant) -> StoreOutcome:
-    if participant.is_transactional:
-        return Committed(participant.key)
-    return NonTransactional(participant.key, participant.wrote)
-
-
-def _undone(participant: Participant, cause: BaseException) -> StoreOutcome:
-    if participant.is_transactional:
-        return RolledBack(participant.key, cause)
-    return NonTransactional(participant.key, participant.wrote)
-
-
-def _failed(participant: Participant, error: BaseException) -> StoreOutcome:
-    """Classify a commit that raised ``error``.
-
-    A defined failure is a rollback when the store can roll back or never
-    wrote. A lost acknowledgement, an interruption, or a failure after a
-    non-transactional write is uncertain.
-    """
-    defined = isinstance(error, Exception) and not isinstance(error, CommitUncertain)
-    if defined and (participant.is_transactional or not participant.wrote):
-        return RolledBack(participant.key, error)
-    return Uncertain(participant.key, _cause(error))
 
 
 class _Settlement:
@@ -590,7 +599,10 @@ class _Settlement:
         self._interrupt: BaseException | None = None
 
     async def run(self) -> InvocationOutcome:
-        phased = _commit_order(p for p in self._enlisted if p.is_phased)
+        phased = sorted(
+            (p for p in self._enlisted if p.is_phased),
+            key=lambda p: (p.first_write is None, p.first_write or 0),
+        )
         if self._failure is None:
             await self._flush(phased)
         if self._failure is None:
@@ -621,10 +633,10 @@ class _Settlement:
     async def _commit_one(self, participant: Participant) -> None:
         error = await self._attempt(participant.commit, participant)
         if error is None:
-            self._outcomes[participant.key] = _succeeded(participant)
+            self._outcomes[participant.key] = participant.committed_outcome()
             return
-        self._failure = _cause(error)
-        self._outcomes[participant.key] = _failed(participant, error)
+        self._failure = CommitUncertain.underlying(error)
+        self._outcomes[participant.key] = participant.failed_commit_outcome(error)
 
     async def _commit_if_pending(self, participant: Participant) -> None:
         """Commit a single-phase participant at its LIFO position, if nothing failed."""
@@ -633,8 +645,10 @@ class _Settlement:
 
     async def _teardown(self, participant: Participant) -> None:
         failure = self._failure
-        if failure is not None and not _is_success(self._outcomes.get(participant.key)):
-            self._outcomes.setdefault(participant.key, _undone(participant, failure))
+        if failure is not None and not InvocationOutcome._is_success(
+            self._outcomes.get(participant.key)
+        ):
+            self._outcomes.setdefault(participant.key, participant.rollback_outcome(failure))
             budget = self._rollback_time_left()
             await self._attempt(
                 lambda: participant.rollback(failure, budget), participant, UowEvent.ROLLBACK_FAILED
@@ -676,11 +690,3 @@ class _Settlement:
             self._failure = self._failure or exc
             return exc
         return None
-
-
-def _log_outcome(outcome: InvocationOutcome, participants: Mapping[StoreKey, Participant]) -> None:
-    stores = [f"{store.key}:{type(store).__name__}" for store in outcome.stores]
-    if outcome.has_succeeded:
-        _log.debug(UowEvent.INVOCATION_SETTLED, extra={StoresKey.OUTCOMES: stores})
-    else:
-        _log.warning(UowEvent.INVOCATION_SETTLED, extra={StoresKey.OUTCOMES: stores})

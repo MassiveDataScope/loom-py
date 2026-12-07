@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, NoReturn
 from uuid import UUID
@@ -14,10 +15,12 @@ from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.stores.dynamodb.registry import build_dynamodb_repository_registration_module
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
+from loom.testing import make
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
+from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
 
-from .doubles import AUDIT, Badge, Product, RegistryContainer
+from .doubles import AUDIT, Badge, GatedDynamoWrite, Product, RegistryContainer
 
 
 @pytest.fixture
@@ -106,4 +109,31 @@ def recording_repository() -> tuple[DynamoDBRepository[Product, int], list[dict[
 def coordinator() -> OrderedCommits:
     return OrderedCommits(
         {DEFAULT_STORE: DynamoDBUnitOfWorkFactory(), AUDIT: DynamoDBUnitOfWorkFactory()}
+    )
+
+
+@pytest.fixture
+async def gated_write(
+    products_table: MotoTable,
+) -> AsyncIterator[tuple[GatedDynamoWrite, DynamoDBRepository[Product, int]]]:
+    client = GatedDynamoWrite(products_table.client)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        repository: DynamoDBRepository[Product, int] = DynamoDBRepository(
+            client, products_table.name, Product, executor=executor
+        )
+        try:
+            yield client, repository
+        finally:
+            client.release()
+
+
+@pytest.fixture
+def transactional_peer() -> PhasedStore:
+    return PhasedStore(AUDIT, make(Ledger))
+
+
+@pytest.fixture
+def cancellation_coordinator(transactional_peer: PhasedStore) -> OrderedCommits:
+    return OrderedCommits(
+        {DEFAULT_STORE: DynamoDBUnitOfWorkFactory(), AUDIT: Factory(transactional_peer)}
     )

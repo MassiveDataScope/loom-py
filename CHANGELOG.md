@@ -590,6 +590,9 @@
 
 ## 🐛 Fixes
 
+- A DynamoDB write interrupted by caller cancellation settles as `Uncertain`.
+  The original cancellation explains that the write may still land.
+
 - SQL bulk returns follow input order and omit skipped rows. A fallback SELECT refreshes values already in the identity map.
   SQL RETURNING reflects the insert statement's result. Changes made by
   AFTER INSERT triggers are outside that readback contract.

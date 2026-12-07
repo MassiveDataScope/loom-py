@@ -19,6 +19,7 @@ key attribute is the model's ``primary_key`` field, resolved via
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Executor
 from decimal import Decimal, DecimalException
@@ -318,11 +319,18 @@ class DynamoDBRepository(
 
         A failed condition or a cancelled transaction wrote nothing and is
         not recorded; a timeout or any other failure may have written, and is.
+        Cancellation of the caller leaves the submitted write uncertain.
         """
         scope, participant = self._check_write()
         landed = True
         try:
             return await run_in_executor(self._executor, call, **kwargs)
+        except asyncio.CancelledError as exc:
+            landed = False
+            exc.add_note("The DynamoDB write may still land after cancellation.")
+            if participant is not None:
+                participant.record_uncertain_write(exc)
+            raise
         except self._client_error as exc:
             landed = aws_error_code(exc) not in _NOTHING_WRITTEN
             raise
