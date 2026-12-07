@@ -20,7 +20,7 @@ of view-only relationships.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -197,8 +197,6 @@ class CoreModel:
         session: AsyncSession,
         stmt: Select,  # type: ignore[type-arg]
         profile: str = "default",
-        *,
-        pending: Mapping[str, Any] | None = None,
     ) -> Any | None:
         """Execute ``stmt``, load relations, run projections, return Struct or ``None``.
 
@@ -206,7 +204,6 @@ class CoreModel:
             session: Active async SQLAlchemy session.
             stmt: ``SELECT`` statement (typically from :meth:`select`).
             profile: Profile name. Defaults to ``"default"``.
-            pending: Unflushed ORM values to use for selected columns.
 
         Returns:
             Assembled Struct instance or ``None`` if no row matched.
@@ -216,8 +213,7 @@ class CoreModel:
         row = result.mappings().first()
         if row is None:
             return None
-        values = {name: pending.get(name, value) for name, value in row.items()} if pending else row
-        assembled = await self._assemble(session, [values], plan)
+        assembled = await self._assemble(session, [row], plan)
         return assembled[0] if assembled else None
 
     async def fetch_all(

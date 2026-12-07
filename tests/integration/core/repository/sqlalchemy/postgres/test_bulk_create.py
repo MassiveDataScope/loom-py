@@ -27,8 +27,6 @@ from ._doubles import (
     CreateSku,
     CreateTag,
     GeneratedRow,
-    NestedWriteRepository,
-    NotedTag,
     RejectedWrite,
     SessionProbe,
     TransactionTrace,
@@ -58,29 +56,6 @@ class TestPostgresWriteResults:
 
         (mutation,) = scope.mutations
         assert mutation.ids == (1,)
-
-    async def test_enlisted_empty_patch_runs_the_default_projection(
-        self, bulk_manager: SessionManager, noted_tags: SQLAlchemyRepository[NotedTag, int]
-    ) -> None:
-        async with SQLAlchemyUnitOfWork(bulk_manager):
-            loaded = await noted_tags.get_by_id(1)
-            patched = await noted_tags.update(1, {})
-
-        assert (loaded.has_notes, patched.has_notes) == (True, True)
-
-    async def test_enlisted_empty_patch_reads_an_expired_column(
-        self, bulk_manager: SessionManager, skus: SQLAlchemyRepository[AcmeBulkSku, int]
-    ) -> None:
-        async with SQLAlchemyUnitOfWork(bulk_manager) as owner:
-            await skus.create({"id": 1, "code": "original"})
-            session = owner.session
-            assert session is not None
-            obj = await session.get(get_compiled(AcmeBulkSku), 1)
-            session.expire(obj, ["code"])
-
-            patched = await skus.update(1, {})
-
-        assert patched.code == "original"
 
 
 class TestPostgresCreateManyIgnore:
@@ -290,23 +265,6 @@ class TestPostgresWriteSessions:
         assert [statement.split(maxsplit=1)[0] for statement in statements] == ["BEGIN", "SELECT"]
 
     @pytest.mark.parametrize("write_owner", ["standalone", "enlisted"], indirect=True)
-    async def test_nested_create_is_rolled_back_by_the_session_owner(
-        self,
-        nested_writes: NestedWriteRepository,
-        session_probe: SessionProbe,
-        write_owner: AbstractAsyncContextManager[object],
-    ) -> None:
-        async with asyncio.timeout(2):
-            with pytest.raises(RejectedWrite, match="outer write rejected"):
-                async with write_owner:
-                    await nested_writes.create_then_reject()
-
-            assert session_probe.sessions == session_probe.closed
-            assert len(session_probe.sessions) == 1
-            assert session_probe.loans == 0
-            assert await nested_writes.count() == 0
-
-    @pytest.mark.parametrize("write_owner", ["standalone", "enlisted"], indirect=True)
     async def test_second_cancellation_cannot_abandon_close(
         self,
         skus: SQLAlchemyRepository[AcmeBulkSku, int],
@@ -345,11 +303,6 @@ class TestPostgresWriteSessions:
     ) -> None:
         async with single_store(DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)) as scope:
             await skus.create({"id": 1, "code": "uncommitted"})
-            session = bulk_manager.active_session
-            assert session is not None
-            obj = await session.get(get_compiled(AcmeBulkSku), 1)
-            assert obj is not None
-            obj.code = "pending"
             scope.mutations = []
             statements.clear()
 
@@ -363,7 +316,7 @@ class TestPostgresWriteSessions:
                 [sql for sql in statements if sql.startswith(("INSERT", "UPDATE"))],
                 scope.mutations,
                 session_probe.loans,
-            ) == ("pending", 1, [], [], [], 1)
+            ) == ("uncommitted", 1, [], [], [], 1)
 
     async def test_update_refreshes_the_existing_orm_instance(
         self,

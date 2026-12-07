@@ -22,7 +22,6 @@ from loom.core.cache import (
     GenerationalDependencyResolver,
 )
 from loom.core.model import BaseModel
-from loom.core.stores.catalog import StoreKey
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import (
     CursorCodec,
@@ -49,12 +48,9 @@ from ._doubles import (
     AcmeBulkTag,
     CreateReading,
     CreateTag,
-    DecoratedRepository,
     GeneratedRow,
     Measurement,
-    NestedWriteRepository,
     Note,
-    NotedTag,
     NoteRepository,
     Reading,
     Sample,
@@ -166,7 +162,7 @@ def pg_platform_uri(pg_admin_uri: str, pg_schema: None) -> str:
 @pytest.fixture
 async def bulk_manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     reset_registry()
-    compile_all(AcmeBulkSku, AcmeBulkTag, GeneratedRow, NotedTag)
+    compile_all(AcmeBulkSku, AcmeBulkTag, GeneratedRow)
     session_manager = open_session_manager_at(
         pg_admin_uri, pool=make(PoolConfig, size=1, max_overflow=0, pre_ping=False)
     )
@@ -220,17 +216,6 @@ def tags(
     bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
 ) -> SQLAlchemyRepository[AcmeBulkTag, int]:
     return SQLAlchemyRepository(bulk_manager, AcmeBulkTag, cursor_codec=ephemeral_cursor_codec)
-
-
-@pytest.fixture
-async def noted_tags(
-    bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
-) -> SQLAlchemyRepository[NotedTag, int]:
-    repo = SQLAlchemyRepository(bulk_manager, NotedTag, cursor_codec=ephemeral_cursor_codec)
-    await repo.create({"id": 1, "label": "noted"})
-    async with bulk_manager.engine.begin() as conn:
-        await conn.execute(text("INSERT INTO loom_it_bulk_tag_notes (id, tag_id) VALUES (1, 1)"))
-    return repo
 
 
 @pytest.fixture
@@ -604,13 +589,6 @@ async def blocked_insert(
 
 
 @pytest.fixture
-def nested_writes(
-    bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
-) -> NestedWriteRepository:
-    return NestedWriteRepository(bulk_manager, AcmeBulkSku, cursor_codec=ephemeral_cursor_codec)
-
-
-@pytest.fixture
 def transaction_trace(
     bulk_manager: SessionManager, skus: SQLAlchemyRepository[AcmeBulkSku, int]
 ) -> Iterator[TransactionTrace]:
@@ -629,41 +607,3 @@ def transaction_trace(
     yield service
     event.remove(engine, "commit", service.committed)
     event.remove(engine, "rollback", service.rolled_back)
-
-
-@pytest.fixture
-def decorated_repository(
-    bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
-) -> DecoratedRepository:
-    return DecoratedRepository(bulk_manager, AcmeBulkSku, cursor_codec=ephemeral_cursor_codec)
-
-
-@pytest.fixture
-async def cached_skus(
-    request: pytest.FixtureRequest, decorated_repository: DecoratedRepository, statements: list[str]
-) -> CachedRepository[AcmeBulkSku, Any, Any, int]:
-    state = getattr(request, "param", None)
-    repository = decorated_repository if state is None else request.getfixturevalue("other_store")
-    cache = CountingCacheStore()
-    wrapped = CachedRepository(
-        repository,
-        config=make(CacheConfig, enabled=True),
-        cache=cache,
-        dependency_resolver=TracedResolver(cache, statements),
-    )
-    if state is not None:
-        await repository.create({"id": 1, "code": "existing"})
-    if state == "warm":
-        await wrapped.codes()
-    return wrapped
-
-
-@pytest.fixture
-async def other_store(
-    pg_admin_uri: str, bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
-) -> AsyncIterator[DecoratedRepository]:
-    manager = open_session_manager_at(pg_admin_uri, store=StoreKey("other"))
-    try:
-        yield DecoratedRepository(manager, AcmeBulkSku, cursor_codec=ephemeral_cursor_codec)
-    finally:
-        await manager.close()

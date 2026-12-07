@@ -231,10 +231,6 @@ class InvocationScope:
                 ForeignSessionError.side(key, participant.physical.target),
             )
         if write:
-            if self.read_only:
-                self.require_writable(
-                    f"a write to {ForeignSessionError.side(key, _described(owner))}"
-                )
             self._require_in_frame(key, owner)
             if participant is not None and record:
                 self.record_write(participant)

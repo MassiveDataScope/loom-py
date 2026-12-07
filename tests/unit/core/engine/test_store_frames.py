@@ -22,11 +22,12 @@ from loom.core.engine.compiler import CompilationError, UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.repository import RepoFor
+from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.uow.coordinator import Committed
 from loom.core.use_case import Joined, UseCase
 from loom.core.use_case.factory import UseCaseFactory, main_repository
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
 
 from ._doubles import AUDIT, Entries, Orders, _AuditEntry, _NewEntry, _Order, _Stores
 
@@ -113,6 +114,28 @@ class _ReadAuditWriteOrder(UseCase[_Order, int]):
         return await self.entries.count()
 
 
+class _MarkingEntries(SQLAlchemyRepository[_AuditEntry, int]):
+    """An audit repository with a custom write; records each run of its body."""
+
+    ran: list[object]
+
+    @with_session_scope(write=True)
+    async def mark(self, session: object) -> None:
+        self.ran.append(session)
+
+
+class _WriteAuditInItsOwnSession(UseCase[_Order, None]):
+    """Primary store ``default``; hands an audit session to a custom audit write."""
+
+    def __init__(self, stores: _Stores, entries: _MarkingEntries) -> None:
+        self.stores = stores
+        self.entries = entries
+
+    async def execute(self) -> None:
+        async with self.stores.audit.session() as session:
+            await self.entries.mark(session=session)
+
+
 class _WriteOrder(UseCase[_Order, None]):
     def __init__(self, orders: RepoFor[_Order]) -> None:
         self.orders = orders
@@ -165,6 +188,18 @@ class TestUndeclaredWrite:
 
         assert len(stores.audit_writes()) == 1, "only the nested execution's insert is sent"
         assert await stores.entries.count() == 1, "the invocation rolled back the nested write"
+
+    async def test_a_session_handed_to_a_custom_write_is_checked_too(
+        self, stores: _Stores, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        entries = _MarkingEntries(stores.audit, _AuditEntry, cursor_codec=ephemeral_cursor_codec)
+        entries.ran = []
+        use_case = _WriteAuditInItsOwnSession(stores, entries)
+
+        with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
+            await stores.run(use_case)
+
+        assert entries.ran == []
 
     @pytest.mark.parametrize("run", _READ_ONLY_RUNS.values(), ids=_READ_ONLY_RUNS.keys())
     async def test_a_read_only_execution_may_not_write(

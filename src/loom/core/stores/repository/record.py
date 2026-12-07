@@ -456,7 +456,7 @@ class RecordUpdate(ABC, Generic[OutputT]):
         """
         write = self._writes.patch(obj_id, data)
         if write.is_empty:
-            return await self._read_unchanged(obj_id)
+            return await self.get_by_id(obj_id)
         write = self._writes.materialize(write)
         updated = await self._apply(obj_id, write)
         if updated is not None and (scope := current_scope()) is not None:
@@ -464,10 +464,6 @@ class RecordUpdate(ABC, Generic[OutputT]):
                 lambda: MutationEvent.written(self._writes.schema, "update", (updated,), (write,))
             )
         return updated
-
-    async def _read_unchanged(self, obj_id: Any) -> OutputT | None:
-        """Read the current row in response to an empty patch."""
-        return await self.get_by_id(obj_id)
 
     @abstractmethod
     async def get_by_id(self, obj_id: Any, profile: str = "default") -> OutputT | None:

@@ -186,11 +186,6 @@ class PostCommitChannel:
         self.discard_dispatches()
         self._priority_actions.clear()
 
-    @property
-    def has_actions(self) -> bool:
-        """Whether the channel has any queued action."""
-        return bool(self._priority_actions or self._publish_actions or self._actions)
-
     async def drain(self, *, committed: bool) -> None:
         """Run every queued action; a failing one does not stop the others.
 
@@ -211,7 +206,7 @@ class PostCommitChannel:
             PostCommitError: If any action raised; carries every failure, in
                 priority, publish, then plain order.
         """
-        if not self.has_actions:
+        if not (self._priority_actions or self._publish_actions or self._actions):
             return
         shielded = PostCommitDrain((*self._priority_actions, *self._publish_actions))
         plain = PostCommitDrain(())

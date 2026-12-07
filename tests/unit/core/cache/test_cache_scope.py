@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -19,7 +20,7 @@ from loom.core.cache.keys import (
 from loom.core.errors import InvalidType
 from loom.core.stores.repository import PageParams
 from loom.core.stores.repository.query import QuerySpec
-from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+from loom.stores.sqlalchemy.repository import with_session_scope
 from loom.testing import make
 
 from ._doubles import (
@@ -27,7 +28,6 @@ from ._doubles import (
     CachedEnv,
     CountingCacheStore,
     CountingRepository,
-    SessionScopedWidgetRepository,
     WidgetUpdate,
     WritableRepository,
     wrap_with_cache,
@@ -68,6 +68,28 @@ class TransactionRepository(ScopedRepository):
         """Custom read that accepts a session passed by hand."""
         _ = session
         self.names_in_calls += 1
+        return [row.name for row in self.storage.values() if row.name.startswith(prefix)]
+
+
+class SessionScopedRepository(TransactionRepository):
+    """Double whose custom read takes its session as ``with_session_scope`` injects it."""
+
+    def __init__(self, rows: Sequence[AcmeCacheWidget]) -> None:
+        super().__init__(rows)
+        self.sessions_seen: list[object] = []
+
+    @asynccontextmanager
+    async def _session_scope(
+        self, session: object | None = None, *, write: bool
+    ) -> AsyncIterator[object]:
+        del write
+        yield "own-session" if session is None else session
+
+    @cache_query(scope="list")
+    @with_session_scope(write=False)
+    async def names_with(self, session: object, prefix: str) -> list[str]:
+        """Custom read whose session ``with_session_scope`` supplies."""
+        self.sessions_seen.append(session)
         return [row.name for row in self.storage.values() if row.name.startswith(prefix)]
 
 
@@ -479,33 +501,22 @@ class TestAWrapperAroundAWrapperInATransaction:
 
 class TestASessionScopedReadFollowsTheSameRule:
     @pytest.mark.asyncio
-    async def test_a_read_without_a_session_is_cached(
-        self,
-        cached_sql_widgets: tuple[
-            SessionScopedWidgetRepository, CachedRepository[AcmeCacheWidget, Any, Any, int]
-        ],
-    ) -> None:
-        repository, wrapper = cached_sql_widgets
+    async def test_a_read_without_a_session_is_cached(self) -> None:
+        repository = SessionScopedRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        wrapper = _wrap(repository, CountingCacheStore())
 
         assert await wrapper.names_with("a") == ["a"]
         assert await wrapper.names_with("a") == ["a"]
 
-        assert len(repository.sessions_seen) == 1
+        assert repository.sessions_seen == ["own-session"]
 
     @pytest.mark.asyncio
-    async def test_a_read_inside_a_unit_of_work_is_not_cached(
-        self,
-        cached_sql_widgets: tuple[
-            SessionScopedWidgetRepository, CachedRepository[AcmeCacheWidget, Any, Any, int]
-        ],
-    ) -> None:
-        repository, wrapper = cached_sql_widgets
+    async def test_a_read_given_a_session_is_not_cached(self) -> None:
+        repository = SessionScopedRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        wrapper = _wrap(repository, CountingCacheStore())
+        session = object()
 
         await wrapper.names_with("a")
-        async with SQLAlchemyUnitOfWork(repository.session_manager) as unit_of_work:
-            session = unit_of_work.session
-            await wrapper.names_with("a")
+        await wrapper.names_with("a", session=session)
 
-        opened, enlisted = repository.sessions_seen
-        assert opened is not session
-        assert enlisted is session
+        assert repository.sessions_seen == ["own-session", session]

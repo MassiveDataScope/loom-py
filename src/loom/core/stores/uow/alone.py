@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from types import TracebackType
 from typing import Self, cast
 
-from loom.core.engine.post_commit import PostCommitChannel
+from loom.core.engine.post_commit import (
+    PostCommitChannel,
+)
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -23,11 +25,7 @@ from loom.core.stores.uow.scope import (
 
 @asynccontextmanager
 async def single_store(
-    key: StoreKey,
-    unit_of_work: UnitOfWork,
-    *,
-    post_commit: PostCommitChannel | None = None,
-    read_only: bool = False,
+    key: StoreKey, unit_of_work: UnitOfWork, *, post_commit: PostCommitChannel | None = None
 ) -> AsyncGenerator[InvocationScope]:
     """Run ``unit_of_work`` as the only participant of an invocation of its own.
 
@@ -43,7 +41,6 @@ async def single_store(
         unit_of_work: Not yet begun; it is begun on entry.
         post_commit: The channel bound in the block, whose actions run only
             if the invocation succeeded; a new one when omitted.
-        read_only: Whether repository writes are refused in the invocation.
 
     Yields:
         The open scope.
@@ -58,7 +55,7 @@ async def single_store(
     error: BaseException | None = None
     token = PostCommitChannel.bind_channel(unowned)
     try:
-        async with invocation(coordinator, read_only=read_only) as scope:
+        async with invocation(coordinator) as scope:
             scope.post_commit = unowned
             async with scope.frame(Frame(key)):
                 try:
@@ -90,7 +87,6 @@ class EntersAlone:
 
     _store: StoreKey
     _alone: AbstractAsyncContextManager[InvocationScope] | None = None
-    _read_only = False
 
     async def __aenter__(self) -> Self:
         """Begin the unit of work as the only participant of an invocation of its own.
@@ -103,7 +99,7 @@ class EntersAlone:
                 this transaction would commit on its own, outside the invocation.
         """
         refuse_inside_open_scope(self)
-        alone = single_store(self._store, cast("UnitOfWork", self), read_only=self._read_only)
+        alone = single_store(self._store, cast("UnitOfWork", self))
         await alone.__aenter__()
         self._alone = alone
         return self

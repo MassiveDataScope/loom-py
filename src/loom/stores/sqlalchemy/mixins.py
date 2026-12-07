@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager
 from itertools import groupby
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast
@@ -250,8 +250,10 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         return msgspec.convert(dict(payload), type=self.model)
 
     @abstractmethod
-    def _session_scope(self, *, write: bool) -> AbstractAsyncContextManager[AsyncSession]:
-        """Open the store session the operation runs in.
+    def _session_scope(
+        self, session: AsyncSession | None = None, *, write: bool
+    ) -> AbstractAsyncContextManager[AsyncSession]:
+        """Open the session the operation runs in, reusing *session* when given.
 
         ``write`` is the operation's intent, which the invocation scope checks.
         """
@@ -385,12 +387,6 @@ class SQLAlchemyWriteMixin(
         by_id = {self._key_of(obj): obj for obj in reselected}
         return [by_id[obj_id] for obj_id in ids]
 
-    async def _read_unchanged(self, obj_id: IdT) -> OutputT | None:
-        """Read a pending ORM value without flushing the caller's session."""
-        session = self.session_manager.active_session
-        with session.no_autoflush if session is not None else nullcontext():
-            return await self.get_by_id(obj_id)
-
     async def _apply(self, obj_id: IdT, write: RecordWrite) -> OutputT | None:
         """Update decided columns and refresh any ORM instance already in the session."""
         values = self._encode_columns(write.values)
@@ -443,18 +439,7 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
         async with self._session_scope(write=False) as scoped_session:
             core_model = self._effective_core_model
             stmt = core_model.select(profile).where(clause).limit(1)
-            pending = {}
-            if not scoped_session.autoflush:
-                key = scoped_session.identity_key(self._effective_sa_model, self._id_values(obj_id))
-                if (obj := scoped_session.identity_map.get(key)) is not None:
-                    state = inspect(obj)
-                    pending = {
-                        name: state.dict[name]
-                        for name in state.committed_state.keys() & state.dict.keys()
-                    }
-            loaded = await core_model.fetch_one(
-                scoped_session, stmt, profile=profile, pending=pending
-            )
+            loaded = await core_model.fetch_one(scoped_session, stmt, profile=profile)
             return cast(OutputT | None, loaded)
 
     async def get_by(

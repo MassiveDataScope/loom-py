@@ -18,8 +18,6 @@ from typing import Any, Generic, NamedTuple, TypeVar, cast
 from uuid import UUID
 
 import msgspec
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.cache import (
     CacheConfig,
@@ -33,7 +31,6 @@ from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import (
-    CursorCodec,
     FilterParams,
     PageParams,
     PageResult,
@@ -50,8 +47,7 @@ from loom.core.stores.repository.query import (
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.sqlalchemy.query_compiler import UnsafeFilterError
-from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
-from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import make
 from tests.unit.core._doubles import ExternalReview, RecordEvent
 from tests.unit.core.uow._coordinator_fakes import (
@@ -535,22 +531,6 @@ class CachedWidgetRepository(
 
     def __init__(self, rows: Sequence[AcmeCacheWidget] = ()) -> None:
         super().__init__(rows, AcmeCacheWidget)
-
-
-class SessionScopedWidgetRepository(SQLAlchemyRepository[AcmeCacheWidget, int]):
-    """Run a cacheable SQL read and retain the sessions the decorator injects."""
-
-    def __init__(self, manager: SessionManager, *, cursor_codec: CursorCodec) -> None:
-        super().__init__(manager, AcmeCacheWidget, cursor_codec=cursor_codec)
-        self.sessions_seen: list[AsyncSession] = []
-
-    @cache_query(scope="list")
-    @with_session_scope(write=False)
-    async def names_with(self, session: AsyncSession, prefix: str) -> list[str]:
-        self.sessions_seen.append(session)
-        name = self._effective_sa_model.name
-        rows = await session.scalars(select(name).where(name.startswith(prefix)))
-        return list(rows)
 
 
 class ParentRepository(CountingRepository[AcmeCacheWidget]):

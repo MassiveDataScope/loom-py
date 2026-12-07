@@ -116,13 +116,8 @@ Callers ask the capability, never the backend's name.
   a thread or a task that outlives its use case.
 - A repository's own methods declare their write intent too:
   `@with_session_scope(write=...)` and `_session_scope(write=...)` require
-  it, so a custom write is refused or recorded exactly as a built-in one.
-  `@with_session_scope` injects the session the repository would use. It
-  starts a unit of work only outside an invocation. Inside an invocation,
-  a read of an unenlisted store uses its own session. Use `@transactional`
-  or a unit of work to group calls in one transaction.
-- Loom's events and cache invalidations follow the transaction Loom manages.
-  Savepoints opened directly with `session.begin_nested()` have no effect on delivery.
+  it, so a custom write is refused or recorded exactly as a built-in one, and
+  a custom read of a store that is not enlisted still uses a session per call.
 - No facade reads the session of every backend: it would return `object` and
   lose the typing. A cache invalidation asks the scope instead whether its
   store is enlisted and can still roll back (`InvocationScope.owners_of`);

@@ -26,7 +26,7 @@ Usage::
 from __future__ import annotations
 
 import logging
-from typing import Any, ClassVar, Self, cast
+from typing import Any, ClassVar
 
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,7 +35,6 @@ from loom.core.errors import InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.alone import EntersAlone
 from loom.core.stores.uow.coordinator import CommitUncertain, PhysicalStore
-from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
 
@@ -66,47 +65,11 @@ class SQLAlchemyUnitOfWork(EntersAlone):
     is_transactional: ClassVar[bool] = True
     is_phased: ClassVar[bool] = True
 
-    def __init__(
-        self,
-        session_manager: SessionManager,
-        *,
-        read_only: bool = False,
-    ) -> None:
+    def __init__(self, session_manager: SessionManager) -> None:
         self._session_manager = session_manager
         self._store = session_manager.store
         self._session: AsyncSession | None = None
         self._session_cm: Any = None
-        self._read_only = read_only
-        self._enlisted_session: AsyncSession | None = None
-
-    async def __aenter__(self) -> Self:
-        """Join a session already enlisted by the same manager, or open an invocation."""
-        scope = current_scope()
-        if scope is not None and not scope.closed:
-            scope.require_owner()
-            participant = scope.participants.get(self._store)
-            if (
-                participant is not None
-                and participant.accepts(self.owner)
-                and participant.handle is not None
-            ):
-                if self.session is not None:
-                    raise InvalidUse("SQLAlchemyUnitOfWork is already entered")
-                self._enlisted_session = cast(AsyncSession, participant.handle)
-                return self
-        return await super().__aenter__()
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: object,
-    ) -> None:
-        """Release a joined handle, or settle the invocation this unit owns."""
-        if self._enlisted_session is not None:
-            self._enlisted_session = None
-        else:
-            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     async def begin(self) -> None:
         """Open a new ``AsyncSession``.
@@ -130,7 +93,7 @@ class SQLAlchemyUnitOfWork(EntersAlone):
     @property
     def session(self) -> AsyncSession | None:
         """The open session, between :meth:`begin` and :meth:`close`."""
-        return self._session if self._enlisted_session is None else self._enlisted_session
+        return self._session
 
     @property
     def physical(self) -> PhysicalStore:
@@ -148,14 +111,9 @@ class SQLAlchemyUnitOfWork(EntersAlone):
             Conflict: If the database refused a constraint, as the repository's writes raise it.
             SystemError: If it reported any other integrity violation.
         """
-        session = self.session
-        if session is None:
+        if self._session is None:
             raise InvalidUse("SQLAlchemyUnitOfWork.flush() called before begin()")
-        if self._read_only:
-            return
-        if self._enlisted_session is not None:
-            self.owner.joined_session(write=True)
-        await session.flush()
+        await self._session.flush()
 
     @translate_integrity_errors()
     async def commit(self) -> None:
@@ -176,8 +134,6 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         """
         if self._session is None:
             raise InvalidUse("SQLAlchemyUnitOfWork.commit() called before begin()")
-        if self._read_only:
-            return
         try:
             await self._session.commit()
         except (DBAPIError, OSError) as exc:
@@ -220,7 +176,7 @@ class SQLAlchemyUnitOfWork(EntersAlone):
 
         Invalidation keeps the affected connection from returning to the pool.
         """
-        if not self._read_only and session.in_transaction():
+        if session.in_transaction():
             await self._invalidate(session)
         await session.close()
 
