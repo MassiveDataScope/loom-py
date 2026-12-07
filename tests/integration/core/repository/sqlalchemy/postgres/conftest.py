@@ -38,6 +38,7 @@ from ._doubles import (
     AcmeAsset,
     AcmeBulkSku,
     CreateReading,
+    Measurement,
     Note,
     NoteRepository,
     Reading,
@@ -204,6 +205,31 @@ async def asset_repository(
         yield SQLAlchemyRepository(
             session_manager=manager,
             model=AcmeAsset,
+            cursor_codec=ephemeral_cursor_codec,
+        )
+    finally:
+        async with manager.engine.begin() as conn:
+            await conn.run_sync(get_metadata().drop_all)
+        await manager.close()
+        reset_registry()
+
+
+@pytest.fixture
+async def measurement_repository(
+    pg_admin_uri: str, ephemeral_cursor_codec: CursorCodec
+) -> AsyncIterator[SQLAlchemyRepository[Measurement, int]]:
+    reset_registry()
+    compile_all(Measurement)
+    manager = open_session_manager_at(
+        pg_admin_uri, pool=PoolConfig(size=1, max_overflow=0, pre_ping=False)
+    )
+    async with manager.engine.begin() as conn:
+        await conn.run_sync(get_metadata().drop_all)
+        await conn.run_sync(get_metadata().create_all)
+    try:
+        yield SQLAlchemyRepository(
+            session_manager=manager,
+            model=Measurement,
             cursor_codec=ephemeral_cursor_codec,
         )
     finally:
