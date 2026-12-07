@@ -81,6 +81,10 @@ class CompileBooks(Protocol):
     ) -> list[CompiledRoute]: ...
 
 
+class MakeRouterApp(Protocol):
+    def __call__(self, *routes: CompiledRoute) -> FastAPI: ...
+
+
 class CompileColumns(Protocol):
     def __call__(self, *interfaces: type[RestInterface[Any]]) -> list[CompiledRoute]: ...
 

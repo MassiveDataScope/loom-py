@@ -245,31 +245,6 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
         base = self._interface_base(references)
         return types.new_class(class_name, (base,), exec_body=lambda ns: ns.update(namespace))
 
-    @staticmethod
-    def build_interfaces(
-        interfaces: Mapping[str, RestInterfaceConfig],
-    ) -> tuple[type[RestInterface[Any]], ...]:
-        """Convert ``app.rest.interfaces`` into ``RestInterface`` subclasses.
-
-        Produces the same objects a Python ``RestInterface`` subclass would, in
-        the same order the mapping declares them, ready for the same
-        :class:`~loom.rest.compiler.RestInterfaceCompiler` that compiles the
-        Python-declared interfaces.
-
-        Args:
-            interfaces: Decoded ``app.rest.interfaces`` section.
-
-        Returns:
-            One dynamically built ``RestInterface`` subclass per entry.
-
-        Raises:
-            RestInterfaceConfigError: If a reference does not resolve, an
-                ``auto`` interface declares no routes and no ``model``,
-                ``include`` names an operation that is not a CRUD operation, or
-                ``model`` is set without ``auto``.
-        """
-        return tuple(cfg.build_interface(name) for name, cfg in interfaces.items())
-
     def _validate_structural(self, interface_name: str) -> None:
         """Reject the three structural faults ``RestInterfaceCompiler`` would otherwise catch.
 

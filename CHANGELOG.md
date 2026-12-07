@@ -2,7 +2,7 @@
 
 ## 💥 Breaking
 
-- **REST and Lambda ownership:** Use `RestInterfaceConfig.build_interfaces`,
+- **REST and Lambda ownership:** Use `RestInterfaceConfig.build_interface(name)` on each decoded entry,
   `FastAPIRouter(app, factory, executor, observability).mount(routes)`, and
   `DeployManifest.from_project` in place of `build_interfaces_from_config`,
   `mount_interfaces`, and `build_manifest`. OpenAPI fragments come from

@@ -8,19 +8,26 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Unpack, cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.composition import Project
+from loom.core.di.container import LoomContainer
 from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.executor import UseCaseExecutor
 from loom.core.environment import Environment
 from loom.core.model import BaseModel
 from loom.core.observability.observability import Observability
 from loom.core.stores import StorePlugin
+from loom.core.stores.repository.registration import classify_key
+from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from loom.rest.auth import Authenticator
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
+from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.auto import create_app
+from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.composition import (
@@ -43,6 +50,7 @@ from tests.unit.rest.doubles import (
     ListingProject,
     ListingProjectFactory,
     ListUsersUseCase,
+    MakeRouterApp,
     PrepareRoute,
     RestInterfaceFactory,
     RestInterfaceOptions,
@@ -233,3 +241,27 @@ def recording_store(tmp_path: Path) -> type[_RecordingBackend]:
     path = write_project(tmp_path, store={"backend": "recording"})
     assert create_app(path, environment="test") is not None
     return _RecordingBackend
+
+
+@pytest.fixture
+def make_router_app() -> MakeRouterApp:
+    """Build a FastAPI app from compiled routes."""
+
+    def build(*routes: CompiledRoute) -> FastAPI:
+        compiler = UseCaseCompiler()
+        container = LoomContainer(classify_key=classify_key, implicit=main_repository)
+        factory = UseCaseFactory(container)
+        use_cases = [route.route.use_case for route in routes]
+        for use_case in use_cases:
+            compiler.compile(use_case)
+        for use_case in use_cases:
+            factory.register(use_case)
+        app = FastAPI()
+        components = FastAPIRouter(
+            app, factory, UseCaseExecutor(compiler), Observability.noop()
+        ).mount(list(routes))
+        if components:
+            CompiledApi._register_openapi_components(app, components)
+        return app
+
+    return build
