@@ -172,21 +172,18 @@ class MongoUnitOfWork(EntersAlone):
     async def begin(self) -> None:
         """Start a session and a transaction.
 
-        The session is ended when ``start_transaction`` fails, so nothing
-        leaks on a server that cannot open one.
+        The unit of work holds the session before the transaction starts, so
+        :meth:`close`, which the coordinator calls when ``begin`` fails or is
+        cancelled, ends it: nothing leaks on a server that cannot open a
+        transaction or when the task is cancelled while it starts.
 
         Raises:
             InvalidUse: If called twice without a ``commit`` or ``rollback``.
         """
         if self._session is not None:
             raise InvalidUse("MongoUnitOfWork.begin() called twice without commit/rollback")
-        session = self._client.start_session()
-        try:
-            await session.start_transaction()
-        except Exception:
-            await session.end_session()
-            raise
-        self._session = session
+        self._session = self._client.start_session()
+        await self._session.start_transaction()
         _log.debug(UowEvent.TRANSACTION_BEGAN)
 
     async def flush(self) -> None:  # NOSONAR S7503
