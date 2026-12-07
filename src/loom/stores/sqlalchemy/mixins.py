@@ -11,7 +11,6 @@ import msgspec
 from sqlalchemy import and_, exists, func, insert, inspect, null, select, tuple_
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.errors import InvalidUse, UnknownKey, UnsupportedQuery
@@ -33,7 +32,6 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.record import RecordWrites
-from loom.stores.sqlalchemy.integrity import IntegrityViolation
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
@@ -346,11 +344,7 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
                 objs = []
                 for _, group in groupby(rows, key=frozenset):
                     batch = list(group)
-                    if (
-                        on_conflict is OnConflict.IGNORE
-                        and not batch[0]
-                        and dialect.name == "sqlite"
-                    ):
+                    if not batch[0]:
                         objs.extend(await self._insert_default_rows(scoped_session, len(batch)))
                     else:
                         objs.extend(await self._insert_returning(scoped_session, statement, batch))
@@ -380,22 +374,14 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
         return objs
 
     async def _insert_default_rows(self, session: AsyncSession, count: int) -> list[Any]:
-        """Insert rows where DEFAULT VALUES cannot take a targeted conflict clause."""
-        table = self._effective_sa_model.__table__
+        """Insert *count* rows whose every column the store fills.
+
+        Such a row carries no primary key, so it can never repeat one and
+        ``IGNORE`` has nothing to skip: a plain ``INSERT ... DEFAULT VALUES``
+        serves every conflict policy on every dialect.
+        """
         statement = insert(self._effective_sa_model).returning(self._effective_sa_model)
-        inserted = []
-        for _ in range(count):
-            try:
-                result = await session.execute(statement)
-                row = result.scalar_one()
-            except IntegrityError as exc:
-                if not IntegrityViolation.from_integrity_error(exc).is_primary_key(
-                    table.primary_key.name
-                ):
-                    raise
-            else:
-                inserted.append(row)
-        return inserted
+        return [(await session.execute(statement)).scalar_one() for _ in range(count)]
 
     def _insert_statement(self, dialect_name: str, on_conflict: OnConflict) -> Any | None:
         """Return the ``INSERT ... RETURNING`` statement, without values, *on_conflict* uses.
