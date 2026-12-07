@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
+
+import msgspec
 
 from loom.core.cache import CacheConfig, CachedRepository, GenerationalDependencyResolver
 from loom.core.cache.keys import full_hash
@@ -20,7 +23,7 @@ from loom.core.stores.repository import (
 )
 from loom.testing import make
 
-from .conftest import SEED, BackendCase, CreateOrder, OrderStatus, UpdateOrder, require
+from ._doubles import SEED, AcmeContractOrder, BackendCase, CreateOrder, OrderStatus, UpdateOrder
 
 _FULL_REPOSITORY = (
     Readable,
@@ -90,14 +93,44 @@ def _cached(repository: Any) -> tuple[CachedRepository[Any, Any, Any, Any], _Mem
 
 
 class TestContractCache:
+    async def test_mapping_writes_work_through_the_typed_cache_wrapper(
+        self, case: BackendCase, repository: Any
+    ) -> None:
+        case.require(*_FULL_REPOSITORY)
+        store = _MemoryCache()
+        cached = CachedRepository[
+            AcmeContractOrder,
+            msgspec.Struct | Mapping[str, Any],
+            msgspec.Struct | Mapping[str, Any],
+            int,
+        ](
+            repository,
+            config=make(CacheConfig, enabled=True),
+            cache=store,
+            dependency_resolver=GenerationalDependencyResolver(store),
+        )
+        creates: Creatable[AcmeContractOrder] = cached
+        updates: Updatable[AcmeContractOrder] = cached
+        bulk = cast("BulkCreatable[AcmeContractOrder]", cached)
+        first = msgspec.structs.asdict(SEED[0])
+        second = msgspec.structs.asdict(SEED[1])
+
+        await creates.create(first)
+        await bulk.create_many([second])
+        await cached.get_by_id(first["id"])
+        await updates.update(first["id"], {"amount": 99, "note": msgspec.UNSET})
+        loaded = await cached.get_by_id(first["id"])
+
+        assert loaded is not None and loaded.amount == 99
+
     async def test_cache_hit_returns_the_typed_output_struct(
         self, case: BackendCase, seeded: Any
     ) -> None:
-        require(case, *_FULL_REPOSITORY)
+        case.require(*_FULL_REPOSITORY)
         cached, _ = _cached(seeded)
         first = await cached.get_by_id(SEED[0].id)
         # A write behind the cache is not observed: the second read is a hit.
-        await seeded.update(SEED[0].id, UpdateOrder(amount=999))
+        await seeded.update(SEED[0].id, make(UpdateOrder, amount=999))
 
         second = await cached.get_by_id(SEED[0].id)
 
@@ -109,7 +142,7 @@ class TestContractCache:
     async def test_entity_keys_are_namespaced_by_the_model_table(
         self, case: BackendCase, seeded: Any
     ) -> None:
-        require(case, *_FULL_REPOSITORY)
+        case.require(*_FULL_REPOSITORY)
         cached, cache = _cached(seeded)
 
         await cached.get_by_id(SEED[0].id)
@@ -123,7 +156,7 @@ class TestContractCache:
     async def test_create_many_invalidates_a_cached_first_page(
         self, case: BackendCase, seeded: Any
     ) -> None:
-        require(case, *_FULL_REPOSITORY)
+        case.require(*_FULL_REPOSITORY)
         cached, _ = _cached(seeded)
         before = await cached.list_paginated(_FIRST_PAGE)
         assert len(before.items) == len(SEED)

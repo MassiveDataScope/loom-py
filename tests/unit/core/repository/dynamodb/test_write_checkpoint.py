@@ -37,6 +37,7 @@ class AuditEntry(BaseModel):
     __store__ = "audit"
     id: Annotated[int, Integer, Field(primary_key=True)]
     name: Annotated[str, String] = ""
+    price: float = 0.0
 
 
 WRITES = [

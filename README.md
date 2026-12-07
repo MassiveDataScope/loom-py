@@ -117,8 +117,8 @@ class CreateUser(Command, frozen=True):
 
 
 class UpdateUser(Command, frozen=True):
-    full_name: Patch[str] = None
-    email: Patch[str] = None
+    full_name: Patch[str]
+    email: Patch[str]
 
 
 def _name_must_not_be_blank(full_name: str) -> str | None:

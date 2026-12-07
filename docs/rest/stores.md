@@ -295,8 +295,8 @@ Any other constraint violation still raises `Conflict`.
   per statement as the dialect's `insertmanyvalues_max_parameters` allows, all
   in one transaction. `IGNORE` adds `ON CONFLICT (<primary key>) DO NOTHING`
   and is refused with `UnsupportedQuery` on a dialect other than
-  PostgreSQL and SQLite, or when the batch must be inserted row by row (no
-  `RETURNING`, or an omitted column with only a server default).
+  PostgreSQL and SQLite, or on a dialect without `RETURNING`. SQLAlchemy
+  sends one `DEFAULT VALUES` insert per all-default row.
 - Mongo writes one `insert_many`: ordered with a compensating delete for
   `ERROR` (see below), unordered for `IGNORE`, which skips only duplicate-key
   errors (code 11000) on `_id`; a duplicate in another unique index raises
@@ -601,6 +601,15 @@ operations one of its processes runs at once:
   front of it, so a connection the other side dropped is never reused.
 - In-memory SQLite (`sqlite+aiosqlite:///`) holds a single shared connection:
   `size`, `max_overflow` and `timeout` do not apply to it and are left out.
+- SQLite is intended for development and tests. Its datetime storage does not
+  retain a UTC offset, including on columns declared with `DateTime(tz=True)`.
+  SQLite reads these values back as naive datetimes. The SQL `NOW` fill emits
+  a full timestamp on SQLite, which its `Date` and `Time` columns cannot read.
+  SQLite also rejects `DEFAULT VALUES` with `ON CONFLICT`, so all-default
+  bulk rows with `IGNORE` require PostgreSQL.
+- PostgreSQL converts the SQL `NOW` fill for `Date` and `Time` columns
+  using the database session's time zone. Client-side fills derive their date
+  or time from the repository clock, which defaults to UTC.
 - Unknown keys under `stores.<name>.pool` stop startup naming the key. The flat
   keys this section once took (`pool_size`, `max_overflow`, `pool_timeout`,
   `pool_recycle`, `pool_pre_ping`) stop startup naming their `pool.`

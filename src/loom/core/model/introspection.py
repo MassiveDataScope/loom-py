@@ -4,16 +4,21 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from datetime import date, datetime, time
 from enum import StrEnum
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
+
+import msgspec
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.class_store import stored_on_class
-from loom.core.model.enums import KeyFill
-from loom.core.model.field import ColumnFieldSpec, Field
+from loom.core.model.enums import Cardinality, StoreFill
+from loom.core.model.field import Field
 from loom.core.model.inference import (
     AnnotatedClass,
     Annotation,
+    FieldDeclaration,
     FieldSource,
     ResolvedField,
 )
@@ -22,6 +27,7 @@ from loom.core.model.keys import (
     DerivedField,
     DerivedKey,
     KeyMismatch,
+    PrimaryKey,
     is_canonical_type,
 )
 from loom.core.model.partition import RangePartition
@@ -53,9 +59,6 @@ class PartialKind(StrEnum):
         return "uq" if self.is_unique else "ix"
 
 
-_NO_PRIMARY_KEY = "No primary key field found on {model}"
-
-
 @dataclass(frozen=True, slots=True)
 class PartialIndex:
     """An index over ``columns`` restricted to the rows matching ``where``."""
@@ -83,22 +86,24 @@ class ColumnFieldInfo:
     python_type: type
     resolved: ResolvedField
     field: Field
+    source: FieldSource = dataclass_field(compare=False, repr=False)
     derives_in_annotation: bool = dataclass_field(default=False, compare=False, repr=False)
 
     @classmethod
     def from_source(
-        cls, annotated: AnnotatedClass, source: FieldSource, declared: ColumnFieldSpec | None
+        cls, annotated: AnnotatedClass, source: FieldSource, declaration: FieldDeclaration
     ) -> ColumnFieldInfo:
         """The column info of *source*, a field of *annotated*, its ``Field`` completed."""
-        declaration = source.declaration(declared)
         resolved = annotated.resolve_field(source, declaration)
+        annotation = Annotation(source.annotation)
         return cls(
-            python_type=Annotation(source.annotation).origin_type,
+            python_type=annotation.origin_type,
             resolved=resolved,
             field=declaration.field.with_struct_default(source.default).with_inferred_nullability(
                 resolved.nullable
             ),
             derives_in_annotation=declaration.derives_in_annotation,
+            source=source,
         )
 
     @property
@@ -107,10 +112,37 @@ class ColumnFieldInfo:
         return self.resolved.column_type
 
     @property
+    def required(self) -> bool:
+        """Whether the command must supply this field unless a fill supplies it."""
+        source = self.source
+        return not self.field.derived and (
+            source.default is msgspec.NODEFAULT
+            and source.default_factory is msgspec.NODEFAULT
+            or source.default is msgspec.UNSET
+            and (self.field.primary_key or not self.field.nullable)
+        )
+
+    def fill_value(self, fill: StoreFill, generated: Any) -> Any:
+        """Represent a client-generated value in this field's declared Python type."""
+        if fill is StoreFill.NOW:
+            return self.now_value(generated)
+        return str(generated) if self.python_type is str else generated
+
+    def now_value(self, now: datetime) -> datetime | date | time:
+        """Represent one clock instant using this temporal field's declaration."""
+        column_type = self.column_type
+        takes_offset = column_type.takes_utc_offset if column_type is not None else None
+        if self.python_type is date:
+            return now.date()
+        if self.python_type is time:
+            return now.timetz() if takes_offset else now.time()
+        return now.replace(tzinfo=None) if takes_offset is False else now
+
+    @property
     def is_json(self) -> bool:
         """Whether the column holds a JSON document or a list of items."""
         kind = self.kind
-        return kind is not None and kind.is_json
+        return kind is not None and kind in ColumnKind and ColumnKind(kind).is_json
 
     @property
     def kind(self) -> ColumnKind | None:
@@ -141,11 +173,11 @@ class ModelKeys:
     the primary key, and a model without one gives ``()``. ``store_filled`` are the
     conflict-key columns a frame cannot supply: a business key always comes from the
     frame, so it gives ``{}``, while a primary key comes from the store when it is
-    autoincrement, derived from a business key, or filled by a server default.
+    autoincrement or filled by a server default.
     """
 
     conflict: tuple[str, ...]
-    store_filled: Mapping[str, KeyFill]
+    store_filled: Mapping[str, StoreFill]
 
     @property
     def frame_supplied(self) -> tuple[str, ...]:
@@ -157,12 +189,12 @@ class ModelKeys:
     def of(model: type) -> ModelKeys:
         """The keys of *model*, derived once from its declared columns."""
         key = ModelKeys.business_key(model)
-        columns = ModelDeclaration(model).column_fields
+        declaration = ModelDeclaration(model)
         if key is not None:
             return ModelKeys(key.fields, {})
-        conflict = tuple(name for name, info in columns.items() if info.field.primary_key)
-        fills = ((name, columns[name].field.key_fill) for name in conflict)
-        return ModelKeys(conflict, {name: fill for name, fill in fills if fill is not None})
+        conflict = declaration.primary_key.names
+        fills = declaration.creation_fills(model)
+        return ModelKeys(conflict, {name: fills[name] for name in conflict if name in fills})
 
     @staticmethod
     @stored_on_class("__loom_business_key__")
@@ -195,6 +227,18 @@ class ModelKeys:
         return key
 
     @staticmethod
+    def require_hashed_business_key(model: type, *, backend: str) -> None:
+        """Require a derived primary key when a backend enforces only primary-key uniqueness."""
+        from loom.core.config.errors import ConfigError
+
+        if ModelKeys.business_key(model) is not None and ModelKeys.derived_key(model) is None:
+            raise ConfigError(
+                f"{model.__qualname__} declares a business key, but {backend} only enforces "
+                "its primary key; derive the key with ColumnField(primary_key=True, "
+                "derived=KeyHash...)"
+            )
+
+    @staticmethod
     @stored_on_class("__loom_derived_key__")
     def derived_key(model: type) -> DerivedKey | None:
         """The primary key a model derives from its business key, or ``None`` when it derives none.
@@ -205,14 +249,14 @@ class ModelKeys:
         per model.
 
         Raises:
-            InvalidType: If ``derived=`` is not on a ``str`` field.
+            InvalidType: If a derived field is not a string or declares an update fill.
             InvalidValue: If ``derived=`` is declared in ``Annotated``,
                 is not on the single primary-key field, the model declares no
-                ``__business_key__``, the key contains a derived field, or a
-                companion declares an automatic update.
+                ``__business_key__``, or the key contains a derived field.
             ConfigError: If a key field is set by the store after the insert.
         """
-        columns = ModelDeclaration(model).column_fields
+        declaration = ModelDeclaration(model)
+        columns = declaration.column_fields
         annotated = next(
             (name for name, info in columns.items() if info.derives_in_annotation), None
         )
@@ -230,14 +274,14 @@ class ModelKeys:
             ModelKeys._refuse_server_set_fields(model, declared)
         key = ModelKeys.business_key(model)
         prefix = f"{model.__name__}: derived key"
-        primary = tuple(name for name, info in columns.items() if info.field.primary_key)
+        primary_key = declaration.primary_key
+        primary = primary_key.names
         if len(derived) > 1 and (len(primary) != 1 or primary[0] not in derived):
             raise InvalidValue(
                 f"{prefix} is declared on {', '.join(derived)}; only one field derives"
             )
         name = primary[0] if len(derived) > 1 else next(iter(derived))
-        if not primary:
-            raise InvalidValue(_NO_PRIMARY_KEY.format(model=model.__name__))
+        primary_key.require_declared()
         if primary != (name,):
             raise InvalidValue(f"{prefix} {name!r} must be the model's single primary-key field")
         ordered = (name, *(other for other in derived if other != name))
@@ -249,11 +293,6 @@ class ModelKeys:
         in_key = next((field for field in ordered if field in key.fields), None)
         if in_key is not None:
             raise InvalidValue(f"{prefix} {in_key!r} cannot be part of its own business key")
-        for field in ordered[1:]:
-            if derived[field].field.server_onupdate is not None:
-                raise InvalidValue(
-                    f"{model.__name__}.{field}: a derived field cannot declare server_onupdate"
-                )
         return DerivedKey(
             model.__name__,
             name,
@@ -276,11 +315,7 @@ class ModelKeys:
             if info is None:
                 continue
             field = info.field
-            if (
-                field.server_default is None
-                and field.server_onupdate is None
-                and not field.autoincrement
-            ):
+            if not field.is_store_filled:
                 continue
             raise ConfigError(
                 f"{model.__name__}.{name} is in the business key of a derived id, but the store "
@@ -339,20 +374,110 @@ class ModelDeclaration:
     @staticmethod
     @stored_on_class("__loom_column_fields__")
     def _column_fields(model: type) -> Mapping[str, ColumnFieldInfo]:
-        declaration = ModelDeclaration(model)
-        declared = declaration._inherited_metadata("__loom_columns__")
-        non_columns = set(declaration.relations) | set(declaration.projections)
         annotated = AnnotatedClass(model)
         return {
-            source.name: ColumnFieldInfo.from_source(annotated, source, declared.get(source.name))
-            for source in annotated.fields
-            if source.name not in non_columns
+            source.name: ColumnFieldInfo.from_source(annotated, source, declaration)
+            for source, declaration in ModelDeclaration.column_sources(model)
         }
+
+    @staticmethod
+    @stored_on_class("__loom_creation_fills__")
+    def creation_fills(model: type) -> Mapping[str, StoreFill]:
+        """Return the store fills declared for every column on creation."""
+        return MappingProxyType(
+            {
+                name: fill
+                for name, info in ModelDeclaration._column_fields(model).items()
+                if (fill := info.field.fill_on_create) is not None
+            }
+        )
+
+    @staticmethod
+    @stored_on_class("__loom_update_fills__")
+    def update_fills(model: type) -> Mapping[str, StoreFill]:
+        """Return the store fills declared for every column on update."""
+        return MappingProxyType(
+            {
+                name: fill
+                for name, info in ModelDeclaration._column_fields(model).items()
+                if (fill := info.field.fill_on_update) is not None
+            }
+        )
+
+    @property
+    def stamped(self) -> frozenset[str]:
+        """The columns whose patch value comes from a declared timestamp fill."""
+        return self._stamped(self.model)
+
+    @staticmethod
+    @stored_on_class("__loom_stamped__")
+    def _stamped(model: type) -> frozenset[str]:
+        return frozenset(
+            {
+                name
+                for name, fill in ModelDeclaration.creation_fills(model).items()
+                if fill is StoreFill.NOW
+            }
+            | ModelDeclaration.update_fills(model).keys()
+        )
+
+    @staticmethod
+    @stored_on_class("__loom_column_sources__")
+    def column_sources(model: type) -> tuple[tuple[FieldSource, FieldDeclaration], ...]:
+        """Validate declared columns once, retrying forward references at introspection."""
+        declaration = ModelDeclaration(model)
+        declared = declaration._inherited_metadata("__loom_columns__")
+        non_columns = declaration.relations.keys() | declaration.projections.keys()
+        columns = tuple(
+            (source, source.declaration(declared.get(source.name)))
+            for source in AnnotatedClass(model).fields
+            if source.name not in non_columns
+        )
+        primary_key_count = sum(column.field.primary_key for _, column in columns)
+        for source, column in columns:
+            annotation = Annotation(source.annotation)
+            column.field.validate_declaration(
+                f"{model.__name__}.{source.name}",
+                python_type=annotation.origin_type,
+                column_type=column.column_type,
+                admits_none=annotation.admits_none,
+                runtime_default=source.default,
+                primary_key_count=primary_key_count,
+            )
+        return columns
 
     @property
     def relations(self) -> dict[str, Relation]:
         """The relations registered by ``LoomStructMeta``."""
         return self._inherited_metadata("__loom_relations__")
+
+    def read_only_message(self, name: str) -> str:
+        """Explain how to write related data for a read-only model field."""
+        prefix = f"{self.model.__name__}.{name} is read-only"
+        relation = self.relations.get(name)
+        if relation is None:
+            return prefix
+        match relation.cardinality:
+            case Cardinality.MANY_TO_ONE:
+                route = (
+                    f"set the foreign-key column that references `{relation.foreign_key}`"
+                    if "." in relation.foreign_key
+                    else f"set `{relation.foreign_key}`"
+                )
+            case Cardinality.MANY_TO_MANY:
+                route = f"write `{relation.secondary}` rows"
+            case _:
+                hint = AnnotatedClass(self.model).type_hints().get(name)
+                target = Annotation(hint).model_type()
+                table, _, _ = relation.foreign_key.rpartition(".")
+                child = (
+                    target.__name__
+                    if target is not None and ModelDeclaration(target).persistible_model is not None
+                    else table
+                )
+                rows = f"`{child}` rows" if child else "the related rows"
+                route = f"write {rows} with their repository"
+        return f"{prefix}; {route}"
 
     @property
     def projections(self) -> dict[str, Projection]:
@@ -365,16 +490,22 @@ class ModelDeclaration:
         return hasattr(self.model, self.STORE_ATTRIBUTE)
 
     @property
-    def id_attributes(self) -> tuple[str, ...]:
-        """The names of the primary-key fields, in declaration order.
+    def primary_key(self) -> PrimaryKey:
+        """The model's primary key, with no fields for a keyless record."""
+        sources = [
+            source for source, column in self.column_sources(self.model) if column.field.primary_key
+        ]
+        return PrimaryKey(
+            self.model.__name__,
+            tuple(source.name for source in sources),
+        )
 
-        Raises:
-            InvalidValue: If the model declares no primary-key field.
-        """
-        names = tuple(name for name, info in self.column_fields.items() if info.field.primary_key)
-        if not names:
-            raise InvalidValue(_NO_PRIMARY_KEY.format(model=self.model.__name__))
-        return names
+    @property
+    def id_attributes(self) -> tuple[str, ...]:
+        """The declared primary-key fields in key order."""
+        primary_key = self.primary_key
+        primary_key.require_declared()
+        return primary_key.names
 
     @property
     def id_attribute(self) -> str:

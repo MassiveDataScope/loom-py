@@ -1177,7 +1177,7 @@ class TestRelationPersistence:
             await relation_session.flush()
 
     @pytest.mark.usefixtures("unscoped_group")
-    async def test_repository_accepts_explicitly_empty_collection(
+    async def test_repository_accepts_the_declared_collection_default(
         self, sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]]
     ) -> None:
         row = await sql_repository_for(_doubles.Group).create(
@@ -1361,13 +1361,13 @@ class TestRepositoryRelationValues:
         memory_relation_repository: InMemoryRepository[_doubles.Request],
         memory_creator: _doubles.RequestCreator,
     ) -> None:
-        command = make(_doubles.Request, approver=[])
+        command = make(_doubles.Request, approver=None)
 
         await memory_relation_repository.create(command)
 
         assert memory_creator.commands[0] is command
 
-    async def test_memory_updates_a_row_created_with_empty_relations(
+    async def test_memory_updates_a_row_created_with_default_relations(
         self, memory_assignment_repository: InMemoryRepository[_doubles.Assignment]
     ) -> None:
         await memory_assignment_repository.create(
@@ -1402,22 +1402,38 @@ class TestRepositoryRelationValues:
             await write(sql_repository_for(_doubles.Assignment), command)
 
     @pytest.mark.usefixtures("request_rows")
-    @_relation_operations
+    @pytest.mark.parametrize("operation", ["create", "create_many", "update"])
     async def test_sqlalchemy_accepts_a_tagged_write_without_a_tag_column(
         self,
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
-        write: Callable[..., Any],
+        operation: str,
         tagged_request: _doubles.TaggedRequest,
         relation_session: AsyncSession,
     ) -> None:
-        await write(sql_repository_for(_doubles.Request), tagged_request)
+        repository = sql_repository_for(_doubles.Request)
+        match operation:
+            case "create":
+                await repository.create(tagged_request)
+            case "create_many":
+                await repository.create_many([tagged_request])
+            case "update":
+                await repository.update(
+                    1,
+                    make(
+                        _doubles.TaggedRequest,
+                        id=1,
+                        requester_id=tagged_request.requester_id,
+                        approver_id=tagged_request.approver_id,
+                    ),
+                )
 
         request = cast(Any, get_compiled(_doubles.Request))
         assert await relation_session.scalar(select(request.id).where(request.approver_id == 2))
 
     @pytest.mark.usefixtures("write_order_row")
     @pytest.mark.parametrize(
-        ("value", "expected"), [pytest.param(99, 99, id="sent"), pytest.param(10, 17, id="omitted")]
+        ("value", "expected"),
+        [pytest.param(99, 99, id="sent"), pytest.param(10, 10, id="explicit-default")],
     )
     async def test_sqlalchemy_uses_sent_fields_when_a_wire_tag_shares_their_name(
         self,
@@ -1452,10 +1468,10 @@ class TestRepositoryRelationValues:
         write: Callable[..., Any],
         extra: dict[str, Any],
     ) -> None:
-        await write(memory_write_order, {"id": 1, **extra})
+        with pytest.raises(InvalidUse, match="unknown write fields"):
+            await write(memory_write_order, {"id": 1, **extra})
 
-        row = await memory_write_order.get_by_id(1)
-        assert (row.order_code, row.order_parts) == (17, msgspec.UNSET)
+        assert await memory_write_order.get_by_id(1) is None
 
     async def test_memory_update_keeps_a_field_sharing_the_wire_tags_name(
         self, memory_write_order: InMemoryRepository[_doubles.WriteOrder]
@@ -1466,12 +1482,11 @@ class TestRepositoryRelationValues:
 
         assert (row.order_code, row.amount) == (17, 20)
 
-    async def test_memory_creation_keeps_the_mapping_key(
+    async def test_memory_creation_rejects_a_wrong_mapping_key(
         self, memory_write_listing: InMemoryRepository[_doubles.WriteListing]
     ) -> None:
-        row = await memory_write_listing.create({"id": "supplied", "code": "listing"})
-
-        assert row.id == "supplied"
+        with pytest.raises(InvalidValue, match="is derived from"):
+            await memory_write_listing.create({"id": "supplied", "code": "listing"})
 
     async def test_dynamo_does_not_store_a_command_tag(
         self,
@@ -1496,7 +1511,7 @@ class TestRepositoryRelationValues:
         assert "kind" not in dynamo_request_table.items_by_id()["91"]
 
     @pytest.mark.usefixtures("unscoped_group")
-    async def test_sqlalchemy_bulk_create_omits_empty_relations(
+    async def test_sqlalchemy_bulk_create_omits_default_relations(
         self,
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
     ) -> None:
@@ -1529,10 +1544,10 @@ class TestRepositoryRelationValues:
             pytest.param(make(_doubles.AssignmentPatch, code=31), id="unsent-relations"),
             pytest.param(make(_doubles.AssignmentPatch, code=31, detail=None), id="none"),
             pytest.param(make(_doubles.AssignmentPatch, code=31, items=[]), id="empty-list"),
-            pytest.param(make(_doubles.Assignment, id=1, code=31), id="model"),
+            pytest.param(make(_doubles.Assignment, id=29, code=31), id="model"),
         ],
     )
-    async def test_sqlalchemy_updates_columns_and_omits_empty_relations(
+    async def test_sqlalchemy_updates_columns_and_omits_default_relations(
         self,
         sql_repository_for: Callable[[type[BaseModel]], SQLAlchemyRepository[Any, int]],
         patch: msgspec.Struct,

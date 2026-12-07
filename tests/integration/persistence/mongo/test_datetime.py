@@ -14,7 +14,7 @@ import pytest
 
 from loom.core.model import BaseModel
 from loom.stores.mongo.repository import MongoRepository
-from tests.unit.core.repository.contract.conftest import SEED
+from tests.unit.core.repository.contract._doubles import SEED
 
 from ._doubles import Event
 

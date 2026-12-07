@@ -4,15 +4,17 @@ import math
 from collections.abc import Iterator
 from typing import Any
 
+import msgspec
 import pytest
 from sqlalchemy import event
 
 from loom.core.command import Command
-from loom.core.errors import Conflict, UnsupportedQuery
+from loom.core.errors import Conflict, InvalidValue, UnsupportedQuery
 from loom.core.stores.repository import OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.unit.core.conftest import SessionManagerFactory
 
 from ._doubles import _Item
@@ -22,7 +24,7 @@ class _CreateItem(Command, frozen=True):
     sku: str
     qty: int = 0
     note: str | None = None
-    token: str | None = None
+    token: str | msgspec.UnsetType = msgspec.UNSET
     created_at: str | None = None
 
 
@@ -152,7 +154,7 @@ class TestCreateMany:
         assert mutations[0].op == "create"
         assert mutations[0].entity == item_repository.entity_name
         assert mutations[0].ids == tuple(item.id for item in created)
-        assert mutations[0].changed_fields == frozenset({"sku", "qty"})
+        assert mutations[0].changed_fields == frozenset({"sku", "qty", "note", "token"})
 
     async def test_callable_default_is_evaluated_for_the_row_that_omits_it(
         self, item_repository: SQLAlchemyRepository[_Item, int], statements: list[str]
@@ -168,7 +170,7 @@ class TestCreateMany:
         assert stored.token == created[1].token
         assert sum(statement.startswith("INSERT") for statement in statements) == 1
 
-    async def test_server_default_applies_to_the_row_that_omits_it(
+    async def test_server_timestamp_applies_to_both_rows(
         self, item_repository: SQLAlchemyRepository[_Item, int], statements: list[str]
     ) -> None:
         given = "2020-01-02 03:04:05"
@@ -179,9 +181,9 @@ class TestCreateMany:
         selects = sum(statement.startswith("SELECT") for statement in statements)
 
         assert [item.sku for item in created] == ["a", "b"]
-        assert created[0].created_at == given
+        assert created[0].created_at != given
         assert created[1].created_at is not None
-        assert selects == 1
+        assert selects == 0
         stored = await item_repository.get_by_id(created[1].id)
         assert stored is not None
         assert stored.created_at == created[1].created_at
@@ -238,19 +240,23 @@ class TestCreateManyIgnore:
         assert "ON CONFLICT (id) DO NOTHING" in inserts[0]
 
     @pytest.mark.parametrize(
-        "batch",
+        ("batch", "error"),
         [
-            [_CreateKeyedItem(sku="e", id=5), _CreateKeyedItem(id=6)],
-            [_CreateKeyedItem(sku="a", id=5)],
+            pytest.param(
+                [_CreateKeyedItem(sku="e", id=5), _CreateKeyedItem(id=6)], InvalidValue, id="C1"
+            ),
+            pytest.param([_CreateKeyedItem(sku="a", id=5)], Conflict, id="G2b"),
         ],
-        ids=["not-null", "other-unique"],
     )
-    async def test_other_constraint_violation_raises_conflict(
-        self, item_repository: SQLAlchemyRepository[_Item, int], batch: list[_CreateKeyedItem]
+    async def test_invalid_batch_leaves_the_existing_row(
+        self,
+        item_repository: SQLAlchemyRepository[_Item, int],
+        batch: list[_CreateKeyedItem],
+        error: type[Exception],
     ) -> None:
         await item_repository.create_many([_CreateKeyedItem(sku="a", id=1)])
 
-        with pytest.raises(Conflict):
+        with pytest.raises(error):
             await item_repository.create_many(batch, on_conflict=OnConflict.IGNORE)
 
         assert await item_repository.count() == 1
@@ -284,10 +290,11 @@ class TestCreateManyChunks:
     async def test_small_batch_emits_the_plain_multi_row_insert(
         self, item_repository: SQLAlchemyRepository[_Item, int], inserts: list[str]
     ) -> None:
-        await item_repository.create_many([_CreateItem(sku="a"), _CreateItem(sku="b")])
+        await item_repository.create_many([make(_CreateItem, sku="a"), make(_CreateItem, sku="b")])
 
         assert inserts == [
-            "INSERT INTO bulk_items (sku, qty, token) VALUES (?, ?, ?), (?, ?, ?) "
+            "INSERT INTO bulk_items (sku, qty, note, token) "
+            "VALUES (?, ?, ?, ?), (?, ?, ?, ?) "
             "RETURNING id, sku, qty, note, token, created_at"
         ]
 

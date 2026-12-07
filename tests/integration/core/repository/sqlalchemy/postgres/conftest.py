@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import MetaData, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
@@ -19,15 +20,20 @@ from loom.core.cache import (
     CacheStore,
     GenerationalDependencyResolver,
 )
+from loom.core.model import BaseModel
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import (
     CursorCodec,
     Repository,
 )
+from loom.core.stores.repository.capabilities import BulkCreatable, Creatable, Readable, Updatable
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+from loom.testing import make
 from tests.helpers.persistence import open_session_manager_at
+from tests.unit.core.repository.contract._doubles import AcmeContractOrder, BackendCase
 
 from ._doubles import (
     _NOTE_TEARDOWN_STATEMENTS,
@@ -372,3 +378,36 @@ async def cached_readings(
         await counters.clear()
         await data.close()
         await counters.close()
+
+
+@pytest.fixture
+def case(pg_admin_uri: str, ephemeral_cursor_codec: CursorCodec) -> BackendCase:
+    @asynccontextmanager
+    async def open_sql(model: type[BaseModel]) -> AsyncIterator[SQLAlchemyRepository[Any, Any]]:
+        metadata = MetaData()
+        compile_all(model, metadata=metadata)
+        manager = open_session_manager_at(pg_admin_uri, metadata=metadata)
+        try:
+            async with manager.engine.begin() as conn:
+                await conn.run_sync(metadata.drop_all)
+                await conn.run_sync(metadata.create_all)
+            yield SQLAlchemyRepository(
+                session_manager=manager,
+                model=model,
+                cursor_codec=ephemeral_cursor_codec,
+            )
+        finally:
+            async with manager.engine.begin() as conn:
+                await conn.run_sync(metadata.drop_all)
+            await manager.close()
+
+    return make(
+        BackendCase,
+        name="postgres",
+        repository_factory=open_sql,
+        model=AcmeContractOrder,
+        capabilities=frozenset({Creatable, BulkCreatable, Readable, Updatable}),
+        transactions=True,
+        composite_keys=True,
+        unit_of_work=lambda repo: SQLAlchemyUnitOfWork(repo.session_manager),
+    )

@@ -10,34 +10,52 @@ KEY = "id"
 
 
 class MotoTable:
-    """One table keyed by ``id`` on a moto DynamoDB client.
+    """One table with a single key on a DynamoDB client.
 
     Attributes:
         client: The DynamoDB client the table was created on.
         name: The table name.
     """
 
-    def __init__(self, client: Any, name: str) -> None:
+    def __init__(self, client: Any, name: str, key: str = KEY) -> None:
         self.client = client
         self.name = name
+        self.key = key
 
     @classmethod
-    def create(cls, client: Any, name: str, key_type: str = "N") -> MotoTable:
-        """Create the table *name* on *client*, keyed by ``id`` of type *key_type* (N or S)."""
+    def create(cls, client: Any, name: str, key_type: str = "N", *, key: str = KEY) -> MotoTable:
+        """Create the table *name* on *client*, keyed by *key* of type *key_type* (N or S)."""
         client.create_table(
             TableName=name,
-            KeySchema=[{"AttributeName": KEY, "KeyType": "HASH"}],
-            AttributeDefinitions=[{"AttributeName": KEY, "AttributeType": key_type}],
+            KeySchema=[{"AttributeName": key, "KeyType": "HASH"}],
+            AttributeDefinitions=[{"AttributeName": key, "AttributeType": key_type}],
             BillingMode="PAY_PER_REQUEST",
         )
-        return cls(client, name)
+        return cls(client, name, key)
 
     def items_by_id(self) -> dict[str, dict[str, Any]]:
-        """Every item in ``AttributeValue`` form, keyed by the text of its ``id``."""
+        """Every item in ``AttributeValue`` form, keyed by the text of its primary key."""
         pages = self.client.get_paginator("scan").paginate(TableName=self.name)
         return {
-            str(next(iter(item[KEY].values()))): item for page in pages for item in page["Items"]
+            str(next(iter(item[self.key].values()))): item
+            for page in pages
+            for item in page["Items"]
         }
+
+    @contextmanager
+    def record_calls(self) -> Iterator[list[tuple[str, dict[str, Any]]]]:
+        """Yield the operation names and parameters submitted to DynamoDB."""
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        def capture(params: dict[str, Any], model: Any, **_: Any) -> None:
+            calls.append((model.name, dict(params)))
+
+        event = "before-parameter-build.dynamodb"
+        self.client.meta.events.register(event, capture)
+        try:
+            yield calls
+        finally:
+            self.client.meta.events.unregister(event, capture)
 
     @contextmanager
     def record_transactions(self) -> Iterator[list[int]]:

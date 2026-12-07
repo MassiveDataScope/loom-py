@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
 import msgspec
@@ -14,8 +15,8 @@ from loom.core.stores.repository.query import (
 
 IdT = TypeVar("IdT", contravariant=True)
 OutputT = TypeVar("OutputT", bound=msgspec.Struct, covariant=True)
-CreateT = TypeVar("CreateT", bound=msgspec.Struct, contravariant=True)
-UpdateT = TypeVar("UpdateT", bound=msgspec.Struct, contravariant=True)
+CreateT = TypeVar("CreateT", bound=msgspec.Struct | Mapping[str, Any], contravariant=True)
+UpdateT = TypeVar("UpdateT", bound=msgspec.Struct | Mapping[str, Any], contravariant=True)
 
 
 class RepositoryRead(Protocol[OutputT, IdT]):

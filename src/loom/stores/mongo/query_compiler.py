@@ -22,13 +22,14 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from decimal import Decimal
+from functools import partial
 from typing import Any, ClassVar
 
 from loom.core.errors import UnsupportedQuery
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository.cursor import Cursor
 from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec, SortSpec
-from loom.stores.mongo.values import to_storage_value
+from loom.stores.mongo.values import MONGO_VALUES
 
 MongoFilter = dict[str, Any]
 MongoSort = list[tuple[str, int]]
@@ -77,10 +78,6 @@ def _ilike(value: Any) -> MongoFilter:
     return {"$regex": _like_to_regex(str(value)), "$options": "i"}
 
 
-def _identity(value: object) -> object:
-    return value
-
-
 def _compare(operator: str) -> Callable[[Any, StorageConverter], MongoFilter]:
     return lambda value, convert: {operator: convert(value)}
 
@@ -106,9 +103,9 @@ class MongoQueryCompiler:
         model: Loom model the collection is bound to; its column fields are
             the only filterable and sortable names.
         id_field: Name of the model's primary-key field, mapped to ``_id``.
-        id_to_storage: Converts a model-level key into the value stored in
-            ``_id`` (the repository's ``IdPolicy.to_storage``); defaults to
-            identity. Every key value in a filter or cursor goes through it.
+        id_to_storage: Optional key policy applied before the standard BSON
+            field conversion. This applies to keys in filters and to cursor
+            values before a cursor is serialized.
 
     Example::
 
@@ -120,7 +117,7 @@ class MongoQueryCompiler:
     backend: ClassVar[str] = "mongo"
 
     def __init__(
-        self, model: type, id_field: str, id_to_storage: StorageConverter = _identity
+        self, model: type, id_field: str, id_to_storage: StorageConverter | None = None
     ) -> None:
         self._model_name = model.__qualname__
         self._id_field = id_field
@@ -201,28 +198,16 @@ class MongoQueryCompiler:
         return {"$or": branches}
 
     def storage_value(self, field: str, value: object) -> object:
-        """Return ``value`` as the document stores it in ``field``.
-
-        The primary key takes the ``id_to_storage`` form; any other column
-        takes :func:`~loom.stores.mongo.values.to_storage_value`.
-
-        Args:
-            field: Model field name.
-            value: Model-level value.
-
-        Returns:
-            The value to compare against the stored document.
-        """
-        return self._converter(field)(value)
-
-    def _converter(self, field: str) -> StorageConverter:
-        return self._id_to_storage if field == self._id_field else to_storage_value
+        """Return the document value for a lookup, applying any key policy."""
+        if field == self._id_field and self._id_to_storage is not None:
+            value = self._id_to_storage(value)
+        return MONGO_VALUES.for_filter(value)
 
     def _compile_spec(self, spec: FilterSpec) -> MongoFilter:
         column = self._column(spec.field)
         if spec.op in _COMPARISON_OPS:
             self._require_ordered(spec.field)
-        convert = self._converter(spec.field)
+        convert = partial(self.storage_value, spec.field)
         if spec.op is FilterOp.NE:
             value = convert(spec.value)
             return {"$and": [{column: {"$ne": None}}, {column: {"$ne": value}}]}

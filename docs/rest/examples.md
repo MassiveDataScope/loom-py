@@ -71,7 +71,7 @@ class Product(TimestampedModel):
 ## 2. Commands
 
 Commands are immutable `msgspec.Struct` instances that carry request data.
-`Patch[T]` marks a field as optional for partial updates.
+`Patch[T]` defaults to `UNSET` for omission. An explicit `None` clears a nullable column.
 
 ```python
 from loom.core.command import Command, Patch
@@ -86,11 +86,11 @@ class CreateUserAddress(Command, frozen=True):
 
 
 class UpdateAddress(Command, frozen=True):
-    label: Patch[str] = None
-    street: Patch[str] = None
-    city: Patch[str] = None
-    country: Patch[str] = None
-    zip_code: Patch[str] = None
+    label: Patch[str]
+    street: Patch[str]
+    city: Patch[str]
+    country: Patch[str]
+    zip_code: Patch[str]
 ```
 
 ---

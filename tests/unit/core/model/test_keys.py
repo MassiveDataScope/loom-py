@@ -15,7 +15,7 @@ import msgspec
 import pytest
 
 from loom.core.config import ConfigError
-from loom.core.errors import BoundaryValidationError, InvalidType, InvalidValue
+from loom.core.errors import BoundaryValidationError, InvalidType, InvalidUse, InvalidValue
 from loom.core.model import (
     BaseModel,
     BusinessKey,
@@ -427,17 +427,15 @@ class TestDerivedDeclaration:
     def test_a_derived_companion_cannot_declare_an_automatic_update(
         self, on_update: ServerOnUpdate | str
     ) -> None:
-        model = _model(
-            __annotations__={"id": str, "code": str, "portal": str},
-            id=ColumnField(primary_key=True, derived=UUID5),
-            code=ColumnField(derived=SHA256, server_onupdate=on_update),
-            __business_key__=BusinessKey("portal"),
-        )
-
         with pytest.raises(
-            InvalidValue, match=r"AcmeDraft\.code: a derived field cannot declare server_onupdate"
+            InvalidType, match=r"AcmeDraft\.code: .* cannot declare server_onupdate"
         ):
-            ModelKeys.derived_key(model)
+            _model(
+                __annotations__={"id": str, "code": str, "portal": str},
+                id=ColumnField(primary_key=True, derived=UUID5),
+                code=ColumnField(derived=SHA256, server_onupdate=on_update),
+                __business_key__=BusinessKey("portal"),
+            )
 
     @pytest.mark.parametrize(
         ("annotations", "columns", "field"),
@@ -613,7 +611,7 @@ class TestDerivedKey:
         derived = ModelKeys.derived_key(AcmeListing)
         assert derived is not None
 
-        with pytest.raises(BoundaryValidationError, match=r"\(portal\) cannot be updated"):
+        with pytest.raises(InvalidUse, match="AcmeListing.portal: cannot change derived key"):
             derived.refuse_change(["title", "portal"])
 
     def test_updating_other_fields_is_allowed(self) -> None:
@@ -765,7 +763,7 @@ class TestModelDerivesItsId:
             AcmeObserved(sensor="s", observed_at=datetime(2026, 1, 1))
 
     def test_a_model_that_derives_nothing_computes_no_id(self) -> None:
-        assert AcmeSlot(portal="p", slot=1).id is None
+        assert make(AcmeSlot, portal="p", slot=1, id=msgspec.UNSET).id is msgspec.UNSET
 
 
 _NFC_JOSE = "Jos\u00e9"
@@ -836,9 +834,8 @@ class TestServerSetKeyFields:
             (datetime | None, CreatedAtField()),
             (datetime, UpdatedAtField()),
             (str, ColumnField(server_default=ServerDefault.UUID4)),
-            (int, ColumnField(autoincrement=True)),
         ],
-        ids=["created_at", "optional-created_at", "updated_at", "server-default", "autoincrement"],
+        ids=["created_at", "optional-created_at", "updated_at", "server-default"],
     )
     def test_a_field_the_store_sets_after_the_insert_cannot_feed_the_key(
         self, annotation: type, spec: Any

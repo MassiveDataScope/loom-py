@@ -18,8 +18,8 @@ class _CreateAsset(Command, frozen=True):
 
 class _UpdateAsset(Command, frozen=True):
     name: str | msgspec.UnsetType = msgspec.UNSET
-    rank: int = 0
-    fields_present: list[str] = []
+    rank: int | msgspec.UnsetType = msgspec.UNSET
+    fields_present: list[str] | msgspec.UnsetType = msgspec.UNSET
 
 
 class TestCreateKeepsFieldDefaults:

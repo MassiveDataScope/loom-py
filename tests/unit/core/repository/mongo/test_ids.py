@@ -1,40 +1,72 @@
-"""``validate_id_field``: which primary-key annotations can hold the id Mongo generates."""
+"""Mongo generation follows the model's declared primary-key fill."""
 
 from __future__ import annotations
 
 from uuid import UUID
 
-import msgspec
 import pytest
+from bson import ObjectId
 
-from loom.core.config import ConfigError
-from loom.core.model import BaseModel, ColumnField
-from loom.stores.mongo.ids import validate_id_field
+from loom.core.errors import InvalidUse, InvalidValue
+from loom.core.model import BaseModel, ColumnField, ServerDefault
+from loom.core.stores.repository import CursorCodec
+from loom.stores.mongo.ids import ObjectIdPolicy
+from loom.stores.mongo.repository import MongoRepository
+
+from ._fake import FakeCollection
 
 
-class _TextKey(BaseModel):
-    __tablename__ = "ids_text_keys"
+class _ObjectKey(BaseModel):
+    __tablename__ = "ids_object_keys"
 
-    id: str | msgspec.UnsetType = ColumnField(primary_key=True, default=msgspec.UNSET)
+    id: str = ColumnField(primary_key=True, server_default=ServerDefault.OBJECT_ID)
 
 
 class _UuidKey(BaseModel):
     __tablename__ = "ids_uuid_keys"
 
-    id: UUID | msgspec.UnsetType = ColumnField(primary_key=True, default=msgspec.UNSET)
+    id: UUID = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
 
 
 class _IntKey(BaseModel):
     __tablename__ = "ids_int_keys"
 
-    id: int | msgspec.UnsetType = ColumnField(primary_key=True, default=msgspec.UNSET)
+    id: int = ColumnField(primary_key=True)
 
 
 class TestMongoGeneratedIds:
-    @pytest.mark.parametrize("model", [_TextKey, _UuidKey])
-    def test_a_str_or_uuid_key_left_unset_until_generated_is_accepted(self, model: type) -> None:
-        assert validate_id_field(model).resolved.name == "id"
+    async def test_A4_object_id_policy_generates_the_declared_key(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        collection = FakeCollection()
+        repository = MongoRepository(
+            _ObjectKey, collection, ObjectIdPolicy(), cursor_codec=ephemeral_cursor_codec
+        )
 
-    def test_an_int_key_left_unset_is_still_refused(self) -> None:
-        with pytest.raises(ConfigError, match="annotated int"):
-            validate_id_field(_IntKey)
+        await repository.create({})
+
+        assert isinstance(next(iter(collection.documents)), ObjectId)
+
+    async def test_A4_an_undeclared_id_is_required(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        collection = FakeCollection()
+        repository = MongoRepository(_IntKey, collection, cursor_codec=ephemeral_cursor_codec)
+
+        with pytest.raises(InvalidValue):
+            await repository.create({})
+        assert not collection.documents
+
+    @pytest.mark.parametrize(
+        ("model", "policy"),
+        [(_ObjectKey, None), (_UuidKey, ObjectIdPolicy())],
+        ids=["object-id-with-uuid-policy", "uuid-with-object-id-policy"],
+    )
+    def test_A4_a_mismatched_policy_is_refused(
+        self,
+        model: type[BaseModel],
+        policy: ObjectIdPolicy | None,
+        ephemeral_cursor_codec: CursorCodec,
+    ) -> None:
+        with pytest.raises(InvalidUse, match="the store cannot execute"):
+            MongoRepository(model, FakeCollection(), policy, cursor_codec=ephemeral_cursor_codec)

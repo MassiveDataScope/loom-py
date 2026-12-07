@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any, NoReturn
+from uuid import UUID
 
 import pytest
 
@@ -13,7 +15,7 @@ from loom.stores.dynamodb.repository import DynamoDBRepository
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 
-from .doubles import Product, RegistryContainer
+from .doubles import Badge, Product, RegistryContainer
 
 
 @pytest.fixture
@@ -32,6 +34,18 @@ def transactions(products_table: MotoTable) -> Iterator[list[int]]:
     """The size of every transaction committed on ``products`` during the test, in order."""
     with products_table.record_transactions() as sizes:
         yield sizes
+
+
+@pytest.fixture
+def record_calls(badges: MotoTable) -> Iterator[list[tuple[str, dict[str, Any]]]]:
+    """Record calls to the badge repository's DynamoDB client."""
+    with badges.record_calls() as calls:
+        yield calls
+
+
+@pytest.fixture
+def badges(mocked_aws: None) -> MotoTable:
+    return MotoTable.create(moto_client("dynamodb"), "badges", key_type="S")
 
 
 @pytest.fixture
@@ -64,3 +78,23 @@ def registry_container(products_table: MotoTable) -> RegistryContainer:
         return container
 
     return build
+
+
+@pytest.fixture
+def product_repository(products_table: MotoTable) -> DynamoDBRepository[Product, int]:
+    return DynamoDBRepository(products_table.client, "products", Product)
+
+
+@pytest.fixture
+def badge_repository(badges: MotoTable) -> DynamoDBRepository[Badge, UUID]:
+    return DynamoDBRepository(badges.client, "badges", Badge)
+
+
+@pytest.fixture
+def recording_repository() -> tuple[DynamoDBRepository[Product, int], list[dict[str, Any]]]:
+    calls: list[dict[str, Any]] = []
+    client = SimpleNamespace(
+        put_item=lambda **kwargs: calls.append(kwargs),
+        transact_write_items=lambda **kwargs: calls.append(kwargs),
+    )
+    return DynamoDBRepository(client, "products", Product), calls

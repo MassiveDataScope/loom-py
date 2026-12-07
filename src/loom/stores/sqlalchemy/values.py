@@ -5,22 +5,8 @@ SQLAlchemy binds ``bytes``, ``datetime``, ``date``, ``time``, ``Decimal`` and
 ``Enum`` to its value, a struct to a dict). A JSON column holds builtins only,
 so its values are reduced completely.
 
-:func:`~loom.core.model.convert.to_column_value` is the conversion the
-repository applies to a value it writes, and :func:`to_comparison_value` the
-one it applies to a value compared with a column (a filter, ``get_by``,
-``exists_by``, a cursor's keyset position), so a comparison matches exactly
-what the row holds. :func:`to_column_row` applies the offset check below and
-:func:`~loom.core.model.convert.to_column_value` to the attributes of a struct
-named by the given columns, skipping those that are ``UNSET``.
-
-A ``time`` with a UTC offset is refused for a column that cannot hold the
-offset: SQL ``TIME`` without time zone (Postgres ``time``, SQLite text) stores
-``08:30+02:00`` as ``08:30``, and an aware value compared with it matches the
-row holding ``08:30``. A JSON column, which keeps the ISO text, takes any
-``time``. A ``Time`` column with ``timezone=True`` (Postgres ``timetz``) takes
-only a ``time`` with an offset: asyncpg cannot encode a naive one for it. The
-SQLAlchemy backend refuses such a column at startup on any dialect other than
-Postgres.
+Repository writes have already checked offsets. Standalone row bindings and
+lookup bindings validate model temporal columns and raw SQL TIME columns.
 """
 
 from __future__ import annotations
@@ -35,50 +21,27 @@ from sqlalchemy import JSON, Time
 from loom.core.errors import BoundaryValidationError
 from loom.core.errors.codes import ErrorCode
 from loom.core.model.convert import to_column_value
+from loom.core.model.types import ColumnKind, ColumnType
 
-_OFFSET_REFUSED = "time must not carry a UTC offset"
-_OFFSET_REQUIRED = "time must carry a UTC offset"
+COLUMN_TYPE_INFO = "loom_column_type"
 
 
-def check_time_offsets(bindings: Iterable[tuple[Any, object]], *, code: ErrorCode) -> None:
-    """Raise when a time's offset, present or missing, does not fit the column it is bound to.
-
-    A JSON column takes any ``time``. A ``Time(timezone=True)`` column keeps the
-    offset and takes only a ``time`` that has one (``utcoffset()`` is not
-    ``None``); every other column drops the offset and takes only a ``time``
-    without one. A model that needs the offset declares a JSON column or
-    ``ColumnType("Time", kwargs=(("timezone", True),))`` (Postgres only); on
-    Postgres a ``datetime`` field keeps the instant instead. The error names
-    the columns, not the values.
-
-    Args:
-        bindings: ``(column, value)`` pairs, each a SQLAlchemy column or mapped
-            attribute and a value about to be written to or compared with it.
-        code: ``boundary_validation`` for written values, ``query_validation``
-            for compared values.
-
-    Raises:
-        BoundaryValidationError: With one violation per refused column, in
-            column name order.
-    """
-    violations = sorted(
-        (column.key, reason)
-        for column, value in bindings
-        if (reason := _time_offset_refusal(column, value)) is not None
-    )
+def _refuse_offsets(
+    bindings: Iterable[tuple[Any, object]], code: ErrorCode = ErrorCode.BOUNDARY_VALIDATION
+) -> None:
+    violations = []
+    for column, value in bindings:
+        column_type = getattr(column, "info", {}).get(COLUMN_TYPE_INFO)
+        sql_type = getattr(column, "type", None)
+        if column_type is None and isinstance(value, time) and not is_json_column(column):
+            timezone = isinstance(sql_type, Time) and bool(sql_type.timezone)
+            column_type = ColumnType(ColumnKind.TIME, kwargs=(("timezone", timezone),))
+        if column_type is not None and (reason := column_type.utc_offset_refusal(value)):
+            violations.append((column.key, reason))
     if violations:
-        message = "; ".join(f"{name}: {reason}" for name, reason in violations)
-        raise BoundaryValidationError(message, tuple(violations), code=code)
-
-
-def _time_offset_refusal(column: Any, value: object) -> str | None:
-    if not isinstance(value, time) or is_json_column(column):
-        return None
-    column_type = getattr(column, "type", None)
-    keeps_offset = isinstance(column_type, Time) and bool(column_type.timezone)
-    if (value.utcoffset() is not None) == keeps_offset:
-        return None
-    return _OFFSET_REQUIRED if keeps_offset else _OFFSET_REFUSED
+        ordered = tuple(sorted(violations))
+        message = "; ".join(f"{name}: {reason}" for name, reason in ordered)
+        raise BoundaryValidationError(message, ordered, code=code)
 
 
 def to_column_row(item: object, columns: Iterable[Any]) -> dict[str, Any]:
@@ -86,15 +49,14 @@ def to_column_row(item: object, columns: Iterable[Any]) -> dict[str, Any]:
 
     Each column takes the attribute of *item* with its name. A value that is
     ``UNSET`` is left out, so the column's database default applies; every
-    other value is refused as :func:`check_time_offsets` refuses it, then
-    converted by :func:`~loom.core.model.convert.to_column_value`.
+    other value is checked against its SQL column before conversion.
 
     Args:
         item: A struct with one attribute per column.
         columns: SQLAlchemy columns.
 
     Raises:
-        BoundaryValidationError: ``boundary_validation``, for a ``time`` whose
+        BoundaryValidationError: ``boundary_validation``, for a temporal value whose
             offset its column cannot take.
     """
     bindings = [
@@ -102,7 +64,7 @@ def to_column_row(item: object, columns: Iterable[Any]) -> dict[str, Any]:
         for column in columns
         if (value := getattr(item, column.name)) is not msgspec.UNSET
     ]
-    check_time_offsets(bindings, code=ErrorCode.BOUNDARY_VALIDATION)
+    _refuse_offsets(bindings)
     return {
         column.name: to_column_value(value, json=is_json_column(column))
         for column, value in bindings
@@ -112,21 +74,18 @@ def to_column_row(item: object, columns: Iterable[Any]) -> dict[str, Any]:
 def to_comparison_value(column: Any, value: object) -> Any:
     """Return *value* in the form it is compared with *column*.
 
-    Refused as :func:`check_time_offsets` refuses it, and converted as
-    :func:`~loom.core.model.convert.to_column_value` converts a written value.
-    A refusal is raised under ``query_validation`` whatever the value's source,
-    so ``get_by`` and ``exists_by`` called with a value from a command body
-    raise it too.
+    An incompatible temporal comparison raises under ``query_validation``
+    regardless of the value's source.
 
     Args:
         column: A SQLAlchemy column or mapped attribute.
         value: A filter or lookup value.
 
     Raises:
-        BoundaryValidationError: ``query_validation``, for a ``time`` whose
-            offset *column* cannot take, as :func:`check_time_offsets` decides.
+        BoundaryValidationError: ``query_validation``, for a temporal value whose
+            offset *column* cannot take.
     """
-    check_time_offsets(((column, value),), code=ErrorCode.QUERY_VALIDATION)
+    _refuse_offsets(((column, value),), ErrorCode.QUERY_VALIDATION)
     return to_column_value(value, json=is_json_column(column))
 
 
@@ -139,7 +98,6 @@ def is_json_column(column: object) -> bool:
 
 
 __all__ = [
-    "check_time_offsets",
     "is_json_column",
     "to_column_row",
     "to_comparison_value",

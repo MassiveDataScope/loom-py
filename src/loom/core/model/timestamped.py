@@ -1,8 +1,7 @@
 """Opt-in timestamped base model.
 
 Provides :class:`TimestampedModel` for domain models that require audit
-timestamps.  Timestamps are populated by the database server, not by
-application code, avoiding clock-skew issues in distributed deployments.
+timestamps.  The store supplies timestamps when it executes the write.
 
 Usage::
 
@@ -29,7 +28,7 @@ class TimestampedModel(BaseModel):
     :func:`~loom.core.model.field.CreatedAtField` and
     :func:`~loom.core.model.field.UpdatedAtField`, as nullable server-default
     columns; a model that needs only one declares that field itself. Both
-    fields are omitted from serialisation output when ``None``.
+    fields default to ``UNSET`` and are omitted from serialisation before insertion.
 
     **Design note:** ``trace_id`` is intentionally absent. Trace
     identifiers are an observability concern belonging to the transport
@@ -37,9 +36,9 @@ class TimestampedModel(BaseModel):
 
     Attributes:
         created_at: UTC timestamp set by the database at INSERT time.
-            ``None`` until the first flush/commit.
+            ``UNSET`` before insertion.
         updated_at: UTC timestamp updated by the database on every UPDATE.
-            ``None`` until the first flush/commit.
+            ``UNSET`` before insertion.
     """
 
     created_at: datetime | None = CreatedAtField()

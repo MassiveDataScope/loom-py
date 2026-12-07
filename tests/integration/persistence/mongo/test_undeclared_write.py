@@ -23,7 +23,8 @@ from loom.core.stores.uow.coordinator import (
 )
 from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
-from tests.unit.core.repository.contract.conftest import CreateOrder, OrderStatus
+from loom.testing import make
+from tests.unit.core.repository.contract._doubles import CreateOrder, OrderStatus
 
 from ._doubles import AUDIT, _Audit
 
@@ -40,7 +41,8 @@ def _coordinator(default: AsyncMongoClient[Any], audit: _Audit) -> OrderedCommit
 
 
 def _order() -> CreateOrder:
-    return CreateOrder(
+    return make(
+        CreateOrder,
         id=1,
         customer="c",
         amount=1,

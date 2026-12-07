@@ -230,6 +230,14 @@ class FilterParams(LoomFrozenStruct, frozen=True, kw_only=True):
 
     filters: dict[str, Any] = msgspec.field(default_factory=dict)
 
+    def as_equality_group(self) -> FilterGroup:
+        """Express these equality filters as a single AND group."""
+        return FilterGroup(
+            filters=tuple(
+                FilterSpec(field, FilterOp.EQ, value) for field, value in self.filters.items()
+            )
+        )
+
 
 class PageResult(LoomFrozenStruct, Generic[OutputT], frozen=True, kw_only=True, rename="camel"):
     """Paginated result set returned by list queries.

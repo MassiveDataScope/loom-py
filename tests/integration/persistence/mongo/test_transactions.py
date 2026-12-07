@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from loom.core.errors import Conflict
-from tests.unit.core.repository.contract.conftest import SEED, BackendCase
+from tests.unit.core.repository.contract._doubles import SEED, BackendCase
 
 pytestmark = [pytest.mark.integration, pytest.mark.mongo]
 

@@ -275,6 +275,17 @@ class TestCombinationAndElevation:
         got = await _run(guarded, role="notes_rw", prelude=[_keys(U1, "ana")], statement=statement)
         assert got == "42501", label
 
+    async def test_A13_refused_insert_leaves_no_row(self, guarded: Guarded) -> None:
+        statement = _note(U2, "ana", "outside-write-contract")
+        status = await _run(
+            guarded, role="notes_rw", prelude=[_keys(U1, "ana")], statement=statement, commit=True
+        )
+        async with guarded.connection() as connection:
+            count = await connection.fetchval(
+                "SELECT count(*) FROM notes.notes WHERE body = 'outside-write-contract'"
+            )
+        assert (status, count) == ("42501", 0)
+
     async def test_g1_5_own_upsert_works_with_the_serial_sequence_granted(
         self, guarded: Guarded
     ) -> None:
