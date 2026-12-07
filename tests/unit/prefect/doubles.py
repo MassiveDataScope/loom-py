@@ -11,6 +11,9 @@ import msgspec
 
 from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
 from loom.etl.maintenance import MaintenanceStep
+from tests.helpers.aws import ACCOUNT, OTHER_REGION
+
+SNS_TOPIC_ARN = f"arn:aws:sns:{OTHER_REGION}:{ACCOUNT}:etl-failures"
 
 
 class AcmeSampleParams(ETLParams, frozen=True):  # type: ignore[misc]

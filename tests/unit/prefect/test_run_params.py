@@ -117,9 +117,9 @@ def invoked(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> list[tuple[An
     """Captures ``(params, ctx)`` of every runner invocation of ``etl_flow``."""
     calls: list[tuple[Any, Any]] = []
     monkeypatch.setattr(
-        _body,
+        _body.EtlFlowBody,
         "_invoke_runner",
-        lambda _path, _pipeline, params, _pending, ctx, *_rest, **_kw: calls.append((params, ctx)),
+        lambda _self, _path, params, _pending, ctx, *_rest, **_kw: calls.append((params, ctx)),
     )
     monkeypatch.setattr(_body, "build_observers", lambda *a, **k: [])
     return calls

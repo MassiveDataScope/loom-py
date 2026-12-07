@@ -13,8 +13,9 @@ from loom.core.observability import Observability, Scope
 from loom.etl.maintenance._runner import MaintenanceRunner
 from loom.etl.maintenance._step import MaintenanceStep
 from loom.etl.runner.config_loader import _load_context, _parse_sections
+from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import set_run_summary
-from loom.prefect.flow._assemble import assemble_flow, load_flow_settings
+from loom.prefect.flow._assemble import load_flow_settings
 from loom.prefect.flow._common import prefect_run_anchor
 from loom.prefect.flow._params import record_run_params, resolve_run_params
 from loom.prefect.flow._signature import ENV_SOURCE, synthesise_flow_signature
@@ -28,6 +29,7 @@ def maintenance_flow(
     config_path: str,
     source_file: str,
     storage_config_path: str = "/app/config.yaml",
+    deployment: str | None = None,
 ) -> Any:
     """Build a Prefect flow for a :class:`~loom.etl.maintenance.MaintenanceStep`.
 
@@ -48,6 +50,8 @@ def maintenance_flow(
             ``from_source`` to locate the flow on disk).
         storage_config_path: Path to the loom storage YAML read at runtime
             inside the container. Defaults to ``/app/config.yaml``.
+        deployment: Prefect deployment name, when several deployments group
+            under the flow ``name``; ``None`` names it ``name``.
 
     Returns:
         A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``
@@ -70,12 +74,11 @@ def maintenance_flow(
             set_run_summary(_maintenance_summary(report, decoded))
             report.raise_if_errors()
 
-    return assemble_flow(
-        name=name,
+    return settings.assemble(
+        identity=FlowIdentity.named(name, deployment),
         body=_flow_body,
         signature=synthesise_flow_signature(params_type),
         params_type=params_type,
-        settings=settings,
         config_path=config_path,
         source_file=source_file,
     )

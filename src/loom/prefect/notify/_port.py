@@ -11,7 +11,12 @@ class Notifier(Protocol):
     """Sink that receives a :class:`NotifyEvent` on terminal flow states."""
 
     def notify(self, event: NotifyEvent) -> None:
-        """Deliver *event* to the underlying transport.
+        """Deliver *event* to the underlying transport, if it reports its state.
+
+        *event* may be in state ``"Completed"``, ``"Failed"`` or ``"Crashed"``;
+        the hooks send every one, and each implementation decides which it
+        reports (the built-in ones through
+        :class:`~loom.prefect.notify._format.NotifyFilter`).
 
         Implementations must never raise; transport errors are swallowed
         and logged so a notification glitch never aborts a flow.

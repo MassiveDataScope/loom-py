@@ -10,9 +10,9 @@ import msgspec
 from loom.etl.compiler import ETLCompiler
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._config import FlowConfig, _load_flow_config
-from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH
-from loom.prefect.flow._assemble import FlowSettings, assemble_flow, load_flow_settings
-from loom.prefect.flow._body import build_flow_body
+from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
+from loom.prefect.flow._assemble import FlowSettings, load_flow_settings
+from loom.prefect.flow._body import EtlFlowBody
 from loom.prefect.flow._signature import synthesise_flow_signature
 from loom.prefect.manifest import ManifestStore
 
@@ -42,12 +42,12 @@ def etl_flow(
     storage_config_path: str = DEFAULT_STORAGE_CONFIG_PATH,
     flow_config_path: str | None = None,
     manifest_store: ManifestStore | None = None,
+    deployment: str | None = None,
 ) -> Any:
     """Build a per-ETL Prefect flow with a typed, synthesised signature.
 
     Args:
-        name: Logical ETL name. Used as the Prefect flow name AND the
-            deployment name; operators see this verbatim in the UI.
+        name: Prefect flow name; operators see it verbatim in the UI.
         pipeline: ``ETLPipeline`` subclass to execute.
         params_type: ``msgspec.Struct`` (typically an ``ETLParams``
             subclass) whose fields become typed kwargs of the flow.
@@ -64,14 +64,23 @@ def etl_flow(
             to :class:`FlowConfig` defaults when omitted.
         manifest_store: Optional :class:`~loom.prefect.ManifestStore` for
             cross-attempt resume. ``None`` disables manifest persistence.
+        deployment: Prefect deployment name, when several deployments
+            group under the flow ``name``. ``None`` names the deployment
+            ``name``, and the correlation id, manifest and entrypoint
+            attribute stay those of a flow named ``name``.
 
     Returns:
         A ``@prefect.flow``-decorated callable. Discovery metadata is
         attached at ``__loom_etl_meta__``.
+
+    Raises:
+        ValueError: When ``name`` and ``deployment`` break a rule of
+            :class:`~loom.prefect.FlowIdentity`.
     """
     settings = load_flow_settings(config_path)
     return build_etl_flow(
         name=name,
+        deployment=deployment,
         pipeline=pipeline,
         params_type=params_type,
         settings=settings,
@@ -94,11 +103,12 @@ def build_etl_flow(
     storage_config_path: str = DEFAULT_STORAGE_CONFIG_PATH,
     manifest_store: ManifestStore | None = None,
     flow_config: FlowConfig | None = None,
+    deployment: str | None = None,
 ) -> Any:
     """Assemble the per-ETL flow from already-resolved settings.
 
     Args:
-        name: Logical ETL name (Prefect flow name AND deployment name).
+        name: Prefect flow name.
         pipeline: ``ETLPipeline`` subclass to execute.
         params_type: ``msgspec.Struct`` whose fields become flow kwargs.
         settings: Parsed per-flow settings (from a file or a mapping).
@@ -108,15 +118,21 @@ def build_etl_flow(
         manifest_store: Optional store for cross-attempt resume.
         flow_config: Retry policy applied to the Prefect flow; defaults to
             ``settings.retry_policy``.
+        deployment: Prefect deployment name; ``None`` names it ``name``.
 
     Returns:
         A ``@prefect.flow``-decorated callable with ``__loom_etl_meta__``.
+
+    Raises:
+        ValueError: When ``name`` and ``deployment`` break a rule of
+            :class:`~loom.prefect.FlowIdentity`.
     """
     if flow_config is None:
         flow_config = settings.retry_policy
+    identity = FlowIdentity.named(name, deployment)
     plan = ETLCompiler().compile(pipeline)
-    flow_body = build_flow_body(
-        flow_name=name,
+    flow_body = EtlFlowBody(
+        identity=identity,
         pipeline=pipeline,
         params_type=params_type,
         plan=plan,
@@ -124,12 +140,11 @@ def build_etl_flow(
         storage_config_path=storage_config_path,
         manifest_store=manifest_store,
     )
-    return assemble_flow(
-        name=name,
-        body=flow_body,
+    return settings.assemble(
+        identity=identity,
+        body=flow_body.run,
         signature=synthesise_flow_signature(params_type, extra_parameters=_EXTRA_PARAMETERS),
         params_type=params_type,
-        settings=settings,
         config_path=config_path,
         source_file=source_file,
         correlation_field=settings.correlation_field,

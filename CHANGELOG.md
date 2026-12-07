@@ -3082,6 +3082,64 @@
 
 - **model:** a model that derives its id from a business key stores the NFC form of its `str` business-key fields, the form the id hashes. `José` written in NFC and NFD gave one id but two column values, so `create_many(IGNORE)` on SQLAlchemy missed its `ON CONFLICT` target and raised `Conflict` on the primary key, and UNIQUE no longer meant one row per identity. The model normalises at construction (a value already in NFC is not written), and a repository create from a mapping does the same through `DerivedKey.complete`. `InMemoryRepository` now implements `BulkCreatable`: `create_many` raises `Conflict` and stores nothing on an existing or repeated id (`ERROR`), and with `IGNORE` skips by business key, else by primary key, as the SQLAlchemy adapter does.
 
+# 🚀 Release 11.0.1
+
+## ✨ Features
+
+### prefect
+
+- **prefect:** several deployments may group under one flow, e.g.
+  `orders-ledger/daily` and `orders-ledger/replay-model-by-day`. `etl_flow`,
+  `build_etl_flow`, `backfill_flow` and `maintenance_flow` take `deployment=`;
+  a YAML declaration sets `flow:` and `deployment:`. `etl:` with either is a
+  `ConfigError`, and so are `deployment:` without `flow:` and `flow:` alone
+  differing from the file name or the `etls:` key. The deployer registers the
+  deployment under its own name, tagged with the flow and
+  `deployment:<flow>/<deployment>`. Its entrypoint attribute is
+  `<flow>__<deployment>` with `-` replaced, and its correlation ids, manifests
+  and backfill chunk ids start with `<flow>__<deployment>`, so two deployments
+  of one flow never resume each other's steps. Grouped names are words of
+  letters and digits joined by single hyphens, so no two grouped keys collide;
+  anything else raises `ValueError` when the flow is built (a `ConfigError` in
+  YAML). An `etls:` entry next to `flow:` and `deployment:` is keyed by the
+  deployment or `<flow>/<deployment>`. `trigger.after` is checked when read,
+  by Prefect's rules only, so it may still name a deployment loom did not
+  build. A classic name containing `__` still shares its key with the matching
+  grouped pair; keep `_` out of classic names. `FlowIdentity`, exported from
+  `loom.prefect`, holds both names and the names derived from them;
+  `ETLFlowMeta` gains `deployment` and `identity`, and `NotifyEvent` gains
+  `deployment` and `label`, which the hooks fill and which heads Slack posts
+  and SNS subjects. `NotifyFilter`, exported from
+  `loom.prefect.notify`, holds a notifier's state flags; Slack and SNS take one
+  as `notify_filter`. A flow without `deployment`, or with one
+  named after the flow, keeps every name, tag, notification text and
+  correlation id it had.
+- **prefect:** a `notifications` entry takes `on_crashed` (`SlackNotifier`
+  and `SnsNotifier` too); unset, it follows `on_failure`, and `false` leaves
+  crashes to a Prefect server automation. `on_failure`, `on_completion` and
+  `on_crashed` accept a boolean written as text (`"false"`), as an
+  `${oc.env:...}` value arrives; any other value is a `ValueError`.
+
+## ⚠ Behaviour changes
+
+### prefect
+
+- **prefect:** a crashed run now notifies. Before: Prefect 3 runs
+  `on_crashed`, not `on_failure`, for a crash, so an entry with
+  `on_failure: true` never reported one. Now: each flow registers its
+  notifiers on `on_crashed` too, and every entry with `on_failure: true` and
+  no `on_crashed` reports crashes. A crash does not pause the deployment's
+  schedules. The hooks run in the flow process: a crash that kills it (OOM,
+  an ECS `SIGKILL`) or happens before the flow loads still notifies nothing
+  and needs a Prefect server automation. **Migration:** set
+  `on_crashed: false` on an entry whose crashes another channel reports.
+- **prefect:** a flow or deployment name that is empty or contains `/`
+  raises `ValueError` when the flow is built; Prefect already refused a flow
+  name with `/`. A notifications flag that is neither a boolean nor its text
+  (for example `""`) is a `ValueError` instead of reading as `false`. In a
+  YAML declaration, an `etl:` that is not a non-empty string (a number, `""`)
+  is a `ConfigError` instead of being converted or replaced by the file name.
+
 # 🚀 Releases 2.1.3 to 9.0.0
 
 Entries from 2.1.3 to 9.0.0 were kept under one heading and are not split

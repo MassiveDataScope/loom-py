@@ -1205,7 +1205,10 @@ a `TypeError`, and so is a flow built from a YAML declaration, as
 
 The entrypoint is `<source_file>:<attribute>`, relative to the `working_dir`
 job variable (`/app/src` by default), where `attribute` is the flow name with
-`-` replaced by `_` (`daily-orders` → `daily_orders`). The worker rebuilds the
+`-` replaced by `_` (`daily-orders` → `daily_orders`), or, for a deployment
+not named after its flow, `<flow>__<deployment>` with `-` replaced
+(`orders-ledger`/`daily` → `orders_ledger__daily`, see
+[several deployments of one flow](#several-deployments-of-one-flow)). The worker rebuilds the
 flow by importing that attribute from that file, so the module must expose
 it, as a plain attribute or through a module `__getattr__`; a flow assigned
 to another name cannot be rebuilt. `deploy_flow` checks this before
@@ -1260,7 +1263,8 @@ retry:
   `etl_flow`; `LOOM_STORAGE_CONFIG_PATH` still overrides it at run time.
 - The ETL name is `etl:` when present, otherwise the file stem
   (`daily-orders.yaml` → `daily-orders`). It is the Prefect flow name and the
-  deployment name, verbatim.
+  deployment name, verbatim, unless the body sets `flow:` and `deployment:`
+  (see [several deployments of one flow](#several-deployments-of-one-flow)).
 
 The second shape is one file with an **`etls:` mapping** of name to the same
 body:
@@ -1286,6 +1290,87 @@ Both shapes may appear across the files of one glob. A matched file that
 declares neither `etls:` nor `pipeline` is a `ConfigError` naming the file, so
 keep ETL declarations in their own directory (`config/etls/`) or in one `etls:`
 file rather than next to the storage YAML.
+
+### Several deployments of one flow
+
+By default a flow has one deployment of the same name. Several deployments
+may instead group under one flow, for instance a daily run and a replay of
+the same concept, each with its own YAML, schedule and even pipeline class.
+In Python, pass `deployment=` to `etl_flow`, `build_etl_flow` or
+`backfill_flow`; `name` stays the flow name:
+
+```python
+daily = etl_flow(name="orders-ledger", deployment="daily", ...)
+replay = backfill_flow(name="orders-ledger", deployment="replay-model-by-day", ...)
+```
+
+In a YAML declaration, set `flow:` and `deployment:` in the body, as a
+per-ETL document or as `etls:` entries, each keyed by its deployment or by
+`<flow>/<deployment>`; any other key is a `ConfigError`, since it would
+vanish from every name:
+
+```yaml
+etls:
+  daily:
+    flow: orders-ledger
+    deployment: daily
+    pipeline: ads.pipelines.MarketAdsPipeline
+  orders-ledger/replay-model-by-day:
+    flow: orders-ledger
+    deployment: replay-model-by-day
+    pipeline: ads.pipelines.MarketAdsReplayPipeline
+```
+
+- `etl:` keeps naming both the flow and the deployment. It cannot be combined
+  with `flow:` or `deployment:`; a document with both is a `ConfigError`.
+- `flow:` alone names both, like `etl:`, and must repeat the file name or
+  the `etls:` key; a different value without `deployment:` is a
+  `ConfigError`, since that name would otherwise vanish from every Prefect
+  name.
+- `deployment:` requires `flow:`; without it the declaration is a
+  `ConfigError`.
+- Names stay free-form (kebab-case is fine), may not be empty and may not
+  contain `/`, which separates `<flow>/<deployment>`. Two declarations with
+  the same flow and deployment are rejected as duplicates.
+
+The YAML that `etl_flow(config_path=...)` reads does not name the flow: its
+`flow:` and `deployment:` keys are ignored, and the names come from the
+call.
+
+A deployment not named after its flow changes every derived name:
+
+| | Same name (or none) | `orders-ledger` / `daily` |
+|---|---|---|
+| Prefect flow | `orders-ledger` | `orders-ledger` |
+| Prefect deployment | `orders-ledger` | `daily` |
+| Tags | `[orders-ledger, *tags]` | `[orders-ledger, deployment:orders-ledger/daily, *tags]` |
+| Entrypoint attribute | `orders_ledger` | `orders_ledger__daily` |
+| Correlation id and manifest key | `orders-ledger-<value>` | `orders-ledger__daily-<value>` |
+| Backfill chunk ids | `orders-ledger-<chunk>` | `orders-ledger__daily-<chunk>` |
+| Slack header and SNS subject | `orders-ledger` | `orders-ledger/daily` |
+
+So the daily run and the replay of the same day never share a manifest, and
+one never skips the steps the other completed. A deployment named after its
+flow, or left unnamed, keeps exactly the names it had before, including its
+correlation ids, so resumes in progress survive the upgrade.
+
+The names of a grouped deployment are words of letters and digits joined by
+single hyphens (`replay-model-by-day`), and the flow name must yield a Python
+identifier (`2024-close` does not); anything else, `_`, `--` or a trailing
+hyphen included, is a `ValueError` when the flow is built (a `ConfigError`
+for a YAML declaration). So no grouped name contains `__`, and the attribute
+maps back to one identity: two grouped deployments never share a key. A classic name keeps its looser rules, which
+leaves one trap: a classic `orders-ledger__daily` and the grouped
+`orders-ledger`/`daily` share the key, the entrypoint attribute and therefore
+the manifests. A YAML declaration refuses the pair, as two declarations
+mapping to one attribute; `flows_package=` and `deploy_flow` do not. Keep `_`
+out of classic names to rule it out.
+
+A `trigger.after` naming such a deployment uses `<flow>/<deployment>`. It is
+checked when the trigger is read, by Prefect's rules only, since the upstream
+may not be loom's (`dbt_nightly/prod` is fine): names may not be empty, the
+text may not have surrounding spaces, and it holds at most one `/`
+(`orders-ledger/` and `a/b/c` are refused).
 
 ### Placeholders count from the run's scheduled start
 
@@ -1330,7 +1415,8 @@ trigger:
 ```
 
 `after` is the upstream deployment as `<flow>/<deployment>`, or a single name
-when the flow and the deployment share it, as every loom ETL's do. The
+when the flow and the deployment share it, as a loom ETL's do unless it sets
+a [deployment of its own](#several-deployments-of-one-flow). The
 deployer registers a Prefect `DeploymentEventTrigger` that fires on
 `prefect.flow-run.Completed` of a run related to both that flow and that
 deployment; a deployment name alone is only unique within its flow.
@@ -1402,8 +1488,12 @@ nothing when the trigger is `None`.
 
 The `notifications` list sends each terminal state of a run to one or more
 sinks. Every entry names its `kind`; `on_failure` (default `true`) reports
-`Failed` and `Crashed` runs, `on_completion` (default `false`) reports
-`Completed` runs. An entry whose target is empty is skipped, so an environment
+`Failed` runs, `on_crashed` (default: the value of `on_failure`) reports
+`Crashed` runs, and `on_completion` (default `false`) reports `Completed`
+runs. Set `on_crashed: false` when a Prefect server automation already reports
+crashes, so each crash arrives once. A crash notifies through Prefect's `on_crashed` hook; it does
+not pause the deployment's schedules, as a failure does, since a crash is
+usually the infrastructure's and the next run may succeed. An entry whose target is empty is skipped, so an environment
 variable that is unset disables it:
 
 ```yaml
@@ -1430,6 +1520,17 @@ and never fails the run.
 `${oc.env:...}` is resolved when the YAML is loaded, on the deploy host and
 again on the worker, so the variable must be set in both environments.
 
+The hooks run inside the flow's own process. A crash that kills it (out of
+memory, an ECS `SIGKILL`) or happens before the flow is loaded notifies
+nothing; to catch those, add a Prefect server automation on
+`prefect.flow-run.Crashed` on your side.
+
+For a deployment grouped under its flow, the Slack header and the SNS subject
+read `<flow>/<deployment>`; a classic flow's read as before. The
+`on_failure`, `on_completion` and `on_crashed` flags take a boolean or its
+text (`"true"`, `"false"`, `"1"`, `"0"`), as an `${oc.env:...}` value
+arrives; anything else is a `ValueError`.
+
 ### Validation before any deployment
 
 Every declaration is read and checked before the first deployment is
@@ -1439,8 +1540,8 @@ offending value:
 
 - `pipeline` and `params_type` must import and have the right kind: an
   `ETLPipeline` subclass and a `msgspec.Struct` subclass respectively.
-- The same ETL name declared in two files, or twice across `etls:` entries, is
-  rejected; the message names both files.
+- The same ETL name (or flow and deployment) declared in two files, or twice
+  across `etls:` entries, is rejected; the message names both files.
 - Names stay free-form, but each must map to a Python identifier once hyphens
   are replaced by underscores (the same rule `etl_flow` applies to its flow
   body): `daily-orders` → `daily_orders` is fine; `sales.daily` or

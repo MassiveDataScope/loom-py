@@ -108,13 +108,9 @@ def extract_trigger(raw_cfg: Mapping[str, Any]) -> FlowTrigger | None:
     if raw is None:
         return None
     try:
-        trigger = msgspec.convert(raw, type=FlowTrigger)
+        return msgspec.convert(raw, type=FlowTrigger)
     except msgspec.ValidationError as exc:
         raise InvalidValue(f"trigger: {exc}") from exc
-    parts = trigger.after.split("/")
-    if len(parts) > 2 or not all(part and part == part.strip() for part in parts):
-        raise InvalidValue("trigger.after: expected '<flow>/<deployment>' or a deployment name")
-    return trigger
 
 
 def _ensure_mapping_top_level(config_path: str) -> None:

@@ -19,8 +19,9 @@ from loom.core.logger import log_context
 from loom.core.model.redaction import Secret
 from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.tracing.context import active_trace_id
+from loom.prefect._meta import FlowIdentity
 from loom.prefect.flow import _assemble
-from loom.prefect.flow._assemble import assemble_flow, flow_settings_from_mapping
+from loom.prefect.flow._assemble import flow_settings_from_mapping
 from loom.prefect.observer._logging_bridge import (
     PrefectLogBridgeHandler,
     active_task_run_id,
@@ -170,12 +171,11 @@ class TestLogBridge:
         flow_id = uuid.uuid4()
         inside: list[list[logging.Handler]] = []
         monkeypatch.setattr(_assemble, "prefect_flow_run_id", lambda: flow_id)
-        flow = assemble_flow(
-            name="probe",
+        flow = flow_settings_from_mapping({}).assemble(
+            identity=FlowIdentity.named("probe"),
             body=lambda **_kw: inside.append(self._bridges()),
             signature=inspect.Signature(),
             params_type=msgspec.Struct,
-            settings=flow_settings_from_mapping({}),
             config_path="probe.yaml",
             source_file=__file__,
         )

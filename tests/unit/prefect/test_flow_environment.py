@@ -14,7 +14,7 @@ import sys
 import textwrap
 from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -28,9 +28,10 @@ from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.prefect import backfill_flow, deploy_flow, etl_flow, maintenance_flow
 from loom.prefect._flow_yaml import extract_pool_config
+from loom.prefect._meta import FlowIdentity
 from loom.prefect.flow import _backfill_body, _body, _maintenance
-from loom.prefect.flow._hooks import _env_from_params
 from loom.prefect.flow._signature import synthesise_flow_signature
+from loom.prefect.notify import NotifyEvent
 from tests.helpers.deploy_checks import write_failing_check_module
 from tests.unit.prefect.doubles import (
     AcmeMaintenance,
@@ -86,7 +87,10 @@ class TestFlowParameter:
     ) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "staging")
 
-        assert _env_from_params(MagicMock(parameters=declared)) == "staging"
+        event = NotifyEvent.from_run(
+            FlowIdentity.named("orders"), SimpleNamespace(parameters=declared), "Failed"
+        )
+        assert event.env == "staging"
 
 
 class TestEnvironmentsBlock:

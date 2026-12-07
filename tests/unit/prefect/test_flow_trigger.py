@@ -157,8 +157,7 @@ class TestFlowTriggerSettings:
             ({"after": "   "}, "trigger.after"),
             ({"after": "flow/"}, "trigger.after"),
             ({"after": "a/b/c"}, "trigger.after"),
-            ({"after": "a /b"}, "trigger.after"),
-            ({"after": "a/ b"}, "trigger.after"),
+            ({"after": "orders-ledger/"}, "trigger.after"),
             ({"after": " up"}, "trigger.after"),
             ({"after": "up "}, "trigger.after"),
             ({"after": 3}, "trigger: Expected `str`"),
@@ -170,6 +169,28 @@ class TestFlowTriggerSettings:
     def test_an_invalid_trigger_is_refused(self, raw: Any, match: str) -> None:
         with pytest.raises(ValueError, match=match):
             flow_settings_from_mapping({"trigger": raw})
+
+    @pytest.mark.parametrize("after", ["orders-ledger/", "a/b/c", " x"])
+    def test_after_is_checked_when_the_trigger_is_built(self, after: str) -> None:
+        with pytest.raises(ValueError, match="trigger.after"):
+            FlowTrigger(after=after)
+
+    @pytest.mark.parametrize(
+        ("after", "flow", "deployment"),
+        [
+            ("orders_ledger/daily", "orders_ledger", "daily"),
+            ("dbt_nightly/prod", "dbt_nightly", "prod"),
+        ],
+    )
+    def test_after_may_name_a_deployment_loom_did_not_build(
+        self, after: str, flow: str, deployment: str
+    ) -> None:
+        upstream = FlowTrigger(after=after).upstream
+        assert (upstream.flow, upstream.deployment) == (flow, deployment)
+
+    def test_after_names_the_upstream_identity(self) -> None:
+        upstream = FlowTrigger(after="orders-ledger/daily").upstream
+        assert (upstream.flow, upstream.deployment) == ("orders-ledger", "daily")
 
     def test_an_inherited_parameter_must_be_a_field(self, tmp_path: Path) -> None:
         yaml = _trigger_yaml("updated_at_from, run_date")

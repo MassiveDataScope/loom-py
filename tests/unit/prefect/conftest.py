@@ -2,13 +2,34 @@
 
 from __future__ import annotations
 
+import json
+import sys
 import textwrap
+import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
+import polars as pl
+import prefect
 import pytest
+from deltalake import write_deltalake
+from prefect import Flow
 from prefect.context import FlowRunContext
 from prefect.settings import PREFECT_LOGGING_TO_API_ENABLED, temporary_settings
+
+from loom.prefect import backfill_flow, deploy_flow, etl_flow
+from loom.prefect.manifest import RunManifest
+from loom.prefect.notify import NotifyEvent
+from loom.testing import make
+from tests.helpers.aws import OTHER_REGION, moto_client
+from tests.unit.prefect.doubles import (
+    SNS_TOPIC_ARN,
+    AcmeFlowSourceRecorder,
+    AcmeSampleParams,
+    AcmeWindowPipeline,
+    AcmeWindowStagingProcess,
+)
 
 
 @pytest.fixture
@@ -31,3 +52,224 @@ def prefect_run_context() -> Iterator[None]:
         FlowRunContext.model_construct(flow=None, flow_run=None),
     ):
         yield
+
+
+@pytest.fixture
+def deployment_storage(write_yaml, tmp_path, monkeypatch):
+    """Seed a local Delta table and keep deployment test runs off external services."""
+    monkeypatch.setenv("LOOM_ENV", "development")
+    monkeypatch.delenv("LOOM_STORAGE_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("PROMETHEUS_PUSHGATEWAY_URL", raising=False)
+    monkeypatch.setattr(prefect, "task", lambda **kwargs: lambda fn: fn)
+    raw = tmp_path / "raw"
+    write_deltalake(str(raw), pl.DataFrame({"id": [1]}))
+    return write_yaml(
+        "storage.yaml",
+        f"""
+        storage:
+          engine: polars
+          missing_table_policy: create
+          tables:
+            raw.events:
+              path: {{uri: {raw}}}
+            staging.events:
+              path: {{uri: {tmp_path / "staging"}}}
+        observability:
+          log:
+            enabled: false
+          lineage:
+            enabled: true
+            root: {tmp_path / "lineage"}
+        """,
+    )
+
+
+@pytest.fixture
+def recording_manifest():
+    """Record the keys passed through the manifest-store port."""
+    return _RecordingManifestStore()
+
+
+@pytest.fixture
+def recording_notifier():
+    """Record the events emitted by the Prefect hook."""
+    return _RecordingNotifier()
+
+
+@pytest.fixture
+def notification_run():
+    """Return the attributes Prefect passes to a terminal-state hook."""
+    return SimpleNamespace(name="run-1", parameters={}, total_run_time=None, id=None)
+
+
+@pytest.fixture
+def deployment_modules(monkeypatch):
+    """Expose the flow as a worker would import it."""
+    module = ModuleType("flows.orders_ledger")
+    module.__file__ = _SOURCE_FILE
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return module
+
+
+@pytest.fixture
+def deploy_recorded(monkeypatch, deployment_modules):
+    """Run deployment registration with Prefect's source boundary recorded."""
+    recorder = AcmeFlowSourceRecorder()
+    monkeypatch.setattr(Flow, "from_source", recorder)
+
+    def deploy(flow):
+        deploy_flow(flow, env="development")
+        return {**recorder.deploy.call_args.kwargs, **recorder.calls[-1]}
+
+    return deploy
+
+
+@pytest.fixture
+def slack_requests(monkeypatch):
+    """Capture the real notifier's request at the urllib boundary."""
+    requests = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def read(self):
+            return b""
+
+    def post(request, *, timeout):
+        requests.append(json.loads(request.data))
+        return Response()
+
+    monkeypatch.setattr(urllib.request, "urlopen", post)
+    return requests
+
+
+@pytest.fixture
+def notification_event():
+    """Return an event factory for exercising notification state and rendering."""
+
+    def event(**fields):
+        return make(
+            NotifyEvent,
+            **{
+                "flow_name": "etl-x",
+                "flow_run_name": "run-1",
+                "flow_run_url": "https://prefect/runs/1",
+                "state": "Failed",
+                "correlation_id": "corr-1",
+                "message": "boom",
+                **fields,
+            },
+        )
+
+    return event
+
+
+_SOURCE_FILE = "/app/src/flows/orders_ledger.py"
+_YAML = textwrap.dedent(
+    """\
+    correlation_field: updated_at_from
+    tags: [ads]
+    params: {}
+    environments:
+      development:
+        work_pool: loom-fargate
+    """
+)
+_STAGING = AcmeWindowStagingProcess.__name__
+
+
+class _RecordingManifestStore:
+    """Records the correlation id of every manifest a run loads."""
+
+    def __init__(self) -> None:
+        self.loaded: list[str] = []
+
+    def load(self, correlation_id: str) -> RunManifest | None:
+        self.loaded.append(correlation_id)
+        return None
+
+    def save(self, manifest: RunManifest) -> None:
+        del manifest
+
+    def delete(self, correlation_id: str) -> None:
+        del correlation_id
+
+
+class _RecordingNotifier:
+    """Records every event a flow hook sends."""
+
+    def __init__(self) -> None:
+        self.events: list[NotifyEvent] = []
+
+    def notify(self, event: NotifyEvent) -> None:
+        self.events.append(event)
+
+
+@pytest.fixture
+def deployment_flows(write_yaml, deployment_storage):
+    """Build ETL deployments with local storage and an optional trigger or notification."""
+
+    def build(deployment=None, manifest_store=None, extra_yaml=""):
+        return etl_flow(
+            name="orders-ledger",
+            deployment=deployment,
+            pipeline=AcmeWindowPipeline,
+            params_type=AcmeSampleParams,
+            config_path=str(write_yaml("orders.yaml", _YAML + extra_yaml)),
+            storage_config_path=str(deployment_storage),
+            source_file=_SOURCE_FILE,
+            manifest_store=manifest_store,
+        )
+
+    return build
+
+
+@pytest.fixture
+def deployment_backfills(write_yaml, deployment_storage, recording_manifest):
+    """Build a backfill whose slice manifest keys can be inspected."""
+
+    def build(deployment=None):
+        return backfill_flow(
+            name="orders-ledger",
+            deployment=deployment,
+            pipeline=AcmeWindowPipeline,
+            params_type=AcmeSampleParams,
+            config_path=str(write_yaml("backfill.yaml", _YAML)),
+            storage_config_path=str(deployment_storage),
+            manifest_store=recording_manifest,
+            source_file=_SOURCE_FILE,
+            per_chunk_processes=[_STAGING],
+            finalize_processes=[_STAGING],
+            window_start_field="updated_at_from",
+            window_end_field="updated_at_to",
+        )
+
+    return build
+
+
+class _SnsTopic:
+    """SNS topic with a queue subscribed to capture published messages."""
+
+    def __init__(self) -> None:
+        sns = moto_client("sns", OTHER_REGION)
+        self._sqs = moto_client("sqs", OTHER_REGION)
+        sns.create_topic(Name="etl-failures")
+        self._queue = self._sqs.create_queue(QueueName="published")["QueueUrl"]
+        arn = self._sqs.get_queue_attributes(QueueUrl=self._queue, AttributeNames=["QueueArn"])
+        sns.subscribe(
+            TopicArn=SNS_TOPIC_ARN, Protocol="sqs", Endpoint=arn["Attributes"]["QueueArn"]
+        )
+
+    def published(self) -> list[dict[str, str]]:
+        received = self._sqs.receive_message(QueueUrl=self._queue, MaxNumberOfMessages=10)
+        return [json.loads(message["Body"]) for message in received.get("Messages", [])]
+
+
+@pytest.fixture
+def sns_topic(mocked_aws: None) -> _SnsTopic:
+    """Capture SNS messages through a subscribing queue."""
+    return _SnsTopic()

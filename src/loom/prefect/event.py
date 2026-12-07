@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from loom.core.log_names import LogEvent, LogKey
+from loom.core.log_names import LogEvent, LogKey, ValueKind
 
 
 class PrefectEvent(LogEvent):
@@ -28,3 +28,6 @@ class PrefectKey(LogKey):
     RUN = "loom.prefect.run"
     DEPLOYMENT = "loom.prefect.deployment"
     WINDOW = "loom.prefect.window"
+    CHUNK_INDEX = "loom.prefect.chunk_index", ValueKind.NUMBER
+    CHUNK_COUNT = "loom.prefect.chunk_count", ValueKind.NUMBER
+    FINALIZE_PROCESSES = "loom.prefect.finalize_processes"

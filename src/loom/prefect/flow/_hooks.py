@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Iterable
 from typing import Any
 
-from loom.core.config.errors import ConfigError
-from loom.core.environment import resolve_environment
 from loom.prefect._async import run_sync
-from loom.prefect._summary import get_run_summary
+from loom.prefect._meta import FlowIdentity
 from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.notify import Notifier, NotifyEvent
 
@@ -19,7 +16,6 @@ _log = logging.getLogger(__name__)
 
 def pause_schedule_on_failure(flow: Any, flow_run: Any, state: Any) -> None:  # noqa: ARG001
     """Deactivate the deployment's schedules on terminal failure."""
-    del flow, state  # NOSONAR S1172
     deployment_id = getattr(flow_run, "deployment_id", None)
     if not deployment_id:
         return
@@ -41,18 +37,24 @@ def pause_schedule_on_failure(flow: Any, flow_run: Any, state: Any) -> None:  # 
 
 
 def make_notification_hooks(
-    flow_name: str,
+    identity: FlowIdentity,
     notifiers: Iterable[Notifier],
-) -> tuple[list[Any], list[Any]]:
-    """Return Prefect ``on_failure`` / ``on_completion`` hook lists."""
+) -> tuple[list[Any], list[Any], list[Any]]:
+    """Return Prefect ``on_failure`` / ``on_completion`` / ``on_crashed`` hook lists.
+
+    Prefect 3 runs ``on_crashed``, not ``on_failure``, for a crashed run;
+    each notifier applies its own state filter. Hooks run inside the
+    flow process, so a crash that kills it (OOM, an ECS ``SIGKILL``) or
+    happens before the flow loads notifies nothing; that needs a Prefect
+    server automation on ``prefect.flow-run.Crashed``.
+    """
     notifiers_tuple = tuple(notifiers)
     if not notifiers_tuple:
-        return [], []
+        return [], [], []
 
     def _dispatch(state_name: str) -> Any:
         def _hook(flow: Any, flow_run: Any, state: Any) -> None:  # noqa: ARG001
-            del flow, state  # NOSONAR S1172
-            event = _event_from_run(flow_name, flow_run, state_name)
+            event = NotifyEvent.from_run(identity, flow_run, state_name)
             for n in notifiers_tuple:
                 try:
                     n.notify(event)
@@ -63,61 +65,7 @@ def make_notification_hooks(
 
         return _hook
 
-    return [_dispatch("Failed")], [_dispatch("Completed")]
-
-
-def _event_from_run(flow_name: str, flow_run: Any, state_name: str) -> NotifyEvent:
-    return NotifyEvent(
-        flow_name=flow_name,
-        flow_run_name=getattr(flow_run, "name", "") or "",
-        flow_run_url=_run_url(flow_run),
-        state=state_name,
-        correlation_id=_correlation_from_params(flow_run),
-        duration_seconds=_duration_from_run(flow_run),
-        env=_env_from_params(flow_run),
-        message=get_run_summary(),
-    )
-
-
-def _run_url(flow_run: Any) -> str:
-    base = os.environ.get("PREFECT_UI_URL") or os.environ.get("PREFECT_API_URL", "")
-    base = base.rstrip("/").removesuffix("/api")
-    run_id = getattr(flow_run, "id", None)
-    return f"{base}/flow-runs/flow-run/{run_id}" if base and run_id else ""
-
-
-def _correlation_from_params(flow_run: Any) -> str:
-    params = getattr(flow_run, "parameters", None) or {}
-    return str(params.get("correlation_id") or "")
-
-
-def _env_from_params(flow_run: Any) -> str:
-    """Name the environment the run ran in: the process one.
-
-    The run's ``env`` parameter only confirms it. When the process selector
-    is itself invalid, the run failed on it, and the notification reports the
-    parameter as given instead of failing a second time.
-    """
-    try:
-        return str(resolve_environment())
-    except ConfigError:
-        params = getattr(flow_run, "parameters", None) or {}
-        return str(params.get("env"))
-
-
-def _duration_from_run(flow_run: Any) -> float | None:
-    """Extract wall-clock duration from Prefect's flow_run object.
-
-    Prefect exposes ``total_run_time`` as a ``datetime.timedelta`` on the
-    flow run object passed to ``on_failure`` / ``on_completion`` hooks.
-    Returns ``None`` when the attribute is absent or zero (run was so fast
-    Prefect hadn't recorded it yet).
-    """
-    t = getattr(flow_run, "total_run_time", None)
-    if t is None:
-        return None
-    seconds = t.total_seconds()
-    return seconds if seconds > 0 else None
+    return [_dispatch("Failed")], [_dispatch("Completed")], [_dispatch("Crashed")]
 
 
 __all__ = ["make_notification_hooks", "pause_schedule_on_failure"]
