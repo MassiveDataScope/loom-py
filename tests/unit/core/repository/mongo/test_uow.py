@@ -172,16 +172,45 @@ class TestTransactional:
         assert client.sessions[0].ended is True
         assert UowEvent.ROLLBACK_FAILED in caplog.text
 
-    async def test_session_is_ended_when_start_transaction_fails(self) -> None:
-        client = FakeMongoClient()
-        client.start_transaction_error = ConnectionError("not a replica set")
-        uow = _transactional(client).create()
+    @pytest.mark.parametrize(
+        ("interruption", "after_session_opens", "raised"),
+        [
+            pytest.param(
+                {"start_transaction_error": ConnectionError("not a replica set")},
+                lambda task: None,
+                ConnectionError,
+                id="start fails",
+            ),
+            pytest.param(
+                {"start_gate": asyncio.Event()},
+                asyncio.Task.cancel,
+                asyncio.CancelledError,
+                id="cancelled while starting",
+            ),
+        ],
+    )
+    async def test_session_is_ended_when_begin_does_not_complete(
+        self,
+        mongo_client: FakeMongoClient,
+        interruption: dict[str, object],
+        after_session_opens: Callable[[asyncio.Task[None]], object],
+        raised: type[BaseException],
+    ) -> None:
+        vars(mongo_client).update(interruption)
+        uow = _transactional(mongo_client).create()
 
-        with pytest.raises(ConnectionError, match="replica set"):
+        async def run() -> None:
             async with uow:
                 raise AssertionError("body must not run")
 
-        assert client.sessions[0].ended is True
+        task = asyncio.create_task(run())
+        while not mongo_client.sessions:
+            await asyncio.sleep(0)
+        after_session_opens(task)
+        with pytest.raises(raised):
+            await task
+
+        assert (len(mongo_client.sessions), mongo_client.sessions[0].ended) == (1, True)
         assert current_scope() is None
 
     async def test_end_session_failure_keeps_the_use_case_exception(

@@ -462,6 +462,12 @@
 
 ## 🐛 Fixes
 
+- **Mongo:** A transactional unit of work cancelled while its transaction starts
+  ends its session. The unit of work holds the session before
+  `start_transaction`, so the close the coordinator runs on a failed or
+  cancelled `begin` ends it; before, a `CancelledError` there left the session
+  open with no owner.
+
 - **rest:** a Lambda function serving generated CRUD routes on DynamoDB can start when another
   function serves a sibling interface over the same model, including a hand-declared generated list route.
 

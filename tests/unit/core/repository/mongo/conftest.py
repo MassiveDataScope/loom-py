@@ -21,6 +21,11 @@ from .doubles import AcmeMongoNote, Article, ArticleCreate, RegistryContainer
 
 
 @pytest.fixture
+def mongo_client() -> FakeMongoClient:
+    return FakeMongoClient()
+
+
+@pytest.fixture
 def compiler() -> MongoQueryCompiler:
     return MongoQueryCompiler(Article, "slug")
 
