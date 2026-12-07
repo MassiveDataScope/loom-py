@@ -41,6 +41,7 @@ _SIMPLE_TYPES: Final[Mapping[ColumnKind, LoomDtype]] = {
     ColumnKind.INTEGER: LoomDtype.INT32,
     ColumnKind.BIG_INTEGER: LoomDtype.INT64,
     ColumnKind.FLOAT: LoomDtype.FLOAT64,
+    ColumnKind.REAL: LoomDtype.FLOAT32,
     ColumnKind.BOOLEAN: LoomDtype.BOOLEAN,
     ColumnKind.BYTES: LoomDtype.BINARY,
     ColumnKind.DATE: LoomDtype.DATE,
