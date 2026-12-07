@@ -268,6 +268,8 @@ class FakeSession:
     async def start_transaction(self) -> None:
         if self._client.start_transaction_error is not None:
             raise self._client.start_transaction_error
+        if self._client.start_gate is not None:
+            await self._client.start_gate.wait()
         self.in_transaction = True
         self._snapshot = {
             name: deepcopy(collection.documents)
@@ -350,6 +352,7 @@ class FakeMongoClient:
         self.closed = False
         self.ping_error: Exception | None = None
         self.start_transaction_error: Exception | None = None
+        self.start_gate: asyncio.Event | None = None
         self.abort_error: Exception | None = None
         self.abort_gate: asyncio.Event | None = None
         self.commit_error: Exception | None = None

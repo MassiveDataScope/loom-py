@@ -11,6 +11,7 @@ from typing import Any, Final, cast
 
 from sqlalchemy import (
     JSON,
+    REAL,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -91,6 +92,7 @@ _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
     ColumnKind.INTEGER: Integer,
     ColumnKind.BIG_INTEGER: lambda: BigInteger().with_variant(Integer(), "sqlite"),
     ColumnKind.FLOAT: Float,
+    ColumnKind.REAL: REAL,
     ColumnKind.BOOLEAN: Boolean,
     ColumnKind.NUMERIC: Numeric,
     ColumnKind.JSON: JSON,

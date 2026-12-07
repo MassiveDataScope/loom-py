@@ -6,13 +6,14 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 from datetime import date, datetime, time
 from enum import Enum
+from typing import Annotated
 from uuid import UUID
 
 from sqlalchemy import text
 
 from loom.core.cache.decorators import cache_query
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnField, ColumnType, DateTime, Postgres, String
+from loom.core.model import BaseModel, ColumnField, ColumnType, DateTime, Postgres, Real, String
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 
 
@@ -103,6 +104,19 @@ class AcmeAsset(BaseModel):
     id: int = ColumnField(primary_key=True, autoincrement=True)
     name: str = ColumnField(length=32)
     fields_present: list[str] = ColumnField()
+
+
+class Measurement(BaseModel):
+    __tablename__ = "loom_it_measurements"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    level: Annotated[float, Real]
+    samples: Annotated[list[float] | None, Postgres.ARRAY(Real)] = None
+
+
+class CreateMeasurement(Command, frozen=True):
+    level: float
+    samples: list[float] | None = None
 
 
 _tenant: ContextVar[str] = ContextVar("_tenant", default="")
