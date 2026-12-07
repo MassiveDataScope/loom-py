@@ -639,7 +639,11 @@ class _Settlement:
             await self._attempt(
                 lambda: participant.rollback(failure, budget), participant, UowEvent.ROLLBACK_FAILED
             )
-        await self._attempt(participant.close, participant, UowEvent.CLOSE_FAILED)
+        close_error = await self._attempt(participant.close, participant, UowEvent.CLOSE_FAILED)
+        if failure is not None and isinstance(close_error, TimeoutError):
+            failure.add_note(
+                f"Closing the unit of work for store {participant.key!r} failed: {close_error!r}"
+            )
 
     def _rollback_time_left(self) -> float:
         """Seconds left before the deadline every rollback shares, set by the first one."""

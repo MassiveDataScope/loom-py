@@ -5,16 +5,16 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import gc
-import weakref
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, cast
 
 import pytest
 
 from loom.core.concurrency import run_in_executor, run_to_completion
-from loom.core.stores.catalog import DEFAULT_STORE
 from loom.stores.mongo.uow import MongoUnitOfWork
-from tests.unit.core.repository.mongo._fake import FakeMongoClient
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+
+from .conftest import DriverCloseProbe
 
 _LONG = 60.0
 """A timeout no step here reaches."""
@@ -110,34 +110,90 @@ class TestRunStepCancellation:
 
 class TestCancelledClose:
     async def test_a_cancelled_close_is_not_collected_before_it_ends(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
+        unit_of_work_with_close_probe: SQLAlchemyUnitOfWork | MongoUnitOfWork,
+        driver_close_probe: DriverCloseProbe,
     ) -> None:
-        """Nothing else holds a driver call waiting on its socket.
+        await unit_of_work_with_close_probe.begin()
+        close = asyncio.create_task(unit_of_work_with_close_probe.close())
+        await driver_close_probe.started.wait()
 
-        Dropped, its session would leak.
-        """
-        uow = MongoUnitOfWork(cast(Any, FakeMongoClient()), DEFAULT_STORE)
-        waiting: list[weakref.ref[asyncio.Future[None]]] = []
-        ended: list[bool] = []
-
-        async def end() -> None:
-            released = asyncio.get_running_loop().create_future()
-            waiting.append(weakref.ref(released))
-            try:
-                await released
-            finally:
-                ended.append(released.done())
-
-        monkeypatch.setattr(uow, "_end_session", end)
-        close = asyncio.create_task(cast(Any, uow).close())
+        close.cancel("first")
         await asyncio.sleep(0)
-        close.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await close
+        close.cancel("second")
+        await asyncio.sleep(0)
         gc.collect()
 
-        released = waiting[0]()
+        pending = not close.done()
+        released = driver_close_probe.pending()
         assert released is not None, "the close was collected before it ended"
-        released.set_result(None)
-        await asyncio.sleep(0)
-        assert ended == [True]
+        released.set_result(True)
+        with pytest.raises(asyncio.CancelledError, match="first"):
+            await close
+
+        assert (pending, driver_close_probe.finished, unit_of_work_with_close_probe.session) == (
+            True,
+            True,
+            None,
+        )
+
+
+class TestCloseTimeout:
+    async def test_a_unit_of_work_keeps_its_body_error_when_close_times_out(
+        self,
+        unit_of_work_with_close_probe: SQLAlchemyUnitOfWork | MongoUnitOfWork,
+        driver_close_probe: DriverCloseProbe,
+    ) -> None:
+        async def fail() -> None:
+            async with unit_of_work_with_close_probe:
+                raise ValueError("body failed")
+
+        task = asyncio.create_task(fail())
+        await driver_close_probe.started.wait()
+        released = driver_close_probe.pending()
+        assert released is not None
+        released.set_exception(TimeoutError())
+
+        with pytest.raises(ValueError, match="body failed") as raised:
+            await task
+
+        assert raised.value.__notes__ == [
+            "Closing the unit of work for store 'default' failed: TimeoutError()"
+        ]
+
+    async def test_a_session_keeps_its_body_error_when_close_times_out(
+        self, observed_sql_manager: SessionManager, driver_close_probe: DriverCloseProbe
+    ) -> None:
+        async def fail() -> None:
+            async with observed_sql_manager.session():
+                raise ValueError("body failed")
+
+        task = asyncio.create_task(fail())
+        await driver_close_probe.started.wait()
+        released = driver_close_probe.pending()
+        assert released is not None
+        released.set_exception(TimeoutError())
+
+        with pytest.raises(ValueError, match="body failed") as raised:
+            await task
+
+        assert raised.value.__notes__ == ["Closing the SQLAlchemy session failed: TimeoutError()"]
+
+
+class TestSqlAlchemyCloseBoundary:
+    async def test_invalidation_and_close_share_the_same_cleanup_task(
+        self, observed_sql_manager: SessionManager, driver_close_probe: DriverCloseProbe
+    ) -> None:
+        uow = SQLAlchemyUnitOfWork(observed_sql_manager)
+        await uow.begin()
+        assert uow.session is not None
+        await uow.session.begin()
+
+        close = asyncio.create_task(uow.close())
+        await driver_close_probe.started.wait()
+        released = driver_close_probe.pending()
+        assert released is not None
+        released.set_result(True)
+        await close
+
+        assert driver_close_probe.close_task == driver_close_probe.invalidate_task

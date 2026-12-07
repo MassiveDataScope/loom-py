@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, NoReturn
 from uuid import UUID
@@ -11,12 +10,14 @@ import pytest
 from loom.core.di.container import LoomContainer
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.stores.dynamodb.registry import build_dynamodb_repository_registration_module
 from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 
-from .doubles import Badge, OverlappingPuts, Product, RegistryContainer
+from .doubles import AUDIT, Badge, Product, RegistryContainer
 
 
 @pytest.fixture
@@ -102,7 +103,7 @@ def recording_repository() -> tuple[DynamoDBRepository[Product, int], list[dict[
 
 
 @pytest.fixture
-def concurrent_puts() -> Iterator[tuple[DynamoDBRepository[Product, int], OverlappingPuts]]:
-    client = OverlappingPuts()
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        yield DynamoDBRepository(client, "products", Product, executor=workers), client
+def coordinator() -> OrderedCommits:
+    return OrderedCommits(
+        {DEFAULT_STORE: DynamoDBUnitOfWorkFactory(), AUDIT: DynamoDBUnitOfWorkFactory()}
+    )

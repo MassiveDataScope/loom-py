@@ -21,9 +21,9 @@ from ._doubles import AcmeContractLine, BackendCase, CreateLine, UpdateLine
 
 OpenRepository = Callable[..., AbstractAsyncContextManager[Any]]
 
-_FIRST = CreateLine(order_id=7, line_no=1, quantity=2)
-_SECOND = CreateLine(order_id=7, line_no=2, quantity=5)
-_OTHER_ORDER = CreateLine(order_id=8, line_no=1, quantity=9)
+_FIRST = make(CreateLine, order_id=7, line_no=1, quantity=2)
+_SECOND = make(CreateLine, order_id=7, line_no=2, quantity=5)
+_OTHER_ORDER = make(CreateLine, order_id=8, line_no=1, quantity=9)
 
 
 def _require_composite(case: BackendCase) -> None:
@@ -76,7 +76,7 @@ class TestContractCompositeKey:
             stored = await lines.create(_FIRST)
 
             with pytest.raises(Conflict):
-                await lines.create(CreateLine(order_id=7, line_no=1, quantity=99))
+                await lines.create(make(CreateLine, order_id=7, line_no=1, quantity=99))
 
             assert await lines.get_by_id((7, 1)) == stored
 
@@ -131,7 +131,7 @@ class TestContractCompositeKey:
             await lines.create(_FIRST)
             await lines.create(_OTHER_ORDER)
 
-            updated = await lines.update((7, 1), UpdateLine(quantity=3))
+            updated = await lines.update((7, 1), make(UpdateLine, quantity=3))
 
             assert updated is not None
             assert (updated.order_id, updated.line_no, updated.quantity) == (7, 1, 3)

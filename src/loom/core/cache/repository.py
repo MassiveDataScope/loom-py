@@ -378,8 +378,7 @@ class CachedRepository(
         self._config = config
         self._cache = cache
         self._resolver = dependency_resolver
-        fallback_name = repository.__class__.__name__.lower()
-        self._entity_name = getattr(repository, "entity_name", fallback_name)
+        self._entity_name = getattr(repository, "entity_name", ModelDeclaration(model).entity_name)
         self._depends_on = self._parse_dependency_specs(self._collect_dependency_specs(repository))
         self._primary_key = _PrimaryKey.from_model(model)
         self._single_flight = SingleFlight(self._log_abandoned_load)

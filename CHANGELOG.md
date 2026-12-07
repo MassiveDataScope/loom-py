@@ -8,11 +8,23 @@
 - Repository create and update events report model column names, including
   store-filled fields. MongoDB, DynamoDB, and InMemory also record events when
   an invocation collects them. Cache wrapper invalidations carry entity and
-  IDs without inspecting the command. The SQLAlchemy module-level
-  `record_mutation` function moved to `InvocationScope.record_mutation`.
+  IDs without inspecting the command. Repositories without their own entity
+  name use the model declaration's namespace. `InvocationScope.collect_mutation`
+  accepts an event builder and runs it only for an active collector.
 - SQLAlchemy singleton creates use the bulk INSERT and readback strategy.
-  Nested operations in a `with_session_scope` method reuse the injected
-  session. The session owner waits for cancellation-safe teardown.
+  `with_session_scope` starts a unit of work when the store is not already
+  enlisted. Repositories sharing its session manager join the same transaction,
+  and cache invalidations and mutation hooks wait for commit. Explicit sessions
+  stay caller-owned. A writing method requires an explicit session that controls
+  its connection transaction. A standalone `write=False` method refuses nested writes
+  before database access. Repository calls from a child task, including
+  `asyncio.gather`, refuse the inherited scope as they do under
+  `@transactional`. SQLAlchemy sessions support one task at a time.
+  A manually entered SQL unit of work joins a compatible enlisted session.
+- Mutation dependency tags use enum values for both fields and identities.
+  InMemory refuses writes during a read-only invocation or from a task that
+  does not own the active invocation. MongoDB `IGNORE` propagates a write-concern failure even
+  when its write errors are duplicate identities.
 - MongoDB singleton creates use the ordered bulk insert path. DynamoDB
   singleton batches use conditional `PutItem`.
 - InMemory no longer accepts a `creator` constructor argument. To translate a
@@ -583,6 +595,15 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- An empty SQL patch can read an enlisted session's pending ORM values
+  without autoflushing. SQL bulk returns follow input order and omit skipped
+  rows. A fallback SELECT refreshes values already in the identity map.
+  SQL RETURNING reflects the insert statement's result. Changes made by
+  AFTER INSERT triggers are outside that readback contract.
+- SQL and Mongo session teardown waits through repeated cancellation within
+  one deadline. A close timeout is attached to an existing body error.
+- Repositories assemble mutation events only when their invocation collects them.
 
 - **Mongo:** A transactional unit of work cancelled while its transaction starts
   ends its session. The unit of work holds the session before

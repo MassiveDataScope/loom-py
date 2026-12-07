@@ -20,14 +20,16 @@ class TestRecordOperations:
         )
 
     @pytest.mark.parametrize(
-        "write",
+        ("write", "shape"),
         [
-            pytest.param(lambda repo, cmd: repo.create(cmd), id="single"),
-            pytest.param(lambda repo, cmd: repo.create_many([cmd]), id="singleton"),
+            pytest.param(lambda repo, cmd: repo.create(cmd), lambda row: row, id="single"),
+            pytest.param(
+                lambda repo, cmd: repo.create_many([cmd]), lambda row: (row,), id="singleton"
+            ),
         ],
     )
     async def test_creation_reports_the_stored_row(
-        self, collecting_scope: Any, open_repository: Any, write: Any
+        self, collecting_scope: Any, open_repository: Any, write: Any, shape: Any
     ) -> None:
         async with open_repository(StampedRecord) as repository:
             async with collecting_scope(repository) as scope:
@@ -35,7 +37,8 @@ class TestRecordOperations:
                 result = await write(repository, command)
                 stored = await repository.get_by_id(17)
 
-            assert result in (stored, (stored,))
+            assert (stored.id, stored.label) == (17, "new")
+            assert result == shape(stored)
             assert scope.mutations is not None
             (mutation,) = scope.mutations
             assert (mutation.op, mutation.ids, mutation.changed_fields) == (

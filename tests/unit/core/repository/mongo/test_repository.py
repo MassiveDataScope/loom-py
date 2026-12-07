@@ -700,12 +700,17 @@ class TestCreateManyIgnore:
         [
             ({"writeErrors": [_write_error(0, 11000), _write_error(1, 121)]}, BulkWriteError),
             ({"writeErrors": [], "writeConcernErrors": [{"code": 64}]}, BulkWriteError),
+            (
+                {"writeErrors": [_write_error(0, 11000)], "writeConcernErrors": [{"code": 64}]},
+                BulkWriteError,
+            ),
             ({"writeErrors": [_write_error(1, 11000, key="title")]}, Conflict),
             ({"writeErrors": [{"index": 1, "code": 11000}]}, Conflict),
         ],
         ids=[
             "non-duplicate-error",
             "write-concern-only",
+            "duplicate-with-write-concern-error",
             "secondary-unique-index",
             "unnamed-index",
         ],

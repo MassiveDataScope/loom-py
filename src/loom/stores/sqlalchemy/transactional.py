@@ -15,17 +15,13 @@ from typing import (
 
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import (
-    ForeignSessionError,
     InvalidType,
     PostCommitError,
     StoresNotCommittedError,
-    UndeclaredStoreWrite,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.uow.alone import single_store
-from loom.core.stores.uow.scope import InvocationScope, current_scope
+from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
-from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 
 
@@ -77,10 +73,10 @@ def transactional(
     @wraps(method)
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> T:
         _reject_repository_owner(self)
-        session_manager = _require_session_manager(self)
+        manager = _require_session_manager(self)
         scope = current_scope()
         if scope is not None and not scope.closed:
-            _require_enlisted(scope, session_manager)
+            scope.require_enlisted(manager.store, manager)
             _log.debug(
                 SqlalchemyEvent.TRANSACTION_SESSION_REUSED,
                 extra={
@@ -90,31 +86,36 @@ def transactional(
             )
             return await method(self, *args, **kwargs)
 
-        return await _run_in_own_invocation(self, method, session_manager, args, kwargs)
+        hooks = PostCommitChannel()
+        unit_of_work = SQLAlchemyUnitOfWork(manager)
+        try:
+            async with unit_of_work.invocation(post_commit=hooks) as scope:
+                scope.mutations = []
+                result = await method(self, *args, **kwargs)
+                pending = tuple(scope.mutations)
+                _enqueue_post_commit_hooks(self, pending, hooks)
+        except (PostCommitError, StoresNotCommittedError):
+            raise
+        except Exception:
+            _log.exception(
+                SqlalchemyEvent.TRANSACTION_ROLLED_BACK,
+                extra={
+                    SqlalchemyKey.OWNER: self.__class__.__name__,
+                    SqlalchemyKey.METHOD: method.__name__,
+                },
+            )
+            raise
+        _log.info(
+            SqlalchemyEvent.TRANSACTION_COMMITTED,
+            extra={
+                SqlalchemyKey.OWNER: self.__class__.__name__,
+                SqlalchemyKey.METHOD: method.__name__,
+                SqlalchemyKey.MUTATION_COUNT: len(pending),
+            },
+        )
+        return result
 
     return cast(Callable[Concatenate[Any, P], Awaitable[T]], wrapper)
-
-
-def _require_enlisted(scope: InvocationScope, session_manager: SessionManager) -> None:
-    """Join the participant of ``session_manager``'s store, or refuse.
-
-    Raises:
-        ScopeOwnershipError: Outside the task that owns ``scope``.
-        ForeignSessionError: When another session manager's unit of work
-            holds the store.
-        UndeclaredStoreWrite: When the store is not enlisted in ``scope``, or
-            the running execution did not declare it.
-    """
-    store = session_manager.store
-    if not (scope.frames or store in scope.participants):
-        scope.require_owner()
-    elif scope.participant_for(store, session_manager, write=True) is not None:
-        return
-    enlisted = ", ".join(scope.participants)
-    raise UndeclaredStoreWrite(
-        f"{ForeignSessionError.side(store, session_manager.target)} cannot join this invocation, "
-        + (f"which enlisted only store {enlisted}" if enlisted else "with no store enlisted")
-    )
 
 
 def _reject_repository_owner(owner: Any) -> None:
@@ -135,44 +136,6 @@ def _require_session_manager(owner: Any) -> Any:
             f"with a .session() context manager to use @transactional.",
         )
     return session_manager
-
-
-async def _run_in_own_invocation(
-    owner: Any,
-    method: Callable[..., Awaitable[T]],
-    session_manager: SessionManager,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> T:
-    """Run ``method`` in an invocation of its store alone; the hooks run only if it commits."""
-    hooks = PostCommitChannel()
-    unit_of_work = SQLAlchemyUnitOfWork(session_manager)
-    try:
-        async with single_store(session_manager.store, unit_of_work, post_commit=hooks) as scope:
-            scope.mutations = []
-            result = await method(owner, *args, **kwargs)
-            pending = tuple(scope.mutations)
-            _enqueue_post_commit_hooks(owner, pending, hooks)
-    except (PostCommitError, StoresNotCommittedError):
-        raise
-    except Exception:
-        _log.exception(
-            SqlalchemyEvent.TRANSACTION_ROLLED_BACK,
-            extra={
-                SqlalchemyKey.OWNER: owner.__class__.__name__,
-                SqlalchemyKey.METHOD: method.__name__,
-            },
-        )
-        raise
-    _log.info(
-        SqlalchemyEvent.TRANSACTION_COMMITTED,
-        extra={
-            SqlalchemyKey.OWNER: owner.__class__.__name__,
-            SqlalchemyKey.METHOD: method.__name__,
-            SqlalchemyKey.MUTATION_COUNT: len(pending),
-        },
-    )
-    return result
 
 
 def _enqueue_post_commit_hooks(

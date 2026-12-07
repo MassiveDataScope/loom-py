@@ -30,7 +30,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import itertools
-from collections.abc import AsyncGenerator, Generator, Iterable
+from collections.abc import AsyncGenerator, Callable, Generator, Iterable
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -139,6 +139,31 @@ class InvocationScope:
         """Whether the caller may touch this scope's participants (:meth:`require_owner` passes)."""
         return self._ownership_problem() is None
 
+    async def finish_if_open(self, error: BaseException | None) -> None:
+        """End participants the owner has not already settled."""
+        if not self.participants:
+            self.closed = True
+        elif not self.closed:
+            await self.coordinator.finish(self, error)
+
+    def require_enlisted(self, key: StoreKey, owner: object) -> None:
+        """Check that the current execution can write through an enlisted participant."""
+        self.require_owner()
+        if (self.frames or key in self.participants) and self.participant_for(
+            key, owner, write=True
+        ) is not None:
+            return
+        enlisted = ", ".join(self.participants)
+        raise UndeclaredStoreWrite(
+            f"{ForeignSessionError.side(key, _described(owner))} cannot join this invocation, "
+            + (f"which enlisted only store {enlisted}" if enlisted else "with no store enlisted")
+        )
+
+    def require_writable(self, what: str) -> None:
+        """Refuse a write while a read-only invocation or frame runs."""
+        if self.read_only or (self.frames and self.frames[-1].primary is None):
+            raise UndeclaredStoreWrite(f"{what} is refused: the enclosing execution is read-only")
+
     def refuse_other_identity(self, use_case: str) -> None:
         """Refuse *use_case* running in this writing scope, in its task, as another identity.
 
@@ -206,17 +231,27 @@ class InvocationScope:
                 ForeignSessionError.side(key, participant.physical.target),
             )
         if write:
+            if self.read_only:
+                self.require_writable(
+                    f"a write to {ForeignSessionError.side(key, _described(owner))}"
+                )
             self._require_in_frame(key, owner)
             if participant is not None and record:
                 self.record_write(participant)
         return participant
 
     @staticmethod
-    def record_mutation(event: MutationEvent) -> None:
-        """Record an event when this task owns an invocation collecting mutations."""
+    def require_local_write() -> None:
+        """Check the ownership and write intent of an in-process repository operation."""
         scope = current_scope()
-        if scope is not None and scope.mutations is not None and scope.is_owned_here():
-            scope.mutations.append(event)
+        if scope is not None and not scope.closed:
+            scope.require_owner()
+            scope.require_writable("an in-process write")
+
+    def collect_mutation(self, build: Callable[[], MutationEvent]) -> None:
+        """Build and append an event only when this task owns the enabled collector."""
+        if self.mutations is not None and self.is_owned_here():
+            self.mutations.append(build())
 
     def record_write(self, participant: Participant) -> None:
         """Record a write through ``participant`` for the commit order."""
@@ -296,6 +331,11 @@ class InvocationScope:
                 into.adopt(channel, priority_only=allowed == _PRIORITY_LANE)
             elif error is None:
                 channel.discard_dispatches(log=True)
+
+    def transfer_store_actions(self, into: PostCommitChannel) -> None:
+        """Hand store actions to the caller that still owns their transaction."""
+        for channel in self.store_channels.values():
+            into.adopt(channel)
 
     def owners_of(self, store: StoreKey | None) -> frozenset[StoreKey] | None:
         """Return the stores an action that depends on ``store`` waits for, while this task settles.
@@ -477,10 +517,8 @@ def refuse_write_under_read_only(what: str) -> None:
             read-only execution, or one runs in it now, in any task.
     """
     scope = _scope.get()
-    if scope is None:
-        return
-    if scope.read_only or (scope.frames and scope.frames[-1].primary is None):
-        raise UndeclaredStoreWrite(f"{what} is refused: the enclosing execution is read-only")
+    if scope is not None:
+        scope.require_writable(what)
 
 
 @contextmanager
@@ -542,18 +580,11 @@ async def invocation(
         try:
             yield scope
         except BaseException as exc:
-            await _finish_if_open(scope, exc)
+            await scope.finish_if_open(exc)
             raise
-        await _finish_if_open(scope, None)
+        await scope.finish_if_open(None)
     finally:
         _scope.reset(token)
-
-
-async def _finish_if_open(scope: InvocationScope, error: BaseException | None) -> None:
-    if not scope.participants:
-        scope.closed = True
-    elif not scope.closed:
-        await scope.coordinator.finish(scope, error)
 
 
 def invocation_error(

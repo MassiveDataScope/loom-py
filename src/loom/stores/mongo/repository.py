@@ -277,7 +277,7 @@ class MongoRepository(
     @property
     def entity_name(self) -> str:
         """Model table name, the cache namespace shared with every backend."""
-        return ModelDeclaration(self._model).table_name
+        return self._writes.schema.entity_name
 
     async def get_by_id(self, obj_id: IdT, profile: str = "default") -> OutputT | None:
         """Fetch one entity by primary key."""
@@ -379,6 +379,8 @@ class MongoRepository(
         try:
             await self._collection.insert_many(documents, ordered=False, session=session)
         except BulkWriteError as exc:
+            if exc.details.get("writeConcernErrors"):
+                raise
             skipped = set(self._duplicate_indexes(exc))
             not_skippable = next(
                 (error for error in exc.details["writeErrors"] if not self._is_id_duplicate(error)),

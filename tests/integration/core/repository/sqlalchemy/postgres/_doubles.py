@@ -17,6 +17,7 @@ from loom.core.cache import CachedRepository, GenerationalDependencyResolver
 from loom.core.cache.decorators import cache_query
 from loom.core.command import Command
 from loom.core.engine.post_commit import PostCommitChannel
+from loom.core.errors import ScopeOwnershipError
 from loom.core.model import (
     BaseModel,
     ColumnField,
@@ -28,9 +29,11 @@ from loom.core.model import (
     String,
 )
 from loom.core.stores.repository.mutation import MutationEvent
+from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 
 
 class AcmeBulkSku(BaseModel):
@@ -280,11 +283,14 @@ class TransactionTrace:
         self.events: tuple[MutationEvent, ...] = ()
 
     @transactional
-    async def outer(self, reject: bool) -> None:
+    async def outer(self) -> None:
         await self.repository.create({"id": 1, "code": "outer"})
         await self.inner()
-        if reject:
-            raise RejectedWrite("outer write rejected")
+
+    @transactional
+    async def reject(self) -> None:
+        await self.outer()
+        raise RejectedWrite("outer write rejected")
 
     @transactional
     async def inner(self) -> None:
@@ -305,3 +311,48 @@ class TransactionTrace:
 
     def rolled_back(self, connection: object) -> None:
         self.trace.append("rollback")
+
+
+class DecoratedRepository(SQLAlchemyRepository[AcmeBulkSku, int]):
+    @with_session_scope(write=False)
+    async def write_from_read(self, session: AsyncSession) -> None:
+        await super().create({"id": 1, "code": "read-only"})
+
+    @with_session_scope(write=True)
+    async def write_across_repositories(
+        self, session: AsyncSession, other: SQLAlchemyRepository[AcmeBulkSku, int]
+    ) -> None:
+        await session.execute(insert(self._effective_sa_model).values(id=1, code="direct"))
+        await super().create({"id": 2, "code": "super"})
+        await other.create({"id": 3, "code": "other"})
+        raise RejectedWrite("outer write rejected")
+
+    @with_session_scope(write=True)
+    async def write_in_unit_of_work(self, session: AsyncSession) -> None:
+        async with SQLAlchemyUnitOfWork(self.session_manager) as nested:
+            assert nested.session is session
+            await super().create({"id": 1, "code": "joined"})
+
+    @with_session_scope(write=True)
+    async def fan_out(
+        self, session: AsyncSession, other: SQLAlchemyRepository[AcmeBulkSku, int]
+    ) -> ScopeOwnershipError:
+        (error,) = await asyncio.gather(
+            other.create({"id": 1, "code": "child"}), return_exceptions=True
+        )
+        assert isinstance(error, ScopeOwnershipError)
+        assert current_scope().mutations == []
+        return error
+
+    @with_session_scope(write=True)
+    async def write_cached(
+        self, session: AsyncSession, cached: CachedRepository[AcmeBulkSku, Any, Any, int]
+    ) -> None:
+        await cached.create({"id": 1, "code": "cached"})
+
+    @with_session_scope(write=True)
+    async def reject_cached(
+        self, session: AsyncSession, cached: CachedRepository[AcmeBulkSku, Any, Any, int]
+    ) -> None:
+        await self.write_cached(cached)
+        raise RejectedWrite("outer write rejected")

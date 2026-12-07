@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
@@ -251,23 +251,39 @@ class SessionManager:
                 raise
 
     @asynccontextmanager
-    async def session(self) -> AsyncGenerator[AsyncSession]:
+    async def session(
+        self, *, close: Callable[[AsyncSession], Coroutine[Any, Any, None]] | None = None
+    ) -> AsyncGenerator[AsyncSession]:
         """Yield a scoped async session that is automatically closed on exit.
 
         Outside the invocation's transaction: a session begun while the
         execution holds an elevation keeps that flag until its own
         transaction ends, even after the execution's frame closes.
 
+        Args:
+            close: The unit of work's session cleanup when it owns the transaction.
+
         Yields:
             An ``AsyncSession`` bound to the managed engine.
         """
         session = self._session_factory()
         _log.debug(SqlalchemyEvent.SESSION_OPENED)
+        error: BaseException | None = None
         try:
             yield session
+        except BaseException as exc:
+            error = exc
+            raise
         finally:
-            await run_to_completion(session.close(), timeout=ROLLBACK_TIMEOUT_S)
-            _log.debug(SqlalchemyEvent.SESSION_CLOSED)
+            cleanup = session.close() if close is None else close(session)
+            try:
+                await run_to_completion(cleanup, timeout=ROLLBACK_TIMEOUT_S)
+            except TimeoutError as exc:
+                if error is None:
+                    raise
+                error.add_note(f"Closing the SQLAlchemy session failed: {exc!r}")
+            else:
+                _log.debug(SqlalchemyEvent.SESSION_CLOSED)
 
     async def close(self) -> None:
         """Close the engine and release all pooled connections."""

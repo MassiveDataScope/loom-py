@@ -144,7 +144,7 @@ class DynamoDBRepository(
         Distinct from ``table_name``: several models may share one DynamoDB
         table, but each keeps its own cache namespace.
         """
-        return ModelDeclaration(self._model).table_name
+        return self._writes.schema.entity_name
 
     async def get_by_id(self, obj_id: IdT, profile: str = "default") -> OutputT | None:
         """Fetch one entity by its partition key via ``GetItem``."""

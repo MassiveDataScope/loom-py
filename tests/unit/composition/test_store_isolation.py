@@ -16,11 +16,11 @@ from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.command import Command
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.discovery.base import AppComponents
+from loom.core.errors import ForeignSessionError
 from loom.core.model import BaseModel, ColumnField
 from loom.core.resources import ResourceKind
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import PageParams
-from loom.stores.sqlalchemy.transactional import ForeignSessionError
 from loom.testing import make
 from tests.helpers.composition import composition_project, uow_factory
 

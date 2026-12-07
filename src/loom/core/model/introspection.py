@@ -550,6 +550,17 @@ class ModelDeclaration:
         return table if isinstance(table, str) else None
 
     @property
+    def entity_name(self) -> str:
+        """The cache and mutation namespace, including models without a table."""
+        return self._entity_name(self.model)
+
+    @staticmethod
+    @stored_on_class("__loom_entity_name__")
+    def _entity_name(model: type) -> str:
+        name = ModelDeclaration(model)._own_table_name
+        return model.__name__.lower() if name is None else name
+
+    @property
     def table_name(self) -> str:
         """The model's own table name.
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from types import TracebackType
@@ -25,7 +25,12 @@ from loom.core.stores.uow.scope import (
 
 @asynccontextmanager
 async def single_store(
-    key: StoreKey, unit_of_work: UnitOfWork, *, post_commit: PostCommitChannel | None = None
+    key: StoreKey,
+    unit_of_work: UnitOfWork,
+    *,
+    post_commit: PostCommitChannel | None = None,
+    read_only: bool = False,
+    defer: Callable[[PostCommitChannel], None] | None = None,
 ) -> AsyncGenerator[InvocationScope]:
     """Run ``unit_of_work`` as the only participant of an invocation of its own.
 
@@ -41,6 +46,9 @@ async def single_store(
         unit_of_work: Not yet begun; it is begun on entry.
         post_commit: The channel bound in the block, whose actions run only
             if the invocation succeeded; a new one when omitted.
+        read_only: Whether repository writes are refused in the invocation.
+        defer: Hands settled actions to the caller's transaction instead of
+            delivering them when this invocation returns.
 
     Yields:
         The open scope.
@@ -55,7 +63,7 @@ async def single_store(
     error: BaseException | None = None
     token = PostCommitChannel.bind_channel(unowned)
     try:
-        async with invocation(coordinator) as scope:
+        async with invocation(coordinator, read_only=read_only) as scope:
             scope.post_commit = unowned
             async with scope.frame(Frame(key)):
                 try:
@@ -65,12 +73,22 @@ async def single_store(
             try:
                 outcome = await coordinator.finish(scope, error)
             finally:
-                scope.settle_post_commit(settled, error)
+                if defer is None:
+                    scope.settle_post_commit(settled, error)
+                else:
+                    scope.transfer_store_actions(settled)
+                    if error is None:
+                        settled.adopt(unowned)
         failure = invocation_error(outcome, error or scope.poisoned)
     except BaseException as exc:  # NOSONAR S5754
         failure = exc
     finally:
         PostCommitChannel.reset_channel(token)
+    if defer is not None:
+        defer(settled)
+        if failure is not None:
+            raise failure
+        return
     if failure is None:
         await settled.drain(committed=True)
         return
@@ -88,6 +106,12 @@ class EntersAlone:
     _store: StoreKey
     _alone: AbstractAsyncContextManager[InvocationScope] | None = None
 
+    def invocation(
+        self, *, post_commit: PostCommitChannel | None = None
+    ) -> AbstractAsyncContextManager[InvocationScope]:
+        """Run this unit of work as the only participant in its invocation."""
+        return single_store(self._store, cast("UnitOfWork", self), post_commit=post_commit)
+
     async def __aenter__(self) -> Self:
         """Begin the unit of work as the only participant of an invocation of its own.
 
@@ -99,7 +123,7 @@ class EntersAlone:
                 this transaction would commit on its own, outside the invocation.
         """
         refuse_inside_open_scope(self)
-        alone = single_store(self._store, cast("UnitOfWork", self))
+        alone = self.invocation()
         await alone.__aenter__()
         self._alone = alone
         return self

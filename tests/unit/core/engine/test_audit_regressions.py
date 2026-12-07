@@ -10,6 +10,7 @@ adapter; the map is at the bottom of this file.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 
 import pytest
@@ -44,10 +45,14 @@ class _FakeSession:
     def in_transaction(self) -> bool:
         return False
 
+    async def close(self) -> None:
+        pass
+
 
 class _FakeSessionCM:
-    def __init__(self, log: Log) -> None:
+    def __init__(self, log: Log, close: Callable[[_FakeSession], Awaitable[None]] | None) -> None:
         self._log = log
+        self._close = close
         self.session = _FakeSession(log)
         self.exits = 0
 
@@ -56,6 +61,8 @@ class _FakeSessionCM:
         return self.session
 
     async def __aexit__(self, *args: object) -> None:
+        if self._close is not None:
+            await self._close(self.session)
         self._log("session_cm.exit")
         self.exits += 1
 
@@ -68,14 +75,12 @@ class _FakeSessionManager:
         self.cms: list[_FakeSessionCM] = []
         self.engine = SimpleNamespace(url=make_url("sqlite+aiosqlite://"))
 
-    def session(self) -> _FakeSessionCM:
-        cm = _FakeSessionCM(self._log)
+    def session(
+        self, *, close: Callable[[_FakeSession], Awaitable[None]] | None = None
+    ) -> _FakeSessionCM:
+        cm = _FakeSessionCM(self._log, close)
         self.cms.append(cm)
         return cm
-
-
-def _executor(factory: SQLAlchemyUnitOfWorkFactory) -> UseCaseExecutor:
-    return UseCaseExecutor(UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: factory}))
 
 
 # ---------------------------------------------------------------------------
@@ -88,7 +93,10 @@ class TestF01SessionClosed:
         manager = _FakeSessionManager(log)
         # The fake stands in for the real SessionManager.
         factory = SQLAlchemyUnitOfWorkFactory(manager)  # type: ignore[arg-type]
-        return _executor(factory), manager
+        executor = UseCaseExecutor(
+            UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: factory})
+        )
+        return executor, manager
 
     async def test_commit_path_exits_the_session_once_and_unbinds_everything(self) -> None:
         log = Log()

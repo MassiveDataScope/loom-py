@@ -61,6 +61,7 @@ from loom.core.stores.repository.record import (
     RecordWrites,
     WriteCapabilities,
 )
+from loom.core.stores.uow.scope import InvocationScope
 
 T = TypeVar("T", bound=msgspec.Struct)
 
@@ -135,6 +136,11 @@ class InMemoryRepository(
         self._next_id: int = 1
         self._projection_plans: dict[str, ProjectionPlan | None] = {}
 
+    @property
+    def entity_name(self) -> str:
+        """Model namespace used by mutation events."""
+        return self._writes.schema.entity_name
+
     def seed(self, *entities: T) -> None:
         """Pre-load entities into the store.
 
@@ -174,6 +180,7 @@ class InMemoryRepository(
         self, writes: Sequence[RecordWrite], on_conflict: OnConflict
     ) -> tuple[T, ...]:
         """Store the prepared records after checking the whole batch for collisions."""
+        InvocationScope.require_local_write()
         sequence = count(self._next_id)
         entities = [self._materialize_entity(write, sequence) for write in writes]
         self._next_id = next(sequence)
@@ -186,6 +193,7 @@ class InMemoryRepository(
 
     async def _apply(self, obj_id: Any, write: RecordWrite) -> T | None:
         """Replace decided columns, enforcing the uniqueness of the business key."""
+        InvocationScope.require_local_write()
         store_key = self._key.values_of(obj_id)
         entity = self._store.get(store_key)
         if entity is None:
@@ -216,6 +224,7 @@ class InMemoryRepository(
             ``True`` if the entity existed and was removed, ``False`` if not
             found.
         """
+        InvocationScope.require_local_write()
         removed = self._store.pop(self._key.values_of(obj_id), None)
         if removed is None:
             return False

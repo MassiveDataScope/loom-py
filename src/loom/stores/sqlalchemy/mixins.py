@@ -4,10 +4,11 @@ from abc import abstractmethod
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from itertools import groupby
+from operator import itemgetter
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast
 
 import msgspec
-from sqlalchemy import and_, exists, func, insert, inspect, select, tuple_
+from sqlalchemy import Integer, String, Uuid, and_, exists, func, insert, inspect, select, tuple_
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,7 +39,7 @@ from loom.core.stores.repository.record import (
     RecordWrites,
     WriteCapabilities,
 )
-from loom.core.stores.uow.scope import InvocationScope
+from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import SQL_FILL_EXPRESSIONS, get_compiled, get_compiled_core
@@ -66,7 +67,6 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
     _writes: RecordWrites
     _sa_model: type[Any] | None = None
     _primary_key: PrimaryKey
-    _table_name: str
     _column_field_names: frozenset[str] | None = None
     _json_column_names: frozenset[str] = frozenset()
     _cursor_columns: Mapping[str, Any]
@@ -89,7 +89,6 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         schema = self._writes.schema
         declaration = ModelDeclaration(self.model)
         self._primary_key = schema.primary_key
-        self._table_name = declaration.table_name
         column_fields = schema.columns
         column_field_names = frozenset(column_fields.keys())
         self._column_field_names = column_field_names
@@ -138,7 +137,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
     @property
     def entity_name(self) -> str:
         """Return normalized entity name for mutation tracking."""
-        return self._table_name
+        return self._writes.schema.entity_name
 
     def _id_columns(self) -> tuple[Any, ...]:
         sa_model = self._effective_sa_model
@@ -281,7 +280,9 @@ class SQLAlchemyWriteMixin(
                 objs = []
                 for _, group in groupby(rows, key=frozenset):
                     objs.extend(
-                        await self._insert_returning(scoped_session, statement, list(group))
+                        await self._insert_returning(
+                            scoped_session, statement, list(group), on_conflict
+                        )
                     )
             elif on_conflict is OnConflict.IGNORE:
                 raise UnsupportedQuery(
@@ -295,19 +296,56 @@ class SQLAlchemyWriteMixin(
             return tuple(cast(OutputT, self._to_output(obj)) for obj in objs)
 
     async def _insert_returning(
-        self, session: AsyncSession, statement: Any, rows: list[dict[str, Any]]
+        self,
+        session: AsyncSession,
+        statement: Any,
+        rows: list[dict[str, Any]],
+        on_conflict: OnConflict,
     ) -> list[Any]:
-        """Return rows inserted in chunks, using one DEFAULT VALUES per empty row."""
+        """Correlate RETURNING rows with inputs, omitting rows skipped on conflict.
+
+        Supplied keys stored without coercion serve as insert sentinels.
+        Generated keys use SQLAlchemy's ordered executemany when no rows may
+        be skipped. Otherwise, rows without a stable sentinel execute individually.
+        """
+        model = self._effective_sa_model
+        columns = rows[0].keys()
+        has_keys = all(name in columns for name in self._primary_key.names)
         budget = session.get_bind().dialect.insertmanyvalues_max_parameters
-        size = max(1, budget // len(rows[0])) if rows[0] else 1
+        size = max(1, budget // max(1, len(columns)))
         objs: list[Any] = []
+        if not has_keys and columns and on_conflict is OnConflict.ERROR:
+            statement = statement.returning(model, sort_by_parameter_order=True)
+            for start in range(0, len(rows), size):
+                result = await session.execute(
+                    statement,
+                    rows[start : start + size],
+                    execution_options={"render_nulls": True},
+                )
+                objs.extend(result.scalars())
+            return objs
+
+        statement = statement.returning(model)
+        if not has_keys or not all(
+            isinstance(column.type, (Integer, String, Uuid)) for column in self._id_columns()
+        ):
+            for row in rows:
+                result = await session.execute(statement.values(row))
+                objs.extend(result.scalars())
+            return objs
+
+        key_of = itemgetter(*self._primary_key.names)
         for start in range(0, len(rows), size):
-            result = await session.execute(statement.values(rows[start : start + size]))
-            objs.extend(result.scalars().all())
+            chunk = rows[start : start + size]
+            result = await session.execute(statement.values(chunk))
+            positions: dict[Any, int] = {}
+            for position, row in enumerate(chunk):
+                positions.setdefault(key_of(row), position)
+            objs.extend(sorted(result.scalars(), key=lambda obj: positions[self._key_of(obj)]))
         return objs
 
     def _insert_statement(self, dialect_name: str, on_conflict: OnConflict) -> Any | None:
-        """Return the ``INSERT ... RETURNING`` statement, without values, *on_conflict* uses.
+        """Return the INSERT statement, without values, *on_conflict* uses.
 
         Returns:
             The statement, or ``None`` when *on_conflict* is ``IGNORE`` and the
@@ -317,16 +355,14 @@ class SQLAlchemyWriteMixin(
         ignoring: Any
         match on_conflict, dialect_name:
             case OnConflict.ERROR, _:
-                return insert(sa_model).returning(sa_model)
+                return insert(sa_model)
             case OnConflict.IGNORE, "postgresql":
                 ignoring = postgresql.insert(sa_model)
             case OnConflict.IGNORE, "sqlite":
                 ignoring = sqlite.insert(sa_model)
             case _:
                 return None
-        return ignoring.on_conflict_do_nothing(index_elements=self._id_columns()).returning(
-            sa_model
-        )
+        return ignoring.on_conflict_do_nothing(index_elements=self._id_columns())
 
     async def _insert_and_reselect(
         self, session: AsyncSession, rows: list[dict[str, Any]]
@@ -338,10 +374,21 @@ class SQLAlchemyWriteMixin(
         ids = [self._key_of(obj) for obj in objs]
         columns = self._id_columns()
         key = columns[0] if len(columns) == 1 else tuple_(*columns)
-        result = await session.execute(select(sa_model).where(key.in_(ids)))
+        result = await session.execute(
+            select(sa_model).where(key.in_(ids)).execution_options(populate_existing=True)
+        )
         reselected: list[Any] = list(result.scalars())
         by_id = {self._key_of(obj): obj for obj in reselected}
         return [by_id[obj_id] for obj_id in ids]
+
+    async def _read_unchanged(self, obj_id: IdT) -> OutputT | None:
+        """Read a pending ORM value without flushing the caller's session."""
+        session = self.session_manager.active_session
+        if session is None:
+            return await self.get_by_id(obj_id)
+        with session.no_autoflush:
+            obj = await session.get(self._effective_sa_model, self._id_values(obj_id))
+        return None if obj is None else cast(OutputT, self._to_output(obj))
 
     async def _apply(self, obj_id: IdT, write: RecordWrite) -> OutputT | None:
         """Update decided columns and refresh any ORM instance already in the session."""
@@ -590,17 +637,12 @@ class SQLAlchemyDeleteMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
             obj = await scoped_session.get(sa_model, identity)
             if obj is None:
                 return False
-            tags = self._writes.schema.mutation_tags(self.entity_name, obj, self._key_of(obj))
             await scoped_session.delete(obj)
 
-            InvocationScope.record_mutation(
-                MutationEvent(
-                    entity=self.entity_name,
-                    op="delete",
-                    ids=(obj_id,),
-                    tags=tags,
+            if (scope := current_scope()) is not None:
+                scope.collect_mutation(
+                    lambda: MutationEvent.deleted(self._writes.schema, obj, obj_id)
                 )
-            )
             return True
 
 

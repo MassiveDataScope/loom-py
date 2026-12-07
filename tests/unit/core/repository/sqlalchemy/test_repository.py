@@ -67,7 +67,7 @@ class TestWithSessionScopeDecorator:
         result = await repo.custom_operation(41)
 
         assert result == 42
-        assert session_double.calls == ["flush", "commit"]
+        assert session_double.calls == ["flush", "flush", "commit", "close"]
 
     @pytest.mark.asyncio
     async def test_decorator_uses_explicit_session_without_auto_commit(

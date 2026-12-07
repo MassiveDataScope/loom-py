@@ -11,7 +11,7 @@ that needs a real commit or rollback skips by the adapter's declared
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol, cast
@@ -92,10 +92,12 @@ class CountingSessionManager:
         return current_handle(self.store, self.as_session_manager(), write=False)
 
     @asynccontextmanager
-    async def session(self) -> AsyncIterator[_SessionProxy]:
+    async def session(
+        self, *, close: Callable[[AsyncSession], Coroutine[Any, Any, None]] | None = None
+    ) -> AsyncIterator[_SessionProxy]:
         if self.begin_error is not None:
             raise self.begin_error
-        async with self.inner.session() as session:
+        async with self.inner.session(close=close) as session:
             self.opened += 1
             try:
                 yield _SessionProxy(session, self)

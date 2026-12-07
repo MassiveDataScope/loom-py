@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import Enum
 from functools import partial
 from itertools import chain
 from types import MappingProxyType
@@ -18,7 +16,7 @@ import msgspec
 
 from loom.core.errors import BoundaryValidationError, InvalidUse, InvalidValue
 from loom.core.model.class_store import stored_on_class
-from loom.core.model.convert import to_column_value, to_struct
+from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.inference import Annotation
 from loom.core.model.introspection import ColumnFieldInfo, ModelDeclaration, ModelKeys
@@ -27,7 +25,7 @@ from loom.core.model.types import ColumnType
 from loom.core.stores.repository.capabilities import OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.repository import OutputT
-from loom.core.stores.uow.scope import InvocationScope
+from loom.core.stores.uow.scope import current_scope
 
 UTC_NOW = partial(datetime.now, UTC)
 CLIENT_FILL_GENERATORS: Mapping[StoreFill, Callable[[], Any]] = MappingProxyType(
@@ -123,6 +121,7 @@ class WriteSchema:
     """The write metadata and partial struct compiled once per model."""
 
     model: type[msgspec.Struct]
+    entity_name: str
     columns: Mapping[str, ColumnFieldInfo]
     primary_key: PrimaryKey
     derived: DerivedKey | None
@@ -163,6 +162,7 @@ class WriteSchema:
         )
         return WriteSchema(
             model=model,
+            entity_name=declaration.entity_name,
             columns=MappingProxyType(columns),
             primary_key=primary_key,
             derived=derived,
@@ -183,23 +183,6 @@ class WriteSchema:
             required=frozenset(name for name, info in columns.items() if info.required),
             patch_type=patch_type,
         )
-
-    def mutation_tags(self, entity: str, row: Any, obj_id: Any) -> frozenset[str]:
-        """Build cache dependency tags from the record's column values."""
-        tags = {f"{entity}:list"}
-        if obj_id is not None:
-            tags.add(f"{entity}:id:{obj_id}")
-        for name, info in self.columns.items():
-            value = getattr(row, name, None)
-            if value is None or value is msgspec.UNSET:
-                continue
-            if isinstance(value, Enum):
-                value = value.value
-            if info.is_json:
-                with suppress(TypeError, ValueError):
-                    value = to_column_value(value, json=True)
-            tags.add(f"{entity}:{name}:{value}")
-        return frozenset(tags)
 
     def named_values(self, command: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
         """Read a named command and refuse populated read-only fields or unknown names."""
@@ -422,33 +405,6 @@ class RecordWrites:
             values[name] = self.schema.columns[name].fill_value(fill, generated)
         return RecordWrite(MappingProxyType(values), MappingProxyType(store_fills))
 
-    def record_mutation(
-        self, op: str, rows: Sequence[msgspec.Struct], writes: Sequence[RecordWrite]
-    ) -> None:
-        """Record one event with the returned identities and decided columns."""
-        schema = self.schema
-        declaration = ModelDeclaration(schema.model)
-        entity = (
-            declaration.table_name
-            if declaration.persistible_model is not None
-            else schema.model.__name__.lower()
-        )
-        ids = tuple(schema.primary_key.id_of(row) for row in rows)
-        InvocationScope.record_mutation(
-            MutationEvent(
-                entity=entity,
-                op=op,
-                ids=ids,
-                changed_fields=frozenset().union(*(write.columns for write in writes)),
-                tags=frozenset().union(
-                    *(
-                        schema.mutation_tags(entity, row, obj_id)
-                        for row, obj_id in zip(rows, ids, strict=True)
-                    )
-                ),
-            )
-        )
-
 
 class RecordCreation(ABC, Generic[OutputT]):
     """Create records through a store's bulk insert step."""
@@ -475,8 +431,10 @@ class RecordCreation(ABC, Generic[OutputT]):
         if not writes:
             return ()
         created = await self._insert(writes, on_conflict)
-        if created:
-            self._writes.record_mutation("create", created, writes)
+        if created and (scope := current_scope()) is not None:
+            scope.collect_mutation(
+                lambda: MutationEvent.written(self._writes.schema, "create", created, writes)
+            )
         return created
 
     @abstractmethod
@@ -498,11 +456,18 @@ class RecordUpdate(ABC, Generic[OutputT]):
         """
         write = self._writes.patch(obj_id, data)
         if write.is_empty:
-            return await self.get_by_id(obj_id)
-        updated = await self._apply(obj_id, self._writes.materialize(write))
-        if updated is not None:
-            self._writes.record_mutation("update", (updated,), (write,))
+            return await self._read_unchanged(obj_id)
+        write = self._writes.materialize(write)
+        updated = await self._apply(obj_id, write)
+        if updated is not None and (scope := current_scope()) is not None:
+            scope.collect_mutation(
+                lambda: MutationEvent.written(self._writes.schema, "update", (updated,), (write,))
+            )
         return updated
+
+    async def _read_unchanged(self, obj_id: Any) -> OutputT | None:
+        """Read the current row in response to an empty patch."""
+        return await self.get_by_id(obj_id)
 
     @abstractmethod
     async def get_by_id(self, obj_id: Any, profile: str = "default") -> OutputT | None:

@@ -654,12 +654,15 @@ class _OpaqueWrite(dict[str, Any]):
         raise AssertionError("the wrapper inspected the write command")
 
 
+class _RecordingWidgetRepository(RecordingRepository[AcmeCacheWidget]):
+    model = AcmeCacheWidget
+
+
 class TestCommandForwarding:
     async def test_create_forwards_the_original_command_and_invalidates_by_key(
         self, cache_config: CacheConfig
     ) -> None:
-        recording = RecordingRepository(InMemoryRepository(AcmeCacheWidget))
-        recording.model = AcmeCacheWidget
+        recording = _RecordingWidgetRepository(InMemoryRepository(AcmeCacheWidget))
         backend = CountingCacheStore()
         resolver = _RecordingResolver(backend)
         wrapper = CachedRepository(
@@ -672,7 +675,7 @@ class TestCommandForwarding:
         assert (
             recording.calls[0].arguments["data"] is command,
             [(event.entity, event.ids) for event in resolver.events],
-        ) == (True, [("recordingrepository", (17,))])
+        ) == (True, [("widgets", (17,))])
 
 
 class TestCreateMany:

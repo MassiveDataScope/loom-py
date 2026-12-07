@@ -16,7 +16,7 @@ from loom.core.errors import (
     UndeclaredStoreWrite,
 )
 from loom.core.model import BaseModel, Field, Integer, String
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import OnConflict
 from loom.core.stores.uow.coordinator import NonTransactional, OrderedCommits
 from loom.core.stores.uow.scope import Frame, invocation, invocation_error
@@ -25,9 +25,7 @@ from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from tests.helpers.dynamodb import MotoTable
 from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
 
-from .doubles import Product, ProductCreate, ProductUpdate
-
-AUDIT = StoreKey("audit")
+from .doubles import AUDIT, Product, ProductCreate, ProductUpdate
 
 Write = Callable[[DynamoDBRepository[Any, int]], Awaitable[object]]
 
@@ -50,13 +48,6 @@ WRITES = [
         id="create_many-ignore",
     ),
 ]
-
-
-@pytest.fixture
-def coordinator() -> OrderedCommits:
-    return OrderedCommits(
-        {DEFAULT_STORE: DynamoDBUnitOfWorkFactory(), AUDIT: DynamoDBUnitOfWorkFactory()}
-    )
 
 
 class TestDynamoDBUndeclaredStoreWrite:

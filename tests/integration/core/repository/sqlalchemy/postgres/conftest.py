@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from datetime import timedelta
+from functools import partial
 from typing import Any, cast
 
 import pytest
 from sqlalchemy import MetaData, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.cache import (
@@ -46,6 +47,8 @@ from ._doubles import (
     AcmeBulkSku,
     AcmeBulkTag,
     CreateReading,
+    CreateTag,
+    DecoratedRepository,
     GeneratedRow,
     Measurement,
     NestedWriteRepository,
@@ -184,8 +187,7 @@ def statements(bulk_manager: SessionManager) -> Iterator[list[str]]:
     def _statement(
         conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
     ) -> None:
-        if statement.startswith(("INSERT", "UPDATE", "DELETE")):
-            captured.append(statement)
+        captured.append(statement)
 
     def _begin(conn: Any) -> None:
         captured.append("BEGIN")
@@ -209,6 +211,99 @@ def skus(
     return SQLAlchemyRepository(
         session_manager=bulk_manager, model=AcmeBulkSku, cursor_codec=ephemeral_cursor_codec
     )
+
+
+@pytest.fixture
+def tags(
+    bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[AcmeBulkTag, int]:
+    return SQLAlchemyRepository(bulk_manager, AcmeBulkTag, cursor_codec=ephemeral_cursor_codec)
+
+
+@pytest.fixture
+def generated_rows(
+    bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[GeneratedRow, int]:
+    return SQLAlchemyRepository(bulk_manager, GeneratedRow, cursor_codec=ephemeral_cursor_codec)
+
+
+@pytest.fixture
+def reversed_sku_returning(bulk_manager: SessionManager) -> Iterator[None]:
+    def reorder(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> tuple[str, Any]:
+        if statement.startswith("INSERT INTO loom_it_bulk_skus") and "RETURNING" in statement:
+            statement = f"WITH inserted AS ({statement}) SELECT * FROM inserted ORDER BY id"
+        return statement, parameters
+
+    engine = bulk_manager.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", reorder, retval=True)
+    yield
+    event.remove(engine, "before_cursor_execute", reorder)
+
+
+@pytest.fixture
+async def insert_path(
+    request: pytest.FixtureRequest, bulk_manager: SessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dialect = bulk_manager.engine.dialect
+    match request.param:
+        case "chunked":
+            monkeypatch.setattr(dialect, "insertmanyvalues_max_parameters", 6)
+        case "fallback":
+            async with bulk_manager.engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "CREATE OR REPLACE FUNCTION pg_temp.rewrite_bulk_tag() RETURNS trigger "
+                        "LANGUAGE plpgsql AS $$ "
+                        "BEGIN NEW.label = upper(NEW.label); RETURN NEW; END $$"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "CREATE TRIGGER rewrite_bulk_tag BEFORE INSERT ON loom_it_bulk_tags "
+                        "FOR EACH ROW EXECUTE FUNCTION pg_temp.rewrite_bulk_tag()"
+                    )
+                )
+            monkeypatch.setattr(dialect, "insert_returning", False)
+
+
+@pytest.fixture
+def tag_insert(
+    request: pytest.FixtureRequest, tags: SQLAlchemyRepository[AcmeBulkTag, int]
+) -> Callable[[], Awaitable[tuple[AcmeBulkTag, ...]]]:
+    if isinstance(request.param, CreateTag):
+        data = request.param
+
+        async def create() -> tuple[AcmeBulkTag, ...]:
+            return (await tags.create(data),)
+
+        return create
+    batch, conflict = request.param
+    return partial(tags.create_many, batch, on_conflict=conflict)
+
+
+@pytest.fixture
+def write_owner(
+    request: pytest.FixtureRequest, bulk_manager: SessionManager
+) -> AbstractAsyncContextManager[dict[str, AsyncSession]]:
+    @asynccontextmanager
+    async def enlisted() -> AsyncIterator[dict[str, AsyncSession]]:
+        async with SQLAlchemyUnitOfWork(bulk_manager):
+            yield {}
+
+    @asynccontextmanager
+    async def explicit() -> AsyncIterator[dict[str, AsyncSession]]:
+        async with bulk_manager.session() as caller:
+            yield {"session": caller}
+
+    match request.param:
+        case "enlisted":
+            return enlisted()
+        case "explicit":
+            return explicit()
+        case _:
+            return nullcontext({})
 
 
 @pytest.fixture
@@ -511,3 +606,23 @@ def transaction_trace(
     yield service
     event.remove(engine, "commit", service.committed)
     event.remove(engine, "rollback", service.rolled_back)
+
+
+@pytest.fixture
+def decorated_repository(
+    bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> DecoratedRepository:
+    return DecoratedRepository(bulk_manager, AcmeBulkSku, cursor_codec=ephemeral_cursor_codec)
+
+
+@pytest.fixture
+def cached_skus(
+    decorated_repository: DecoratedRepository, statements: list[str]
+) -> CachedRepository[AcmeBulkSku, Any, Any, int]:
+    cache = CountingCacheStore()
+    return CachedRepository(
+        decorated_repository,
+        config=make(CacheConfig, enabled=True),
+        cache=cache,
+        dependency_resolver=TracedResolver(cache, statements),
+    )

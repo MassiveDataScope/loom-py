@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import math
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
-from typing import Any
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.errors import Conflict, InvalidValue, ScopeOwnershipError
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.repository import CursorCodec, OnConflict
+from loom.core.stores.repository import OnConflict
 from loom.core.stores.uow.alone import single_store
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import get_compiled
@@ -35,63 +35,25 @@ from ._doubles import (
 pytestmark = pytest.mark.integration
 
 
-class TestPostgresCreateManyOrder:
-    @pytest.mark.parametrize("on_conflict", list(OnConflict))
-    async def test_generated_and_explicit_keys_keep_input_order(
-        self,
-        bulk_manager: SessionManager,
-        on_conflict: OnConflict,
-        ephemeral_cursor_codec: CursorCodec,
-        session_probe: SessionProbe,
-    ) -> None:
-        tags: SQLAlchemyRepository[AcmeBulkTag, int] = SQLAlchemyRepository(
-            session_manager=bulk_manager,
-            model=AcmeBulkTag,
-            cursor_codec=ephemeral_cursor_codec,
-        )
-        explicit = 20
-
-        created = await tags.create_many(
-            [
-                make(CreateTag, label="a"),
-                make(CreateTag, label="b", id=explicit),
-                make(CreateTag, label="c"),
-            ],
-            on_conflict=on_conflict,
-        )
-
-        assert [item.label for item in created] == ["a", "b", "c"]
-        assert [item.id for item in created] == [1, 20, 2]
-        assert len(session_probe.closed) == len(session_probe.sessions) == 1
-
-
 class TestPostgresCreateManyIgnore:
     async def test_default_rows_skip_only_the_generated_key_collision(
-        self, bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+        self, generated_rows: SQLAlchemyRepository[GeneratedRow, int]
     ) -> None:
-        rows: SQLAlchemyRepository[GeneratedRow, int] = SQLAlchemyRepository(
-            bulk_manager, GeneratedRow, cursor_codec=ephemeral_cursor_codec
-        )
-        await rows.create({"id": 1})
+        await generated_rows.create({"id": 1})
+        created = await generated_rows.create_many([{}, {}], on_conflict=OnConflict.IGNORE)
 
-        created = await rows.create_many([{}, {}], on_conflict=OnConflict.IGNORE)
-
-        assert ([row.id for row in created], await rows.count()) == ([2], 2)
+        assert ([row.id for row in created], await generated_rows.count()) == ([2], 2)
 
     async def test_default_rows_raise_on_a_secondary_unique_violation(
-        self, bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+        self, generated_rows: SQLAlchemyRepository[GeneratedRow, int]
     ) -> None:
-        rows: SQLAlchemyRepository[GeneratedRow, int] = SQLAlchemyRepository(
-            bulk_manager, GeneratedRow, cursor_codec=ephemeral_cursor_codec
-        )
-
         with pytest.raises(Conflict, match="created_at"):
-            await rows.create_many([{}, {}], on_conflict=OnConflict.IGNORE)
+            await generated_rows.create_many([{}, {}], on_conflict=OnConflict.IGNORE)
 
-        assert await rows.count() == 0
+        assert await generated_rows.count() == 0
 
     async def test_overlapping_keys_insert_only_new_rows_in_input_order(
-        self, skus: SQLAlchemyRepository[AcmeBulkSku, int]
+        self, skus: SQLAlchemyRepository[AcmeBulkSku, int], reversed_sku_returning: None
     ) -> None:
         await skus.create_many([make(CreateSku, id=1, code="a"), make(CreateSku, id=2, code="b")])
 
@@ -146,91 +108,124 @@ class TestPostgresCreateManyIgnore:
         assert await skus.count() == 1
 
 
-class TestPostgresCreateManyChunks:
-    @pytest.mark.parametrize("on_conflict", list(OnConflict))
-    async def test_batch_above_the_chunk_emits_one_insert_per_chunk_in_one_transaction(
-        self,
-        skus: SQLAlchemyRepository[AcmeBulkSku, int],
-        bulk_manager: SessionManager,
-        statements: list[str],
-        monkeypatch: pytest.MonkeyPatch,
-        session_probe: SessionProbe,
-        on_conflict: OnConflict,
-    ) -> None:
-        monkeypatch.setattr(bulk_manager.engine.dialect, "insertmanyvalues_max_parameters", 4)
-        batch = [make(CreateSku, id=key, code=f"c-{key}") for key in (5, 3, 9, 1, 7)]
-
-        created = await skus.create_many(batch, on_conflict=on_conflict)
-
-        inserts = [statement for statement in statements if statement.startswith("INSERT")]
-        assert [item.id for item in created] == [5, 3, 9, 1, 7]
-        assert len(inserts) == math.ceil(len(batch) / 2)
-        assert [s for s in statements if not s.startswith("INSERT")] == ["BEGIN", "COMMIT"]
-        assert len(session_probe.sessions) == len(session_probe.closed) == 1
+_NEW_TAG = make(CreateTag, label="new")
+_MIXED_TAGS = [
+    make(CreateTag, label="a"),
+    make(CreateTag, label="b"),
+    make(CreateTag, label="c", id=20),
+    make(CreateTag, label="d"),
+]
+_CHUNKED_TAGS = [make(CreateTag, id=key, label=f"tag-{key}") for key in (5, 3, 9, 1, 7)]
+_MIXED_RESULT = [(1, "a"), (2, "b"), (20, "c"), (3, "d")]
+_CHUNKED_RESULT = [(5, "tag-5"), (3, "tag-3"), (9, "tag-9"), (1, "tag-1"), (7, "tag-7")]
 
 
 class TestPostgresWriteSessions:
     @pytest.mark.parametrize(
-        ("write", "expected"),
+        ("tag_insert", "insert_path", "expected", "sessions", "returning", "trace"),
         [
-            pytest.param(lambda repo: repo.create({"id": 1, "code": "new"}), 1, id="create"),
             pytest.param(
-                lambda repo: repo.create_many([{"id": 1, "code": "new"}]), 1, id="singleton"
+                _NEW_TAG,
+                "normal",
+                [(1, "new")],
+                1,
+                1,
+                ["BEGIN", "INSERT", "COMMIT"],
+                id="create",
             ),
-            pytest.param(lambda repo: repo.create_many([]), 0, id="empty-batch"),
+            pytest.param(
+                ([_NEW_TAG], OnConflict.ERROR),
+                "normal",
+                [(1, "new")],
+                1,
+                1,
+                ["BEGIN", "INSERT", "COMMIT"],
+                id="singleton",
+            ),
+            pytest.param(([], OnConflict.ERROR), "normal", [], 0, 0, [], id="empty-batch"),
+            pytest.param(
+                make(CreateTag, label="reselected", id=7),
+                "fallback",
+                [(7, "RESELECTED")],
+                1,
+                0,
+                ["BEGIN", "INSERT", "SELECT", "COMMIT"],
+                id="fallback",
+            ),
+            pytest.param(
+                (_MIXED_TAGS, OnConflict.ERROR),
+                "normal",
+                _MIXED_RESULT,
+                1,
+                3,
+                ["BEGIN", "INSERT", "INSERT", "INSERT", "COMMIT"],
+                id="mixed",
+            ),
+            pytest.param(
+                (_MIXED_TAGS, OnConflict.IGNORE),
+                "normal",
+                _MIXED_RESULT,
+                1,
+                4,
+                ["BEGIN", "INSERT", "INSERT", "INSERT", "INSERT", "COMMIT"],
+                id="mixed-ignore",
+            ),
+            pytest.param(
+                (_CHUNKED_TAGS, OnConflict.ERROR),
+                "chunked",
+                _CHUNKED_RESULT,
+                1,
+                3,
+                ["BEGIN", "INSERT", "INSERT", "INSERT", "COMMIT"],
+                id="chunked",
+            ),
+            pytest.param(
+                (_CHUNKED_TAGS, OnConflict.IGNORE),
+                "chunked",
+                _CHUNKED_RESULT,
+                1,
+                3,
+                ["BEGIN", "INSERT", "INSERT", "INSERT", "COMMIT"],
+                id="chunked-ignore",
+            ),
         ],
+        indirect=["tag_insert", "insert_path"],
     )
-    async def test_create_and_singleton_use_one_returning_session(
+    async def test_insert_session_and_readback(
         self,
-        skus: SQLAlchemyRepository[AcmeBulkSku, int],
-        write: Any,
-        expected: int,
+        tag_insert: Callable[[], Awaitable[tuple[AcmeBulkTag, ...]]],
+        insert_path: None,
+        expected: list[tuple[int, str]],
+        sessions: int,
+        returning: int,
+        trace: list[str],
         session_probe: SessionProbe,
         statements: list[str],
     ) -> None:
-        await write(skus)
+        created = await tag_insert()
 
+        assert [(row.id, row.label) for row in created] == expected
+        assert all(isinstance(row.created_at, datetime) for row in created)
         assert (len(session_probe.sessions), session_probe.closed, session_probe.loans) == (
-            expected,
+            sessions,
             session_probe.sessions,
             0,
         )
-        assert sum("RETURNING" in statement for statement in statements) == expected
+        assert [statement.split(maxsplit=1)[0] for statement in statements] == trace
+        assert sum("RETURNING" in statement for statement in statements) == returning
 
     async def test_unencodable_last_item_opens_no_session(
         self,
-        bulk_manager: SessionManager,
-        ephemeral_cursor_codec: CursorCodec,
+        tags: SQLAlchemyRepository[AcmeBulkTag, int],
         session_probe: SessionProbe,
         statements: list[str],
     ) -> None:
-        tags = SQLAlchemyRepository[AcmeBulkTag, int](
-            bulk_manager, AcmeBulkTag, cursor_codec=ephemeral_cursor_codec
-        )
-
         with pytest.raises(TypeError, match="Encoding objects of type object is unsupported"):
             await tags.create_many(
                 [{"label": "valid"}, {"label": "invalid", "attributes": {"value": object()}}]
             )
 
         assert (session_probe.sessions, session_probe.peak, statements) == ([], 0, [])
-
-    async def test_fallback_readback_uses_the_insert_session(
-        self,
-        skus: SQLAlchemyRepository[AcmeBulkSku, int],
-        bulk_manager: SessionManager,
-        session_probe: SessionProbe,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.setattr(bulk_manager.engine.dialect, "insert_returning", False)
-
-        created = await skus.create({"id": 1, "code": "reselected"})
-
-        assert (created.code, len(session_probe.sessions), session_probe.closed) == (
-            "reselected",
-            1,
-            session_probe.sessions,
-        )
 
     async def test_empty_patch_standalone_opens_one_read_only_session(
         self,
@@ -240,29 +235,22 @@ class TestPostgresWriteSessions:
     ) -> None:
         assert await skus.update(1, {}) is None
 
-        assert (len(session_probe.sessions), session_probe.closed, statements) == (
+        assert (len(session_probe.sessions), session_probe.closed) == (
             1,
             session_probe.sessions,
-            ["BEGIN"],
         )
+        assert [statement.split(maxsplit=1)[0] for statement in statements] == ["BEGIN", "SELECT"]
 
-    @pytest.mark.parametrize("owner", ["standalone", "enlisted", "explicit"])
+    @pytest.mark.parametrize("write_owner", ["standalone", "enlisted", "explicit"], indirect=True)
     async def test_nested_create_is_rolled_back_by_the_session_owner(
         self,
         nested_writes: NestedWriteRepository,
-        bulk_manager: SessionManager,
         session_probe: SessionProbe,
-        owner: str,
+        write_owner: AbstractAsyncContextManager[dict[str, AsyncSession]],
     ) -> None:
-        contexts = {
-            "standalone": nullcontext(),
-            "enlisted": SQLAlchemyUnitOfWork(bulk_manager),
-            "explicit": bulk_manager.session(),
-        }
         async with asyncio.timeout(2):
             with pytest.raises(RejectedWrite, match="outer write rejected"):
-                async with contexts[owner] as caller:
-                    options = {"session": caller} if owner == "explicit" else {}
+                async with write_owner as options:
                     await nested_writes.create_then_reject(**options)
 
             assert session_probe.sessions == session_probe.closed
@@ -270,19 +258,18 @@ class TestPostgresWriteSessions:
             assert session_probe.loans == 0
             assert await nested_writes.count() == 0
 
-    @pytest.mark.parametrize("enlisted", [False, True], ids=["standalone", "enlisted"])
+    @pytest.mark.parametrize("write_owner", ["standalone", "enlisted"], indirect=True)
     async def test_second_cancellation_cannot_abandon_close(
         self,
         skus: SQLAlchemyRepository[AcmeBulkSku, int],
-        bulk_manager: SessionManager,
         session_probe: SessionProbe,
-        enlisted: bool,
+        write_owner: AbstractAsyncContextManager[dict[str, AsyncSession]],
     ) -> None:
         session_probe.pause_write = True
         session_probe.allow_close.clear()
 
         async def write() -> None:
-            async with SQLAlchemyUnitOfWork(bulk_manager) if enlisted else nullcontext():
+            async with write_owner:
                 await skus.create({"id": 1, "code": "cancelled"})
 
         async with asyncio.timeout(5):
@@ -311,6 +298,11 @@ class TestPostgresWriteSessions:
     ) -> None:
         async with single_store(DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)) as scope:
             await skus.create({"id": 1, "code": "uncommitted"})
+            session = bulk_manager.active_session
+            assert session is not None
+            obj = await session.get(get_compiled(AcmeBulkSku), 1)
+            assert obj is not None
+            obj.code = "pending"
             scope.mutations = []
             statements.clear()
 
@@ -324,17 +316,14 @@ class TestPostgresWriteSessions:
                 statements,
                 scope.mutations,
                 session_probe.loans,
-            ) == ("uncommitted", 1, [], [], [], 1)
+            ) == ("pending", 1, [], [], [], 1)
 
     async def test_update_refreshes_the_existing_orm_instance(
         self,
         bulk_manager: SessionManager,
-        ephemeral_cursor_codec: CursorCodec,
+        tags: SQLAlchemyRepository[AcmeBulkTag, int],
         session_probe: SessionProbe,
     ) -> None:
-        tags = SQLAlchemyRepository[AcmeBulkTag, int](
-            bulk_manager, AcmeBulkTag, cursor_codec=ephemeral_cursor_codec
-        )
         async with SQLAlchemyUnitOfWork(bulk_manager) as uow:
             created = await tags.create({"label": "original"})
             session = uow.session
@@ -391,31 +380,19 @@ class TestPostgresWriteSessions:
 
 
 class TestPostgresMutationDelivery:
-    @pytest.mark.parametrize(
-        ("reject", "expected"),
-        [
-            pytest.param(
-                False, ["commit", "cache", "cache", "publish", "hook", "tagged-cache"], id="commit"
-            ),
-            pytest.param(True, ["rollback"], id="rollback"),
-        ],
-    )
-    async def test_nested_transactions_deliver_in_commit_order(
-        self, transaction_trace: TransactionTrace, reject: bool, expected: list[str]
-    ) -> None:
-        outcome = (
-            pytest.raises(RejectedWrite, match="outer write rejected") if reject else nullcontext()
-        )
-        with outcome:
-            await transaction_trace.outer(reject)
-
-        assert transaction_trace.trace == expected
-
-    async def test_hook_receives_tags_from_returned_rows(
+    async def test_nested_transactions_deliver_tags_in_commit_order(
         self, transaction_trace: TransactionTrace
     ) -> None:
-        await transaction_trace.outer(False)
+        await transaction_trace.outer()
 
+        assert transaction_trace.trace == [
+            "commit",
+            "cache",
+            "cache",
+            "publish",
+            "hook",
+            "tagged-cache",
+        ]
         assert [event.tags for event in transaction_trace.events] == [
             frozenset(
                 {"loom_it_bulk_skus:list", "loom_it_bulk_skus:id:1", "loom_it_bulk_skus:code:outer"}
@@ -424,3 +401,11 @@ class TestPostgresMutationDelivery:
                 {"loom_it_bulk_skus:list", "loom_it_bulk_skus:id:2", "loom_it_bulk_skus:code:inner"}
             ),
         ]
+
+    async def test_nested_transactions_discard_delivery_on_rollback(
+        self, transaction_trace: TransactionTrace
+    ) -> None:
+        with pytest.raises(RejectedWrite, match="outer write rejected"):
+            await transaction_trace.reject()
+
+        assert transaction_trace.trace == ["rollback"]
