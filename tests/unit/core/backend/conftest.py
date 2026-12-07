@@ -312,7 +312,7 @@ async def unscoped_group(seeded_relations: _doubles.SeededRelations) -> None:
 
 @pytest.fixture
 def approver_relations() -> tuple[RelationResolver, ...]:
-    compilation = SqlCompilation()
+    compilation = SqlCompilation.for_metadata(MetaData())
     compilation.compile_model(_doubles.Customer)
     request = compilation.compile_model(_doubles.Request).__table__
     request.append_constraint(ForeignKeyConstraint(["approver_id"], ["customers.alternate_id"]))

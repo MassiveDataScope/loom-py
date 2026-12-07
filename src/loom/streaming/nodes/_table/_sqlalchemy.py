@@ -54,7 +54,7 @@ class _SQLAlchemyTablePartition:
     ) -> None:
         self._bridge = bridge
         self._session_manager = session_manager
-        self._table = SqlCompilation().sa_table_for(payload_type, settings.table)
+        self._table = SqlCompilation.sa_table_for(payload_type, settings.table)
         self._chunk_size = settings.chunk_size
         self._buffer_policy = settings.buffer_policy
         self._buffer: deque[tuple[dict[str, Any], int]] = deque()

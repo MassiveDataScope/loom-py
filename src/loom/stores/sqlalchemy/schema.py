@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from inspect import getattr_static
 from itertools import chain
@@ -114,49 +114,39 @@ SQL_FILL_EXPRESSIONS = {
 }
 
 
+@dataclass(slots=True, eq=False)
 class SqlCompilation:
     """Own the compiled mappings and read plans for one SQLAlchemy metadata."""
 
     metadata: MetaData
-    compiled: dict[type, Any]
-    model_tables: dict[type, Table]
-    models: dict[str, type]
-    core: dict[type, CoreModel]
-    scoped: ScopedTables
-    audited: dict[tuple[str | None, str], AuditedTable]
-    registries: list[sa_registry]
-    _compiling: bool
+    compiled: dict[type, Any] = field(default_factory=dict)
+    model_tables: dict[type, Table] = field(default_factory=dict)
+    models: dict[str, type] = field(default_factory=dict)
+    core: dict[type, CoreModel] = field(default_factory=dict)
+    scoped: ScopedTables = field(default_factory=ScopedTables)
+    audited: dict[tuple[str | None, str], AuditedTable] = field(default_factory=dict)
+    registries: list[sa_registry] = field(default_factory=list)
+    _compiling: bool = field(default=False, init=False)
 
-    def __new__(cls, metadata: MetaData | None = None) -> SqlCompilation:
-        """Return the compiler attached to metadata, creating it on first use."""
-        metadata = MetaData() if metadata is None else metadata
-        if (existing := metadata.info.get(_COMPILATION_KEY)) is not None:
+    @classmethod
+    def for_metadata(cls, metadata: MetaData) -> SqlCompilation:
+        """Return the compilation attached to metadata, attaching a new one on first use."""
+        info = metadata.info
+        if (existing := info.get(_COMPILATION_KEY)) is not None:
             return cast(SqlCompilation, existing)
-
-        self = super().__new__(cls)
-        self.metadata = metadata
-        self.compiled = {}
-        self.model_tables = {}
-        self.models = {}
-        self.core = {}
-        self.scoped = ScopedTables()
-        self.audited = {}
-        self.registries = []
-        self._compiling = False
-        return cast(SqlCompilation, metadata.info.setdefault(_COMPILATION_KEY, self))
+        return cast(SqlCompilation, info.setdefault(_COMPILATION_KEY, cls(metadata)))
 
     @contextmanager
     def _batch(self) -> Generator[SqlCompilation, None, None]:
-        candidate = object.__new__(type(self))
-        candidate.metadata = self.metadata
-        candidate.compiled = self.compiled.copy()
-        candidate.model_tables = self.model_tables.copy()
-        candidate.models = self.models.copy()
-        candidate.core = self.core.copy()
-        candidate.scoped = self.scoped
-        candidate.audited = self.audited.copy()
-        candidate.registries = []
-        candidate._compiling = False
+        candidate = replace(
+            self,
+            compiled=self.compiled.copy(),
+            model_tables=self.model_tables.copy(),
+            models=self.models.copy(),
+            core=self.core.copy(),
+            audited=self.audited.copy(),
+            registries=[],
+        )
         table_names = set(self.metadata.tables)
         self._compiling = True
         try:
@@ -519,7 +509,8 @@ class SqlCompilation:
                 table, schema=schema, scoped=scoped, privileges=declaration.privileges
             )
 
-    def sa_table_for(self, struct_cls: type, name: str) -> Table:
+    @classmethod
+    def sa_table_for(cls, struct_cls: type, name: str) -> Table:
         """Return a Core ``Table`` named *name* whose columns are those of *struct_cls*.
 
         Each column has the type :func:`compile_model` gives the field; keys,
@@ -533,11 +524,11 @@ class SqlCompilation:
                 ``Literal`` or other type with no inferred column and no declared one.
         """
         column_fields = ModelDeclaration(struct_cls).column_fields
-        self._refuse_undeclared_column_types(struct_cls, column_fields)
+        cls._refuse_undeclared_column_types(struct_cls, column_fields)
         columns = [
             Column(
                 field_name,
-                self._build_sa_column_type(cast(ColumnType, info.column_type)),
+                cls._build_sa_column_type(cast(ColumnType, info.column_type)),
                 info={COLUMN_TYPE_INFO: info.column_type},
             )
             for field_name, info in column_fields.items()
@@ -565,12 +556,13 @@ class SqlCompilation:
                     "or store a str, int or Decimal and convert it in the domain"
                 )
 
-    def _build_sa_column_type(self, col_type: ColumnType) -> Any:
+    @staticmethod
+    def _build_sa_column_type(col_type: ColumnType) -> Any:
         sa_type_cls = _SA_TYPE_MAP.get(col_type.kind)
         if sa_type_cls is None:
             raise InvalidValue(f"Unsupported column type: {col_type.kind}")
         args = tuple(
-            self._build_sa_column_type(arg) if isinstance(arg, ColumnType) else arg
+            SqlCompilation._build_sa_column_type(arg) if isinstance(arg, ColumnType) else arg
             for arg in col_type.args
         )
         return sa_type_cls(*args, **dict(col_type.kwargs))
@@ -763,11 +755,11 @@ class _Keep(Enum):
 _KEEP_CONVENTION: Final = _Keep.CONVENTION
 
 
-_shared = SqlCompilation()
+_shared = SqlCompilation.for_metadata(MetaData())
 
 
 def _compilation_for(metadata: MetaData | None) -> SqlCompilation:
-    return _shared if metadata is None else SqlCompilation(metadata)
+    return _shared if metadata is None else SqlCompilation.for_metadata(metadata)
 
 
 def scoped_tables(metadata: MetaData | None = None) -> ScopedTables:
