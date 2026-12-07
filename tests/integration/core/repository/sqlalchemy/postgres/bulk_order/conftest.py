@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from sqlalchemy import MetaData, event
 
-from loom.core.model import BaseModel, ColumnField, Numeric, Postgres
+from loom.core.model import BaseModel, ColumnField, Numeric
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all
@@ -35,20 +35,6 @@ class PricedRow(BaseModel):
     label: str = ColumnField()
 
 
-class AddressedRow(BaseModel):
-    __tablename__ = "loom_it_bulk_address"
-
-    address: str = ColumnField(Postgres.INET, primary_key=True)
-    label: str = ColumnField()
-
-
-class IndexedRow(BaseModel):
-    __tablename__ = "loom_it_bulk_indexed"
-
-    document: str = ColumnField(Postgres.TSVECTOR, primary_key=True)
-    label: str = ColumnField()
-
-
 @pytest.fixture
 def insert_uri(request: pytest.FixtureRequest) -> str | None:
     backend, _ = request.node.callspec.params["bulk_insert"]
@@ -64,8 +50,6 @@ async def bulk_insert(
         "date": DatedRow,
         "composite": NumberedDateRow,
         "numeric": PricedRow,
-        "inet": AddressedRow,
-        "tsvector": IndexedRow,
     }[key]
     metadata = MetaData()
     compile_all(model, metadata=metadata)

@@ -12,6 +12,8 @@
   name use the model declaration's namespace. `InvocationScope.collect_mutation`
   accepts an event builder and runs it only for an active collector.
 - SQLAlchemy singleton creates use the bulk INSERT and readback strategy.
+- SQLAlchemy propagates ordered INSERT sentinel mismatches. Declare primary-key
+  column types that preserve their bound values on readback.
 - Mutation dependency tags use enum values for both scalar fields and
   identities. JSON, array, and text-search columns produce no column tags.
   InMemory refuses writes during a read-only invocation or from a task that
@@ -581,10 +583,10 @@
 
 ## Changed
 
-- SQLAlchemy bulk creates use ordered insertmanyvalues for stable supplied keys,
-  including date and composite keys, and for generated keys where the dialect
-  can correlate them. Supplied-key conflict skipping remains batched. Keys
-  that change on database readback use single-row pages to preserve order.
+- SQLAlchemy orders supported bulk creates with ordered insertmanyvalues.
+  Supplied-key conflict skipping correlates returned keys within each VALUES
+  chunk. SQLite is intended for development and tests. SQLAlchemy may issue
+  one INSERT per row on SQLite autoincrement tables, even with supplied IDs.
 
 - **rest:** a Lambda function no longer reports REST compilation errors at startup for an
   interface it does not serve. The function serving that interface reports its compilation errors;

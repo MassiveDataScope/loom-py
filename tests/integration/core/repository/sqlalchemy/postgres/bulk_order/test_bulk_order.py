@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import InvalidRequestError
 
 from loom.core.stores.repository import OnConflict
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -43,53 +44,19 @@ class TestDatedBulkInsert:
         assert (len(statements), [row.label for row in created]) == (1, expected)
 
 
-_ROUNDED_PRICES = (Decimal("3.005"), Decimal("1.005"))
-
-
-class TestNormalizedBulkInsert:
+class TestBulkInsertSentinels:
     @pytest.mark.parametrize(
-        ("bulk_insert", "key", "values"),
-        [
-            pytest.param(
-                ("postgresql", "numeric"),
-                "price",
-                _ROUNDED_PRICES,
-                id="postgres-numeric",
-            ),
-            pytest.param(
-                ("sqlite", "numeric"),
-                "price",
-                _ROUNDED_PRICES,
-                id="sqlite-numeric",
-            ),
-            pytest.param(
-                ("postgresql", "inet"),
-                "address",
-                ("192.0.2.3", "192.0.2.1"),
-                id="postgres-inet",
-            ),
-            pytest.param(
-                ("postgresql", "tsvector"),
-                "document",
-                ("first", "last"),
-                id="postgres-tsvector",
-            ),
-        ],
-        indirect=["bulk_insert"],
+        "bulk_insert", [pytest.param(("postgresql", "numeric"), id="postgres")], indirect=True
     )
-    @pytest.mark.parametrize("mode", [OnConflict.ERROR, OnConflict.IGNORE], ids=["error", "ignore"])
-    async def test_preserves_order_when_readback_changes_keys(
-        self,
-        bulk_insert: tuple[SQLAlchemyRepository[Any, Any], list[str]],
-        key: str,
-        values: tuple[object, object],
-        mode: OnConflict,
+    async def test_propagates_unmatched_sentinel(
+        self, bulk_insert: tuple[SQLAlchemyRepository[Any, Any], list[str]]
     ) -> None:
         repository, _ = bulk_insert
 
-        created = await repository.create_many(
-            [{key: values[0], "label": "first"}, {key: values[1], "label": "last"}],
-            on_conflict=mode,
-        )
-
-        assert [row.label for row in created] == ["first", "last"]
+        with pytest.raises(InvalidRequestError, match="sentinel"):
+            await repository.create_many(
+                [
+                    {"price": Decimal("3.005"), "label": "first"},
+                    {"price": Decimal("1.005"), "label": "last"},
+                ]
+            )

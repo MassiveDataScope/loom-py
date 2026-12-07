@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import math
-
 import msgspec
 import pytest
 
@@ -41,7 +39,7 @@ class TestCreateMany:
         assert created == ()
         assert statements == []
 
-    async def test_inserts_every_row_in_one_statement(
+    async def test_inserts_every_row_with_explicit_rowids(
         self, item_repository: SQLAlchemyRepository[_Item, int], statements: list[str]
     ) -> None:
         await item_repository.create_many(
@@ -49,7 +47,7 @@ class TestCreateMany:
         )
 
         inserts = [statement for statement in statements if statement.startswith("INSERT")]
-        assert len(inserts) == 1
+        assert len(inserts) == 5
         assert await item_repository.count() == 5
 
     async def test_falls_back_to_reselect_when_dialect_lacks_returning(
@@ -105,7 +103,7 @@ class TestCreateMany:
         stored = await item_repository.get_by_id(created[1].id)
         assert stored is not None
         assert stored.token == created[1].token
-        assert sum(statement.startswith("INSERT") for statement in statements) == 1
+        assert sum(statement.startswith("INSERT") for statement in statements) == 2
 
     async def test_server_timestamp_applies_to_both_rows(
         self, item_repository: SQLAlchemyRepository[_Item, int], statements: list[str]
@@ -219,13 +217,16 @@ class TestCreateManyChunks:
             * 2
         )
 
-    @pytest.mark.parametrize("on_conflict", list(OnConflict))
     @pytest.mark.parametrize(
-        ("budget", "rows_per_statement"),
-        [(2 * _COLUMNS, 2), (1, 1)],
-        ids=["two-rows", "below-one-row"],
+        ("on_conflict", "budget", "insert_count"),
+        [
+            pytest.param(OnConflict.ERROR, 2 * _COLUMNS, 5, id="ordered-rowids"),
+            pytest.param(OnConflict.ERROR, 1, 5, id="ordered-below-one-row"),
+            pytest.param(OnConflict.IGNORE, 2 * _COLUMNS, 3, id="ignore-two-rows"),
+            pytest.param(OnConflict.IGNORE, 1, 5, id="ignore-below-one-row"),
+        ],
     )
-    async def test_batch_above_the_chunk_emits_one_insert_per_chunk_in_one_transaction(
+    async def test_inserts_in_order_within_one_transaction(
         self,
         item_repository: SQLAlchemyRepository[_Item, int],
         bulk_session_manager: SessionManager,
@@ -234,7 +235,7 @@ class TestCreateManyChunks:
         monkeypatch: pytest.MonkeyPatch,
         on_conflict: OnConflict,
         budget: int,
-        rows_per_statement: int,
+        insert_count: int,
     ) -> None:
         monkeypatch.setattr(
             bulk_session_manager.engine.dialect, "insertmanyvalues_max_parameters", budget
@@ -244,5 +245,5 @@ class TestCreateManyChunks:
         created = await item_repository.create_many(batch, on_conflict=on_conflict)
 
         assert [item.id for item in created] == [5, 3, 9, 1, 7]
-        assert len(statements) == math.ceil(len(batch) / rows_per_statement)
+        assert len(statements) == insert_count
         assert transactions == ["BEGIN", "COMMIT"]
