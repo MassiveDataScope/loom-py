@@ -32,13 +32,16 @@ from loom.core.stores.repository import (
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.record import (
     CLIENT_FILL_GENERATORS,
+    RecordCreation,
+    RecordUpdate,
+    RecordWrite,
     RecordWrites,
     WriteCapabilities,
 )
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import SQL_FILL_EXPRESSIONS, get_compiled, get_compiled_core
-from loom.stores.sqlalchemy.transactional import record_mutation
 from loom.stores.sqlalchemy.values import (
     to_comparison_value,
 )
@@ -68,7 +71,6 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
     _json_column_names: frozenset[str] = frozenset()
     _cursor_columns: Mapping[str, Any]
     _output_column_keys: tuple[str, ...] | None = None
-    _all_sa_column_keys: tuple[str, ...] | None = None
     _output_sa_columns: tuple[Any, ...] | None = None
     _core_model: Any | None = None
     _relations_cache: dict[str, Any] | None = None
@@ -107,7 +109,6 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         self._output_column_keys = tuple(
             col.key for col in sa_mapper.column_attrs if col.key in column_field_names
         )
-        self._all_sa_column_keys = tuple(col.key for col in sa_mapper.column_attrs)
         self._output_sa_columns = tuple(getattr(sa, key) for key in self._output_column_keys)
 
     @property
@@ -130,7 +131,9 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
             InvalidValue: If the input is invalid for creation.
         """
         write = self._writes.creation(data)
-        return self._effective_sa_model(**self._encode_columns(self._writes.materialize(write)))
+        return self._effective_sa_model(
+            **self._encode_columns(self._writes.materialize(write).values)
+        )
 
     @property
     def entity_name(self) -> str:
@@ -247,22 +250,6 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         """Build output from a cached dict payload."""
         return msgspec.convert(dict(payload), type=self.model)
 
-    def _mutation_tags(self, obj: Any) -> frozenset[str]:
-        table_name = self._table_name
-        obj_id = self._key_of(obj)
-        tags: set[str] = {f"{table_name}:list"}
-        if obj_id is not None:
-            tags.add(f"{table_name}:id:{obj_id}")
-
-        column_keys = self._all_sa_column_keys
-        if column_keys is None:
-            column_keys = tuple(col.key for col in inspect(obj).mapper.column_attrs)
-        for key in column_keys:
-            value = getattr(obj, key, None)
-            if value is not None:
-                tags.add(f"{table_name}:{key}:{value}")
-        return frozenset(tags)
-
     @abstractmethod
     def _session_scope(
         self, session: AsyncSession | None = None, *, write: bool
@@ -273,65 +260,16 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         """
 
 
-class SQLAlchemyCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
-    """Mixin providing the ``create`` operation for SQLAlchemy repositories."""
+class SQLAlchemyWriteMixin(
+    SQLAlchemyContextMixin[OutputT, IdT], RecordCreation[OutputT], RecordUpdate[OutputT]
+):
+    """Apply prepared record writes in a single SQLAlchemy session."""
 
-    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
-        """Persist one entity and return its output struct."""
-        write = self._writes.creation(data)
-        obj = self._effective_sa_model(**self._encode_columns(self._writes.materialize(write)))
-        async with self._session_scope(write=True) as scoped_session:
-            scoped_session.add(obj)
-            await scoped_session.flush()
-            await scoped_session.refresh(obj)
-
-            record_mutation(
-                MutationEvent(
-                    entity=self.entity_name,
-                    op="create",
-                    ids=(self._key_of(obj),),
-                    changed_fields=frozenset(write.values),
-                    tags=self._mutation_tags(obj),
-                )
-            )
-            return cast(OutputT, self._to_output(obj))
-
-
-class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
-    """Mixin providing the ``create_many`` operation for SQLAlchemy repositories."""
-
-    async def create_many(
-        self,
-        data: Sequence[msgspec.Struct | Mapping[str, Any]],
-        *,
-        on_conflict: OnConflict = OnConflict.ERROR,
+    async def _insert(
+        self, writes: Sequence[RecordWrite], on_conflict: OnConflict
     ) -> tuple[OutputT, ...]:
-        """Validate the entire batch and persist it in one transaction.
-
-        Rows with the same adjacent column shape share an INSERT, preserving
-        input order and allowing each omitted destination value to fill. With
-        ``IGNORE``, an existing primary key is skipped.
-
-        Args:
-            data: Commands to persist.
-            on_conflict: Whether an existing primary key raises or is skipped.
-
-        Returns:
-            The inserted output structs in input order: one per input with
-            ``ERROR``, only the inserted rows with ``IGNORE``.
-
-        Raises:
-            Conflict: On a constraint violation, including an existing
-                primary key with ``ERROR``.
-            UnsupportedQuery: With ``IGNORE``, on a dialect other than
-                PostgreSQL and SQLite or on a dialect without RETURNING.
-        """
-        rows = [
-            self._encode_columns(self._writes.materialize(self._writes.creation(item)))
-            for item in data
-        ]
-        if not rows:
-            return ()
+        """Insert adjacent rows of the same column shape together, in input order."""
+        rows = [self._encode_columns(write.values) for write in writes]
         async with self._session_scope(write=True) as scoped_session:
             dialect = scoped_session.get_bind().dialect
             statement = (
@@ -354,8 +292,6 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
                 )
             else:
                 objs = await self._insert_and_reselect(scoped_session, rows)
-            if objs:
-                self._record_bulk_create(objs, rows)
             return tuple(cast(OutputT, self._to_output(obj)) for obj in objs)
 
     async def _insert_returning(
@@ -407,16 +343,28 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
         by_id = {self._key_of(obj): obj for obj in reselected}
         return [by_id[obj_id] for obj_id in ids]
 
-    def _record_bulk_create(self, objs: list[Any], rows: list[dict[str, Any]]) -> None:
-        record_mutation(
-            MutationEvent(
-                entity=self.entity_name,
-                op="create",
-                ids=tuple(self._key_of(obj) for obj in objs),
-                changed_fields=frozenset(key for row in rows for key in row),
-                tags=frozenset().union(*(self._mutation_tags(obj) for obj in objs)),
+    async def _apply(self, obj_id: IdT, write: RecordWrite) -> OutputT | None:
+        """Update decided columns and refresh any ORM instance already in the session."""
+        values = self._encode_columns(write.values)
+        async with self._session_scope(write=True) as scoped_session:
+            sa_model = self._effective_sa_model
+            stmt = (
+                sa_update(sa_model)
+                .where(self._id_clause(obj_id))
+                .values(
+                    {
+                        **values,
+                        **{
+                            name: SQL_FILL_EXPRESSIONS[fill]()
+                            for name, fill in write.store_fills.items()
+                        },
+                    }
+                )
+                .returning(sa_model)
+                .execution_options(synchronize_session=False, populate_existing=True)
             )
-        )
+            obj = (await scoped_session.execute(stmt)).scalars().one_or_none()
+            return None if obj is None else cast(OutputT, self._to_output(obj))
 
 
 class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
@@ -631,67 +579,6 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
             return int(result.scalar() or 0)
 
 
-class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
-    """Mixin providing the ``update`` operation for SQLAlchemy repositories."""
-
-    async def update(self, obj_id: IdT, data: msgspec.Struct | Mapping[str, Any]) -> OutputT | None:
-        """Apply partial updates using UPDATE RETURNING and return the updated output struct.
-
-        Executes a single round-trip ``UPDATE ... RETURNING`` statement instead of
-        a ``SELECT`` followed by a ``flush``.  Server-side ``onupdate`` expressions
-        (e.g. ``updated_at = func.now()``) are included automatically.
-
-        Args:
-            obj_id: Primary key of the entity to update; a tuple of every key
-                value, in key order, when the key is composite.
-            data: Named struct or mapping carrying the partial update.
-
-        Returns:
-            The updated entity output struct, or ``None`` if not found.
-
-        Raises:
-            InvalidUse: If the key is composite and *obj_id* does not hold
-                every key value, or if the patch writes an unknown or fixed field.
-            InvalidValue: If a supplied value violates the column contract.
-        """
-        write = self._writes.patch(obj_id, data)
-        values = self._encode_columns(write.values)
-        async with self._session_scope(write=True) as scoped_session:
-            sa_model = self._effective_sa_model
-            if write.is_empty:
-                raw = await scoped_session.get(sa_model, self._id_values(obj_id))
-                return cast(OutputT, self._to_output(raw)) if raw is not None else None
-
-            stmt = (
-                sa_update(sa_model)
-                .where(self._id_clause(obj_id))
-                .values(
-                    {
-                        **values,
-                        **{
-                            name: SQL_FILL_EXPRESSIONS[fill]()
-                            for name, fill in write.store_fills.items()
-                        },
-                    }
-                )
-                .returning(sa_model)
-                .execution_options(synchronize_session=False, populate_existing=True)
-            )
-            obj = (await scoped_session.execute(stmt)).scalars().one_or_none()
-            if obj is None:
-                return None
-            record_mutation(
-                MutationEvent(
-                    entity=self.entity_name,
-                    op="update",
-                    ids=(obj_id,),
-                    changed_fields=frozenset(values.keys()),
-                    tags=self._mutation_tags(obj),
-                )
-            )
-            return cast(OutputT, self._to_output(obj))
-
-
 class SQLAlchemyDeleteMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT, IdT]):
     """Mixin providing the ``delete`` operation for SQLAlchemy repositories."""
 
@@ -703,10 +590,10 @@ class SQLAlchemyDeleteMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
             obj = await scoped_session.get(sa_model, identity)
             if obj is None:
                 return False
-            tags = self._mutation_tags(obj)
+            tags = self._writes.schema.mutation_tags(self.entity_name, obj, self._key_of(obj))
             await scoped_session.delete(obj)
 
-            record_mutation(
+            InvocationScope.record_mutation(
                 MutationEvent(
                     entity=self.entity_name,
                     op="delete",

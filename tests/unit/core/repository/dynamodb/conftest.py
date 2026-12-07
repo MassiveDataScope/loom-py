@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, NoReturn
 from uuid import UUID
@@ -15,7 +16,7 @@ from loom.stores.dynamodb.repository import DynamoDBRepository
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 
-from .doubles import Badge, Product, RegistryContainer
+from .doubles import Badge, OverlappingPuts, Product, RegistryContainer
 
 
 @pytest.fixture
@@ -98,3 +99,10 @@ def recording_repository() -> tuple[DynamoDBRepository[Product, int], list[dict[
         transact_write_items=lambda **kwargs: calls.append(kwargs),
     )
     return DynamoDBRepository(client, "products", Product), calls
+
+
+@pytest.fixture
+def concurrent_puts() -> Iterator[tuple[DynamoDBRepository[Product, int], OverlappingPuts]]:
+    client = OverlappingPuts()
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        yield DynamoDBRepository(client, "products", Product, executor=workers), client

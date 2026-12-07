@@ -11,7 +11,8 @@ class MutationEvent:
         entity: Normalized entity name (e.g. ``"user"``).
         op: Operation type (``"create"``, ``"update"``, or ``"delete"``).
         ids: Primary keys of the affected entities.
-        changed_fields: Names of fields that were modified (empty for deletes).
+        changed_fields: Model columns written, including store fills. Empty for
+            deletes and for cache wrapper invalidations.
         tags: Cache dependency tags to invalidate upon commit.
     """
 

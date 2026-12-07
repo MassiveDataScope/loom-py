@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from threading import Barrier, Lock
 from typing import Annotated, Any, Protocol
 from uuid import UUID
 
@@ -43,3 +44,23 @@ class Badge(BaseModel):
     __tablename__ = "badges"
     id: UUID = ColumnField(primary_key=True)
     label: str = ""
+
+
+class OverlappingPuts:
+    """Track one client's bounded SDK calls on the worker threads."""
+
+    def __init__(self) -> None:
+        self.barrier = Barrier(2, timeout=5)
+        self.lock = Lock()
+        self.started: set[int] = set()
+        self.finished: set[int] = set()
+        self.peak = 0
+
+    def put_item(self, *, Item: dict[str, Any], **options: Any) -> None:
+        key = int(Item["id"]["N"])
+        with self.lock:
+            self.started.add(key)
+            self.peak = max(self.peak, len(self.started - self.finished))
+        self.barrier.wait()
+        with self.lock:
+            self.finished.add(key)

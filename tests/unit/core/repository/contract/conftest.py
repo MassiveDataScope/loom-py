@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, cast
 from uuid import UUID
 
@@ -25,6 +25,8 @@ from loom.core.model import (
 )
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec, FilterGroup, FilterOp, FilterSpec, SortSpec
+from loom.core.stores.uow.alone import single_store
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
 from loom.stores.mongo.repository import MongoRepository
@@ -282,3 +284,17 @@ def _mongo_transactional_case(mongo_clients: dict[Any, FakeMongoClient]) -> Back
 )
 def case(request: pytest.FixtureRequest) -> BackendCase:
     return request.getfixturevalue(request.param)
+
+
+@pytest.fixture
+def collecting_scope(
+    case: BackendCase,
+) -> Callable[[Any], AbstractAsyncContextManager[InvocationScope]]:
+    @asynccontextmanager
+    async def open_scope(repository: Any) -> AsyncIterator[InvocationScope]:
+        uow = case.unit_of_work(repository) if case.unit_of_work else DynamoDBUnitOfWork()
+        async with single_store(DEFAULT_STORE, uow) as scope:
+            scope.mutations = []
+            yield scope
+
+    return open_scope

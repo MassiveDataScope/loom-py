@@ -11,7 +11,6 @@ from sqlalchemy import event
 from loom.core.command import Command
 from loom.core.errors import Conflict, InvalidValue, UnsupportedQuery
 from loom.core.stores.repository import OnConflict
-from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
@@ -145,17 +144,6 @@ class TestCreateMany:
         stored = [await item_repository.get_by_id(item.id) for item in created]
         assert [item.note for item in stored if item is not None] == list(notes)
 
-    async def test_records_one_mutation_event_with_every_id(
-        self, item_repository: SQLAlchemyRepository[_Item, int], mutations: list[MutationEvent]
-    ) -> None:
-        created = await item_repository.create_many([_CreateItem(sku="a"), _CreateItem(sku="b")])
-
-        assert len(mutations) == 1
-        assert mutations[0].op == "create"
-        assert mutations[0].entity == item_repository.entity_name
-        assert mutations[0].ids == tuple(item.id for item in created)
-        assert mutations[0].changed_fields == frozenset({"sku", "qty", "note", "token"})
-
     async def test_callable_default_is_evaluated_for_the_row_that_omits_it(
         self, item_repository: SQLAlchemyRepository[_Item, int], statements: list[str]
     ) -> None:
@@ -208,28 +196,6 @@ class TestCreateManyOrder:
 
 
 class TestCreateManyIgnore:
-    @pytest.mark.parametrize(
-        ("keys", "recorded"),
-        [((4, 1, 3), [(4, 3)]), ((1,), [])],
-        ids=["some-new", "none-new"],
-    )
-    async def test_the_event_lists_only_inserted_ids(
-        self,
-        item_repository: SQLAlchemyRepository[_Item, int],
-        mutations: list[MutationEvent],
-        keys: tuple[int, ...],
-        recorded: list[tuple[int, ...]],
-    ) -> None:
-        await item_repository.create_many([_CreateKeyedItem(sku="s1", id=1)])
-        mutations.clear()
-
-        await item_repository.create_many(
-            [_CreateKeyedItem(sku=f"s{key}", id=key) for key in keys],
-            on_conflict=OnConflict.IGNORE,
-        )
-
-        assert [event.ids for event in mutations] == recorded
-
     async def test_skips_only_the_primary_key_conflict(
         self, item_repository: SQLAlchemyRepository[_Item, int], inserts: list[str]
     ) -> None:

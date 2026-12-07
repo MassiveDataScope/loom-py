@@ -517,15 +517,6 @@ class _DeclaredPriceItem(BaseModel):
     unbounded: Annotated[Decimal, Numeric()] = Decimal("0")
 
 
-class RequestCreator:
-    def __init__(self) -> None:
-        self.commands: list[Request] = []
-
-    def __call__(self, row: Request, _: int) -> Request:
-        self.commands.append(row)
-        return row
-
-
 class TaggedRequest(msgspec.Struct, tag="request", tag_field="kind", rename="camel"):
     id: int
     requester_id: int

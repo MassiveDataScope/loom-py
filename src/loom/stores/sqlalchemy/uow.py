@@ -25,18 +25,17 @@ Usage::
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any, ClassVar
 
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.concurrency import held_task
+from loom.core.concurrency import run_to_completion
 from loom.core.errors import InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.alone import EntersAlone
-from loom.core.stores.uow.coordinator import CommitUncertain, PhysicalStore
+from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, CommitUncertain, PhysicalStore
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
 
@@ -168,8 +167,8 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         _log.debug(UowEvent.TRANSACTION_ROLLED_BACK)
 
     async def close(self) -> None:
-        """Close the session, if any, under ``asyncio.shield``: a cancellation lets it finish."""
-        await asyncio.shield(held_task(self._exit_session()))
+        """Wait for the session to close even when the owner is cancelled."""
+        await run_to_completion(self._exit_session(), timeout=ROLLBACK_TIMEOUT_S)
 
     async def _exit_session(self) -> None:
         """Exit the session context manager; the session is gone afterwards.

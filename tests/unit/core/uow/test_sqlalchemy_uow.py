@@ -448,11 +448,13 @@ class TestPhased:
         task = asyncio.create_task(close())
         await sm.exiting.wait()
         task.cancel()
+        await asyncio.sleep(0)
+        pending = not task.done()
+        gate.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        gate.set()
-        await asyncio.sleep(0)
 
+        assert pending
         assert observed == [True]
         assert sm.exits == 1
 
@@ -482,11 +484,13 @@ class TestPhased:
         task = asyncio.create_task(close())
         await invalidating.wait()
         task.cancel()
+        await asyncio.sleep(0)
+        pending = not task.done()
+        gate.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        gate.set()
-        await asyncio.sleep(0)
 
+        assert pending
         assert observed == [True]
         assert sm.exits == 1
 

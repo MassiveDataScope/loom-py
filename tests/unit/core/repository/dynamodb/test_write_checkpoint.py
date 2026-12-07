@@ -75,6 +75,14 @@ class TestDynamoDBUndeclaredStoreWrite:
             with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
                 await write(audit)
 
+    async def test_empty_patch_reads_an_undeclared_store(
+        self, coordinator: OrderedCommits, products_table: MotoTable
+    ) -> None:
+        audit = DynamoDBRepository(products_table.client, "products", AuditEntry)
+
+        async with invocation(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
+            assert await audit.update(19, {}) is None
+
 
 class TestDynamoDBDeclaredWrite:
     async def test_a_declared_write_is_reported_as_written(

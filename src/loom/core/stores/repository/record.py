@@ -2,25 +2,32 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
 from functools import partial
 from itertools import chain
 from types import MappingProxyType
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Generic, cast
 from uuid import uuid4
 
 import msgspec
 
 from loom.core.errors import BoundaryValidationError, InvalidUse, InvalidValue
 from loom.core.model.class_store import stored_on_class
-from loom.core.model.convert import to_struct
+from loom.core.model.convert import to_column_value, to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.inference import Annotation
 from loom.core.model.introspection import ColumnFieldInfo, ModelDeclaration, ModelKeys
 from loom.core.model.keys import DerivedKey, PrimaryKey
 from loom.core.model.types import ColumnType
+from loom.core.stores.repository.capabilities import OnConflict
+from loom.core.stores.repository.mutation import MutationEvent
+from loom.core.stores.repository.repository import OutputT
+from loom.core.stores.uow.scope import InvocationScope
 
 UTC_NOW = partial(datetime.now, UTC)
 CLIENT_FILL_GENERATORS: Mapping[StoreFill, Callable[[], Any]] = MappingProxyType(
@@ -101,6 +108,11 @@ class RecordWrite:
     store_fills: Mapping[str, StoreFill]
 
     @property
+    def columns(self) -> frozenset[str]:
+        """Model columns written by value or by a store fill."""
+        return frozenset(self.values.keys() | self.store_fills.keys())
+
+    @property
     def is_empty(self) -> bool:
         """Whether the operation has no writes to perform."""
         return not self.values and not self.store_fills
@@ -171,6 +183,23 @@ class WriteSchema:
             required=frozenset(name for name, info in columns.items() if info.required),
             patch_type=patch_type,
         )
+
+    def mutation_tags(self, entity: str, row: Any, obj_id: Any) -> frozenset[str]:
+        """Build cache dependency tags from the record's column values."""
+        tags = {f"{entity}:list"}
+        if obj_id is not None:
+            tags.add(f"{entity}:id:{obj_id}")
+        for name, info in self.columns.items():
+            value = getattr(row, name, None)
+            if value is None or value is msgspec.UNSET:
+                continue
+            if isinstance(value, Enum):
+                value = value.value
+            if info.is_json:
+                with suppress(TypeError, ValueError):
+                    value = to_column_value(value, json=True)
+            tags.add(f"{entity}:{name}:{value}")
+        return frozenset(tags)
 
     def named_values(self, command: msgspec.Struct | Mapping[str, Any]) -> dict[str, Any]:
         """Read a named command and refuse populated read-only fields or unknown names."""
@@ -369,15 +398,17 @@ class RecordWrites:
         schema.check_offsets(columns)
         return RecordWrite(MappingProxyType(columns), schema.update_fills)
 
-    def materialize(self, write: RecordWrite) -> Mapping[str, Any]:
+    def materialize(self, write: RecordWrite) -> RecordWrite:
         """Execute client fills, leaving destination fills to the adapter."""
         if not write.store_fills:
-            return write.values
+            return write
         values = dict(write.values)
+        store_fills = {}
         now = None
         for name, fill in write.store_fills.items():
             generator = self._capabilities.fills[fill]
             if generator is None:
+                store_fills[name] = fill
                 continue
             if fill is StoreFill.OBJECT_ID:
                 values[name] = generator()
@@ -389,4 +420,94 @@ class RecordWrites:
             else:
                 generated = generator()
             values[name] = self.schema.columns[name].fill_value(fill, generated)
-        return values
+        return RecordWrite(MappingProxyType(values), MappingProxyType(store_fills))
+
+    def record_mutation(
+        self, op: str, rows: Sequence[msgspec.Struct], writes: Sequence[RecordWrite]
+    ) -> None:
+        """Record one event with the returned identities and decided columns."""
+        schema = self.schema
+        declaration = ModelDeclaration(schema.model)
+        entity = (
+            declaration.table_name
+            if declaration.persistible_model is not None
+            else schema.model.__name__.lower()
+        )
+        ids = tuple(schema.primary_key.id_of(row) for row in rows)
+        InvocationScope.record_mutation(
+            MutationEvent(
+                entity=entity,
+                op=op,
+                ids=ids,
+                changed_fields=frozenset().union(*(write.columns for write in writes)),
+                tags=frozenset().union(
+                    *(
+                        schema.mutation_tags(entity, row, obj_id)
+                        for row, obj_id in zip(rows, ids, strict=True)
+                    )
+                ),
+            )
+        )
+
+
+class RecordCreation(ABC, Generic[OutputT]):
+    """Create records through a store's bulk insert step."""
+
+    _writes: RecordWrites
+
+    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
+        """Store one record, raising Conflict if the key already exists."""
+        (created,) = await self.create_many((data,), on_conflict=OnConflict.ERROR)
+        return created
+
+    async def create_many(
+        self,
+        data: Sequence[msgspec.Struct | Mapping[str, Any]],
+        *,
+        on_conflict: OnConflict = OnConflict.ERROR,
+    ) -> tuple[OutputT, ...]:
+        """Prepare the entire batch and return the inserted records in input order.
+
+        With ERROR an existing key raises Conflict. IGNORE omits records whose
+        key is already stored.
+        """
+        writes = [self._writes.materialize(self._writes.creation(item)) for item in data]
+        if not writes:
+            return ()
+        created = await self._insert(writes, on_conflict)
+        if created:
+            self._writes.record_mutation("create", created, writes)
+        return created
+
+    @abstractmethod
+    async def _insert(
+        self, writes: Sequence[RecordWrite], on_conflict: OnConflict
+    ) -> tuple[OutputT, ...]:
+        """Encode a prepared batch before I/O, then insert and return its stored rows."""
+
+
+class RecordUpdate(ABC, Generic[OutputT]):
+    """Patch records through a store's update step."""
+
+    _writes: RecordWrites
+
+    async def update(self, obj_id: Any, data: msgspec.Struct | Mapping[str, Any]) -> OutputT | None:
+        """Return the record after applying the patch, or None if it is missing.
+
+        An empty patch reads the record without performing a write.
+        """
+        write = self._writes.patch(obj_id, data)
+        if write.is_empty:
+            return await self.get_by_id(obj_id)
+        updated = await self._apply(obj_id, self._writes.materialize(write))
+        if updated is not None:
+            self._writes.record_mutation("update", (updated,), (write,))
+        return updated
+
+    @abstractmethod
+    async def get_by_id(self, obj_id: Any, profile: str = "default") -> OutputT | None:
+        """Read a record by its primary key."""
+
+    @abstractmethod
+    async def _apply(self, obj_id: Any, write: RecordWrite) -> OutputT | None:
+        """Apply the decided columns and return the stored row, or None if missing."""

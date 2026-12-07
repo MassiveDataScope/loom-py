@@ -2,8 +2,21 @@
 
 ## 💥 Breaking
 
-- InMemory leaves its generated ID sequence unchanged when a custom creator
-  fails before the batch is built.
+- SQLAlchemy, MongoDB, DynamoDB, and InMemory share their create, bulk create,
+  and update operations. An empty patch uses the normal read path and no longer
+  raises `UndeclaredStoreWrite`. Missing rows still return `None`.
+- Repository create and update events report model column names, including
+  store-filled fields. MongoDB, DynamoDB, and InMemory also record events when
+  an invocation collects them. Cache wrapper invalidations carry entity and
+  IDs without inspecting the command. The SQLAlchemy module-level
+  `record_mutation` function moved to `InvocationScope.record_mutation`.
+- SQLAlchemy singleton creates use the bulk INSERT and readback strategy.
+  Nested operations in a `with_session_scope` method reuse the injected
+  session. The session owner waits for cancellation-safe teardown.
+- MongoDB singleton creates use the ordered bulk insert path. DynamoDB
+  singleton batches use conditional `PutItem`.
+- InMemory no longer accepts a `creator` constructor argument. To translate a
+  custom command, override `create` and delegate to `super().create()`.
 
 - Inject client fill generators through the repository's `generators` mapping.
   Repository construction checks a generated sample for type and width and

@@ -29,7 +29,7 @@ from loom.core.stores.repository.query import (
     PaginationMode,
     QuerySpec,
 )
-from loom.testing import make
+from loom.testing import InMemoryRepository, RecordingRepository, make
 from tests.helpers.loggers import CapturedLog
 from tests.unit.core._doubles import ExternalReview, StoredRecord
 from tests.unit.core.uow._coordinator_fakes import (
@@ -649,11 +649,35 @@ def _wrap(
     return wrapped, resolver
 
 
-class TestCreateMany:
-    @pytest.mark.asyncio
-    async def test_emits_one_create_event_with_ids_and_union_of_fields(
+class _OpaqueWrite(dict[str, Any]):
+    def items(self) -> Any:
+        raise AssertionError("the wrapper inspected the write command")
+
+
+class TestCommandForwarding:
+    async def test_create_forwards_the_original_command_and_invalidates_by_key(
         self, cache_config: CacheConfig
     ) -> None:
+        recording = RecordingRepository(InMemoryRepository(AcmeCacheWidget))
+        recording.model = AcmeCacheWidget
+        backend = CountingCacheStore()
+        resolver = _RecordingResolver(backend)
+        wrapper = CachedRepository(
+            recording, config=cache_config, cache=backend, dependency_resolver=resolver
+        )
+        command = _OpaqueWrite(id=17, name="item")
+
+        await wrapper.create(command)
+
+        assert (
+            recording.calls[0].arguments["data"] is command,
+            [(event.entity, event.ids) for event in resolver.events],
+        ) == (True, [("recordingrepository", (17,))])
+
+
+class TestCreateMany:
+    @pytest.mark.asyncio
+    async def test_emits_one_create_event_with_ids(self, cache_config: CacheConfig) -> None:
         wrapped, resolver = _wrap(_BulkFakeRepository(), cache_config)
 
         created = await wrapped.create_many(
@@ -666,7 +690,6 @@ class TestCreateMany:
                 entity=wrapped.entity_name,
                 op="create",
                 ids=(1, 2),
-                changed_fields=frozenset({"name", "note"}),
             )
         ]
 
@@ -758,7 +781,6 @@ class TestPostCommitDeferral:
                 entity=wrapped.entity_name,
                 op="create",
                 ids=(created.id,),
-                changed_fields=frozenset({"name"}),
             )
         ]
 
@@ -853,7 +875,6 @@ class TestPostCommitDeferral:
                 entity=wrapped.entity_name,
                 op="update",
                 ids=(created.id,),
-                changed_fields=frozenset({"name"}),
             )
         ]
 
@@ -882,7 +903,6 @@ class TestPostCommitDeferral:
                 entity=wrapped.entity_name,
                 op="create",
                 ids=(1,),
-                changed_fields=frozenset({"name"}),
             )
         ]
 
@@ -943,7 +963,6 @@ class TestPrimaryKeyByName:
                 entity=wrapped.entity_name,
                 op="create",
                 ids=(2,),
-                changed_fields=frozenset({"name"}),
             )
         ]
 

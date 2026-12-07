@@ -8,7 +8,7 @@ from datetime import timedelta
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import MetaData, text
+from sqlalchemy import MetaData, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
@@ -33,6 +33,7 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
 from tests.helpers.persistence import open_session_manager_at
+from tests.unit.core.cache._doubles import CountingCacheStore
 from tests.unit.core.repository.contract._doubles import AcmeContractOrder, BackendCase
 
 from ._doubles import (
@@ -43,12 +44,18 @@ from ._doubles import (
     _START,
     AcmeAsset,
     AcmeBulkSku,
+    AcmeBulkTag,
     CreateReading,
+    GeneratedRow,
     Measurement,
+    NestedWriteRepository,
     Note,
     NoteRepository,
     Reading,
     Sample,
+    SessionProbe,
+    TracedResolver,
+    TransactionTrace,
     _note_scope_settings,
     _reading_scope_settings,
 )
@@ -152,11 +159,55 @@ def pg_platform_uri(pg_admin_uri: str, pg_schema: None) -> str:
 
 
 @pytest.fixture
+async def bulk_manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
+    reset_registry()
+    compile_all(AcmeBulkSku, AcmeBulkTag, GeneratedRow)
+    session_manager = open_session_manager_at(
+        pg_admin_uri, pool=make(PoolConfig, size=1, max_overflow=0, pre_ping=False)
+    )
+    async with session_manager.engine.begin() as conn:
+        await conn.run_sync(get_metadata().drop_all)
+        await conn.run_sync(get_metadata().create_all)
+    try:
+        yield session_manager
+    finally:
+        async with session_manager.engine.begin() as conn:
+            await conn.run_sync(get_metadata().drop_all)
+        await session_manager.close()
+        reset_registry()
+
+
+@pytest.fixture
+def statements(bulk_manager: SessionManager) -> Iterator[list[str]]:
+    captured: list[str] = []
+
+    def _statement(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:
+        if statement.startswith(("INSERT", "UPDATE", "DELETE")):
+            captured.append(statement)
+
+    def _begin(conn: Any) -> None:
+        captured.append("BEGIN")
+
+    def _commit(conn: Any) -> None:
+        captured.append("COMMIT")
+
+    sync_engine = bulk_manager.engine.sync_engine
+    listeners = (("before_cursor_execute", _statement), ("begin", _begin), ("commit", _commit))
+    for name, listener in listeners:
+        event.listen(sync_engine, name, listener)
+    yield captured
+    for name, listener in listeners:
+        event.remove(sync_engine, name, listener)
+
+
+@pytest.fixture
 def skus(
-    manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+    bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
 ) -> SQLAlchemyRepository[AcmeBulkSku, int]:
     return SQLAlchemyRepository(
-        session_manager=manager, model=AcmeBulkSku, cursor_codec=ephemeral_cursor_codec
+        session_manager=bulk_manager, model=AcmeBulkSku, cursor_codec=ephemeral_cursor_codec
     )
 
 
@@ -411,3 +462,52 @@ def case(pg_admin_uri: str, ephemeral_cursor_codec: CursorCodec) -> BackendCase:
         composite_keys=True,
         unit_of_work=lambda repo: SQLAlchemyUnitOfWork(repo.session_manager),
     )
+
+
+@pytest.fixture
+async def session_probe(bulk_manager: SessionManager) -> AsyncIterator[SessionProbe]:
+    probe = SessionProbe()
+    factory = bulk_manager.session_factory
+    session_class = factory.class_
+    factory.class_ = probe.instrument()
+    pool = bulk_manager.engine.sync_engine.pool
+    event.listen(pool, "checkout", probe.checkout)
+    event.listen(pool, "checkin", probe.checkin)
+    try:
+        yield probe
+    finally:
+        probe.allow_close.set()
+        for session in probe.sessions:
+            if session not in probe.closed:
+                await session.close()
+        event.remove(pool, "checkout", probe.checkout)
+        event.remove(pool, "checkin", probe.checkin)
+        factory.class_ = session_class
+
+
+@pytest.fixture
+def nested_writes(
+    bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> NestedWriteRepository:
+    return NestedWriteRepository(bulk_manager, AcmeBulkSku, cursor_codec=ephemeral_cursor_codec)
+
+
+@pytest.fixture
+def transaction_trace(
+    bulk_manager: SessionManager, skus: SQLAlchemyRepository[AcmeBulkSku, int]
+) -> Iterator[TransactionTrace]:
+    trace: list[str] = []
+    cache = CountingCacheStore()
+    repository = CachedRepository(
+        skus,
+        config=make(CacheConfig, enabled=True),
+        cache=cache,
+        dependency_resolver=TracedResolver(cache, trace),
+    )
+    service = TransactionTrace(bulk_manager, repository, trace)
+    engine = bulk_manager.engine.sync_engine
+    event.listen(engine, "commit", service.committed)
+    event.listen(engine, "rollback", service.rolled_back)
+    yield service
+    event.remove(engine, "commit", service.committed)
+    event.remove(engine, "rollback", service.rolled_back)

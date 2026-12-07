@@ -17,10 +17,11 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import FilterParams, PageParams
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
-from loom.stores.sqlalchemy.transactional import record_mutation, transactional
+from loom.stores.sqlalchemy.transactional import transactional
 from loom.testing import make
 from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core.conftest import SessionManagerFactory
@@ -179,7 +180,9 @@ class ServiceWithMixedDependencies:
 
     @transactional
     async def execute(self) -> None:
-        record_mutation(MutationEvent(entity="incident", op="update", ids=(7,)))
+        InvocationScope.record_mutation(
+            make(MutationEvent, entity="incident", op="update", ids=(7,))
+        )
 
 
 class RepositoryWithTransactionalMethod(SQLAlchemyRepository[msgspec.Struct, int]):
@@ -254,14 +257,6 @@ def repository_owner(
 @pytest.fixture
 def owner_without_session_manager() -> ServiceWithoutSessionManager:
     return ServiceWithoutSessionManager()
-
-
-@pytest.fixture
-def mutations(monkeypatch: pytest.MonkeyPatch) -> list[MutationEvent]:
-    """Record every mutation event the repository emits."""
-    events: list[MutationEvent] = []
-    monkeypatch.setattr("loom.stores.sqlalchemy.mixins.record_mutation", events.append)
-    return events
 
 
 @pytest.fixture

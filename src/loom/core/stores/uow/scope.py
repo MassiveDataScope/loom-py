@@ -211,6 +211,13 @@ class InvocationScope:
                 self.record_write(participant)
         return participant
 
+    @staticmethod
+    def record_mutation(event: MutationEvent) -> None:
+        """Record an event when this task owns an invocation collecting mutations."""
+        scope = current_scope()
+        if scope is not None and scope.mutations is not None and scope.is_owned_here():
+            scope.mutations.append(event)
+
     def record_write(self, participant: Participant) -> None:
         """Record a write through ``participant`` for the commit order."""
         participant.record_write(next(self._writes))

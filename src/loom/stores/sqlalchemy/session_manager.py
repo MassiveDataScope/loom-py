@@ -12,12 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import Pool, QueuePool
 
+from loom.core.concurrency import run_to_completion
 from loom.core.errors import InvalidValue
 from loom.core.identity import Acting
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
 from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
+from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S
 from loom.core.stores.uow.scope import current_handle
 from loom.core.tracing import get_trace_id
 from loom.stores.sqlalchemy._pool_metrics import instrumented_pool_class
@@ -264,7 +266,7 @@ class SessionManager:
         try:
             yield session
         finally:
-            await session.close()
+            await run_to_completion(session.close(), timeout=ROLLBACK_TIMEOUT_S)
             _log.debug(SqlalchemyEvent.SESSION_CLOSED)
 
     async def close(self) -> None:

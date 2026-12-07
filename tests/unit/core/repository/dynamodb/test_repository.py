@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from uuid import UUID
 
@@ -8,13 +9,16 @@ import pytest
 
 from loom.core.errors import Conflict, InvalidValue
 from loom.core.model import BaseModel
+from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import OnConflict
+from loom.core.stores.uow.alone import single_store
 from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
 from loom.testing import make
 from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.dynamodb import MotoTable
 
-from .doubles import Badge, Product, ProductCreate, ProductUpdate
+from .doubles import Badge, OverlappingPuts, Product, ProductCreate, ProductUpdate
 
 pytestmark = pytest.mark.asyncio
 
@@ -176,6 +180,16 @@ class TestDynamoDBUuidPrimaryKey:
 
 
 class TestDynamoDBCreateMany:
+    async def test_singleton_batch_uses_a_conditional_put(
+        self, product_repository: DynamoDBRepository[Product, int], products_table: MotoTable
+    ) -> None:
+        with products_table.record_calls() as calls:
+            await product_repository.create_many([make(ProductCreate, id=1)])
+
+        assert [(name, params.get("ConditionExpression")) for name, params in calls] == [
+            ("PutItem", "attribute_not_exists(#pk)")
+        ]
+
     async def test_error_writes_every_item_in_input_order_one_transaction_per_hundred(
         self,
         product_repository: DynamoDBRepository[Product, int],
@@ -248,3 +262,25 @@ class TestDynamoDBBatchPreparation:
             await repo.create_many(items, on_conflict=mode)
 
         assert calls == []
+
+
+class TestDynamoDBWriteWorkers:
+    async def test_overlapping_operations_report_only_their_own_client_work(
+        self, concurrent_puts: tuple[DynamoDBRepository[Product, int], OverlappingPuts]
+    ) -> None:
+        repository, client = concurrent_puts
+
+        async def write(key: int) -> tuple[object, ...]:
+            async with single_store(DEFAULT_STORE, DynamoDBUnitOfWork()) as scope:
+                scope.mutations = []
+                await repository.create({"id": key})
+                return tuple(event.ids for event in scope.mutations)
+
+        events = await asyncio.gather(*(write(key) for key in (1, 2, 3, 4)))
+
+        assert (events, client.started, client.finished, client.peak) == (
+            [((1,),), ((2,),), ((3,),), ((4,),)],
+            {1, 2, 3, 4},
+            {1, 2, 3, 4},
+            2,
+        )

@@ -15,6 +15,7 @@ from loom.core.stores.repository import (
     Readable,
     Updatable,
 )
+from loom.testing import make
 
 from ._doubles import AcmeContractLine, BackendCase, CreateLine, UpdateLine
 
@@ -80,7 +81,7 @@ class TestContractCompositeKey:
             assert await lines.get_by_id((7, 1)) == stored
 
     async def test_ignore_skips_a_stored_key_tuple(
-        self, case: BackendCase, open_repository: OpenRepository
+        self, case: BackendCase, open_repository: OpenRepository, collecting_scope: Any
     ) -> None:
         case.require(BulkCreatable, Creatable, Readable)
         _require_composite(case)
@@ -88,13 +89,25 @@ class TestContractCompositeKey:
         async with open_repository(AcmeContractLine) as lines:
             stored = await lines.create(_FIRST)
 
-            created = await lines.create_many(
-                [CreateLine(order_id=7, line_no=1, quantity=99), _SECOND, _SECOND],
-                on_conflict=OnConflict.IGNORE,
-            )
+            async with collecting_scope(lines) as scope:
+                created = await lines.create_many(
+                    [make(CreateLine, order_id=7, line_no=1, quantity=99), _SECOND, _SECOND],
+                    on_conflict=OnConflict.IGNORE,
+                )
 
             assert [(row.order_id, row.line_no) for row in created] == [(7, 2)]
             assert await lines.get_by_id((7, 1)) == stored
+            (event,) = scope.mutations
+            assert event.ids == ((7, 2),)
+            assert event.tags == frozenset(
+                {
+                    "contract_lines:list",
+                    "contract_lines:id:(7, 2)",
+                    "contract_lines:order_id:7",
+                    "contract_lines:line_no:2",
+                    "contract_lines:quantity:5",
+                }
+            )
 
     async def test_create_many_conflicts_on_a_repeated_key_tuple_and_stores_nothing(
         self, case: BackendCase, open_repository: OpenRepository

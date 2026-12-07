@@ -42,19 +42,6 @@ P = ParamSpec("P")
 _log = logging.getLogger(__name__)
 
 
-def record_mutation(event: MutationEvent) -> None:
-    """Record ``event`` on the invocation running in this task, for the ``@transactional`` hooks.
-
-    Discarded unless this task owns an invocation collecting them.
-
-    Args:
-        event: The mutation event to record.
-    """
-    scope = current_scope()
-    if scope is not None and scope.mutations is not None and scope.is_owned_here():
-        scope.mutations.append(event)
-
-
 def transactional(
     method: Callable[Concatenate[Any, P], Awaitable[T]],
 ) -> Callable[Concatenate[Any, P], Awaitable[T]]:

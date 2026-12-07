@@ -13,7 +13,7 @@ import msgspec
 import pytest
 from bson import Binary, Code, DBRef, Decimal128, ObjectId, Regex
 from bson.errors import InvalidDocument
-from pymongo.errors import AutoReconnect, BulkWriteError, DuplicateKeyError
+from pymongo.errors import AutoReconnect, BulkWriteError
 from pymongo.results import DeleteResult, InsertManyResult
 
 from loom.core.errors import Conflict, InvalidUse, UnsupportedQuery
@@ -276,15 +276,29 @@ class TestStorageForm:
         assert created == await repository.get_by_id(1)
         assert created.attributes["value"] == stored
 
+    @pytest.mark.parametrize(
+        "write",
+        [
+            pytest.param(lambda repo, bad: repo.create(bad), id="single"),
+            pytest.param(
+                lambda repo, bad: repo.create_many([{"id": 2, "detail": {"instants": []}}, bad]),
+                id="last-in-batch",
+            ),
+        ],
+    )
     async def test_driver_refuses_unencodable_bson_value(
-        self, bson_collection: FakeCollection
+        self, bson_collection: FakeCollection, write: Any
     ) -> None:
-        repository = MongoRepository(Reading, bson_collection, cursor_codec=_CODEC)
+        session_intents: list[bool] = []
+        repository = MongoRepository(
+            Reading, bson_collection, cursor_codec=_CODEC, session_provider=session_intents.append
+        )
+        invalid = {"id": 1, "detail": {"instants": []}, "attributes": {"value": object()}}
 
         with pytest.raises(InvalidDocument, match="cannot encode object"):
-            await repository.create(
-                {"id": 1, "detail": {"instants": []}, "attributes": {"value": object()}}
-            )
+            await write(repository, invalid)
+
+        assert (session_intents, bson_collection.documents) == ([], {})
 
     async def test_a_plain_enum_field_needs_no_declared_column_type(
         self, collection: FakeCollection
@@ -472,14 +486,18 @@ class TestIdGeneration:
 
 
 class _DuplicateOnInsert(FakeCollection):
-    """Collection whose ``insert_one`` reports a duplicate key with the given server details."""
+    """Collection whose insert reports a duplicate key with the given server details."""
 
     def __init__(self, details: dict[str, Any] | None) -> None:
         super().__init__()
         self._details = details
 
-    async def insert_one(self, document: dict[str, Any], session: object | None = None) -> Any:
-        raise DuplicateKeyError(f"E11000 duplicate key {ROW_VALUE}", 11000, self._details)
+    async def insert_many(
+        self, documents: Any, *, ordered: bool = True, session: object | None = None
+    ) -> Any:
+        raise BulkWriteError(
+            {"writeErrors": [{"index": 0, "code": 11000, **(self._details or {})}]}
+        )
 
 
 class TestConflicts:
@@ -995,6 +1013,7 @@ class TestSessions:
             ("create", True),
             ("create_many", True),
             ("update", True),
+            ("empty_patch", False),
             ("delete", True),
         ],
     )
@@ -1009,7 +1028,7 @@ class TestSessions:
         repo = MongoRepository(Article, collection, session_provider=provider, cursor_codec=_CODEC)
         await _CALLS[operation](repo)
 
-        assert set(intents) == {write}
+        assert intents == [write]
 
 
 _CALLS: dict[str, Callable[[MongoRepository[Article, str]], Awaitable[object]]] = {
@@ -1019,6 +1038,7 @@ _CALLS: dict[str, Callable[[MongoRepository[Article, str]], Awaitable[object]]] 
     "create": lambda repo: repo.create(ArticleCreate(slug="a", title="A")),
     "create_many": lambda repo: repo.create_many([ArticleCreate(slug="a", title="A")]),
     "update": lambda repo: repo.update("a", ArticleUpdate(title="B")),
+    "empty_patch": lambda repo: repo.update("a", {}),
     "delete": lambda repo: repo.delete("a"),
 }
 

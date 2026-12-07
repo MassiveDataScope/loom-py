@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from itertools import count, repeat
+from itertools import count
 from typing import Any, Generic, TypeVar
 
 import msgspec
@@ -54,7 +54,9 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.record import (
     CLIENT_FILL_GENERATORS,
+    RecordCreation,
     RecordLayout,
+    RecordUpdate,
     RecordWrite,
     RecordWrites,
     WriteCapabilities,
@@ -64,7 +66,14 @@ T = TypeVar("T", bound=msgspec.Struct)
 
 
 class InMemoryRepository(
-    Readable[T], Creatable[T], BulkCreatable[T], Updatable[T], Deletable[T], Generic[T]
+    RecordCreation[T],
+    RecordUpdate[T],
+    Readable[T],
+    Creatable[T],
+    BulkCreatable[T],
+    Updatable[T],
+    Deletable[T],
+    Generic[T],
 ):
     """Generic in-memory repository for testing any model that declares a primary key.
 
@@ -72,12 +81,9 @@ class InMemoryRepository(
     the standard repository surface (``get_by_id``, ``create``, ``update``,
     ``delete``, ``list_paginated``) without any database dependency.
 
-    The ``create`` method derives entity fields from the command automatically
-    when no ``creator`` callable is provided: fields with matching internal names
-    are copied to the entity. Struct commands derive an id from their business
-    key when the model declares one. Otherwise, creation uses the supplied id
-    or a declared store generator. The repository applies the full write contract to
-    a custom creator's result. Each non-empty patch stamps its declared update fields.
+    Struct commands derive an id from their business key when the model declares
+    one. Otherwise, creation uses the supplied id or a declared store generator.
+    Each non-empty patch stamps its declared update fields.
     Creating a primary key or a business key the store already holds raises
     ``Conflict``, as every real repository does, and neither ``create`` nor
     ``create_many`` overwrites a row.
@@ -94,9 +100,6 @@ class InMemoryRepository(
     Args:
         entity_type: The model this repository stores; its declared primary key
             is the store key.
-        creator: Optional ``(cmd, next_id) -> T`` callable used by
-            :meth:`create`.  When provided, the automatic field-mapping is
-            bypassed; the contract validates and applies store fills to the creator's output.
 
     Example::
 
@@ -115,13 +118,11 @@ class InMemoryRepository(
         self,
         entity_type: type[T],
         *,
-        creator: Callable[[Any, int], T] | None = None,
         generators: Mapping[StoreFill, Callable[[], Any]] = CLIENT_FILL_GENERATORS,
     ) -> None:
         self._entity_type = entity_type
         business_key = ModelKeys.business_key(entity_type)
         self._business_key_fields = () if business_key is None else business_key.fields
-        self._creator = creator
         self._writes = RecordWrites(
             entity_type,
             WriteCapabilities(
@@ -169,47 +170,13 @@ class InMemoryRepository(
             return None
         return await self._with_projections(entity, profile=profile)
 
-    async def create(self, data: Any) -> T:
-        """Create and store a new entity from ``data``.
-
-        If a ``creator`` callable was provided at construction it is called as
-        ``creator(data, next_id)``. Otherwise, a named struct or mapping is
-        validated against the model. Declared identity fills use the internal
-        auto-increment counter or a random UUID.
-
-        Args:
-            data: Named struct, mapping, or input accepted by the custom creator.
-
-        Returns:
-            The created and stored entity.
-
-        Raises:
-            Conflict: When the entity's primary key or business key is already stored.
-        """
-        (entity,) = self._build_entities((data,))
-        self._refuse_collisions([entity])
-        self._put(entity)
-        return entity
-
-    async def create_many(
-        self, data: Sequence[Any], *, on_conflict: OnConflict = OnConflict.ERROR
+    async def _insert(
+        self, writes: Sequence[RecordWrite], on_conflict: OnConflict
     ) -> tuple[T, ...]:
-        """Create and store the entities of *data* in one step.
-
-        Args:
-            data: Named structs, mappings, or inputs accepted by the custom creator.
-            on_conflict: ``ERROR`` raises on a key that is stored or repeated;
-                ``IGNORE`` skips the rows whose primary key is stored or came earlier in *data*.
-
-        Returns:
-            The stored entities in input order: every one with ``ERROR``, only
-            the inserted ones with ``IGNORE``.
-
-        Raises:
-            Conflict: When a primary key or business key collides outside the
-                rows ``IGNORE`` skips; nothing is stored.
-        """
-        entities = self._build_entities(data)
+        """Store the prepared records after checking the whole batch for collisions."""
+        sequence = count(self._next_id)
+        entities = [self._materialize_entity(write, sequence) for write in writes]
+        self._next_id = next(sequence)
         if on_conflict is OnConflict.IGNORE:
             entities = self._without_known_targets(entities)
         self._refuse_collisions(entities)
@@ -217,30 +184,17 @@ class InMemoryRepository(
             self._put(entity)
         return tuple(entities)
 
-    async def update(self, obj_id: Any, data: Any) -> T | None:
-        """Update the entity at ``obj_id`` with fields from ``data``.
-
-        A patch replaces only its decided columns and executes its store fills.
-
-        Args:
-            obj_id: Identity value of the entity to update, as in :meth:`get_by_id`.
-            data: Object or dict with updated field values.
-
-        Returns:
-            The updated entity, or ``None`` if no entity has that id.
-        """
-        write = self._writes.patch(obj_id, data)
+    async def _apply(self, obj_id: Any, write: RecordWrite) -> T | None:
+        """Replace decided columns, enforcing the uniqueness of the business key."""
         store_key = self._key.values_of(obj_id)
         entity = self._store.get(store_key)
         if entity is None:
             return None
-        if write.is_empty:
-            return entity
         updated = to_struct(
             self._entity_type,
             {
                 **RecordLayout.from_struct(type(entity)).to_values(entity),
-                **self._writes.materialize(write),
+                **write.values,
             },
         )
         if self._business_key_fields:
@@ -298,26 +252,8 @@ class InMemoryRepository(
             for i, entity in enumerate(entities)
         ]
 
-    def _build_entities(self, items: Sequence[Any]) -> list[T]:
-        sequence = count(self._next_id)
-        creator = self._creator
-        if creator is None:
-            writes = [self._writes.creation(item) for item in items]
-            entities = [self._materialize_entity(write, sequence) for write in writes]
-        else:
-            for item in items:
-                if isinstance(item, (msgspec.Struct, Mapping)):
-                    self._writes.schema.refuse_read_only(item)
-            entities = []
-            for item in items:
-                reserved = next(sequence)
-                write = self._writes.creation(creator(item, reserved))
-                entities.append(self._materialize_entity(write, repeat(reserved)))
-        self._next_id = next(sequence)
-        return entities
-
     def _materialize_entity(self, write: RecordWrite, sequence: Iterator[int]) -> T:
-        values = dict(self._writes.materialize(write))
+        values = dict(write.values)
         for name, fill in write.store_fills.items():
             if fill is StoreFill.GENERATED_ID:
                 values[name] = next(sequence)

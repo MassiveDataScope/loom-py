@@ -43,7 +43,7 @@ class TestRecordFills:
         now = datetime(2026, 1, 3, 12, tzinfo=UTC)
         clock = iter((datetime(2000, 1, 1, tzinfo=UTC),) * 2 + (now,)).__next__
         writes = RecordWrites(StampedRecord, make(WriteCapabilities, fills={StoreFill.NOW: clock}))
-        values = writes.materialize(writes.creation({"id": 1, "label": "new"}))
+        values = writes.materialize(writes.creation({"id": 1, "label": "new"})).values
 
         assert (values["created_at"], values["updated_at"]) == (now, now)
 
@@ -56,7 +56,7 @@ class TestRecordFills:
                 WriteCapabilities, fills={StoreFill.NOW: clock, StoreFill.UUID4: lambda: generated}
             ),
         )
-        values = writes.materialize(writes.creation({}))
+        values = writes.materialize(writes.creation({})).values
 
         assert (values["id"], values["code"]) == ("65a00000-0000-4000-8000-000000000001", generated)
 
