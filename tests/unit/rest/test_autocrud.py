@@ -239,6 +239,20 @@ class TestWriteInputs:
         with pytest.raises(BoundaryValidationError, match="invalid quantity"):
             await GeneratedCrud._write_response(rejected())
 
+    @pytest.mark.asyncio
+    async def test_create_accepts_a_required_update_only_stamp(self) -> None:
+        class AuditedRecord(BaseModel):
+            id: int = ColumnField(primary_key=True)
+            modified: datetime = ColumnField(server_onupdate="now")
+
+        command, _ = PydanticCommandParser().parse(
+            GeneratedCrud(AuditedRecord).create_input(),
+            {"id": 1, "modified": "2000-01-01T00:00:00Z"},
+        )
+        created = await InMemoryRepository(AuditedRecord).create(command)
+
+        assert created.modified.isoformat() == "2000-01-01T00:00:00+00:00"
+
     def test_patch_excludes_update_only_filled_fields(self) -> None:
         class AuditedRecord(BaseModel):
             id: int = ColumnField(primary_key=True)

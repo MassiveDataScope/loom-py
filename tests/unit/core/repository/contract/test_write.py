@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, tzinfo
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -203,7 +203,7 @@ class TestWriteRefusals:
             status=OrderStatus.PENDING,
             created_at=datetime(2026, 1, 1),
         )
-        with pytest.raises(InvalidValue):
+        with pytest.raises(InvalidValue, match=r"Expected `int`.*amount"):
             await repository.create_many((_FIRST, invalid), on_conflict=on_conflict)
         assert await stored_row(repository, 1) is None
 
@@ -253,14 +253,14 @@ class TestStoredValues:
                 AcmeContractOrder,
                 {k: v for k, v in _ORDER.items() if k != "amount"},
                 InvalidValue,
-                r"missing required field `amount`|required columns missing: amount",
+                "required columns missing: amount",
                 id="C1",
             ),
             pytest.param(
                 AcmeContractOrder,
                 {k: v for k, v in _ORDER.items() if k != "id"},
                 InvalidValue,
-                r"missing required field `id`|required columns missing: id",
+                "required columns missing: id",
                 id="G2d",
             ),
             pytest.param(
@@ -281,14 +281,14 @@ class TestStoredValues:
                 DetailedRecord,
                 {**_DETAIL, "detail": make(RecordDetail, amount=-1)},
                 InvalidValue,
-                "",
+                r"Expected `int` >= 0 - at `\$\.amount`",
                 id="B8",
             ),
             pytest.param(
                 DetailedRecord,
                 {"item_id": 1, "detail": {"amount": 3}},
                 InvalidValue,
-                "",
+                "required columns missing: label",
                 id="A19",
             ),
             pytest.param(
@@ -310,7 +310,7 @@ class TestStoredValues:
         message: str,
     ) -> None:
         async with open_repository(model) as repository:
-            with pytest.raises(error, match=message or None):
+            with pytest.raises(error, match=message):
                 await repository.create(command)
             assert await stored_row(repository, 1) is None
 
@@ -326,9 +326,8 @@ class TestStoredValues:
 
         assert (await stored_row(seeded, 3))["note"] == note
 
-    @pytest.mark.parametrize("operation", ["create", "patch"], ids=["create", "patch"])
     async def test_null_error_names_every_non_nullable_column(
-        self, repository: Any, operation: str
+        self, repository: Any, write_command: Any
     ) -> None:
         invalid = {"customer": None, "amount": None}
         message = (
@@ -336,12 +335,8 @@ class TestStoredValues:
             "AcmeContractOrder.customer: expected a non-null value"
         )
         with pytest.raises(InvalidValue, match=message):
-            if operation == "create":
-                await repository.create({**_ORDER, **invalid})
-            else:
-                await repository.update(1, invalid)
+            await write_command(repository, _ORDER, invalid)
 
-    @pytest.mark.parametrize("operation", ["create", "update"], ids=["create", "patch"])
     @pytest.mark.parametrize(
         ("invalid", "refusal"),
         [
@@ -364,21 +359,19 @@ class TestStoredValues:
         ],
     )
     async def test_offset_error_names_every_invalid_column(
-        self, open_repository: Any, operation: str, invalid: dict[str, Any], refusal: str
+        self, open_repository: Any, write_command: Any, invalid: dict[str, Any], refusal: str
     ) -> None:
         async with open_repository(OffsetRecord) as repository:
             with pytest.raises(InvalidValue) as error:
-                if operation == "create":
-                    await repository.create(
-                        {
-                            "id": 1,
-                            "closed_at": datetime(2026, 1, 3, 12, tzinfo=UTC),
-                            "opens_at": time(8),
-                            **invalid,
-                        }
-                    )
-                else:
-                    await repository.update(1, invalid)
+                await write_command(
+                    repository,
+                    {
+                        "id": 1,
+                        "closed_at": datetime(2026, 1, 3, 12, tzinfo=UTC),
+                        "opens_at": time(8),
+                    },
+                    invalid,
+                )
         assert str(error.value) == f"OffsetRecord.{refusal}"
 
 
@@ -413,29 +406,20 @@ class TestWriteShapes:
                 await repository.update(1, {name: value})
 
     @pytest.mark.parametrize("value", [msgspec.UNSET, None, []], ids=["unset", "null", "empty"])
-    @pytest.mark.parametrize("operation", ["create", "patch"], ids=["create", "patch"])
     async def test_A18_empty_projection_is_omitted(
-        self, open_repository: Any, stored_row: Any, value: Any, operation: str
+        self, open_repository: Any, stored_row: Any, write_command: Any, value: Any
     ) -> None:
         async with open_repository(DetailedRecord) as repository:
-            if operation == "create":
-                await repository.create({**_DETAIL, "projection": value})
-            else:
-                await repository.create(_DETAIL)
-                await repository.update(1, {"projection": value})
+            await write_command(repository, _DETAIL, {"projection": value})
             row = await stored_row(repository, 1)
         assert row.get("projection", msgspec.UNSET) is msgspec.UNSET
 
-    @pytest.mark.parametrize("operation", ["create", "patch"], ids=["create", "patch"])
     async def test_A18_populated_projection_is_refused(
-        self, open_repository: Any, operation: str
+        self, open_repository: Any, write_command: Any
     ) -> None:
         async with open_repository(DetailedRecord) as repository:
             with pytest.raises(InvalidUse, match="projection is read-only"):
-                if operation == "create":
-                    await repository.create({**_DETAIL, "projection": ["fallback"]})
-                else:
-                    await repository.update(1, {"projection": ["fallback"]})
+                await write_command(repository, _DETAIL, {"projection": ["fallback"]})
 
     async def test_B3_array_command_in_batch_is_refused(
         self, repository: Any, stored_row: Any
@@ -454,7 +438,6 @@ class TestWriteShapes:
 
 
 class TestTaggedDetail:
-    @pytest.mark.parametrize("operation", ["create", "patch"], ids=["create", "patch"])
     @pytest.mark.parametrize(
         ("value", "expected"),
         [
@@ -469,64 +452,50 @@ class TestTaggedDetail:
         ],
     )
     async def test_dispatches_the_tag(
-        self, open_repository: Any, operation: str, value: Any, expected: Any
+        self, open_repository: Any, write_command: Any, value: Any, expected: Any
     ) -> None:
         async with open_repository(TaggedDetailRecord) as repository:
-            if operation == "create":
-                result = await repository.create({"id": 1, "detail": value})
-            else:
-                await repository.create({"id": 1, "detail": {"type": "count", "count": 0}})
-                result = await repository.update(1, {"detail": value})
+            result = await write_command(
+                repository, {"id": 1, "detail": {"type": "count", "count": 0}}, {"detail": value}
+            )
 
         assert result.detail == expected
 
-    @pytest.mark.parametrize("operation", ["create", "patch"], ids=["create", "patch"])
-    async def test_validates_the_second_arm(self, open_repository: Any, operation: str) -> None:
+    async def test_validates_the_second_arm(self, open_repository: Any, write_command: Any) -> None:
         command = {"detail": make(AmountDetail, amount=-1)}
         async with open_repository(TaggedDetailRecord) as repository:
             with pytest.raises(InvalidValue, match=r"Expected `int`.*>= 0.*detail.amount"):
-                if operation == "create":
-                    await repository.create({"id": 1, **command})
-                else:
-                    await repository.update(1, command)
+                await write_command(
+                    repository, {"id": 1, "detail": {"type": "count", "count": 0}}, command
+                )
 
 
 class TestUuidIdentity:
     @pytest.mark.parametrize("model", [UuidRecord, NativeUuidRecord], ids=["str", "uuid"])
-    @pytest.mark.parametrize("operation", ["create", "create_many"], ids=["single", "bulk"])
     async def test_returned_uuid_key_can_read_and_update(
-        self, case: BackendCase, open_repository: Any, model: type[BaseModel], operation: str
+        self, case: BackendCase, open_repository: Any, insert_command: Any, model: type[BaseModel]
     ) -> None:
         case.require(Creatable, BulkCreatable, Readable, Updatable)
         async with open_repository(model) as repository:
-            if operation == "create":
-                created = await repository.create({})
-            else:
-                (created,) = await repository.create_many([{}], on_conflict=OnConflict.IGNORE)
+            created = await insert_command(repository, {})
             assert isinstance(created.id, str if model is UuidRecord else UUID)
             assert UUID(str(created.id)).version == 4
             assert await repository.get_by_id(created.id) == created
-            updated = await repository.update(created.id, {"label": "second"})
+            updated = await repository.update(
+                created.id, {"id": str(created.id), "label": "second"}
+            )
             assert updated.label == "second"
 
 
 class TestDestinationFills:
     @pytest.mark.parametrize("command", [{}, {"id": None}], ids=["omitted", "null"])
     async def test_A6_E2_uuid_defaults_cover_pk_and_regular_columns(
-        self, open_repository: Any, stored_row: Any, command: dict[str, Any]
+        self, open_repository: Any, insert_command: Any, stored_row: Any, command: dict[str, Any]
     ) -> None:
         async with open_repository(UuidRecord) as repository:
-            created = await repository.create(command)
+            created = await insert_command(repository, command)
             row = await stored_row(repository, created.id)
         assert tuple(UUID(str(row[name])).version for name in ("optional_code", "code")) == (4, 4)
-
-    async def test_E2_bulk_can_omit_every_column(
-        self, open_repository: Any, stored_row: Any
-    ) -> None:
-        async with open_repository(UuidRecord) as repository:
-            (created,) = await repository.create_many([{}], on_conflict=OnConflict.IGNORE)
-            row = await stored_row(repository, created.id)
-        assert UUID(str(row["code"])).version == 4
 
     async def test_A6_explicit_values_and_nullable_uuid_override_fill(
         self, open_repository: Any, stored_row: Any
@@ -545,69 +514,82 @@ class TestDestinationFills:
             "4698adca-ea44-4f89-94ba-168fef3d75b6",
         )
 
-    @pytest.mark.parametrize("operation", ["create", "create_many"], ids=["single", "bulk"])
-    @pytest.mark.parametrize("supplied", [False, True], ids=["omitted", "supplied"])
-    @pytest.mark.parametrize("model", [StampedRecord, CreatedOnlyRecord], ids=["aware", "naive"])
+    @pytest.mark.parametrize(
+        "supplied",
+        [{}, {"created_at": datetime(2000, 1, 1, tzinfo=UTC)}],
+        ids=["omitted", "supplied"],
+    )
+    @pytest.mark.parametrize(
+        ("model", "offset", "columns"),
+        [
+            pytest.param(StampedRecord, UTC, ("created_at", "updated_at"), id="both"),
+            pytest.param(CreatedOnlyRecord, None, ("created_at",), id="created-only"),
+        ],
+    )
     async def test_now_creation_uses_the_store_clock(
         self,
-        case: BackendCase,
         open_repository: Any,
+        insert_command: Any,
+        stored_row: Any,
+        timestamp_now: Any,
         model: type[BaseModel],
-        operation: str,
-        supplied: bool,
+        offset: tzinfo | None,
+        columns: tuple[str, ...],
+        supplied: dict[str, Any],
     ) -> None:
-        command = {"id": 1, "label": "first"}
-        if supplied:
-            command["created_at"] = datetime(2000, 1, 1, tzinfo=UTC)
-        now = datetime.now(UTC)
-        before = now.replace(microsecond=0)
+        before = timestamp_now(offset).replace(microsecond=0)
         async with open_repository(model) as repository:
-            if operation == "create":
-                created = await repository.create(command)
-            else:
-                (created,) = await repository.create_many([command])
-        if case.keeps_datetime_offsets and model is StampedRecord:
-            assert before <= created.created_at <= datetime.now(UTC)
-        else:
-            assert created.created_at.utcoffset() is None
+            created = await insert_command(repository, {"id": 1, "label": "first", **supplied})
+            row = await stored_row(repository, 1)
 
-    async def test_empty_patch_leaves_timestamps_unchanged(self, open_repository: Any) -> None:
-        async with open_repository(StampedRecord) as repository:
-            created = await repository.create({"id": 1, "label": "first"})
-            assert await repository.update(1, {}) == created
+        assert before <= created.created_at <= timestamp_now(offset)
+        assert {getattr(created, name) for name in columns} == {created.created_at}
+        stored_stamps = {name: row[name] for name in ("created_at", "updated_at") if name in row}
+        assert stored_stamps == dict.fromkeys(columns, row["created_at"])
+
+    async def test_empty_patch_leaves_timestamps_unchanged(
+        self, fixed_clock_repository: Any
+    ) -> None:
+        async with fixed_clock_repository(UpdateOnlyRecord) as repository:
+            await repository.create({"id": 1, "label": "first"})
+            unchanged = await repository.update(1, {})
+        assert unchanged.touched_at is None
 
     @pytest.mark.parametrize(
         "model", [StampedRecord, CreatedOnlyRecord], ids=["both", "created-only"]
     )
     async def test_patch_preserves_the_creation_time(
-        self, open_repository: Any, model: type[BaseModel]
+        self, open_repository: Any, stored_row: Any, model: type[BaseModel]
     ) -> None:
         async with open_repository(model) as repository:
             created = await repository.create({"id": 1, "label": "first"})
+            original = await stored_row(repository, 1)
             updated = await repository.update(1, {"label": "second"})
-            assert updated.created_at == created.created_at
+            row = await stored_row(repository, 1)
+        assert (updated.created_at, row["created_at"]) == (
+            created.created_at,
+            original["created_at"],
+        )
 
-    async def test_patch_stamps_updated_at(self, case: BackendCase, open_repository: Any) -> None:
+    async def test_patch_stamps_updated_at(self, open_repository: Any, timestamp_now: Any) -> None:
         old = datetime(2000, 1, 1, tzinfo=UTC)
+        before = timestamp_now(UTC).replace(microsecond=0)
         async with open_repository(StampedRecord) as repository:
             created = await repository.create({"id": 1, "label": "first", "updated_at": old})
             updated = await repository.update(1, {"label": "second", "updated_at": old})
-            if case.keeps_datetime_offsets:
-                assert created.updated_at <= updated.updated_at <= datetime.now(UTC)
-            else:
-                assert updated.updated_at.utcoffset() is None
+            read = await repository.get_by_id(1)
+        assert before <= created.updated_at <= updated.updated_at <= timestamp_now(UTC)
+        assert updated == read
 
     async def test_update_only_now_accepts_the_declaration_string(
-        self, case: BackendCase, open_repository: Any
+        self, open_repository: Any, timestamp_now: Any
     ) -> None:
-        before = datetime.now(UTC).replace(microsecond=0)
+        before = timestamp_now(UTC).replace(microsecond=0)
         async with open_repository(UpdateOnlyRecord) as repository:
-            await repository.create({"id": 1, "label": "first"})
+            created = await repository.create({"id": 1, "label": "first"})
             updated = await repository.update(1, {"label": "second"})
-        if case.keeps_datetime_offsets:
-            assert before <= updated.touched_at <= datetime.now(UTC)
-        else:
-            assert updated.touched_at.utcoffset() is None
+        assert created.touched_at is None
+        assert before <= updated.touched_at <= timestamp_now(UTC)
 
 
 class TestReadback:

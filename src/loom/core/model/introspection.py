@@ -216,11 +216,10 @@ class ModelKeys:
         per model.
 
         Raises:
-            InvalidType: If ``derived=`` is not on a ``str`` field.
+            InvalidType: If a derived field is not a string or declares an update fill.
             InvalidValue: If ``derived=`` is declared in ``Annotated``,
                 is not on the single primary-key field, the model declares no
-                ``__business_key__``, the key contains a derived field, or a
-                companion declares an automatic update.
+                ``__business_key__``, or the key contains a derived field.
             ConfigError: If a key field is set by the store after the insert.
         """
         declaration = ModelDeclaration(model)
@@ -361,6 +360,18 @@ class ModelDeclaration:
         )
 
     @staticmethod
+    @stored_on_class("__loom_update_fills__")
+    def update_fills(model: type) -> Mapping[str, StoreFill]:
+        """Return the store fills declared for every column on update."""
+        return MappingProxyType(
+            {
+                name: fill
+                for name, info in ModelDeclaration._column_fields(model).items()
+                if (fill := info.field.fill_on_update) is not None
+            }
+        )
+
+    @staticmethod
     @stored_on_class("__loom_column_sources__")
     def column_sources(model: type) -> tuple[tuple[FieldSource, FieldDeclaration], ...]:
         """Validate declared columns once, retrying forward references at introspection."""
@@ -431,13 +442,13 @@ class ModelDeclaration:
     @property
     def primary_key(self) -> PrimaryKey:
         """The model's primary key, with no fields for a keyless record."""
+        sources = [
+            source for source, column in self.column_sources(self.model) if column.field.primary_key
+        ]
         return PrimaryKey(
             self.model.__name__,
-            tuple(
-                name
-                for name, info in self._column_fields(self.model).items()
-                if info.field.primary_key
-            ),
+            tuple(source.name for source in sources),
+            tuple(source.annotation for source in sources),
         )
 
     @property

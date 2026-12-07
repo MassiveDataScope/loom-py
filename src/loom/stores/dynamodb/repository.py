@@ -21,11 +21,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Executor
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal, DecimalException
-from functools import partial
 from typing import Any, ClassVar, Generic, cast
-from uuid import uuid4
 
 import msgspec
 
@@ -34,7 +32,6 @@ from loom.core.config import ConfigError
 from loom.core.connections.aws import aws_error_code
 from loom.core.errors import Conflict, InvalidValue
 from loom.core.model.convert import to_struct
-from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.stores.catalog import store_of
 from loom.core.stores.repository import (
@@ -48,8 +45,10 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.record import (
+    UTC_NOW,
     RecordWrite,
     RecordWrites,
+    WriteCapabilities,
 )
 from loom.core.stores.uow.coordinator import Participant
 from loom.core.stores.uow.scope import InvocationScope, current_scope
@@ -103,6 +102,7 @@ class DynamoDBRepository(
         model: type[msgspec.Struct],
         *,
         executor: Executor | None = None,
+        clock: Callable[[], datetime] = UTC_NOW,
     ) -> None:
         from boto3.dynamodb.types import (  # type: ignore[import-untyped]
             TypeDeserializer,
@@ -110,14 +110,12 @@ class DynamoDBRepository(
         )
         from botocore.exceptions import ClientError  # type: ignore[import-untyped]
 
-        refuse_business_key_without_hash(model)
+        self.refuse_business_key_without_hash(model)
         self._client = client
         self._executor = executor
         self._table_name = table_name
         self._model = model
-        self._writes = RecordWrites(
-            model, {StoreFill.NOW: partial(datetime.now, UTC), StoreFill.UUID4: uuid4}
-        )
+        self._writes = RecordWrites(model, WriteCapabilities(clock=clock))
         self._store = store_of(model)
         self._id_attr = ModelDeclaration(model).single_id_attribute(
             why_single="the repository keys each item by one partition key"
@@ -392,28 +390,30 @@ class DynamoDBRepository(
         """
         return {self._id_attr: self._encode_value(msgspec.to_builtins(obj_id))}
 
+    @staticmethod
+    def refuse_business_key_without_hash(model: type) -> None:
+        """Refuse a model whose business key DynamoDB could not keep unique.
 
-def refuse_business_key_without_hash(model: type) -> None:
-    """Refuse a model whose business key DynamoDB could not keep unique.
+        Only the primary key is unique in DynamoDB, so a ``BusinessKey`` needs a
+        ``KeyHash`` on the primary key to be enforced.
 
-    Only the primary key is unique in DynamoDB, so a ``BusinessKey`` needs a
-    ``KeyHash`` on the primary key to be enforced.
-
-    Raises:
-        ConfigError: If the model declares a business key and derives no id from it.
-    """
-    if ModelKeys.business_key(model) is not None and ModelKeys.derived_key(model) is None:
-        raise ConfigError(
-            f"{model.__qualname__} declares a business key, but DynamoDB only enforces "
-            "its primary key; derive the key with ColumnField(primary_key=True, "
-            "derived=KeyHash...)"
-        )
+        Raises:
+            ConfigError: If the model declares a business key and derives no id from it.
+        """
+        if ModelKeys.business_key(model) is not None and ModelKeys.derived_key(model) is None:
+            raise ConfigError(
+                f"{model.__qualname__} declares a business key, but DynamoDB only enforces "
+                "its primary key; derive the key with ColumnField(primary_key=True, "
+                "derived=KeyHash...)"
+            )
 
 
 def _floats_to_decimal(value: Any) -> Any:
-    """Recursively convert ``float`` to ``Decimal`` — DynamoDB rejects floats."""
+    """Translate finite DynamoDB numbers recursively before serialization."""
     if isinstance(value, float):
-        return Decimal(str(value))
+        value = Decimal(str(value))
+    if isinstance(value, Decimal) and not value.is_finite():
+        raise ValueError("DynamoDB numbers must be finite")
     if isinstance(value, dict):
         return {key: _floats_to_decimal(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):

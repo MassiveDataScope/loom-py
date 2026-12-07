@@ -15,6 +15,7 @@ from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.helpers.persistence import open_session_manager_at
 
 pytestmark = pytest.mark.integration
@@ -27,8 +28,8 @@ class Gauge(BaseModel):
 
     id: int = ColumnField(primary_key=True, autoincrement=True)
     label: str = ColumnField(length=32)
-    level: int | None = None
-    details: dict[str, bool] | None = None
+    level: int | None = ColumnField(default=7)
+    details: dict[str, bool] | None = ColumnField(default=dict)
 
 
 class CreateGauge(Command, frozen=True):
@@ -67,11 +68,25 @@ class TestNullableColumns:
             cursor_codec=ephemeral_cursor_codec,
         )
 
-        created = await repo.create(CreateGauge(label="idle"))
+        created = await repo.create(make(CreateGauge, label="idle"))
         stored = await repo.get_by_id(created.id)
 
         assert stored is not None
         assert (stored.label, stored.level) == ("idle", None)
+
+    @pytest.mark.parametrize("column", ["level", "details"], ids=["scalar", "json"])
+    async def test_create_object_binds_explicit_none_on_flush(
+        self, manager: SessionManager, ephemeral_cursor_codec: CursorCodec, column: str
+    ) -> None:
+        repository = SQLAlchemyRepository(manager, Gauge, cursor_codec=ephemeral_cursor_codec)
+        obj = repository.create_object({"label": "idle", column: None})
+        assert getattr(obj, column) is None
+
+        async with manager.operation_session(write=True) as session:
+            session.add(obj)
+            await session.flush()
+            condition = text(f"SELECT {column} IS NULL FROM {_TABLE} WHERE id = :id")
+            assert await session.scalar(condition, {"id": obj.id}) is True
 
     async def test_G2c_explicit_json_null_is_sql_null(
         self, manager: SessionManager, ephemeral_cursor_codec: CursorCodec

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import types
 from typing import Any
 
 import msgspec
@@ -103,3 +104,21 @@ class TestPatchCommand:
 
         with pytest.raises(InvalidType, match=r"UpdateLabel\.label.*LaterLabel"):
             exec(code, namespace)
+
+    @pytest.mark.skipif(sys.version_info < (3, 14), reason="Requires native deferred annotations")
+    def test_native_missing_qualified_annotation_fails_at_definition(self) -> None:
+        source = "class UpdateLabel(Command):\n    label: Internal[types.MissingLabel] = None"
+        code = compile(source, "<command>", "exec", dont_inherit=True)
+        with pytest.raises(InvalidType, match=r"UpdateLabel\.label.*Define MissingLabel"):
+            exec(
+                code,
+                {"__name__": __name__, "Command": Command, "Internal": Internal, "types": types},
+            )
+
+    def test_define_reports_missing_qualified_annotation(self) -> None:
+        with pytest.raises(InvalidType, match=r"UpdateLabel\.label.*Define MissingLabel"):
+            Command.define(
+                "UpdateLabel",
+                [("label", "Internal[types.MissingLabel]", None)],
+                module=__name__,
+            )

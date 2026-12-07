@@ -186,14 +186,6 @@ class TestCreate:
         assert result.id == 1
 
     @pytest.mark.asyncio
-    async def test_B6_single_create_reads_a_plain_object(self) -> None:
-        repo = InMemoryRepository(Widget)
-
-        await repo.create(SimpleNamespace(name="NewWidget"))
-
-        assert repo._store[(1,)].name == "NewWidget"
-
-    @pytest.mark.asyncio
     async def test_auto_increments_id(self) -> None:
         repo: InMemoryRepository[Widget] = InMemoryRepository(Widget)
         w1 = await repo.create(CreateWidgetCmd(name="A"))
@@ -218,10 +210,10 @@ class TestCreate:
     @pytest.mark.asyncio
     async def test_uses_creator_callable_when_provided(self) -> None:
         def _creator(cmd: Any, next_id: int) -> Widget:
-            return Widget(id=next_id * 100, name=cmd.name.upper())
+            return make(Widget, id=next_id * 100, name=cmd.name.upper())
 
         repo: InMemoryRepository[Widget] = InMemoryRepository(Widget, creator=_creator)
-        result = await repo.create(CreateWidgetCmd(name="hello"))
+        result = await repo.create(SimpleNamespace(name="hello"))
         assert result.id == 100
         assert result.name == "HELLO"
 
@@ -376,19 +368,20 @@ class TestGeneratedSequence:
 
         assert (await repository.create({"name": "next"})).id == 1
 
-    async def test_batch_uses_the_same_attribute_payload_as_single_create(self) -> None:
-        repository = InMemoryRepository(Widget)
-
-        (created,) = await repository.create_many([SimpleNamespace(name="bulk")])
-
-        assert created.name == "bulk"
-
 
 class TestCreatorFills:
-    @pytest.mark.parametrize("value", ["not a command", 42, None], ids=["text", "number", "null"])
-    async def test_scalar_is_not_an_empty_command(self, value: Any) -> None:
-        with pytest.raises(InvalidUse, match="commands must carry named fields"):
+    @pytest.mark.parametrize(
+        "value",
+        ["not a command", 42, None, SimpleNamespace(name="new")],
+        ids=["text", "number", "null", "plain-object"],
+    )
+    async def test_untyped_input_is_not_a_command(self, value: Any) -> None:
+        with pytest.raises(InvalidUse, match="write commands must be named structs or mappings"):
             await InMemoryRepository(Widget).create(value)
+
+    async def test_bulk_refuses_plain_objects(self) -> None:
+        with pytest.raises(InvalidUse, match="write commands must be named structs or mappings"):
+            await InMemoryRepository(Widget).create_many([SimpleNamespace(name="bulk")])
 
     async def test_creator_and_generated_id_share_the_reserved_value(self) -> None:
         repo = InMemoryRepository(

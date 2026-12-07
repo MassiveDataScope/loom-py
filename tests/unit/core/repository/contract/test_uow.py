@@ -9,8 +9,8 @@ from loom.core.errors import Conflict
 from loom.core.stores.repository import Creatable, Readable
 from loom.core.stores.uow.scope import current_scope
 
+from ..mongo._fake import FakeMongoClient
 from ._doubles import SEED, BackendCase
-from .conftest import mongo_client_of
 
 
 class _Abort(Exception):
@@ -89,7 +89,7 @@ class TestContractFailedCommit:
         assert await repository.get_by_id(SEED[1].id) == committed
 
     async def test_a_failed_mongo_commit_leaves_its_write_visible(
-        self, case: BackendCase, repository: Any
+        self, case: BackendCase, repository: Any, request: pytest.FixtureRequest
     ) -> None:
         if case.name != "mongo-transactional":
             pytest.skip(f"{case.name}: the commit-failure seam is the transactional Mongo fake")
@@ -97,7 +97,7 @@ class TestContractFailedCommit:
         with pytest.raises(ConnectionError):
             await _fail_the_commit(case, repository)
 
-        client = mongo_client_of(repository)
+        client: FakeMongoClient = request.getfixturevalue("mongo_clients")[repository]
         assert current_scope() is None
         assert client.sessions
         assert all(session.ended for session in client.sessions)

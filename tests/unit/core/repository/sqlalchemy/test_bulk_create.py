@@ -14,6 +14,7 @@ from loom.core.stores.repository import OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.unit.core.conftest import SessionManagerFactory
 
 from ._doubles import _Item
@@ -289,11 +290,11 @@ class TestCreateManyChunks:
     async def test_small_batch_emits_the_plain_multi_row_insert(
         self, item_repository: SQLAlchemyRepository[_Item, int], inserts: list[str]
     ) -> None:
-        await item_repository.create_many([_CreateItem(sku="a"), _CreateItem(sku="b")])
+        await item_repository.create_many([make(_CreateItem, sku="a"), make(_CreateItem, sku="b")])
 
         assert inserts == [
             "INSERT INTO bulk_items (sku, qty, note, token) "
-            "VALUES (?, ?, NULL, ?), (?, ?, NULL, ?) "
+            "VALUES (?, ?, ?, ?), (?, ?, ?, ?) "
             "RETURNING id, sku, qty, note, token, created_at"
         ]
 

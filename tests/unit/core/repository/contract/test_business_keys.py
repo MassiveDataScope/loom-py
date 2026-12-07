@@ -225,23 +225,23 @@ class TestContractCreateCheckpoint:
 
             assert await listings.get_by_id(_DERIVED_ID) is None
 
-    async def test_create_refuses_a_row_missing_a_business_key_field(
-        self, case: BackendCase, open_repository: OpenRepository
+    @pytest.mark.parametrize(
+        ("operation", "command"),
+        [
+            pytest.param("create", make(PartialListing, portal="north"), id="single"),
+            pytest.param(
+                "create_many", [_NORTH_LISTING, make(PartialListing, portal="south")], id="bulk"
+            ),
+        ],
+    )
+    async def test_creation_refuses_a_row_missing_a_business_key_field(
+        self, case: BackendCase, open_repository: OpenRepository, operation: str, command: Any
     ) -> None:
-        case.require(Creatable, Readable)
+        case.require(Creatable, BulkCreatable, Readable)
 
         async with open_repository(AcmeContractListing) as listings:
-            with pytest.raises(InvalidValue, match="'external_id' is missing"):
-                await listings.create(make(PartialListing, portal="north"))
-
-    async def test_create_many_refuses_a_row_missing_a_business_key_field_and_stores_nothing(
-        self, case: BackendCase, open_repository: OpenRepository
-    ) -> None:
-        case.require(BulkCreatable, Readable)
-
-        async with open_repository(AcmeContractListing) as listings:
-            with pytest.raises(InvalidValue, match="'external_id' is missing"):
-                await listings.create_many([_NORTH_LISTING, make(PartialListing, portal="south")])
+            with pytest.raises(InvalidValue, match="required columns missing: external_id"):
+                await getattr(listings, operation)(command)
 
             assert await listings.get_by_id(_DERIVED_ID) is None
 
@@ -253,7 +253,7 @@ class TestContractUniqueBusinessKey:
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
         case.require(Creatable)
-        _require_unique(case)
+        case.require_unique_business_keys()
 
         async with open_repository(AcmeContractSlot) as slots:
             await slots.create(make(CreateSlot, id=str(uuid4()), portal="north", slot=1))
@@ -264,7 +264,7 @@ class TestContractUniqueBusinessKey:
     async def test_G2b_ignore_refuses_an_existing_business_key(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        _require_unique(case)
+        case.require_unique_business_keys()
 
         async with open_repository(AcmeContractSlot) as slots:
             await slots.create(make(CreateSlot, id="first", portal="north", slot=1))
@@ -278,7 +278,7 @@ class TestContractUniqueBusinessKey:
     async def test_G2b_ignore_skips_a_primary_key_even_with_a_business_key(
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
-        _require_unique(case)
+        case.require_unique_business_keys()
 
         async with open_repository(AcmeContractSlot) as slots:
             created = await slots.create_many(
@@ -294,7 +294,7 @@ class TestContractUniqueBusinessKey:
     async def test_G2e_update_to_an_occupied_business_key_is_refused(
         self, case: BackendCase, open_repository: OpenRepository, stored_row: Any
     ) -> None:
-        _require_unique(case)
+        case.require_unique_business_keys()
 
         async with open_repository(AcmeContractSlot) as slots:
             await slots.create_many(
@@ -312,7 +312,7 @@ class TestContractUniqueBusinessKey:
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
         case.require(Creatable, Readable)
-        _require_unique(case)
+        case.require_unique_business_keys()
 
         async with open_repository(AcmeContractSlot) as slots:
             stored = await slots.create(make(CreateSlot, id="1", portal="north", slot=1))
@@ -326,7 +326,7 @@ class TestContractUniqueBusinessKey:
         self, case: BackendCase, open_repository: OpenRepository
     ) -> None:
         case.require(Creatable, Deletable, Readable)
-        _require_unique(case)
+        case.require_unique_business_keys()
 
         async with open_repository(AcmeContractSlot) as slots:
             await slots.create(make(CreateSlot, id="1", portal="north", slot=1))
@@ -345,8 +345,3 @@ class TestContractUniqueBusinessKey:
         with pytest.raises(ConfigError, match="AcmeContractSlot declares a business key"):
             async with open_repository(AcmeContractSlot):
                 pass
-
-
-def _require_unique(case: BackendCase) -> None:
-    if not case.enforces_unique:
-        pytest.skip(f"{case.name} does not enforce a business key under a random id")

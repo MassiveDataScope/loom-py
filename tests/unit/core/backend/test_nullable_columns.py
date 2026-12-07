@@ -209,6 +209,13 @@ class TestColumnDeclarations:
             ),
             pytest.param(
                 datetime,
+                ColumnField(primary_key=True, server_default=ServerDefault.NOW),
+                "primary key cannot declare a NOW creation fill",
+                True,
+                id="now-composite-key-create",
+            ),
+            pytest.param(
+                datetime,
                 ColumnField(primary_key=True, server_onupdate="NOW"),
                 "cannot declare server_onupdate",
                 True,

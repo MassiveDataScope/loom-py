@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import partial
 from itertools import chain
 from types import MappingProxyType
 from typing import Any, cast
+from uuid import UUID, uuid4
 
 import msgspec
 
@@ -14,9 +17,15 @@ from loom.core.errors import BoundaryValidationError, InvalidUse, InvalidValue
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
+from loom.core.model.inference import Annotation
 from loom.core.model.introspection import ColumnFieldInfo, ModelDeclaration, ModelKeys
 from loom.core.model.keys import DerivedKey, PrimaryKey
-from loom.core.model.types import ColumnType
+from loom.core.model.types import ColumnKind, ColumnType
+
+UTC_NOW = partial(datetime.now, UTC)
+_CLOCK_EXAMPLE = datetime(2000, 1, 1, tzinfo=UTC)
+_UUID4_EXAMPLE = UUID("00000000-0000-4000-8000-000000000000")
+_OBJECT_ID_EXAMPLE = "000000000000000000000000"
 
 
 class RecordLayout:
@@ -124,11 +133,7 @@ class WriteSchema:
         primary_key = declaration.primary_key
         derived = ModelKeys.derived_key(model)
         creation_fills = declaration.creation_fills(model)
-        update_fills = {
-            name: fill
-            for name, info in columns.items()
-            if (fill := info.field.fill_on_update) is not None
-        }
+        update_fills = declaration.update_fills(model)
         stamped = frozenset(
             {name for name, fill in creation_fills.items() if fill is StoreFill.NOW}
             | update_fills.keys()
@@ -168,16 +173,20 @@ class WriteSchema:
                 }
             ),
             creation_fills=creation_fills,
-            update_fills=MappingProxyType(update_fills),
+            update_fills=update_fills,
             stamped=stamped,
             required=frozenset(
                 field.name
                 for field in fields
                 if field.name in columns
-                and field.default is msgspec.UNSET
-                and not columns[field.name].field.nullable
-            )
-            | frozenset(primary_key.names),
+                and not columns[field.name].field.derived
+                and (
+                    field.default is msgspec.NODEFAULT
+                    and field.default_factory is msgspec.NODEFAULT
+                    or field.default is msgspec.UNSET
+                    and (field.name in primary_key.names or not columns[field.name].field.nullable)
+                )
+            ),
             patch_type=patch_type,
         )
 
@@ -212,7 +221,15 @@ class WriteSchema:
             if fill is not StoreFill.UUID4 or name in self.primary_key.names
         }
         excluded.update(name for name, info in self.columns.items() if info.field.derived)
-        return self.columns.keys() - excluded - self.stamped
+        return self.columns.keys() - excluded
+
+    def require_columns(self, values: Mapping[str, Any], fills: Mapping[str, StoreFill]) -> None:
+        """Refuse required columns supplied by neither the command nor a fill."""
+        missing = self.required - values.keys() - fills.keys()
+        if missing:
+            raise InvalidValue(
+                f"{self.model.__name__}: required columns missing: {', '.join(sorted(missing))}"
+            )
 
     def refuse_nulls(self, columns: Mapping[str, Any]) -> None:
         """Report all null values supplied for non-nullable columns."""
@@ -255,30 +272,87 @@ class WriteSchema:
         return fills
 
 
+@dataclass(frozen=True, slots=True)
+class WriteCapabilities:
+    """The fills a repository can execute and the client clock it uses.
+
+    A missing clock delegates NOW to the destination. A sequence, when
+    available, is also owned by the destination. An identity policy can
+    restrict key fills independently of those supported by ordinary columns.
+    """
+
+    clock: Callable[[], datetime] | None = UTC_NOW
+    sequence: bool = False
+    object_id: Callable[[], Any] | None = None
+    key_fills: frozenset[StoreFill] | None = None
+
+    def supports(self, fill: StoreFill, *, key: bool) -> bool:
+        """Whether the destination can execute this fill for the column."""
+        if key and self.key_fills is not None and fill not in self.key_fills:
+            return False
+        match fill:
+            case StoreFill.GENERATED_ID:
+                return self.sequence
+            case StoreFill.OBJECT_ID:
+                return self.object_id is not None
+            case StoreFill.NOW | StoreFill.UUID4:
+                return True
+
+
 class RecordWrites:
     """Prepare a model's writes for a store that supports the declared fills."""
 
-    def __init__(
-        self,
-        model: type[msgspec.Struct],
-        generators: Mapping[StoreFill, Callable[[], Any]],
-        *,
-        destination_fills: frozenset[StoreFill] = frozenset(),
-        key_generators: frozenset[StoreFill] | None = None,
-    ) -> None:
+    def __init__(self, model: type[msgspec.Struct], capabilities: WriteCapabilities) -> None:
         self.schema = WriteSchema.of(model)
         self.schema.primary_key.require_declared()
-        self._generators = MappingProxyType(dict(generators))
-        supported = self._generators.keys() | destination_fills
+        self._capabilities = capabilities
+        generated: dict[str, StoreFill] = {}
         for name, fill in chain(
             self.schema.creation_fills.items(), self.schema.update_fills.items()
         ):
-            if fill not in supported or (
-                key_generators is not None
-                and name in self.schema.primary_key.names
-                and fill not in key_generators
-            ):
+            if not capabilities.supports(fill, key=name in self.schema.primary_key.names):
                 raise InvalidUse(f"{model.__name__}.{name}: the store cannot execute {fill}")
+            match fill:
+                case StoreFill.UUID4 | StoreFill.OBJECT_ID:
+                    generated[name] = fill
+                case StoreFill.NOW if capabilities.clock is not None:
+                    generated[name] = fill
+        for field in msgspec.structs.fields(model):
+            if (client_fill := generated.get(field.name)) is not None:
+                self._check_generated_value(field, client_fill)
+
+    def _check_generated_value(self, field: msgspec.structs.FieldInfo, fill: StoreFill) -> None:
+        """Check the client fill's modeled type and constraints at repository construction."""
+        column = self.schema.columns[field.name]
+        sample: Any
+        match fill:
+            case StoreFill.NOW:
+                sample = column.now_value(_CLOCK_EXAMPLE)
+            case StoreFill.UUID4:
+                sample = str(_UUID4_EXAMPLE) if column.python_type is str else _UUID4_EXAMPLE
+            case StoreFill.OBJECT_ID:
+                sample = _OBJECT_ID_EXAMPLE
+            case _:
+                return
+        refusal = f"{self.schema.model.__name__}.{field.name}: {fill} cannot satisfy the field"
+        column_type = column.column_type
+        if (
+            isinstance(sample, str)
+            and column_type is not None
+            and column_type.kind is ColumnKind.STRING
+        ):
+            length = column_type.args[0] if column_type.args else column_type.option("length")
+            if length is not None and len(sample) > length:
+                raise InvalidUse(refusal)
+        annotation = Annotation(field.type)
+        if annotation.mentions(
+            lambda value: isinstance(value, msgspec.Meta) and value.pattern is not None
+        ):
+            raise InvalidUse(f"{refusal} with a pattern constraint")
+        try:
+            msgspec.convert(sample, type=field.type)
+        except (msgspec.ValidationError, TypeError) as exc:
+            raise InvalidUse(refusal) from exc
 
     def creation(self, command: msgspec.Struct | Mapping[str, Any]) -> RecordWrite:
         """Validate a creation with the full model and identify destination values."""
@@ -287,6 +361,7 @@ class RecordWrites:
         fills = schema.prepare_creation(values)
         derived = schema.derived
         schema.refuse_nulls(values)
+        schema.require_columns(values, fills)
         try:
             model = to_struct(schema.model, RecordLayout.validation_input(values))
             columns = {
@@ -299,12 +374,6 @@ class RecordWrites:
         except (ValueError, BoundaryValidationError) as exc:
             raise InvalidValue(str(exc)) from exc
 
-        missing = schema.required - columns.keys() - fills.keys()
-        if missing:
-            raise InvalidValue(
-                f"{schema.model.__name__}: required columns missing: {', '.join(sorted(missing))}"
-            )
-        schema.refuse_nulls(columns)
         schema.check_offsets(columns)
         return RecordWrite(MappingProxyType(columns), MappingProxyType(fills))
 
@@ -327,29 +396,29 @@ class RecordWrites:
         schema.check_offsets(columns)
         return RecordWrite(MappingProxyType(columns), schema.update_fills)
 
-    def refuse_read_only(self, command: msgspec.Struct | Mapping[str, Any]) -> None:
-        """Check read-only fields before an input is handed to a custom creator."""
-        self.schema.refuse_read_only(RecordLayout.command_values(command))
+    def refuse_read_only(self, command: object) -> None:
+        """Check named read-only fields before a custom creator receives its input."""
+        if isinstance(command, (msgspec.Struct, Mapping)):
+            self.schema.refuse_read_only(RecordLayout.command_values(command))
 
     def materialize(self, write: RecordWrite) -> Mapping[str, Any]:
         """Execute client fills, leaving destination fills to the adapter."""
         if not write.store_fills:
             return write.values
         values = dict(write.values)
+        clock = self._capabilities.clock
+        object_id = self._capabilities.object_id
         now = None
         for name, fill in write.store_fills.items():
-            generate = self._generators.get(fill)
-            if generate is None:
-                continue
             column = self.schema.columns[name]
-            value: Any
-            if fill is StoreFill.NOW:
-                if now is None:
-                    now = generate()
-                value = column.now_value(now)
-            else:
-                value = generate()
-                if fill in (StoreFill.UUID4, StoreFill.OBJECT_ID) and column.python_type is str:
-                    value = str(value)
-            values[name] = value
+            match fill:
+                case StoreFill.NOW if clock is not None:
+                    if now is None:
+                        now = clock()
+                    values[name] = column.now_value(now)
+                case StoreFill.UUID4:
+                    key = uuid4()
+                    values[name] = str(key) if column.python_type is str else key
+                case StoreFill.OBJECT_ID if object_id is not None:
+                    values[name] = object_id()
         return values

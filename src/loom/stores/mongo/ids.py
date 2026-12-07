@@ -16,11 +16,12 @@ entry-point load into a ``ConfigError`` naming the extra.
 from __future__ import annotations
 
 from typing import ClassVar, Protocol
-from uuid import UUID
 
 from bson import ObjectId
+from bson.errors import InvalidId
 
 from loom.core.model.enums import StoreFill
+from loom.stores.mongo.values import to_storage_value
 
 
 class IdPolicy(Protocol):
@@ -38,7 +39,7 @@ class IdPolicy(Protocol):
 
 
 class Uuid4IdPolicy:
-    """Stores ids as UUID version 4 strings.
+    """Use the ordinary BSON field encoder and support UUID4 fills.
 
     A model may annotate its primary key as ``str`` or ``UUID``: the value
     is written to ``_id`` as its string form either way and the output
@@ -54,8 +55,8 @@ class Uuid4IdPolicy:
     fills: ClassVar[frozenset[StoreFill]] = frozenset({StoreFill.UUID4})
 
     def to_storage(self, value: object) -> object:
-        """Return ``value`` as a string when it is a :class:`UUID`, unchanged otherwise."""
-        return str(value) if isinstance(value, UUID) else value
+        """Encode the key with the same conversion as an ordinary document field."""
+        return to_storage_value(value)
 
     def from_storage(self, value: object) -> object:
         """Return the stored value unchanged; the struct annotation restores the type."""
@@ -79,10 +80,15 @@ class ObjectIdPolicy:
     fills: ClassVar[frozenset[StoreFill]] = frozenset({StoreFill.OBJECT_ID})
 
     def to_storage(self, value: object) -> object:
-        """Return ``value`` as an ``ObjectId`` when it is a valid hex string."""
-        if isinstance(value, str) and ObjectId.is_valid(value):
-            return ObjectId(value)
-        return value
+        """Preserve native ObjectIds and encode model-level keys."""
+        if isinstance(value, str):
+            try:
+                return ObjectId(value)
+            except InvalidId:
+                return value
+        if isinstance(value, ObjectId):
+            return value
+        return to_storage_value(value)
 
     def from_storage(self, value: object) -> object:
         """Return an ``ObjectId`` as its 24-character hex string."""

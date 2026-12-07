@@ -360,7 +360,6 @@ class BackendCase:
             a double with no unit of work.
         fail_commit: Arms a failure that surfaces from ``commit``, not the
             body. Called inside the unit of work after the first write.
-        fixtures: Fixtures the backend's store needs while the repository is open.
         enforces_unique: Whether the store enforces the business key of a model that does
             not derive its id, with a UNIQUE constraint.
         refuses_unhashed_business_key: Whether the store refuses such a model when its
@@ -369,6 +368,7 @@ class BackendCase:
         rejects_write_on_readback_failure: Whether failed output validation undoes the write.
         composite_keys: Whether the store holds a model whose primary key is composite,
             under the tuple of its key values.
+        accepts_clock: Whether the repository factory accepts a client clock.
     """
 
     name: str
@@ -378,7 +378,6 @@ class BackendCase:
     transactions: bool
     unit_of_work: Callable[[Any], UnitOfWork] | None = None
     fail_commit: Callable[[Any], Awaitable[None]] | None = None
-    fixtures: tuple[str, ...] = ()
     enforces_unique: bool = False
     refuses_unhashed_business_key: bool = False
     composite_keys: bool = False
@@ -387,12 +386,18 @@ class BackendCase:
     joins_caller_transaction: bool = False
     keeps_datetime_offsets: bool = True
     supports_object_id: bool = False
+    accepts_clock: bool = False
 
     def require(self, *capabilities: type) -> None:
         """Skip the current test unless this case declares every capability."""
         missing = [proto.__name__ for proto in capabilities if proto not in self.capabilities]
         if missing:
             pytest.skip(f"{self.name} does not declare {', '.join(missing)}")
+
+    def require_unique_business_keys(self) -> None:
+        """Skip when this backend cannot enforce a business key under a random id."""
+        if not self.enforces_unique:
+            pytest.skip(f"{self.name} does not enforce a business key under a random id")
 
     def open_unit_of_work(self, repository: Any) -> UnitOfWork:
         """Return a unit of work bound to *repository*'s store, or skip the test without one."""

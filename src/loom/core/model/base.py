@@ -166,7 +166,8 @@ class BaseModel(LoomStruct, metaclass=LoomStructMeta):
     Without one, it is a plain Loom model with fields and metadata.
     Column metadata is optional via ``ColumnField(...)``. ``__store__`` names
     the store holding the model, ``default`` when left out
-    (:func:`loom.core.stores.catalog.store_of`).
+    (:func:`loom.core.stores.catalog.store_of`). A model default factory must
+    return a value of the declared field type, as Loom trusts its result.
     """
 
     __tablename__: ClassVar[str]

@@ -40,18 +40,6 @@ from tests.unit.core.repository.contract._doubles import (
     AcmeContractOrder,
     BackendCase,
 )
-from tests.unit.core.repository.contract._fixtures import (
-    open_repository as open_repository,
-)
-from tests.unit.core.repository.contract._fixtures import (
-    repository as repository,
-)
-from tests.unit.core.repository.contract._fixtures import (
-    seeded as seeded,
-)
-from tests.unit.core.repository.contract._fixtures import (
-    stored_row as stored_row,
-)
 from tests.unit.core.repository.mongo.doubles import Article
 
 from ._doubles import AUDIT, Event, _Audit, _Commands
@@ -117,17 +105,18 @@ async def mongo_client(mongo_database: _SessionDatabase) -> AsyncIterator[AsyncM
 @pytest.fixture
 def repository_over(
     mongo_client: AsyncMongoClient[Any], ephemeral_cursor_codec: CursorCodec
-) -> Callable[[AsyncCollection[Any], type[BaseModel]], MongoRepository[Any, Any]]:
+) -> Callable[..., MongoRepository[Any, Any]]:
     """Build repositories over collections using this test's client and codec."""
 
     def build(
-        collection: AsyncCollection[Any], model: type[BaseModel]
+        collection: AsyncCollection[Any], model: type[BaseModel], **options: Any
     ) -> MongoRepository[Any, Any]:
         return MongoRepository(
             model,
             collection,
             session_provider=MongoSessions(mongo_client, store=DEFAULT_STORE),
             cursor_codec=ephemeral_cursor_codec,
+            **options,
         )
 
     return build
@@ -150,7 +139,7 @@ def fresh_collection(
 @pytest.fixture
 async def articles(
     fresh_collection: Callable[[type[BaseModel]], AsyncCollection[Any]],
-    repository_over: Callable[[AsyncCollection[Any], type[BaseModel]], MongoRepository[Any, Any]],
+    repository_over: Callable[..., MongoRepository[Any, Any]],
 ) -> MongoRepository[Any, Any]:
     """An ``Article`` repository whose collection has a unique index on ``title``."""
     collection = fresh_collection(Article)
@@ -162,16 +151,19 @@ async def articles(
 def case(
     mongo_client: AsyncMongoClient[Any],
     fresh_collection: Callable[[type[BaseModel]], AsyncCollection[Any]],
-    repository_over: Callable[[AsyncCollection[Any], type[BaseModel]], MongoRepository[Any, Any]],
+    repository_over: Callable[..., MongoRepository[Any, Any]],
 ) -> BackendCase:
     @asynccontextmanager
     async def open_repository(
         model: type[BaseModel] = AcmeContractOrder,
+        **options: Any,
     ) -> AsyncIterator[MongoRepository[Any, Any]]:
-        yield repository_over(fresh_collection(model), model)
+        yield repository_over(fresh_collection(model), model, **options)
 
-    return BackendCase(
+    return make(
+        BackendCase,
         name="mongo",
+        accepts_clock=True,
         supports_object_id=True,
         joins_caller_transaction=True,
         rejects_write_on_readback_failure=True,

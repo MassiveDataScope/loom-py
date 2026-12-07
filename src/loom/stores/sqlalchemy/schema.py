@@ -5,6 +5,7 @@ from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from functools import partial
 from inspect import getattr_static
 from itertools import chain
 from typing import Any, Final, cast
@@ -16,6 +17,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Connection,
     Constraint,
     Date,
     DateTime,
@@ -34,7 +36,9 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     Uuid,
+    event,
     func,
+    null,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY
@@ -42,6 +46,7 @@ from sqlalchemy.dialects.postgresql import INET as PG_INET
 from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB
 from sqlalchemy.dialects.postgresql import TSVECTOR as PG_TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Mapper
 from sqlalchemy.orm import registry as sa_registry
 from sqlalchemy.sql.naming import conv
 from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
@@ -290,18 +295,35 @@ class _Compilation:
         self.registries.append(registry)
         base = registry.generate_base()
         for cls in steps:
-            self.compiled[cls] = type(
+            table = self.model_tables[cls]
+            mapped = type(
                 cls.__name__ + "SA",
                 (base,),
-                {
-                    "__table__": self.model_tables[cls],
-                    "__tablename__": self.model_tables[cls].name,
-                    "__struct_cls__": cls,
-                },
+                {"__table__": table, "__tablename__": table.name, "__struct_cls__": cls},
             )
+            self.compiled[cls] = mapped
+            nullable_defaults = tuple(
+                column.key
+                for column in table.columns
+                if column.nullable
+                and (column.default is not None or column.server_default is not None)
+            )
+            if nullable_defaults:
+                event.listen(
+                    mapped, "before_insert", partial(self._bind_explicit_nulls, nullable_defaults)
+                )
         for cls, relations in steps.items():
             self._attach_relations(cls, relations)
         registry.configure(cascade=True)
+
+    @staticmethod
+    def _bind_explicit_nulls(
+        names: tuple[str, ...], _mapper: Mapper[Any], _connection: Connection, target: Any
+    ) -> None:
+        """Bind an explicit None as SQL NULL when the ORM would apply a column default."""
+        for name in names:
+            if vars(target).get(name, msgspec.UNSET) is None:
+                setattr(target, name, null())
 
     def _compile_dependencies(self, roots: tuple[type, ...]) -> dict[type, dict[str, type]]:
         """Find named relation and projection edges in discovery order."""

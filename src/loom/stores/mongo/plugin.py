@@ -176,7 +176,7 @@ def _with_sessions(
 
 
 def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
-    """Reject, naming the model, a primary key Mongo cannot serve or an invalid key declaration."""
+    """Validate each model's derived-key declaration before registering repositories."""
     for model in models:
         ModelKeys.derived_key(model)
 

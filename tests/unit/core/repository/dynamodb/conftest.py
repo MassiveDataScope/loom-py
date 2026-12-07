@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any, NoReturn
+from uuid import UUID
 
 import pytest
 
@@ -13,7 +15,7 @@ from loom.stores.dynamodb.repository import DynamoDBRepository
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 
-from .doubles import Product, RegistryContainer
+from .doubles import Badge, Product, RegistryContainer
 
 
 @pytest.fixture
@@ -76,3 +78,23 @@ def registry_container(products_table: MotoTable) -> RegistryContainer:
         return container
 
     return build
+
+
+@pytest.fixture
+def product_repository(products_table: MotoTable) -> DynamoDBRepository[Product, int]:
+    return DynamoDBRepository(products_table.client, "products", Product)
+
+
+@pytest.fixture
+def badge_repository(badges: MotoTable) -> DynamoDBRepository[Badge, UUID]:
+    return DynamoDBRepository(badges.client, "badges", Badge)
+
+
+@pytest.fixture
+def recording_repository() -> tuple[DynamoDBRepository[Product, int], list[dict[str, Any]]]:
+    calls: list[dict[str, Any]] = []
+    client = SimpleNamespace(
+        put_item=lambda **kwargs: calls.append(kwargs),
+        transact_write_items=lambda **kwargs: calls.append(kwargs),
+    )
+    return DynamoDBRepository(client, "products", Product), calls

@@ -87,6 +87,8 @@ class Field:
                 f"{name}: primary-key and derived fields cannot declare server_onupdate"
             )
         creation = self.fill_on_create
+        if creation is StoreFill.NOW and self.primary_key:
+            raise InvalidType(f"{name}: primary key cannot declare a NOW creation fill")
         if StoreFill.NOW in (creation, update):
             kind = _NOW_COLUMN_KINDS.get(python_type)
             if kind is None or (column_type is not None and column_type.kind != kind):

@@ -12,7 +12,6 @@ rows on every backend. Mongo runs twice: ``mongo`` autocommits through
 from __future__ import annotations
 
 import re
-import weakref
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any, cast
@@ -41,18 +40,6 @@ from tests.helpers.persistence import open_session_manager_at
 
 from ..mongo._fake import FakeMongoClient
 from ._doubles import SEED, STANDARD_CAPABILITIES, AcmeContractOrder, BackendCase
-from ._fixtures import (
-    open_repository as open_repository,
-)
-from ._fixtures import (
-    repository as repository,
-)
-from ._fixtures import (
-    seeded as seeded,
-)
-from ._fixtures import (
-    stored_row as stored_row,
-)
 
 
 def seed_rows() -> list[dict[str, Any]]:
@@ -116,97 +103,26 @@ def oracle(
     return [row["id"] for row in selected]
 
 
-@asynccontextmanager
-async def _sqlalchemy_repository(
-    model: type[BaseModel] = AcmeContractOrder,
-) -> AsyncIterator[SQLAlchemyRepository[Any, Any]]:
-    compile_all(model)
-    manager = open_session_manager_at()
-    compiled = get_compiled(model)
-    assert compiled is not None
-    try:
-        async with manager.engine.begin() as connection:
-            await connection.run_sync(compiled.metadata.create_all)
-        yield SQLAlchemyRepository(
-            session_manager=manager,
-            model=model,
-            cursor_codec=CursorCodec(signing="ephemeral"),
-        )
-    finally:
-        await manager.close()
+@pytest.fixture
+def mongo_clients() -> dict[Any, FakeMongoClient]:
+    """Track the fake clients bound to transactional repositories in the test."""
+    return {}
 
 
-@asynccontextmanager
-async def _dynamodb_repository(
-    model: type[BaseModel] = AcmeContractOrder,
-) -> AsyncIterator[DynamoDBRepository[Any, Any]]:
-    declaration = make(ModelDeclaration, model=model)
-    key = declaration.id_attribute
-    key_type = "S" if declaration.column_fields[key].python_type in (str, UUID) else "N"
-    table_name = declaration.table_name
-    client = moto_client("dynamodb")
-    MotoTable.create(client, table_name, key_type=key_type, key=key)
-    yield DynamoDBRepository(client=client, table_name=table_name, model=model)
+@pytest.fixture
+def _in_memory_case() -> BackendCase:
+    @asynccontextmanager
+    async def open_repository(
+        model: type[BaseModel] = AcmeContractOrder,
+        **options: Any,
+    ) -> AsyncIterator[InMemoryRepository[Any]]:
+        yield InMemoryRepository(model, **options)
 
-
-@asynccontextmanager
-async def _mongo_repository(
-    model: type[BaseModel] = AcmeContractOrder,
-) -> AsyncIterator[MongoRepository[Any, Any]]:
-    collection = FakeMongoClient().collection(make(ModelDeclaration, model=model).table_name)
-    yield MongoRepository(model, collection, cursor_codec=CursorCodec(signing="ephemeral"))
-
-
-# Repository -> client for the transactional mongo case. A weak key keeps the
-# mapping off the repository instance (nothing is set on src objects).
-_MONGO_CLIENTS: weakref.WeakKeyDictionary[Any, FakeMongoClient] = weakref.WeakKeyDictionary()
-
-
-def mongo_client_of(repository: Any) -> FakeMongoClient:
-    """Return the client the mongo-transactional repository was opened on."""
-    return _MONGO_CLIENTS[repository]
-
-
-@asynccontextmanager
-async def _mongo_transactional_repository(
-    model: type[BaseModel] = AcmeContractOrder,
-) -> AsyncIterator[MongoRepository[Any, Any]]:
-    client = FakeMongoClient()
-    collection = client.collection(make(ModelDeclaration, model=model).table_name)
-    repository = MongoRepository(
-        model,
-        collection,
-        session_provider=MongoSessions(cast(Any, client), store=DEFAULT_STORE),
-        cursor_codec=CursorCodec(signing="ephemeral"),
-    )
-    _MONGO_CLIENTS[repository] = client
-    yield repository
-
-
-async def _fail_sqlalchemy_commit(repository: Any) -> None:
-    """Leave a duplicate primary key pending so ``commit`` flushes it and fails."""
-    session = repository.session_manager.active_session
-    assert session is not None
-    session.add(repository.create_object(SEED[1]))
-
-
-async def _fail_mongo_commit(repository: Any) -> None:
-    """Make the next ``commit_transaction`` raise. The fake does not restore state."""
-    mongo_client_of(repository).commit_error = ConnectionError("commit lost")
-
-
-@asynccontextmanager
-async def _in_memory_repository(
-    model: type[BaseModel] = AcmeContractOrder,
-) -> AsyncIterator[InMemoryRepository[Any]]:
-    yield InMemoryRepository(model)
-
-
-CASES: tuple[BackendCase, ...] = (
-    make(
+    return make(
         BackendCase,
         name="in-memory",
-        repository_factory=_in_memory_repository,
+        accepts_clock=True,
+        repository_factory=open_repository,
         model=AcmeContractOrder,
         capabilities=STANDARD_CAPABILITIES[InMemoryRepository],
         transactions=False,
@@ -214,12 +130,41 @@ CASES: tuple[BackendCase, ...] = (
         composite_keys=True,
         generates_integer_keys=True,
         rejects_write_on_readback_failure=True,
-    ),
-    make(
+    )
+
+
+@pytest.fixture
+def _sqlalchemy_case() -> BackendCase:
+    @asynccontextmanager
+    async def open_repository(
+        model: type[BaseModel] = AcmeContractOrder,
+    ) -> AsyncIterator[SQLAlchemyRepository[Any, Any]]:
+        compile_all(model)
+        manager = open_session_manager_at()
+        compiled = get_compiled(model)
+        assert compiled is not None
+        try:
+            async with manager.engine.begin() as connection:
+                await connection.run_sync(compiled.metadata.create_all)
+            yield SQLAlchemyRepository(
+                session_manager=manager,
+                model=model,
+                cursor_codec=CursorCodec(signing="ephemeral"),
+            )
+        finally:
+            await manager.close()
+
+    async def _fail_sqlalchemy_commit(repository: Any) -> None:
+        """Leave a duplicate primary key pending so ``commit`` flushes it and fails."""
+        session = repository.session_manager.active_session
+        assert session is not None
+        session.add(repository.create_object(SEED[1]))
+
+    return make(
         BackendCase,
         name="sqlalchemy",
         keeps_datetime_offsets=False,
-        repository_factory=_sqlalchemy_repository,
+        repository_factory=open_repository,
         model=AcmeContractOrder,
         capabilities=STANDARD_CAPABILITIES[SQLAlchemyRepository],
         transactions=True,
@@ -229,46 +174,111 @@ CASES: tuple[BackendCase, ...] = (
         composite_keys=True,
         generates_integer_keys=True,
         rejects_write_on_readback_failure=True,
-    ),
-    make(
+    )
+
+
+@pytest.fixture
+def _dynamodb_case(mocked_aws: None) -> BackendCase:
+    @asynccontextmanager
+    async def open_repository(
+        model: type[BaseModel] = AcmeContractOrder,
+        **options: Any,
+    ) -> AsyncIterator[DynamoDBRepository[Any, Any]]:
+        declaration = make(ModelDeclaration, model=model)
+        key = declaration.id_attribute
+        key_type = "S" if declaration.column_fields[key].python_type in (str, UUID) else "N"
+        table_name = declaration.table_name
+        client = moto_client("dynamodb")
+        MotoTable.create(client, table_name, key_type=key_type, key=key)
+        yield DynamoDBRepository(client=client, table_name=table_name, model=model, **options)
+
+    return make(
         BackendCase,
         name="dynamodb",
-        repository_factory=_dynamodb_repository,
+        accepts_clock=True,
+        repository_factory=open_repository,
         model=AcmeContractOrder,
         capabilities=STANDARD_CAPABILITIES[DynamoDBRepository],
         transactions=False,
         unit_of_work=lambda _repository: DynamoDBUnitOfWork(),
-        fixtures=("mocked_aws",),
         refuses_unhashed_business_key=True,
-    ),
-    make(
+    )
+
+
+@pytest.fixture
+def _mongo_case() -> BackendCase:
+    @asynccontextmanager
+    async def open_repository(
+        model: type[BaseModel] = AcmeContractOrder,
+        **options: Any,
+    ) -> AsyncIterator[MongoRepository[Any, Any]]:
+        collection = FakeMongoClient().collection(make(ModelDeclaration, model=model).table_name)
+        yield MongoRepository(
+            model, collection, cursor_codec=CursorCodec(signing="ephemeral"), **options
+        )
+
+    return make(
         BackendCase,
         name="mongo",
+        accepts_clock=True,
         supports_object_id=True,
-        repository_factory=_mongo_repository,
+        repository_factory=open_repository,
         model=AcmeContractOrder,
         capabilities=STANDARD_CAPABILITIES[MongoRepository],
         transactions=False,
         unit_of_work=lambda _repository: NoOpMongoUnitOfWork(),
-    ),
-    make(
+    )
+
+
+@pytest.fixture
+def _mongo_transactional_case(mongo_clients: dict[Any, FakeMongoClient]) -> BackendCase:
+    @asynccontextmanager
+    async def open_repository(
+        model: type[BaseModel] = AcmeContractOrder,
+        **options: Any,
+    ) -> AsyncIterator[MongoRepository[Any, Any]]:
+        client = FakeMongoClient()
+        collection = client.collection(make(ModelDeclaration, model=model).table_name)
+        repository = MongoRepository(
+            model,
+            collection,
+            session_provider=MongoSessions(cast(Any, client), store=DEFAULT_STORE),
+            cursor_codec=CursorCodec(signing="ephemeral"),
+            **options,
+        )
+        mongo_clients[repository] = client
+        yield repository
+
+    async def _fail_mongo_commit(repository: Any) -> None:
+        """Make the next ``commit_transaction`` raise. The fake does not restore state."""
+        mongo_clients[repository].commit_error = ConnectionError("commit lost")
+
+    return make(
         BackendCase,
         name="mongo-transactional",
+        accepts_clock=True,
         supports_object_id=True,
         joins_caller_transaction=True,
         rejects_write_on_readback_failure=True,
-        repository_factory=_mongo_transactional_repository,
+        repository_factory=open_repository,
         model=AcmeContractOrder,
         capabilities=STANDARD_CAPABILITIES[MongoRepository],
         transactions=True,
         unit_of_work=lambda repository: MongoUnitOfWork(
-            cast(Any, mongo_client_of(repository)), store=DEFAULT_STORE
+            cast(Any, mongo_clients[repository]), store=DEFAULT_STORE
         ),
         fail_commit=_fail_mongo_commit,
-    ),
+    )
+
+
+@pytest.fixture(
+    params=[
+        pytest.param("_in_memory_case", id="in-memory"),
+        pytest.param("_sqlalchemy_case", id="sqlalchemy"),
+        pytest.param("_dynamodb_case", id="dynamodb"),
+        pytest.param("_mongo_case", id="mongo"),
+        pytest.param("_mongo_transactional_case", id="mongo-transactional"),
+    ],
 )
-
-
-@pytest.fixture(params=CASES, ids=[case.name for case in CASES])
 def case(request: pytest.FixtureRequest) -> BackendCase:
-    return request.param
+    return request.getfixturevalue(request.param)

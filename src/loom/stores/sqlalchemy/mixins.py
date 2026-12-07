@@ -5,10 +5,9 @@ from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast
-from uuid import uuid4
 
 import msgspec
-from sqlalchemy import and_, exists, func, insert, inspect, null, select, tuple_
+from sqlalchemy import and_, exists, func, insert, inspect, select, tuple_
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +30,7 @@ from loom.core.stores.repository import (
     QuerySpec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.repository.record import RecordWrites
+from loom.core.stores.repository.record import RecordWrites, WriteCapabilities
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
@@ -77,11 +76,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
                 f"Model {self.model.__name__} has not been compiled. "
                 f"Call compile_model() or compile_all() before creating a repository."
             )
-        self._writes = RecordWrites(
-            self.model,
-            {StoreFill.UUID4: uuid4},
-            destination_fills=frozenset({StoreFill.GENERATED_ID, StoreFill.NOW}),
-        )
+        self._writes = RecordWrites(self.model, WriteCapabilities(clock=None, sequence=True))
         self._sa_model = sa
         schema = self._writes.schema
         declaration = ModelDeclaration(self.model)
@@ -159,11 +154,9 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         return self._primary_key.id_of(obj)
 
     def _encode_columns(self, values: Mapping[str, Any]) -> dict[str, Any]:
-        """Encode decided values in the form their SQL types bind."""
+        """Encode decided values for the mapped SQL types, preserving Python None."""
         return {
-            name: null()
-            if value is None
-            else to_column_value(value, json=name in self._json_column_names)
+            name: to_column_value(value, json=name in self._json_column_names)
             for name, value in values.items()
         }
 
@@ -343,11 +336,9 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
             if statement is not None:
                 objs = []
                 for _, group in groupby(rows, key=frozenset):
-                    batch = list(group)
-                    if not batch[0]:
-                        objs.extend(await self._insert_default_rows(scoped_session, len(batch)))
-                    else:
-                        objs.extend(await self._insert_returning(scoped_session, statement, batch))
+                    objs.extend(
+                        await self._insert_returning(scoped_session, statement, list(group))
+                    )
             elif on_conflict is OnConflict.IGNORE:
                 raise UnsupportedQuery(
                     "create_many(on_conflict=IGNORE) needs "
@@ -364,7 +355,7 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
     async def _insert_returning(
         self, session: AsyncSession, statement: Any, rows: list[dict[str, Any]]
     ) -> list[Any]:
-        """Insert *rows* with *statement*, chunk by chunk, and return the inserted rows."""
+        """Return rows inserted in chunks, using one DEFAULT VALUES per empty row."""
         budget = session.get_bind().dialect.insertmanyvalues_max_parameters
         size = max(1, budget // len(rows[0])) if rows[0] else 1
         objs: list[Any] = []
@@ -372,16 +363,6 @@ class SQLAlchemyBulkCreateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Ou
             result = await session.execute(statement.values(rows[start : start + size]))
             objs.extend(result.scalars().all())
         return objs
-
-    async def _insert_default_rows(self, session: AsyncSession, count: int) -> list[Any]:
-        """Insert *count* rows whose every column the store fills.
-
-        Such a row carries no primary key, so it can never repeat one and
-        ``IGNORE`` has nothing to skip: a plain ``INSERT ... DEFAULT VALUES``
-        serves every conflict policy on every dialect.
-        """
-        statement = insert(self._effective_sa_model).returning(self._effective_sa_model)
-        return [(await session.execute(statement)).scalar_one() for _ in range(count)]
 
     def _insert_statement(self, dialect_name: str, on_conflict: OnConflict) -> Any | None:
         """Return the ``INSERT ... RETURNING`` statement, without values, *on_conflict* uses.

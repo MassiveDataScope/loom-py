@@ -22,16 +22,14 @@ Usage::
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
-from functools import partial
+from datetime import datetime
 from typing import Any, Generic, TypeVar
-from uuid import uuid4
 
 import msgspec
 
-from loom.core.errors import Conflict, InvalidUse, InvalidValue
+from loom.core.errors import Conflict, InvalidValue
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
@@ -55,8 +53,11 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.record import (
+    UTC_NOW,
     RecordLayout,
+    RecordWrite,
     RecordWrites,
+    WriteCapabilities,
 )
 
 T = TypeVar("T", bound=msgspec.Struct)
@@ -115,6 +116,7 @@ class InMemoryRepository(
         entity_type: type[T],
         *,
         creator: Callable[[Any, int], T] | None = None,
+        clock: Callable[[], datetime] = UTC_NOW,
     ) -> None:
         self._entity_type = entity_type
         business_key = ModelKeys.business_key(entity_type)
@@ -122,8 +124,7 @@ class InMemoryRepository(
         self._creator = creator
         self._writes = RecordWrites(
             entity_type,
-            {StoreFill.NOW: partial(datetime.now, UTC), StoreFill.UUID4: uuid4},
-            destination_fills=frozenset({StoreFill.GENERATED_ID}),
+            WriteCapabilities(clock=clock, sequence=True),
         )
         self._key: PrimaryKey = self._writes.schema.primary_key
         self._store: dict[tuple[Any, ...], T] = {}
@@ -170,12 +171,12 @@ class InMemoryRepository(
         """Create and store a new entity from ``data``.
 
         If a ``creator`` callable was provided at construction it is called as
-        ``creator(data, next_id)``.  Otherwise, command attributes whose names
-        match entity fields are validated automatically. Declared identity fills use
-        the internal auto-increment counter or a random UUID.
+        ``creator(data, next_id)``. Otherwise, a named struct or mapping is
+        validated against the model. Declared identity fills use the internal
+        auto-increment counter or a random UUID.
 
         Args:
-            data: Command or payload object carrying the new entity's data.
+            data: Named struct, mapping, or input accepted by the custom creator.
 
         Returns:
             The created and stored entity.
@@ -194,7 +195,7 @@ class InMemoryRepository(
         """Create and store the entities of *data* in one step.
 
         Args:
-            data: Named structs, mappings, or objects exposing model fields as attributes.
+            data: Named structs, mappings, or inputs accepted by the custom creator.
             on_conflict: ``ERROR`` raises on a key that is stored or repeated;
                 ``IGNORE`` skips the rows whose primary key is stored or came earlier in *data*.
 
@@ -295,51 +296,37 @@ class InMemoryRepository(
             for i, entity in enumerate(entities)
         ]
 
-    def _plain_input(self, command: object) -> dict[str, Any]:
-        """Read model attributes from an in-memory single-create payload."""
-        if type(command).__module__ == "builtins":
-            raise InvalidUse("write commands must carry named fields")
-        schema = self._writes.schema
-        return {
-            name: getattr(command, name, msgspec.UNSET)
-            for name in (*schema.columns, *schema.read_only)
-        }
-
     def _reserve_id(self) -> int:
         value = self._next_id
         self._next_id += 1
         return value
 
     def _build_entities(self, items: Sequence[Any]) -> list[T]:
-        commands = [
-            item if isinstance(item, (msgspec.Struct, Mapping)) else self._plain_input(item)
-            for item in items
-        ]
         creator = self._creator
         if creator is not None:
-            for command in commands:
-                self._writes.refuse_read_only(command)
-
-        entities = []
-        next_id = self._next_id
-        for item, command in zip(items, commands, strict=True):
-            reserved = None
-            if creator is not None:
+            for item in items:
+                self._writes.refuse_read_only(item)
+            entities = []
+            for item in items:
                 reserved = self._reserve_id()
-                command = creator(item, reserved)
-            write = self._writes.creation(command)
-            values = dict(self._writes.materialize(write))
-            for name, fill in write.store_fills.items():
-                if fill is StoreFill.GENERATED_ID:
-                    if reserved is None:
-                        values[name] = next_id
-                        next_id += 1
-                    else:
-                        values[name] = reserved
-            entities.append(to_struct(self._entity_type, values))
-        if creator is None:
-            self._next_id = next_id
-        return entities
+                write = self._writes.creation(creator(item, reserved))
+                entities.append(self._materialize_entity(write, reserved))
+            return entities
+
+        writes = [self._writes.creation(item) for item in items]
+        sequence_start = self._next_id
+        try:
+            return [self._materialize_entity(write) for write in writes]
+        except Exception:
+            self._next_id = sequence_start
+            raise
+
+    def _materialize_entity(self, write: RecordWrite, reserved: int | None = None) -> T:
+        values = dict(self._writes.materialize(write))
+        for name, fill in write.store_fills.items():
+            if fill is StoreFill.GENERATED_ID:
+                values[name] = self._reserve_id() if reserved is None else reserved
+        return to_struct(self._entity_type, values)
 
     def _business_key_of(self, entity: T) -> tuple[Any, ...]:
         return tuple(getattr(entity, name) for name in self._business_key_fields)

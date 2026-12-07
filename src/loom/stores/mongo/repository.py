@@ -25,10 +25,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from functools import partial
 from typing import Any, ClassVar, Generic, Protocol, cast
-from uuid import uuid4
 
 import msgspec
 from bson import ObjectId
@@ -39,7 +38,6 @@ from pymongo.results import DeleteResult, InsertManyResult, InsertOneResult
 
 from loom.core.errors import Conflict
 from loom.core.model.convert import to_struct
-from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.types import ColumnKind
 from loom.core.stores.repository import (
@@ -69,8 +67,10 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
+    UTC_NOW,
     RecordWrite,
     RecordWrites,
+    WriteCapabilities,
 )
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
@@ -85,7 +85,6 @@ _log = logging.getLogger(__name__)
 _ID = "_id"
 _ID_ASCENDING: tuple[str, int] = (_ID, 1)
 _DUPLICATE_KEY = 11000
-_UTC_NOW = partial(datetime.now, UTC)
 
 
 def _no_session(write: bool) -> AsyncClientSession | None:
@@ -211,7 +210,7 @@ class MongoRepository(
         session_provider: SessionProvider = _no_session,
         *,
         cursor_codec: CursorCodec,
-        clock: Callable[[], datetime] = _UTC_NOW,
+        clock: Callable[[], datetime] = UTC_NOW,
     ) -> None:
         self._model = model
         self._cursor_codec = cursor_codec
@@ -224,8 +223,7 @@ class MongoRepository(
         column_fields = ModelDeclaration(model).column_fields
         self._writes = RecordWrites(
             model,
-            {StoreFill.NOW: clock, StoreFill.UUID4: uuid4, StoreFill.OBJECT_ID: ObjectId},
-            key_generators=self._ids.fills | {StoreFill.NOW},
+            WriteCapabilities(clock=clock, object_id=ObjectId, key_fills=self._ids.fills),
         )
         self._column_fields = frozenset(column_fields)
         self._cursor_columns = ModelDeclaration(model).column_annotations()

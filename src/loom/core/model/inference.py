@@ -71,7 +71,7 @@ class ClassAnnotations:
                     self.hints = annotationlib.call_annotate_function(
                         annotate, annotationlib.Format.VALUE
                     )
-                except NameError:
+                except (NameError, AttributeError, TypeError, SyntaxError):
                     self.hints = annotationlib.call_annotate_function(
                         annotate, annotationlib.Format.STRING
                     )

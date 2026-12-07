@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -10,11 +11,11 @@ from uuid import UUID
 
 import msgspec
 import pytest
-from bson import ObjectId
+from bson import Decimal128, ObjectId, Regex
 from pymongo.errors import AutoReconnect, BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult
 
-from loom.core.errors import Conflict, InvalidUse, UnsupportedQuery
+from loom.core.errors import Conflict, InvalidUse, InvalidValue, UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField, DateTime
 from loom.core.model.enums import ServerDefault
 from loom.core.model.introspection import ModelDeclaration
@@ -99,6 +100,24 @@ class Schedule(BaseModel):
     starts_at: time = ColumnField(ColumnType(ColumnKind.TIME, kwargs=(("timezone", True),)))
 
 
+class DailyRecord(BaseModel):
+    __tablename__ = "daily_records"
+
+    day: date = ColumnField(primary_key=True)
+
+
+class ReadingDetail(msgspec.Struct):
+    instants: list[tuple[datetime, ...]]
+
+
+class Reading(BaseModel):
+    __tablename__ = "readings"
+
+    id: int = ColumnField(primary_key=True)
+    detail: ReadingDetail
+    attributes: dict[str, Any] = ColumnField(default=dict)
+
+
 class InvoiceCreate(BaseModel):
     id: UUID
     amount: Decimal
@@ -127,11 +146,6 @@ class SwatchCreate(BaseModel):
     shade: AcmeMongoShade
 
 
-@pytest.fixture
-def collection() -> FakeCollection:
-    return FakeCollection()
-
-
 def _articles(collection: FakeCollection) -> MongoRepository[Article, str]:
     return MongoRepository(Article, collection, cursor_codec=_CODEC)
 
@@ -149,6 +163,23 @@ async def _seed(repo: MongoRepository[Article, str], rows: list[tuple[str, int]]
 
 
 class TestPrimaryKeyMapping:
+    async def test_date_key_round_trips(self, bson_collection: FakeCollection) -> None:
+        repository = MongoRepository(DailyRecord, bson_collection, cursor_codec=_CODEC)
+        day = date(2026, 1, 3)
+
+        created = await repository.create({"day": day})
+
+        assert await repository.get_by_id(day) == created == make(DailyRecord, day=day)
+
+    async def test_date_key_finds_existing_iso_string(
+        self, bson_collection: FakeCollection
+    ) -> None:
+        repository = MongoRepository(DailyRecord, bson_collection, cursor_codec=_CODEC)
+        await bson_collection.insert_one({"_id": "2026-01-03"})
+        day = date(2026, 1, 3)
+
+        assert await repository.get_by_id(day) == make(DailyRecord, day=day)
+
     async def test_crud_round_trip_with_non_id_primary_key(
         self, collection: FakeCollection
     ) -> None:
@@ -189,6 +220,57 @@ class TestPrimaryKeyMapping:
 
 
 class TestStorageForm:
+    @pytest.mark.parametrize(
+        ("operation", "wrap", "unwrap"),
+        [
+            pytest.param("create", lambda row: row, lambda result: result, id="single"),
+            pytest.param("create_many", lambda row: [row], lambda result: result[0], id="bulk"),
+        ],
+    )
+    async def test_nested_datetime_matches_a_later_read(
+        self, bson_collection: FakeCollection, operation: str, wrap: Any, unwrap: Any
+    ) -> None:
+        repository = MongoRepository(Reading, bson_collection, cursor_codec=_CODEC)
+        detail = make(
+            ReadingDetail, instants=[(datetime(2026, 1, 3, 12, 0, 0, 123_456, tzinfo=UTC),)]
+        )
+
+        created = unwrap(await getattr(repository, operation)(wrap({"id": 1, "detail": detail})))
+
+        assert created == await repository.get_by_id(1)
+        assert created.detail.instants == [(datetime(2026, 1, 3, 12, 0, 0, 123_000, tzinfo=UTC),)]
+
+    @pytest.mark.parametrize(
+        ("value", "stored"),
+        [
+            pytest.param(
+                ObjectId("65a000000000000000000001"),
+                ObjectId("65a000000000000000000001"),
+                id="object-id",
+            ),
+            pytest.param(Decimal128("19.90"), Decimal128("19.90"), id="decimal"),
+            pytest.param(re.compile("tag", re.I), Regex("tag", "iu"), id="pattern"),
+        ],
+    )
+    async def test_native_bson_value_round_trips(
+        self, bson_collection: FakeCollection, value: object, stored: object
+    ) -> None:
+        repository = MongoRepository(Reading, bson_collection, cursor_codec=_CODEC)
+        created = await repository.create(
+            {"id": 1, "detail": {"instants": []}, "attributes": {"value": value}}
+        )
+
+        assert created == await repository.get_by_id(1)
+        assert created.attributes["value"] == stored
+
+    async def test_unencodable_bson_value_is_refused(self, bson_collection: FakeCollection) -> None:
+        repository = MongoRepository(Reading, bson_collection, cursor_codec=_CODEC)
+
+        with pytest.raises(InvalidValue, match="Cannot encode object for MongoDB"):
+            await repository.create(
+                {"id": 1, "detail": {"instants": []}, "attributes": {"value": object()}}
+            )
+
     async def test_a_plain_enum_field_needs_no_declared_column_type(
         self, collection: FakeCollection
     ) -> None:

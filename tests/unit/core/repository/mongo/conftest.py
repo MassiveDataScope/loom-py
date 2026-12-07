@@ -4,6 +4,8 @@ from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
+from bson import BSON
+from bson.codec_options import CodecOptions
 
 from loom.core.di.container import LoomContainer
 from loom.core.model import LoomStruct
@@ -16,8 +18,23 @@ from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions
 from loom.testing import make
 
-from ._fake import FakeMongoClient
+from ._fake import FakeCollection, FakeMongoClient
 from .doubles import AcmeMongoNote, AcmeObjectNote, Article, ArticleCreate, RegistryContainer
+
+
+class BsonCollection(FakeCollection):
+    def _store(self, document: dict[str, Any]) -> Any:
+        return super()._store(BSON.encode(document).decode(CodecOptions(tz_aware=True)))
+
+
+@pytest.fixture
+def bson_collection() -> FakeCollection:
+    return BsonCollection()
+
+
+@pytest.fixture
+def collection() -> FakeCollection:
+    return FakeCollection()
 
 
 @pytest.fixture
