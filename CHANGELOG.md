@@ -12,13 +12,13 @@
   name use the model declaration's namespace. `InvocationScope.collect_mutation`
   accepts an event builder and runs it only for an active collector.
 - SQLAlchemy singleton creates use the bulk INSERT and readback strategy.
+- SQLAlchemy propagates ordered INSERT sentinel mismatches. Declare primary-key
+  column types that preserve their bound values on readback.
 - Mutation dependency tags use enum values for both scalar fields and
   identities. JSON, array, and text-search columns produce no column tags.
   InMemory refuses writes during a read-only invocation or from a task that
   does not own the active invocation. MongoDB `IGNORE` propagates a write-concern failure even
   when its write errors are duplicate identities.
-- Generated-key batches use ordered executemany RETURNING only when the
-  dialect supports it and otherwise preserve input order through per-row inserts.
 - MongoDB singleton creates use the ordered bulk insert path. DynamoDB
   singleton batches use conditional `PutItem`.
 - InMemory no longer accepts a `creator` constructor argument. To translate a
@@ -582,6 +582,11 @@
 - **discovery:** a group of `app.entry_points` can be declared optional: each item is a string (required, as before) or `{group: <name>, optional: true}`. An empty optional group gives no `loom.discovery.W001`, so silencing it no longer hides a typo in another group; an empty required group still warns, and an optional group with installed entry points is scanned. The item is decoded once into `EntryPointGroup` (`loom.core.config.entry_points`), which `AppConfig.entry_points`, `PackageScanner(entry_points=...)`, the W001 check and `loom check` share; a key other than `group` and `optional` is a `ConfigError` naming it. `PackageScanner` takes `EntryPointGroup` items instead of strings.
 
 ## Changed
+
+- SQLAlchemy orders supported bulk creates with ordered insertmanyvalues.
+  Supplied-key conflict skipping correlates returned keys within each VALUES
+  chunk. SQLite is intended for development and tests. SQLAlchemy may issue
+  one INSERT per row on SQLite autoincrement tables, even with supplied IDs.
 
 - **rest:** a Lambda function no longer reports REST compilation errors at startup for an
   interface it does not serve. The function serving that interface reports its compilation errors;

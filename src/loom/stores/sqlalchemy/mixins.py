@@ -8,7 +8,7 @@ from operator import itemgetter
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast
 
 import msgspec
-from sqlalchemy import Integer, String, Uuid, and_, exists, func, insert, inspect, select, tuple_
+from sqlalchemy import and_, exists, func, insert, inspect, select, tuple_
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -302,52 +302,40 @@ class SQLAlchemyWriteMixin(
         rows: list[dict[str, Any]],
         on_conflict: OnConflict,
     ) -> list[Any]:
-        """Correlate RETURNING rows with inputs, omitting rows skipped on conflict.
-
-        Supplied keys stored without coercion serve as insert sentinels.
-        Generated keys use SQLAlchemy's ordered executemany when no rows may
-        be skipped. Otherwise, rows without a stable sentinel execute individually.
-        """
+        """Return inserted rows in parameter order, omitting skipped conflicts."""
         model = self._effective_sa_model
-        columns = rows[0].keys()
-        has_keys = all(name in columns for name in self._primary_key.names)
+        if len(rows) == 1:
+            return list(await session.scalars(statement.values(rows[0]).returning(model)))
+
         dialect = session.get_bind().dialect
-        size = max(1, dialect.insertmanyvalues_max_parameters // max(1, len(columns)))
-        objs: list[Any] = []
+        has_keys = all(name in rows[0] for name in self._primary_key.names)
         if (
-            not has_keys
-            and columns
-            and on_conflict is OnConflict.ERROR
-            and dialect.use_insertmanyvalues
+            dialect.use_insertmanyvalues
             and dialect.insert_executemany_returning_sort_by_parameter_order
+            and (on_conflict is OnConflict.ERROR or not has_keys)
         ):
-            statement = statement.returning(model, sort_by_parameter_order=True)
-            for start in range(0, len(rows), size):
-                result = await session.execute(
-                    statement,
-                    rows[start : start + size],
-                    execution_options={"render_nulls": True},
-                )
-                objs.extend(result.scalars())
-            return objs
+            returning = statement.returning(model, sort_by_parameter_order=True)
+            return list(
+                await session.scalars(returning, rows, execution_options={"render_nulls": True})
+            )
+
+        if not has_keys and on_conflict is OnConflict.ERROR:
+            return await self._insert_and_reselect(session, rows)
 
         statement = statement.returning(model)
-        if not has_keys or not all(
-            isinstance(column.type, (Integer, String, Uuid)) for column in self._id_columns()
-        ):
-            for row in rows:
-                result = await session.execute(statement.values(row))
-                objs.extend(result.scalars())
-            return objs
-
         key_of = itemgetter(*self._primary_key.names)
+        size = max(1, dialect.insertmanyvalues_max_parameters // len(rows[0])) if has_keys else 1
+        objs: list[Any] = []
         for start in range(0, len(rows), size):
             chunk = rows[start : start + size]
-            result = await session.execute(statement.values(chunk))
-            positions: dict[Any, int] = {}
-            for position, row in enumerate(chunk):
-                positions.setdefault(key_of(row), position)
-            objs.extend(sorted(result.scalars(), key=lambda obj: positions[self._key_of(obj)]))
+            inserted = await session.scalars(statement.values(chunk))
+            if size > 1:
+                positions: dict[Any, int] = {}
+                for index, row in enumerate(chunk):
+                    positions.setdefault(key_of(row), index)
+                objs.extend(sorted(inserted, key=lambda obj: positions[self._key_of(obj)]))
+            else:
+                objs.extend(inserted)
         return objs
 
     def _insert_statement(self, dialect_name: str, on_conflict: OnConflict) -> Any | None:
