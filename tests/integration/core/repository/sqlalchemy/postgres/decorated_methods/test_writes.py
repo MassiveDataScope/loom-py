@@ -14,10 +14,10 @@ from loom.core.job.context import flush_pending_dispatches
 from loom.core.stores.uow.coordinator import Uncertain
 from tests.integration.support.scope_doubles import BusinessError
 
-from ._doubles import LATE_LABEL, NEW_PARCEL, REJECTED, Body, Budget, Writes
+from ._doubles import LATE_LABEL, NEW_PARCEL, REJECTED, RETURNED, UNUSED, Body, Budget, Writes
 
 pytestmark = pytest.mark.integration
-WRITE_ONLY = ((1, 1, 0), (0, 0, 0))
+WRITE_ONLY = (RETURNED, UNUSED)
 COMMITTED_TRACE = ["INSERT", "COMMIT", "cache", "dispatch"]
 ROLLED_BACK_TRACE = ["INSERT"]
 
@@ -122,14 +122,14 @@ class TestDecoratedWrite:
         assert row is not None
         assert (row.label, writes.budget(), writes.probe.trace[-3:]) == (
             LATE_LABEL,
-            ((before[0][0] + 1, before[0][1] + 1, 0), (0, 0, 0)),
+            ((before[0][0] + 1, before[0][1] + 1, 0), UNUSED),
             ["UPDATE", "COMMIT", "cache"],
         )
 
 
 class TestDecoratedReadRefusal:
     @pytest.mark.parametrize(
-        ("entry", "error"),
+        ("refused_write", "error"),
         [
             ("super", UndeclaredStoreWrite),
             ("sibling", UndeclaredStoreWrite),
@@ -141,6 +141,7 @@ class TestDecoratedReadRefusal:
             ("unit-of-work", UnitOfWorkInsideScope),
             ("single-store", UnitOfWorkInsideScope),
         ],
+        indirect=["refused_write"],
         ids=[
             "super",
             "sibling",
@@ -156,26 +157,14 @@ class TestDecoratedReadRefusal:
     async def test_refusal_precedes_write_io(
         self,
         writes: Writes,
-        entry: str,
+        refused_write: Callable[[], Awaitable[None]],
         error: type[Exception],
-        reader_owner: tuple[AbstractAsyncContextManager[object], Budget],
+        reader_boundary: tuple[AbstractAsyncContextManager[object], Budget],
     ) -> None:
-        entries: dict[str, Callable[[], Awaitable[None]]] = {
-            "super": writes.audit.try_super_create,
-            "sibling": partial(writes.audit.read_in_scope, writes.sibling_create),
-            "other-store": partial(writes.audit.read_in_scope, writes.main_create),
-            "decorated": partial(writes.audit.read_in_scope, writes.audit.create_parcel),
-            "transactional": partial(writes.audit.read_in_scope, writes.service.create_cached),
-            "use-case": partial(writes.audit.read_in_scope, writes.write_use_case),
-            "dispatch": partial(writes.audit.read_in_scope, writes.queue),
-            "unit-of-work": partial(writes.audit.read_in_scope, writes.enter_uow),
-            "single-store": partial(writes.audit.read_in_scope, writes.enter_single_store),
-        }
-
-        owner, owner_budget = reader_owner
+        owner, read_owner_budget = reader_boundary
         async with owner:
             with pytest.raises(error):
-                await entries[entry]()
+                await refused_write()
 
         await flush_pending_dispatches()
         assert (
@@ -185,7 +174,7 @@ class TestDecoratedReadRefusal:
             await writes.main.count(),
             await writes.audit.count(),
             writes.timer.pending,
-        ) == ((owner_budget, (1, 1, 0)), [], [], 0, 0, 0)
+        ) == ((read_owner_budget, RETURNED), [], [], 0, 0, 0)
 
 
 class TestTransactionalService:
@@ -210,5 +199,5 @@ class TestTransactionalService:
         assert (writes.budget(), writes.probe.trace, events) == (
             WRITE_ONLY,
             ["INSERT", "COMMIT", "hook", "tagged-cache"],
-            [[("parcels", "create", (1,))]],
+            [[("loom_it_decorator_orders", "create", (1,))]],
         )

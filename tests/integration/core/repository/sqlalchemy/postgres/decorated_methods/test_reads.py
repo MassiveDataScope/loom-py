@@ -23,9 +23,9 @@ from ._doubles import (
     AuditEntry,
     CacheReads,
     CrossStoreAuditEntries,
+    DecoratedProbe,
     ElevationRead,
     Entries,
-    ReadProbe,
     RestrictedNotes,
 )
 
@@ -45,12 +45,14 @@ class TestCustomCachedReads:
     ) -> None:
         result = await call(cache_reads)
 
-        assert result == (1, 1)
-        assert cache_reads.budgets() == ((1, 1), (1, 1))
-        assert cache_reads.cache.activity() == (2, 1)
-        assert cache_reads.query_selects == [(1, 1), (0, 0)]
-        assert len(cache_reads.b.tasks) == 1
-        assert cache_reads.b.tasks[0] is not asyncio.current_task()
+        assert (
+            result,
+            cache_reads.budgets(),
+            cache_reads.cache.activity(),
+            cache_reads.query_selects,
+            len(cache_reads.b.tasks),
+            cache_reads.b.tasks[0] is not asyncio.current_task(),
+        ) == ((1, 1), ((1, 1), (1, 1)), (2, 1), [(1, 1), (0, 0)], 1, True)
 
     @pytest.mark.parametrize("cache_prepared", [False, True], indirect=True, ids=["cold", "warm"])
     @pytest.mark.parametrize(
@@ -142,7 +144,7 @@ class TestEmptyPatches:
     )
     async def test_empty_patch_matches_read_in_the_decorated_writers_session(
         self,
-        projected_entry: tuple[Entries, ReadProbe],
+        projected_entry: tuple[Entries, DecoratedProbe],
         state: str,
         no_autoflush: bool,
         has_notes: bool | UnsetType,
@@ -180,7 +182,7 @@ class TestEmptyPatches:
             assert tuple(reads.trace) == inside
 
         async def writing() -> None:
-            await reads.b.during_write(patch)
+            await reads.b.patch_in_writer(patch)
 
         async def owning() -> None:
             await reads.b.during_read(patch)
@@ -203,8 +205,8 @@ class TestHeldElevation:
     @pytest.mark.usefixtures("notes_identity")
     async def test_grant_before_begin_lives_through_later_reads_in_the_execution(
         self,
-        entries: tuple[Entries, ReadProbe],
-        restricted_notes: tuple[RestrictedNotes, ReadProbe, str, ScopedElevationSink],
+        entries: tuple[Entries, DecoratedProbe],
+        restricted_notes: tuple[RestrictedNotes, DecoratedProbe, str, ScopedElevationSink],
     ) -> None:
         a, probe_a = entries
         notes, probe_b, role, sink = restricted_notes
@@ -237,8 +239,8 @@ class TestHeldElevation:
     @pytest.mark.usefixtures("notes_identity")
     async def test_grant_updates_and_clears_the_open_held_transaction(
         self,
-        entries: tuple[Entries, ReadProbe],
-        restricted_notes: tuple[RestrictedNotes, ReadProbe, str, ScopedElevationSink],
+        entries: tuple[Entries, DecoratedProbe],
+        restricted_notes: tuple[RestrictedNotes, DecoratedProbe, str, ScopedElevationSink],
     ) -> None:
         a, probe_a = entries
         notes, probe_b, role, sink = restricted_notes

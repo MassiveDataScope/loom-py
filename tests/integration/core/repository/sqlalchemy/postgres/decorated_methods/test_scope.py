@@ -15,7 +15,7 @@ from loom.core.stores.uow.alone import single_store
 from loom.core.stores.uow.scope import current_scope
 from tests.integration.support.scope_doubles import BusinessError
 
-from ._doubles import ObservedStore, RowLock, SinglePhase
+from ._doubles import HELD, RETURNED, UNUSED, UNUSED_CONNECTION, ObservedStore, SinglePhase
 
 pytestmark = pytest.mark.integration
 Stores = tuple[ObservedStore, ObservedStore]
@@ -41,9 +41,9 @@ class TestDecoratedScope:
             primary.usage(),
             list(primary.probe.closed),
             outer is inner_write is inner_read,
-            list(primary.probe.statements),
+            list(primary.probe.verbs),
             await primary.repository.count(),
-        ) == ((1, 1, 0), [outer], True, ["INSERT"] * 5 + ["COMMIT"], 5)
+        ) == (RETURNED, [outer], True, ["INSERT"] * 5 + ["COMMIT"], 5)
 
     async def test_declared_store_uses_already_open_session(self, stores: Stores) -> None:
         primary, _ = stores
@@ -58,7 +58,7 @@ class TestDecoratedScope:
             await primary.in_use_case(write_in_use_case),
             primary.usage(),
             await primary.repository.exists(42),
-        ) == ((True, 0), (1, 1, 0), True)
+        ) == ((True, 0), RETURNED, True)
 
     async def test_reader_shares_and_closes_one_session(self, stores: Stores) -> None:
         primary, _ = stores
@@ -68,7 +68,7 @@ class TestDecoratedScope:
         assert (outer is inner, count, primary.usage(), primary.probe.closed) == (
             True,
             0,
-            (1, 1, 0),
+            RETURNED,
             [outer],
         )
 
@@ -81,9 +81,9 @@ class TestDecoratedScope:
 
         assert (
             primary.usage(),
-            list(primary.probe.statements),
+            list(primary.probe.verbs),
             await primary.repository.count(),
-        ) == ((1, 0, 0), [], 0)
+        ) == (UNUSED_CONNECTION, [], 0)
 
     @pytest.mark.parametrize(
         ("boundary", "committed"),
@@ -97,7 +97,7 @@ class TestDecoratedScope:
 
         await getattr(primary, boundary)(primary.repository.insert_from_read)
 
-        assert (primary.usage(), await primary.repository.exists(1)) == ((1, 1, 0), committed)
+        assert (primary.usage(), await primary.repository.exists(1)) == (RETURNED, committed)
 
     async def test_cross_store_reader_holds_one_session_in_the_original_scope(
         self, stores: Stores
@@ -124,7 +124,7 @@ class TestDecoratedScope:
                 visible_primary,
                 primary.usage(),
                 secondary.usage(),
-            ) == (True, True, True, 0, True, (1, 1, 1), (1, 1, 0))
+            ) == (True, True, True, 0, True, HELD, RETURNED)
 
         assert await primary.repository.exists(row_id)
 
@@ -136,7 +136,7 @@ class TestDecoratedScope:
             with pytest.raises(UndeclaredStoreWrite, match="refused"):
                 await secondary.repository.write_one(42)
 
-        assert secondary.usage() == (0, 0, 0)
+        assert secondary.usage() == UNUSED
 
     async def test_reader_cannot_displace_existing_single_phase_participant(
         self, stores: Stores
@@ -151,7 +151,7 @@ class TestDecoratedScope:
                 await secondary.repository.read_session()
             assert scope.participants[store] is participant
 
-        assert (existing.committed, secondary.usage()) == (True, (1, 0, 0))
+        assert (existing.committed, secondary.usage()) == (True, UNUSED_CONNECTION)
 
     @pytest.mark.parametrize(
         ("boundary", "last_statement"),
@@ -173,8 +173,8 @@ class TestDecoratedScope:
 
         await getattr(primary, boundary)(parent)
 
-        assert (primary.usage(), secondary.usage(), primary.probe.statements[-1]) == (
-            (1, 1, 0),
+        assert (primary.usage(), secondary.usage(), primary.probe.verbs[-1]) == (
+            RETURNED,
             (2, 2, 0),
             last_statement,
         )
@@ -190,29 +190,33 @@ class TestDecoratedScope:
         with pytest.raises(ScopeOwnershipError, match="task other than"):
             await primary.repository.during_write(child_write)
 
-        assert (primary.usage(), await primary.repository.exists(42)) == ((1, 1, 0), False)
+        assert (primary.usage(), await primary.repository.exists(42)) == (RETURNED, False)
 
-    async def test_cancelled_read_releases_its_session_while_blocked_on_a_row(
-        self, stores: Stores, row_lock: RowLock
+    @pytest.mark.parametrize("stores", [30], indirect=True, ids=["wait-for-pool"])
+    async def test_concurrent_standalone_writers_return_the_only_connection(
+        self, stores: Stores
     ) -> None:
-        _, secondary = stores
-        await self._cancel_held_read(
-            stores, secondary.repository.lock_row, row_lock.wait_for_reader
+        primary, _ = stores
+
+        await asyncio.gather(*(primary.repository.write_one(index) for index in range(8)))
+
+        assert (primary.usage(), primary.probe.peak, await primary.repository.count()) == (
+            (8, 8, 0),
+            1,
+            8,
         )
 
-    async def test_cancelled_read_releases_its_session_while_closing(self, stores: Stores) -> None:
-        _, secondary = stores
-        probe = secondary.probe
-        probe.allow_close.clear()
 
-        await self._cancel_held_read(stores, secondary.repository.read, probe.close_started.wait)
-
-    async def _cancel_held_read(
+class TestReadCleanup:
+    @pytest.mark.parametrize(
+        "cancel_read", ["row-lock", "close"], indirect=True, ids=["row-lock", "close"]
+    )
+    async def test_cancelled_read_releases_its_session(
         self,
         stores: Stores,
-        read: Callable[[], Awaitable[Any]],
-        ready: Callable[[], Awaitable[Any]],
+        cancel_read: tuple[Callable[[], Awaitable[object]], Callable[[], Awaitable[object]]],
     ) -> None:
+        read, ready = cancel_read
         primary, secondary = stores
         probe = secondary.probe
         owner = asyncio.current_task()
@@ -238,7 +242,7 @@ class TestDecoratedScope:
                 secondary.session_manager.store in scope.participants,
                 secondary.usage(),
                 probe.sessions == probe.closed,
-            ) == (True, False, (1, 1, 0), True)
+            ) == (True, False, RETURNED, True)
             await secondary.repository.count()
 
     @pytest.mark.usefixtures("close_timeout")
@@ -261,23 +265,11 @@ class TestDecoratedScope:
                 ["Closing the SQLAlchemy session failed: TimeoutError('driver timed out')"],
                 True,
                 False,
-                (1, 1, 0),
+                RETURNED,
             )
 
-    @pytest.mark.parametrize("stores", [30], indirect=True, ids=["wait-for-pool"])
-    async def test_concurrent_standalone_writers_return_the_only_connection(
-        self, stores: Stores
-    ) -> None:
-        primary, _ = stores
 
-        await asyncio.gather(*(primary.repository.write_one(index) for index in range(8)))
-
-        assert (primary.usage(), primary.probe.peak, await primary.repository.count()) == (
-            (8, 8, 0),
-            1,
-            8,
-        )
-
+class TestDecoratedSignature:
     @pytest.mark.parametrize(
         ("name", "arguments", "keywords", "parameters", "result"),
         [
@@ -310,4 +302,4 @@ class TestDecoratedScope:
             tuple(advertised.parameters),
             await method(*bound.args, **bound.kwargs),
             primary.usage(),
-        ) == ((0, 0, 0), parameters, result, (1, 1, 0))
+        ) == (UNUSED, parameters, result, RETURNED)
