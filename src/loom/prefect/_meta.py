@@ -183,7 +183,7 @@ class FlowTrigger(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
 
     def __post_init__(self) -> None:
         try:
-            self.upstream  # noqa: B018 - building the identity is the validation
+            FlowIdentity.of_upstream(self.after)
         except ValueError as exc:
             raise InvalidValue(
                 f"trigger.after: expected '<flow>/<deployment>' or a deployment name, "
