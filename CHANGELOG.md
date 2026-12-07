@@ -25,7 +25,9 @@
   custom command, override `create` and delegate to `super().create()`.
 - Build standalone SQLAlchemy Core tables with
   `SqlCompilation().sa_table_for(model, name)`. The module-level
-  `sa_table_for` function moved onto the compiler.
+  `sa_table_for` function moved onto the compiler. Each call uses fresh metadata.
+- `SqlCompilation(metadata)` shares the mapped classes and tables used by the
+  SQLAlchemy module registry for the same metadata.
 
 - Inject client fill generators through the repository's `generators` mapping.
   Repository construction checks a generated sample for type and width and

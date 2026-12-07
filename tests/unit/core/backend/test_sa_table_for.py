@@ -1,4 +1,4 @@
-"""``sa_table_for`` gives a struct's column fields the column types ``compile_model`` gives them."""
+"""Standalone SQLAlchemy tables preserve declared column names and types."""
 
 from __future__ import annotations
 
@@ -48,27 +48,22 @@ class _Meter(BaseModel):
 
 
 class TestSaTableColumns:
-    @staticmethod
-    def _ddl_types(columns: Any) -> dict[str, str]:
-        dialect = postgresql.dialect()
-        return {column.name: column.type.compile(dialect=dialect) for column in columns}
-
-    def test_the_columns_are_the_column_fields_in_order_with_compile_model_types(self) -> None:
+    def test_the_columns_are_the_column_fields_in_order_with_declared_types(self) -> None:
         table = SqlCompilation().sa_table_for(_Meter, "meters")
-        compiled = compile_model(_Meter, metadata=MetaData()).__table__
+        dialect = postgresql.dialect()
+        columns = [(column.name, column.type.compile(dialect=dialect)) for column in table.columns]
 
         assert table.name == "meters"
-        assert [column.name for column in table.columns] == [
-            "id",
-            "label",
-            "amount",
-            "shade",
-            "taken_on",
-            "opens_at",
-            "blob",
-            "owner_id",
+        assert columns == [
+            ("id", "BIGINT"),
+            ("label", "VARCHAR(12)"),
+            ("amount", "NUMERIC(12, 2)"),
+            ("shade", "VARCHAR"),
+            ("taken_on", "DATE"),
+            ("opens_at", "TIME WITHOUT TIME ZONE"),
+            ("blob", "BYTEA"),
+            ("owner_id", "BIGINT"),
         ]
-        assert self._ddl_types(table.columns) == self._ddl_types(compiled.columns)
 
     def test_keys_constraints_defaults_and_nullability_are_not_carried(self) -> None:
         table = SqlCompilation().sa_table_for(_Meter, "meters")
@@ -87,11 +82,14 @@ class TestSaTableColumns:
         class _Plain(msgspec.Struct):
             reading_id: int
 
-        first = SqlCompilation().sa_table_for(_Plain, "readings")
-        second = SqlCompilation().sa_table_for(_Plain, "readings")
+        compiler = SqlCompilation()
+        first = compiler.sa_table_for(_Plain, "readings")
+        second = compiler.sa_table_for(_Plain, "readings")
 
+        assert first is not second
         assert first.metadata is not second.metadata
         assert list(first.metadata.tables) == ["readings"]
+        assert not compiler.metadata.tables
         assert get_compiled(_Plain) is None
 
 
