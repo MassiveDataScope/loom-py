@@ -9,7 +9,6 @@ from inspect import getattr_static
 from itertools import chain
 from typing import Any, Final, cast
 
-import msgspec
 from sqlalchemy import (
     JSON,
     REAL,
@@ -50,7 +49,7 @@ from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 from loom.core.model.audited import AuditedTable, AuditedTables
-from loom.core.model.enums import OnDelete, ServerDefault, ServerOnUpdate
+from loom.core.model.enums import OnDelete, StoreFill
 from loom.core.model.field import Field
 from loom.core.model.inference import AnnotatedClass, Annotation
 from loom.core.model.introspection import (
@@ -83,6 +82,7 @@ from loom.stores.sqlalchemy.relations import (
     RelationResolver,
 )
 from loom.stores.sqlalchemy.scoped_ddl import SCHEMA_KEY, GuardTable
+from loom.stores.sqlalchemy.values import COLUMN_TYPE_INFO
 
 _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
     ColumnKind.STRING: String,
@@ -108,8 +108,9 @@ _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
     ColumnKind.POSTGRES_ARRAY: PG_ARRAY,
 }
 
-_SERVER_DEFAULT_MAP = {
-    ServerDefault.NOW: func.now,
+
+SQL_FILL_EXPRESSIONS = {
+    StoreFill.NOW: func.now,
 }
 
 
@@ -216,8 +217,10 @@ class _Compilation:
         )
         constraints += _declared_constraints(struct_cls, table_name)
         partition = ModelConstraints(struct_cls).partition()
+        update_fills = declaration.update_fills(struct_cls)
         columns = [
-            self._column(name, info, composite_columns) for name, info in column_fields.items()
+            self._column(name, info, composite_columns, update_fills.get(name))
+            for name, info in column_fields.items()
         ]
         options: dict[str, Any] = (
             {"postgresql_partition_by": f"RANGE ({partition.column})"}
@@ -290,15 +293,13 @@ class _Compilation:
         self.registries.append(registry)
         base = registry.generate_base()
         for cls in steps:
-            self.compiled[cls] = type(
+            table = self.model_tables[cls]
+            mapped = type(
                 cls.__name__ + "SA",
                 (base,),
-                {
-                    "__table__": self.model_tables[cls],
-                    "__tablename__": self.model_tables[cls].name,
-                    "__struct_cls__": cls,
-                },
+                {"__table__": table, "__tablename__": table.name, "__struct_cls__": cls},
             )
+            self.compiled[cls] = mapped
         for cls, relations in steps.items():
             self._attach_relations(cls, relations)
         registry.configure(cascade=True)
@@ -430,10 +431,35 @@ class _Compilation:
 
         self.core[struct_cls] = core_model
 
-    def _column(self, name: str, info: ColumnFieldInfo, composite_columns: set[str]) -> Column[Any]:
+    def _column(
+        self,
+        name: str,
+        info: ColumnFieldInfo,
+        composite_columns: set[str],
+        update_fill: StoreFill | None,
+    ) -> Column[Any]:
         column = info.field
         col_type = _build_sa_column_type(cast(ColumnType, info.column_type))
-        kwargs = _build_field_kwargs(column)
+        if isinstance(col_type, JSON):
+            col_type = type(col_type)(none_as_null=True)
+        kwargs: dict[str, Any] = {
+            "nullable": column.nullable,
+            "info": {COLUMN_TYPE_INFO: info.column_type},
+        }
+        if column.primary_key:
+            kwargs["primary_key"] = True
+            kwargs["autoincrement"] = column.fill_on_create is StoreFill.GENERATED_ID
+        if column.unique:
+            kwargs["unique"] = True
+        if column.index:
+            kwargs["index"] = True
+        fill = column.fill_on_create
+        if fill is not None and (factory := SQL_FILL_EXPRESSIONS.get(fill)) is not None:
+            kwargs["server_default"] = factory()
+        if update_fill is not None:
+            expression = SQL_FILL_EXPRESSIONS[update_fill]()
+            kwargs["onupdate"] = expression
+            kwargs["server_onupdate"] = expression
         if column.foreign_key is None or name in composite_columns:
             return Column(name, col_type, **kwargs)
         on_delete = None if column.on_delete is None else column.on_delete.value
@@ -517,29 +543,6 @@ def _build_sa_column_type(col_type: ColumnType) -> Any:
     return sa_type_cls(*args, **dict(col_type.kwargs))
 
 
-def _build_field_kwargs(field: Field) -> dict[str, Any]:
-    kwargs: dict[str, Any] = {"nullable": field.nullable}
-    if field.primary_key:
-        kwargs["primary_key"] = True
-    if field.autoincrement:
-        kwargs["autoincrement"] = True
-    if field.unique:
-        kwargs["unique"] = True
-    if field.index:
-        kwargs["index"] = True
-    if field.default not in (None, msgspec.UNSET):
-        kwargs["default"] = field.default
-    if field.server_default is not None:
-        factory = _SERVER_DEFAULT_MAP.get(field.server_default)
-        if factory is not None:
-            kwargs["server_default"] = factory()
-    if ServerOnUpdate.is_now(field.server_onupdate):
-        now_expr = func.now()
-        kwargs["onupdate"] = now_expr
-        kwargs["server_onupdate"] = now_expr
-    return kwargs
-
-
 def compile_model(struct_cls: type, *, metadata: MetaData | None = None) -> Any:
     """Map a Loom model's columns as a SQLAlchemy declarative class.
 
@@ -585,7 +588,11 @@ def sa_table_for(struct_cls: type, name: str) -> Table:
     column_fields = ModelDeclaration(struct_cls).column_fields
     _refuse_undeclared_column_types(struct_cls, column_fields)
     columns = [
-        Column(field_name, _build_sa_column_type(cast(ColumnType, info.column_type)))
+        Column(
+            field_name,
+            _build_sa_column_type(cast(ColumnType, info.column_type)),
+            info={COLUMN_TYPE_INFO: info.column_type},
+        )
         for field_name, info in column_fields.items()
     ]
     return Table(name, MetaData(), *columns)

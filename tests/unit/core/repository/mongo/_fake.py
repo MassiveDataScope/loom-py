@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable, Iterable, Mapping
+from copy import deepcopy
 from typing import Any
 
 from pymongo.errors import BulkWriteError, DuplicateKeyError
@@ -271,7 +272,7 @@ class FakeSession:
             await self._client.start_gate.wait()
         self.in_transaction = True
         self._snapshot = {
-            name: dict(collection.documents)
+            name: deepcopy(collection.documents)
             for name, collection in self._client.collections.items()
         }
 

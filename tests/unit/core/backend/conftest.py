@@ -211,7 +211,8 @@ async def request_rows(seeded_relations: _doubles.SeededRelations) -> None:
 
 @pytest.fixture
 async def write_order_row(seeded_relations: _doubles.SeededRelations) -> None:
-    await seeded_relations.seed(_doubles.WriteOrder, [(_doubles.WriteOrder, {"id": 1})])
+    columns = {"id": 1, "order_code": 17, "amount": 10}
+    await seeded_relations.seed(_doubles.WriteOrder, [(_doubles.WriteOrder, columns)])
 
 
 @pytest.fixture

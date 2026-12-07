@@ -20,13 +20,13 @@ Usage::
     routes = GeneratedCrud(User).routes(include=("create", "get", "list"))
 """
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar, cast, get_type_hints
 
 import msgspec
 
 from loom.core.command import Command
-from loom.core.errors import InvalidValue, NotFound
+from loom.core.errors import BoundaryValidationError, InvalidValue, NotFound
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.repository.capabilities import (
     Creatable,
@@ -36,6 +36,7 @@ from loom.core.stores.repository.capabilities import (
     Updatable,
 )
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
+from loom.core.stores.repository.record import WriteSchema
 from loom.core.stores.repository.registration import RepositoryCapabilities
 from loom.core.stores.repository.registry import RepositoryRegistration
 from loom.core.use_case.constants import KEY_SEPARATOR, CrudOp
@@ -109,36 +110,18 @@ class GeneratedCrud:
         annotation = hints.get("id", str)
         return annotation if annotation is not Any else str
 
-    def _server_generated_names(self) -> frozenset[str]:
-        """Return field names that are server-assigned and must not appear in write inputs.
-
-        Excludes primary keys, autoincrement columns, columns with server defaults,
-        and fields derived from the business key.
-
-        Returns:
-            Frozenset of field names that the server generates automatically.
-        """
-        excluded: set[str] = set()
-        for name, info in ModelDeclaration(self._model).column_fields.items():
-            f = info.field
-            if f.primary_key or f.key_fill is not None:
-                excluded.add(name)
-        return frozenset(excluded)
-
     def create_input(self) -> type[Command]:
         """Derive a ``{ModelName}CreateInput`` command with only user-writable fields.
 
-        Excluded: primary keys, autoincrement columns, server-default columns,
-        relations, and projections.  Types are taken from ``get_type_hints(model)``
-        without ``include_extras`` so that ``Annotated`` metadata is stripped while
-        ``Optional`` unions are preserved.
+        Caller-assigned keys are included. Generated keys, derived values and
+        store-owned timestamps are excluded. Other UUID4 defaults may be overridden.
 
         Returns:
             A ``Command`` subclass named ``{ModelName}CreateInput``.
         """
         model = self._model
-        excluded = self._server_generated_names()
-        writable_names = set(ModelDeclaration(model).column_fields.keys()) - excluded
+        schema = WriteSchema.of(model)
+        writable_names = schema.create_input_names
         hints = get_type_hints(model)
         field_defs: list[tuple[str, Any, Any]] = []
         for field in msgspec.structs.fields(model):
@@ -148,20 +131,14 @@ class GeneratedCrud:
             default = field.default
             if field.default_factory is not msgspec.NODEFAULT:
                 default = msgspec.field(default_factory=field.default_factory)
-            elif default is msgspec.UNSET:
-                default = msgspec.NODEFAULT
-            field_defs.append((name, hints[name], default))
-        return cast(
-            type[Command],
-            msgspec.defstruct(
-                f"{model.__name__}CreateInput",
-                field_defs,
-                bases=(Command,),
-                module=__name__,
-                kw_only=True,
-                frozen=True,
-            ),
-        )
+            annotation = hints[name]
+            if default is msgspec.UNSET:
+                if name in schema.required and name not in schema.creation_fills:
+                    default = msgspec.NODEFAULT
+                else:
+                    annotation |= msgspec.UnsetType
+            field_defs.append((name, annotation, default))
+        return Command.define(f"{model.__name__}CreateInput", field_defs, module=__name__)
 
     def update_input(self) -> type[Command]:
         """Derive a ``{ModelName}UpdateInput`` command with all writable fields optional.
@@ -174,26 +151,22 @@ class GeneratedCrud:
             A ``Command`` subclass named ``{ModelName}UpdateInput``.
         """
         model = self._model
-        excluded = self._server_generated_names()
-        writable_names = set(ModelDeclaration(model).column_fields.keys()) - excluded
-        hints = get_type_hints(model)
-        field_defs: list[tuple[str, Any, Any]] = [
-            (name, hints[name] | msgspec.UnsetType, msgspec.UNSET)
-            for sf in msgspec.structs.fields(model)
-            for name in (sf.name,)
-            if name in writable_names and name in hints
+        schema = WriteSchema.of(model)
+        hints = get_type_hints(schema.patch_type)
+        field_defs = [
+            (field.name, hints[field.name], field.default)
+            for field in msgspec.structs.fields(schema.patch_type)
+            if field.name not in schema.primary_key.names
         ]
-        return cast(
-            type[Command],
-            msgspec.defstruct(
-                f"{model.__name__}UpdateInput",
-                field_defs,
-                bases=(Command,),
-                module=__name__,
-                kw_only=True,
-                frozen=True,
-            ),
-        )
+        return Command.define(f"{model.__name__}UpdateInput", field_defs, module=__name__)
+
+    @staticmethod
+    async def _write_response(write: Awaitable[Any]) -> Any:
+        """Expose a repository's rejected write as invalid REST input."""
+        try:
+            return await write
+        except InvalidValue as exc:
+            raise BoundaryValidationError(str(exc)) from exc
 
     def _make_create(self, create_input: type[Any]) -> type[UseCase[Any, Any]]:
         """Generate a UseCase that creates a new entity via the main repository.
@@ -209,7 +182,7 @@ class GeneratedCrud:
 
         class AutoCreate(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
             async def execute(self, cmd: create_input = Input()) -> model:  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
-                return await self.main_repo.create(cmd)  # type: ignore[no-any-return]
+                return await GeneratedCrud._write_response(self.main_repo.create(cmd))  # type: ignore[no-any-return]
 
         AutoCreate.__name__ = f"AutoCreate{model.__name__}"
         AutoCreate.__qualname__ = f"AutoCreate{model.__name__}"
@@ -298,7 +271,9 @@ class GeneratedCrud:
                 id: id_type,  # pyright: ignore[reportInvalidTypeForm]
                 cmd: update_input = Input(),  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
             ) -> model:  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
-                updated = await self.main_repo.update(coerce(id), cmd)
+                updated = await GeneratedCrud._write_response(
+                    self.main_repo.update(coerce(id), cmd)
+                )
                 if updated is None:
                     raise NotFound(model.__name__, id=coerce(id))
                 return cast(model, updated)  # type: ignore[valid-type]

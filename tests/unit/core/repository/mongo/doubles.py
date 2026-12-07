@@ -41,9 +41,13 @@ class AcmeMongoNote(BaseModel):
 
     id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
     body: str = ColumnField(length=64)
-    created_at: datetime | None = ColumnField(
-        server_default=ServerDefault.NOW, nullable=True, default=None
-    )
+    created_at: datetime | None = ColumnField(server_default=ServerDefault.NOW, nullable=True)
+
+
+class AcmeObjectNote(AcmeMongoNote):
+    __tablename__ = "object_notes"
+
+    id: str = ColumnField(primary_key=True, server_default=ServerDefault.OBJECT_ID)
 
 
 class NoteCreate(BaseModel):

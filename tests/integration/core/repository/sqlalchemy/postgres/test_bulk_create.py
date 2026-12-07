@@ -4,21 +4,23 @@ from __future__ import annotations
 
 import math
 from collections.abc import AsyncIterator, Iterator
+from datetime import datetime
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from sqlalchemy import event
 
 from loom.core.command import Command
-from loom.core.errors import Conflict
-from loom.core.model import BaseModel, ColumnField
+from loom.core.errors import Conflict, InvalidValue
+from loom.core.model import BaseModel, ColumnField, ServerDefault
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec, OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.helpers.persistence import open_session_manager_at
 
 from ._doubles import AcmeBulkSku
@@ -34,7 +36,7 @@ class CreateSku(Command, frozen=True):
 class AcmeBulkTag(BaseModel):
     __tablename__ = "loom_it_bulk_tags"
 
-    id: UUID = ColumnField(primary_key=True, default=uuid4)
+    id: UUID = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
     label: str = ColumnField(length=32)
 
 
@@ -43,10 +45,17 @@ class CreateTag(Command, frozen=True):
     id: UUID | None = None
 
 
+class GeneratedRow(BaseModel):
+    __tablename__ = "loom_it_bulk_generated"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    created_at: datetime = ColumnField(server_default=ServerDefault.NOW, unique=True)
+
+
 @pytest.fixture
 async def manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     reset_registry()
-    compile_all(AcmeBulkSku, AcmeBulkTag)
+    compile_all(AcmeBulkSku, AcmeBulkTag, GeneratedRow)
     session_manager = open_session_manager_at(
         pg_admin_uri, pool=PoolConfig(size=1, max_overflow=0, pre_ping=False)
     )
@@ -107,7 +116,11 @@ class TestPostgresCreateManyOrder:
         explicit = UUID(int=1)
 
         created = await tags.create_many(
-            [CreateTag(label="a"), CreateTag(label="b", id=explicit), CreateTag(label="c")],
+            [
+                make(CreateTag, label="a"),
+                make(CreateTag, label="b", id=explicit),
+                make(CreateTag, label="c"),
+            ],
             on_conflict=on_conflict,
         )
 
@@ -116,6 +129,30 @@ class TestPostgresCreateManyOrder:
 
 
 class TestPostgresCreateManyIgnore:
+    async def test_default_rows_skip_only_the_generated_key_collision(
+        self, manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        rows: SQLAlchemyRepository[GeneratedRow, int] = SQLAlchemyRepository(
+            manager, GeneratedRow, cursor_codec=ephemeral_cursor_codec
+        )
+        await rows.create({"id": 1})
+
+        created = await rows.create_many([{}, {}], on_conflict=OnConflict.IGNORE)
+
+        assert ([row.id for row in created], await rows.count()) == ([2], 2)
+
+    async def test_default_rows_raise_on_a_secondary_unique_violation(
+        self, manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        rows: SQLAlchemyRepository[GeneratedRow, int] = SQLAlchemyRepository(
+            manager, GeneratedRow, cursor_codec=ephemeral_cursor_codec
+        )
+
+        with pytest.raises(Conflict, match="created_at"):
+            await rows.create_many([{}, {}], on_conflict=OnConflict.IGNORE)
+
+        assert await rows.count() == 0
+
     async def test_overlapping_keys_insert_only_new_rows_in_input_order(
         self, skus: SQLAlchemyRepository[AcmeBulkSku, int], mutations: list[MutationEvent]
     ) -> None:
@@ -138,19 +175,21 @@ class TestPostgresCreateManyIgnore:
         assert [event.ids for event in mutations] == [(4, 3)]
 
     @pytest.mark.parametrize(
-        "batch",
+        ("batch", "error"),
         [
-            [CreateSku(id=5, code="e"), CreateSku(id=6)],
-            [CreateSku(id=5, code="a")],
+            pytest.param([CreateSku(id=5, code="e"), CreateSku(id=6)], InvalidValue, id="C1"),
+            pytest.param([CreateSku(id=5, code="a")], Conflict, id="G2b"),
         ],
-        ids=["not-null", "other-unique"],
     )
-    async def test_other_constraint_violation_raises_conflict(
-        self, skus: SQLAlchemyRepository[AcmeBulkSku, int], batch: list[CreateSku]
+    async def test_invalid_batch_keeps_only_the_existing_row(
+        self,
+        skus: SQLAlchemyRepository[AcmeBulkSku, int],
+        batch: list[CreateSku],
+        error: type[Exception],
     ) -> None:
         await skus.create_many([CreateSku(id=1, code="a")])
 
-        with pytest.raises(Conflict):
+        with pytest.raises(error):
             await skus.create_many(batch, on_conflict=OnConflict.IGNORE)
 
         assert await skus.count() == 1

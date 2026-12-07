@@ -9,7 +9,8 @@ from loom.core.errors import Conflict
 from loom.core.stores.repository import Creatable, Readable
 from loom.core.stores.uow.scope import current_scope
 
-from .conftest import SEED, BackendCase, mongo_client_of, require
+from ..mongo._fake import FakeMongoClient
+from ._doubles import SEED, BackendCase
 
 
 class _Abort(Exception):
@@ -18,7 +19,7 @@ class _Abort(Exception):
 
 class TestContractCommit:
     async def test_commit_makes_writes_visible(self, case: BackendCase, repository: Any) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
 
         async with case.open_unit_of_work(repository):
             created = await repository.create(SEED[0])
@@ -26,7 +27,7 @@ class TestContractCommit:
         assert await repository.get_by_id(created.id) == created
 
     async def test_rollback_discards_writes(self, case: BackendCase, repository: Any) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         if not case.transactions:
             pytest.skip(f"{case.name} does not roll back writes")
 
@@ -48,7 +49,7 @@ class TestContractCommit:
     async def test_reads_inside_the_unit_of_work_see_its_uncommitted_writes(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
 
         async with case.open_unit_of_work(repository):
             session_before = _active_session(repository)
@@ -88,7 +89,7 @@ class TestContractFailedCommit:
         assert await repository.get_by_id(SEED[1].id) == committed
 
     async def test_a_failed_mongo_commit_leaves_its_write_visible(
-        self, case: BackendCase, repository: Any
+        self, case: BackendCase, repository: Any, request: pytest.FixtureRequest
     ) -> None:
         if case.name != "mongo-transactional":
             pytest.skip(f"{case.name}: the commit-failure seam is the transactional Mongo fake")
@@ -96,7 +97,7 @@ class TestContractFailedCommit:
         with pytest.raises(ConnectionError):
             await _fail_the_commit(case, repository)
 
-        client = mongo_client_of(repository)
+        client: FakeMongoClient = request.getfixturevalue("mongo_clients")[repository]
         assert current_scope() is None
         assert client.sessions
         assert all(session.ended for session in client.sessions)
@@ -110,7 +111,7 @@ class TestContractFailedCommit:
     async def test_cancellation_rolls_back_and_reraises_cancelled_error(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         case.require_unit_of_work()
         started = asyncio.Event()
         recorded: list[object] = []
@@ -143,7 +144,7 @@ class TestContractFailedCommit:
     async def test_error_exit_resets_the_session_context(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, Creatable)
+        case.require(Creatable)
         assert current_scope() is None
         recorded: list[object] = []
 
@@ -161,7 +162,7 @@ class TestContractFailedCommit:
     async def test_write_before_an_exception_stays_visible_without_transactions(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         if case.transactions:
             pytest.skip(f"{case.name} rolls back writes")
 
@@ -182,7 +183,7 @@ class TestContractFailedCommit:
     async def test_no_op_unit_of_work_exit_never_suppresses_or_claims_rollback(
         self, case: BackendCase, repository: Any
     ) -> None:
-        require(case, Creatable, Readable)
+        case.require(Creatable, Readable)
         if case.transactions:
             pytest.skip(f"{case.name} rolls back writes")
 

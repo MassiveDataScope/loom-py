@@ -17,7 +17,7 @@ from pymongo.monitoring import (
 from loom.core.model import BaseModel, ColumnField, ServerDefault
 from loom.core.stores.catalog import StoreKey
 from loom.stores.mongo.repository import MongoRepository
-from tests.unit.core.repository.contract.conftest import (
+from tests.unit.core.repository.contract._doubles import (
     AcmeContractOrder,
 )
 
@@ -27,9 +27,7 @@ class Event(BaseModel):
 
     id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)
     at: datetime = ColumnField()
-    created_at: datetime | None = ColumnField(
-        server_default=ServerDefault.NOW, nullable=True, default=None
-    )
+    created_at: datetime | None = ColumnField(server_default=ServerDefault.NOW, nullable=True)
 
 
 AUDIT = StoreKey("audit")

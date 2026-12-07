@@ -19,19 +19,18 @@ key attribute is the model's ``primary_key`` field, resolved via
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Executor
-from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from typing import Any, ClassVar, Generic, cast
 
 import msgspec
 
 from loom.core.concurrency import run_in_executor
-from loom.core.config import ConfigError
 from loom.core.connections.aws import aws_error_code
-from loom.core.errors import Conflict
+from loom.core.errors import Conflict, InvalidValue
 from loom.core.model.convert import to_struct
+from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.stores.catalog import store_of
 from loom.core.stores.repository import (
@@ -45,8 +44,10 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.record import (
+    CLIENT_FILL_GENERATORS,
+    RecordWrite,
     RecordWrites,
-    ServerStamps,
+    WriteCapabilities,
 )
 from loom.core.stores.uow.coordinator import Participant
 from loom.core.stores.uow.scope import InvocationScope, current_scope
@@ -55,6 +56,8 @@ _CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailedException"
 _CONDITION_FAILED_REASON = "ConditionalCheckFailed"
 _NOTHING_WRITTEN = frozenset({_CONDITIONAL_CHECK_FAILED, "TransactionCanceledException"})
 _TRANSACTION_LIMIT = 100
+
+_SERIALIZATION_FAILURE = "{}: cannot serialize value for DynamoDB"
 
 
 class DynamoDBRepository(
@@ -94,7 +97,13 @@ class DynamoDBRepository(
     backend_name: ClassVar[str] = "dynamodb"
 
     def __init__(
-        self, client: Any, table_name: str, model: type, *, executor: Executor | None = None
+        self,
+        client: Any,
+        table_name: str,
+        model: type[msgspec.Struct],
+        *,
+        executor: Executor | None = None,
+        generators: Mapping[StoreFill, Callable[[], Any]] = CLIENT_FILL_GENERATORS,
     ) -> None:
         from boto3.dynamodb.types import (  # type: ignore[import-untyped]
             TypeDeserializer,
@@ -102,24 +111,25 @@ class DynamoDBRepository(
         )
         from botocore.exceptions import ClientError  # type: ignore[import-untyped]
 
-        refuse_business_key_without_hash(model)
+        ModelKeys.require_hashed_business_key(model, backend="DynamoDB")
         self._client = client
         self._executor = executor
         self._table_name = table_name
         self._model = model
-        self._writes = RecordWrites(model)
+        self._writes = RecordWrites(
+            model, WriteCapabilities({**CLIENT_FILL_GENERATORS, **generators})
+        )
         self._store = store_of(model)
         self._id_attr = ModelDeclaration(model).single_id_attribute(
             why_single="the repository keys each item by one partition key"
         )
         self._column_fields = frozenset(ModelDeclaration(model).column_fields.keys())
-        self._stamps = ServerStamps.of(model)
         self._serializer = TypeSerializer()
         self._deserializer = TypeDeserializer()
         self._client_error = ClientError
 
     @property
-    def model(self) -> type:
+    def model(self) -> type[msgspec.Struct]:
         """Loom model bound to the repository."""
         return self._model
 
@@ -145,19 +155,22 @@ class DynamoDBRepository(
             return None
         return self._to_output(self._decode_item(item))
 
-    async def create(self, data: msgspec.Struct) -> OutputT:
+    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
         """Persist a new item with a conditional ``PutItem`` (insert, not upsert).
 
         The ``attribute_not_exists`` condition rejects an overwrite of an
         existing item; a failed condition is surfaced as
         :class:`~loom.core.errors.Conflict`.
         """
-        internal = self._creation_item(data)
-        await self._put_new(internal)
+        internal = self._stored_values(self._writes.creation(data))
+        await self._put_new(self._new_item_put(internal))
         return self._to_output(internal)
 
     async def create_many(
-        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
+        self,
+        data: Sequence[msgspec.Struct | Mapping[str, Any]],
+        *,
+        on_conflict: OnConflict = OnConflict.ERROR,
     ) -> tuple[OutputT, ...]:
         """Persist new items, each conditioned on its key not existing yet.
 
@@ -182,58 +195,55 @@ class DynamoDBRepository(
             Conflict: With ``ERROR``, on a key that already exists or is
                 repeated in *data*.
         """
-        items = [self._creation_item(item) for item in data]
+        items = [self._stored_values(self._writes.creation(item)) for item in data]
+        if on_conflict is OnConflict.ERROR:
+            self._refuse_repeated_keys(items)
+        puts = [self._new_item_put(item) for item in items]
         if on_conflict is OnConflict.IGNORE:
             written = []
-            for item in items:
+            for item, put in zip(items, puts, strict=True):
                 try:
-                    await self._put_new(item)
+                    await self._put_new(put)
                 except Conflict:
                     continue
                 written.append(item)
         else:
-            self._refuse_repeated_keys(items)
-            for start in range(0, len(items), _TRANSACTION_LIMIT):
-                await self._put_all_new(items[start : start + _TRANSACTION_LIMIT])
+            for start in range(0, len(puts), _TRANSACTION_LIMIT):
+                await self._put_all_new(puts[start : start + _TRANSACTION_LIMIT])
             written = items
         return tuple(self._to_output(item) for item in written)
 
-    async def update(self, obj_id: IdT, data: msgspec.Struct) -> OutputT | None:
-        """Apply a partial update by read-merge-write, keyed on the partition key.
-
-        The write carries an ``attribute_exists`` condition so a concurrent
-        delete between the read and the write cannot resurrect the item. Returns
-        ``None`` when no item exists for ``obj_id`` — whether detected by the
-        initial read or by the conditional write losing the race.
-        """
-        values = self._writes.update_values(data)
-        self._check_write()
-        response = await run_in_executor(
-            self._executor,
-            self._client.get_item,
-            TableName=self._table_name,
-            Key=self._encode_key(obj_id),
-        )
-        existing = response.get("Item")
-        if existing is None:
-            return None
-        values.pop(self._id_attr, None)
-        self._writes.refuse_key_change(values)
-        stamped = msgspec.to_builtins(self._stamps.with_update_stamps(values, datetime.now(UTC)))
-        merged = {**self._decode_item(existing), **stamped}
+    async def update(self, obj_id: IdT, data: msgspec.Struct | Mapping[str, Any]) -> OutputT | None:
+        """Update decided attributes, returning the complete item from DynamoDB."""
+        write = self._writes.patch(obj_id, data)
+        if write.is_empty:
+            self._check_write()
+            return await self.get_by_id(obj_id)
+        changes = self._stored_values(write)
+        names = {"#pk": self._id_attr}
+        values = {}
+        assignments = []
+        for index, (name, value) in enumerate(changes.items()):
+            attribute, placeholder = f"#f{index}", f":v{index}"
+            names[attribute] = name
+            values[placeholder] = self._encode_value(value)
+            assignments.append(f"{attribute} = {placeholder}")
         try:
-            await self._write(
-                self._client.put_item,
+            response = await self._write(
+                self._client.update_item,
                 TableName=self._table_name,
-                Item=self._encode_item(merged),
+                Key=self._encode_key(obj_id),
                 ConditionExpression="attribute_exists(#pk)",
-                ExpressionAttributeNames={"#pk": self._id_attr},
+                UpdateExpression="SET " + ", ".join(assignments),
+                ExpressionAttributeNames=names,
+                ExpressionAttributeValues=values,
+                ReturnValues="ALL_NEW",
             )
         except self._client_error as exc:
             if aws_error_code(exc) == _CONDITIONAL_CHECK_FAILED:
                 return None
             raise
-        return self._to_output(merged)
+        return self._to_output(self._decode_item(response["Attributes"]))
 
     async def delete(self, obj_id: IdT) -> bool:
         """Delete an item by partition key, returning whether it existed."""
@@ -260,21 +270,21 @@ class DynamoDBRepository(
             "ExpressionAttributeNames": {"#pk": self._id_attr},
         }
 
-    async def _put_new(self, item: dict[str, Any]) -> None:
-        """Write *item* with a ``PutItem`` conditioned on its key not existing.
+    async def _put_new(self, put: dict[str, Any]) -> None:
+        """Send a prepared put conditioned on its key not existing.
 
         Raises:
             Conflict: If an item with the same key already exists.
         """
         try:
-            await self._write(self._client.put_item, **self._new_item_put(item))
+            await self._write(self._client.put_item, **put)
         except self._client_error as exc:
             if aws_error_code(exc) == _CONDITIONAL_CHECK_FAILED:
                 raise self._conflict() from None
             raise
 
-    async def _put_all_new(self, items: list[dict[str, Any]]) -> None:
-        """Write *items* in one transaction that is cancelled when any key exists.
+    async def _put_all_new(self, puts: list[dict[str, Any]]) -> None:
+        """Send prepared puts in one transaction that is cancelled when any key exists.
 
         Raises:
             Conflict: If an item with the same key already exists.
@@ -282,7 +292,7 @@ class DynamoDBRepository(
         try:
             await self._write(
                 self._client.transact_write_items,
-                TransactItems=[{"Put": self._new_item_put(item)} for item in items],
+                TransactItems=[{"Put": put} for put in puts],
             )
         except self._client_error as exc:
             reasons = exc.response.get("CancellationReasons", [])
@@ -314,7 +324,7 @@ class DynamoDBRepository(
             return None, None
         return scope, scope.participant_for(self._store, self._client, write=True, record=False)
 
-    async def _write(self, call: Callable[..., object], **kwargs: Any) -> None:
+    async def _write(self, call: Callable[..., Any], **kwargs: Any) -> Any:
         """Run one client write, checked before the call and recorded once it may have landed.
 
         A failed condition or a cancelled transaction wrote nothing and is
@@ -323,7 +333,7 @@ class DynamoDBRepository(
         scope, participant = self._check_write()
         landed = True
         try:
-            await run_in_executor(self._executor, call, **kwargs)
+            return await run_in_executor(self._executor, call, **kwargs)
         except self._client_error as exc:
             landed = aws_error_code(exc) not in _NOTHING_WRITTEN
             raise
@@ -331,15 +341,15 @@ class DynamoDBRepository(
             if landed and scope is not None and participant is not None:
                 scope.record_write(participant)
 
-    def _creation_item(self, data: msgspec.Struct) -> dict[str, Any]:
-        """Return the item to store for *data*, keyed by internal field name.
-
-        Every field that is not ``msgspec.UNSET`` is included, defaults too, and
-        a ``ServerDefault.NOW`` field left empty holds the current UTC time.
-        """
-        values = self._writes.creation_values(data)
-        stamped = self._stamps.with_create_stamps(values, datetime.now(UTC))
-        return cast(dict[str, Any], msgspec.to_builtins(stamped))
+    def _stored_values(self, write: RecordWrite) -> dict[str, Any]:
+        """Translate decided attributes and execute the requested fills."""
+        values = self._writes.materialize(write)
+        try:
+            return cast(dict[str, Any], msgspec.to_builtins(dict(values)))
+        except (TypeError, ValueError):
+            raise InvalidValue(
+                f"{self._model.__name__}: cannot encode values for DynamoDB"
+            ) from None
 
     def _to_output(self, item: dict[str, Any]) -> OutputT:
         """Build the model output struct from a stored item, ignoring unknown attrs."""
@@ -352,7 +362,11 @@ class DynamoDBRepository(
         Floats are converted to ``Decimal`` first because DynamoDB — and
         ``TypeSerializer`` — reject native floats.
         """
-        return cast("dict[str, Any]", self._serializer.serialize(_floats_to_decimal(value)))
+        numbers = self._to_dynamodb_numbers(value)
+        try:
+            return cast("dict[str, Any]", self._serializer.serialize(numbers))
+        except (DecimalException, TypeError, ValueError):
+            raise InvalidValue(_SERIALIZATION_FAILURE.format(self._model.__name__)) from None
 
     def _decode_value(self, value: dict[str, Any]) -> Any:
         """Deserialize a low-level ``AttributeValue`` dict back to a Python value.
@@ -378,33 +392,17 @@ class DynamoDBRepository(
         """
         return {self._id_attr: self._encode_value(msgspec.to_builtins(obj_id))}
 
-
-def refuse_business_key_without_hash(model: type) -> None:
-    """Refuse a model whose business key DynamoDB could not keep unique.
-
-    Only the primary key is unique in DynamoDB, so a ``BusinessKey`` needs a
-    ``KeyHash`` on the primary key to be enforced.
-
-    Raises:
-        ConfigError: If the model declares a business key and derives no id from it.
-    """
-    if ModelKeys.business_key(model) is not None and ModelKeys.derived_key(model) is None:
-        raise ConfigError(
-            f"{model.__qualname__} declares a business key, but DynamoDB only enforces "
-            "its primary key; derive the key with ColumnField(primary_key=True, "
-            "derived=KeyHash...)"
-        )
-
-
-def _floats_to_decimal(value: Any) -> Any:
-    """Recursively convert ``float`` to ``Decimal`` — DynamoDB rejects floats."""
-    if isinstance(value, float):
-        return Decimal(str(value))
-    if isinstance(value, dict):
-        return {key: _floats_to_decimal(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_floats_to_decimal(item) for item in value]
-    return value
+    def _to_dynamodb_numbers(self, value: Any) -> Any:
+        """Convert nested floats to Decimal and translate unsupported numbers."""
+        if isinstance(value, float):
+            value = Decimal(str(value))
+        if isinstance(value, Decimal) and not value.is_finite():
+            raise InvalidValue(_SERIALIZATION_FAILURE.format(self._model.__name__))
+        if isinstance(value, dict):
+            return {key: self._to_dynamodb_numbers(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._to_dynamodb_numbers(item) for item in value]
+        return value
 
 
 def _decimals_to_number(value: Any) -> Any:

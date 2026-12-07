@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
 from typing import Annotated, Any, Literal
@@ -23,6 +23,7 @@ from loom.core.model.enums import Cardinality
 from loom.core.model.relation import RelationField
 from loom.stores.sqlalchemy.schema import compile_model
 from loom.streaming.nodes._table import IntoTable, SqlAlchemySinkConfig, TableEngine
+from loom.testing import make
 
 
 class _Shade(StrEnum):
@@ -177,7 +178,7 @@ _READING_VALUES: dict[str, Any] = {
     "ratio": 0.5,
     "active": True,
     "amount": Decimal("1.50"),
-    "taken_at": datetime(2026, 1, 2, 8, 30),
+    "taken_at": datetime(2026, 1, 2, 8, 30, tzinfo=UTC),
     "taken_on": date(2026, 1, 2),
     "opens_at": time(8, 30),
     "blob": b"\x00\x01",
@@ -191,7 +192,7 @@ _READING_VALUES: dict[str, Any] = {
 class TestIntoTableColumns:
     @pytest.mark.parametrize(
         "item",
-        [_Reading(id=1, **_READING_VALUES), _PlainReading(**_READING_VALUES)],
+        [make(_Reading, id=1, **_READING_VALUES), make(_PlainReading, **_READING_VALUES)],
         ids=["loom_model", "plain_struct"],
     )
     def test_into_table_columns_match_core_columns_for_the_same_fields(
@@ -236,14 +237,32 @@ class TestIntoTableColumns:
         with pytest.raises(ValueError, match=rf"^{re.escape(field)}: no column type is inferred"):
             sink.build_partition(config, 0, 1, bridge=bridge, session_manager=session_manager)
 
-    def test_a_time_with_an_offset_is_refused_for_a_time_column_as_the_repository_refuses_it(
-        self,
-        bridge: AsyncBridge,
+    @pytest.mark.parametrize(
+        ("item", "violation"),
+        [
+            pytest.param(
+                make(
+                    _Opening,
+                    opening_id=1,
+                    opens_at=time(8, 30, tzinfo=timezone(timedelta(hours=2))),
+                ),
+                ("opens_at", "expected a value without a UTC offset"),
+                id="unexpected-time-offset",
+            ),
+            pytest.param(
+                make(
+                    _Reading, id=1, **{**_READING_VALUES, "taken_at": datetime(2026, 1, 2, 8, 30)}
+                ),
+                ("taken_at", "expected a value with a UTC offset"),
+                id="missing-datetime-offset",
+            ),
+        ],
+    )
+    def test_a_temporal_value_must_match_the_model_column(
+        self, bridge: AsyncBridge, item: Any, violation: tuple[str, str]
     ) -> None:
-        opening = _Opening(opening_id=1, opens_at=time(8, 30, tzinfo=timezone(timedelta(hours=2))))
-
         with pytest.raises(BoundaryValidationError) as refused:
-            _write(bridge, opening)
+            _write(bridge, item)
 
         assert refused.value.code == ErrorCode.BOUNDARY_VALIDATION
-        assert refused.value.violations == (("opens_at", "time must not carry a UTC offset"),)
+        assert refused.value.violations == (violation,)

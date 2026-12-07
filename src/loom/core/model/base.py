@@ -1,27 +1,16 @@
-import sys
-import typing
-from typing import TYPE_CHECKING, Any, ClassVar
+from contextlib import suppress
+from typing import Any, ClassVar
 
 import msgspec
 from msgspec import UNSET, UnsetType
 
 from loom.core.errors import InvalidType
 from loom.core.model.field import ColumnFieldSpec
+from loom.core.model.inference import ClassAnnotations
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
 from loom.core.model.struct import LoomStruct
-
-if sys.version_info >= (3, 14):
-    import annotationlib
-
-if TYPE_CHECKING:
-
-    class _StructMeta(type):
-        pass
-else:
-    _StructMeta = type(msgspec.Struct)
-
 
 _KEY_FOR = "key_for"
 _COLUMN_NAMES = "__loom_column_names__"
@@ -70,13 +59,14 @@ class ColumnNames:
         return list(self._names)
 
 
-class LoomStructMeta(_StructMeta):
+class LoomStructMeta(msgspec.StructMeta):
     """Metaclass that intercepts ``Relation`` and ``Projection`` assignments
     before ``StructMeta`` processes the class body.
 
     Each intercepted attribute is replaced with ``UNSET`` as its default,
     and the type annotation is widened to ``T | UnsetType`` so that
     ``omit_defaults=True`` strips unloaded fields from serialisation output.
+    Column declarations with forward references are validated when read.
     """
 
     def __new__(
@@ -94,19 +84,21 @@ class LoomStructMeta(_StructMeta):
         columns: dict[str, ColumnFieldSpec] = {}
         relations: dict[str, Relation] = {}
         projections: dict[str, Projection] = {}
-        annotations = LoomStructMeta._take_class_body_annotations(namespace)
-        if _KEY_FOR in annotations:
+        annotations = ClassAnnotations(namespace)
+        hints = annotations.hints
+        if _KEY_FOR in hints:
             raise InvalidType(
                 f"{name}.{_KEY_FOR} cannot be a field: it is the method that derives the key"
             )
-
-        eval_ns = LoomStructMeta._build_eval_namespace(namespace)
 
         defaults: dict[str, Any] = {}
         for attr_name, value in namespace.items():
             if isinstance(value, ColumnFieldSpec):
                 columns[attr_name] = value
-                defaults[attr_name] = value.runtime_default()
+                default = value.field.default
+                defaults[attr_name] = (
+                    msgspec.field(default_factory=default) if callable(default) else default
+                )
                 continue
 
             if isinstance(value, Relation):
@@ -117,7 +109,11 @@ class LoomStructMeta(_StructMeta):
                 continue
 
             defaults[attr_name] = UNSET
-            LoomStructMeta._mark_optional_unset(attr_name, annotations, eval_ns)
+            if attr_name in hints:
+                hint = hints[attr_name]
+                hints[attr_name] = (
+                    annotations.resolve(hint) if isinstance(hint, str) else hint
+                ) | UnsetType
 
         derives_here = any(spec.field.derived is not None for spec in columns.values())
         derives_inherited = any(getattr(base, _DERIVES_KEY, False) for base in bases)
@@ -128,13 +124,15 @@ class LoomStructMeta(_StructMeta):
             )
 
         namespace.update(defaults)
-        namespace["__annotations__"] = annotations
+        namespace["__annotations__"] = hints
         struct_cls: Any = super().__new__(cls, name, bases, namespace, **kwargs)
         struct_cls.__loom_columns__ = columns
         struct_cls.__loom_relations__ = relations
         struct_cls.__loom_projections__ = projections
         setattr(struct_cls, _DERIVES_KEY, derives_here or derives_inherited)
         struct_cls.__loom_column_names__ = ColumnNames(struct_cls)
+        with suppress(NameError):
+            ModelDeclaration.column_sources(struct_cls)
         return struct_cls
 
     @property
@@ -160,64 +158,16 @@ class LoomStructMeta(_StructMeta):
     def _inherited_post_init(bases: tuple[type, ...]) -> Any:
         return next((base.__post_init__ for base in bases if hasattr(base, "__post_init__")), None)
 
-    @staticmethod
-    def _resolve_annotation(annotation: Any, namespace: dict[str, Any]) -> Any:
-        """Resolve a stringified annotation to its actual type."""
-        if not isinstance(annotation, str):
-            return annotation
-        holder = type("_AnnotationHolder", (), {"__annotations__": {"annotation": annotation}})
-        eval_ns = {"typing": typing, **namespace}
-        hints = typing.get_type_hints(
-            holder, globalns=eval_ns, localns=eval_ns, include_extras=True
-        )
-        return hints["annotation"]
 
-    @staticmethod
-    def _take_class_body_annotations(namespace: dict[str, Any]) -> dict[str, Any]:
-        if "__annotations__" in namespace:
-            annotations: dict[str, Any] = namespace["__annotations__"]
-            return annotations
-        if sys.version_info >= (3, 14):
-            annotate = annotationlib.get_annotate_from_class_namespace(namespace)
-            if annotate is not None:
-                namespace.pop("__annotate__", None)
-                namespace.pop("__annotate_func__", None)
-                return annotationlib.call_annotate_function(annotate, annotationlib.Format.VALUE)
-        return {}
-
-    @staticmethod
-    def _build_eval_namespace(namespace: dict[str, Any]) -> dict[str, Any]:
-        """Build annotation evaluation namespace from module globals + class locals."""
-        eval_ns: dict[str, Any] = {}
-        module = namespace.get("__module__")
-        if module:
-            mod = sys.modules.get(module)
-            if mod:
-                eval_ns.update(vars(mod))
-        eval_ns.update(namespace)
-        return eval_ns
-
-    @staticmethod
-    def _mark_optional_unset(
-        attr_name: str,
-        annotations: dict[str, Any],
-        eval_ns: dict[str, Any],
-    ) -> None:
-        """Widen annotation to include ``UnsetType`` for lazy-loaded fields."""
-        if attr_name not in annotations:
-            return
-        resolved = LoomStructMeta._resolve_annotation(annotations[attr_name], eval_ns)
-        annotations[attr_name] = resolved | UnsetType
-
-
-class BaseModel(LoomStruct, metaclass=LoomStructMeta):  # type: ignore[metaclass]
+class BaseModel(LoomStruct, metaclass=LoomStructMeta):
     """Base for all loom domain models.
 
     A subclass with its own string ``__tablename__`` represents a table.
     Without one, it is a plain Loom model with fields and metadata.
     Column metadata is optional via ``ColumnField(...)``. ``__store__`` names
     the store holding the model, ``default`` when left out
-    (:func:`loom.core.stores.catalog.store_of`).
+    (:func:`loom.core.stores.catalog.store_of`). A model default factory must
+    return a value of the declared field type, as Loom trusts its result.
     """
 
     __tablename__: ClassVar[str]

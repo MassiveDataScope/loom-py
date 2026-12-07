@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.command import Command
-from loom.core.errors import BoundaryValidationError
+from loom.core.errors import InvalidValue
 from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec, QuerySpec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.testing import make
@@ -138,8 +138,6 @@ class TestTypedFilters:
         naive = msgspec.structs.replace(_FIRST, closes_at=time(18, 0))
 
         with pytest.raises(
-            BoundaryValidationError, match="closes_at: time must carry a UTC offset"
-        ) as caught:
+            InvalidValue, match=r"Sample.closes_at: expected a value with a UTC offset"
+        ):
             await sample_repository.create(naive)
-
-        assert caught.value.code == "boundary_validation"

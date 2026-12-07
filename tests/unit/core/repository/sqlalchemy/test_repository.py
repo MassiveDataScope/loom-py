@@ -8,9 +8,13 @@ import pytest
 
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
+from loom.stores.sqlalchemy.schema import get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+from tests.unit.core.conftest import SessionManagerFactory
 
 from ...conftest import RecordingSession
+from ..contract._doubles import CheckedRecord
 
 
 def _session_of(session_manager: Any) -> RecordingSession:
@@ -89,3 +93,21 @@ class TestWithSessionScopeDecorator:
 
         assert result == 11
         assert explicit_session.calls == ["flush"]
+
+
+class TestWriteReadback:
+    async def test_returned_row_is_validated_in_the_joined_session(
+        self, sqlite_manager_for: SessionManagerFactory, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        manager = await sqlite_manager_for(CheckedRecord)
+        repository = SQLAlchemyRepository(
+            manager, CheckedRecord, cursor_codec=ephemeral_cursor_codec
+        )
+        await repository.create({"id": 1, "quantity": 1})
+        mapped = get_compiled(CheckedRecord, metadata=manager.metadata)
+        with pytest.raises(ValueError, match="quantity must be non-negative"):
+            async with SQLAlchemyUnitOfWork(manager):
+                held = await manager.active_session.get(mapped, 1)
+                assert held is not None
+                await repository.update(1, {"quantity": -1})
+        assert (await repository.get_by_id(1)).quantity == 1

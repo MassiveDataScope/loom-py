@@ -9,5 +9,5 @@ class CreateProduct(Command, frozen=True):
 
 
 class UpdateProduct(Command, frozen=True):
-    name: Patch[str] = None
-    price: Patch[float] = None
+    name: Patch[str]
+    price: Patch[float]

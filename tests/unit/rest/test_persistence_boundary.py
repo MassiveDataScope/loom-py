@@ -78,6 +78,7 @@ class TestAppBootsWithoutSqlalchemy:
                 "table": "records",
                 "url": "http://localhost:8000",
             },
+            id_field=UUID4_ID_FIELD,
         )
         env = {
             **os.environ,

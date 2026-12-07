@@ -13,6 +13,7 @@ from loom.core.model import BaseModel, Field, Integer, String
 from loom.core.stores import StoreWiring
 from loom.core.stores.repository import Creatable, Deletable, Readable
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
+from tests.helpers.dynamodb import MotoTable
 from tests.helpers.persistence import build_backend
 from tests.integration.aws.conftest import AwsClientFactory, ConfigWriter, unique
 
@@ -33,12 +34,7 @@ def dynamodb(aws: AwsClientFactory) -> Any:
 @pytest.fixture
 def table(dynamodb: Any) -> Iterator[str]:
     name = unique("loom-it-gadgets")
-    dynamodb.create_table(
-        TableName=name,
-        KeySchema=[{"AttributeName": "id", "KeyType": "HASH"}],
-        AttributeDefinitions=[{"AttributeName": "id", "AttributeType": "N"}],
-        BillingMode="PAY_PER_REQUEST",
-    )
+    MotoTable.create(dynamodb, name)
     dynamodb.get_waiter("table_exists").wait(TableName=name)
     yield name
     dynamodb.delete_table(TableName=name)

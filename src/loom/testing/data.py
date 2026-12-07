@@ -21,7 +21,7 @@ T = TypeVar("T")
 _SEED = 20261120
 
 
-class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type: ignore[type-var]
+class SampleFactory(DataclassFactory[T], MsgspecFactory[Any], Generic[T]):
     """Base factory for dataclasses and msgspec Structs, deterministic by seed.
 
     It is registered as a polyfactory base factory, so ``make(Model)`` and every
@@ -138,7 +138,9 @@ class SampleFactory(DataclassFactory[T], MsgspecFactory[T], Generic[T]):  # type
         if field_meta.default is not msgspec.UNSET or declaration.loom_model is None:
             return False
         column = declaration.column_field(field_meta.name)
-        return column is not None and not column.field.is_filled_by_store
+        return (
+            column is not None and not column.field.is_store_filled and column.field.derived is None
+        )
 
     @classmethod
     def _declares(cls, name: str) -> bool:

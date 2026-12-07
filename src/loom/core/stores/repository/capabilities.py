@@ -12,7 +12,7 @@ the complete standard CRUD interface.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import Any, Protocol, TypeVar
 
@@ -70,7 +70,7 @@ class Creatable(Protocol[ModelT]):
                 return await self.main_repo.create(cmd)
     """
 
-    async def create(self, data: msgspec.Struct) -> ModelT:
+    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> ModelT:
         """Persist one entity and return the persisted result."""
         ...
 
@@ -86,14 +86,17 @@ class BulkCreatable(Protocol[ModelT]):
     """Repository capability: persist several new entities in one call."""
 
     async def create_many(
-        self, data: Sequence[msgspec.Struct], *, on_conflict: OnConflict = OnConflict.ERROR
+        self,
+        data: Sequence[msgspec.Struct | Mapping[str, Any]],
+        *,
+        on_conflict: OnConflict = OnConflict.ERROR,
     ) -> tuple[ModelT, ...]:
         """Persist the entities in *data*.
 
         The batch may run as several statements in the same transaction.
 
         Args:
-            data: Command structs to persist.
+            data: Named command structs or mappings to persist.
             on_conflict: ``ERROR`` persists every row; a primary key that
                 already exists raises ``Conflict`` and nothing is persisted,
                 up to the backend's transaction limit (DynamoDB: 100 items
@@ -115,7 +118,7 @@ class BulkCreatable(Protocol[ModelT]):
 class Updatable(Protocol[ModelT]):
     """Repository capability: mutate existing entities."""
 
-    async def update(self, obj_id: Any, data: msgspec.Struct) -> ModelT | None:
+    async def update(self, obj_id: Any, data: msgspec.Struct | Mapping[str, Any]) -> ModelT | None:
         """Update one entity by primary key."""
         ...
 

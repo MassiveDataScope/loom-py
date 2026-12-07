@@ -1,60 +1,102 @@
-"""Storage form of model values in MongoDB documents.
-
-BSON encodes ``datetime`` natively, at millisecond precision and without an
-offset: a naive value is taken as UTC and a client built with ``tz_aware``
-reads every datetime back as aware UTC. Every other rich type is stored as the
-string msgspec emits for it: ``date`` and ``time`` in ISO 8601, ``Decimal``
-and ``UUID`` through ``str``, an ``Enum`` as its value.
-
-:func:`to_storage_value` applies that conversion to a document field and to a
-filter value alike, so a filter compares against exactly what the document
-holds. No driver import: the query compiler uses it without the extra.
-"""
+"""Storage form of model values shared by MongoDB documents and filters."""
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
-from decimal import Decimal
-from enum import Enum
-from uuid import UUID
+import re
+from datetime import datetime
+from functools import cached_property
+from typing import TYPE_CHECKING, Any
 
-_MICROSECONDS_PER_MILLISECOND = 1000
+import msgspec
 
+from loom.core.errors import InvalidValue
 
-def to_storage_datetime(value: datetime) -> datetime:
-    """Return ``value`` as BSON keeps it: aware UTC at millisecond precision.
-
-    Args:
-        value: Naive (taken as UTC) or aware datetime.
-
-    Returns:
-        The equivalent aware UTC datetime with microseconds truncated to
-        the millisecond.
-    """
-    utc = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-    truncated = utc.microsecond - utc.microsecond % _MICROSECONDS_PER_MILLISECOND
-    return utc.replace(microsecond=truncated)
+if TYPE_CHECKING:
+    from bson.codec_options import CodecOptions
 
 
-def to_storage_value(value: object) -> object:
-    """Return the form ``value`` takes inside a document.
+class _UnmappedValue(TypeError):
+    """Report a leaf that msgspec cannot expand on its own."""
 
-    Args:
-        value: A model field value or a filter value.
-
-    Returns:
-        ``value`` converted per its type; values of any other type are
-        returned unchanged.
-    """
-    if isinstance(value, Enum):
-        value = value.value
-    if isinstance(value, datetime):
-        return to_storage_datetime(value)
-    if isinstance(value, date | time):
-        return value.isoformat()
-    if isinstance(value, Decimal | UUID):
-        return str(value)
-    return value
+    def __init__(self, value: object) -> None:
+        self.value_type = type(value)
 
 
-__all__ = ["to_storage_datetime", "to_storage_value"]
+class MongoValues:
+    """Translate documents and filters into the values decoded from BSON."""
+
+    @cached_property
+    def _codec_options(self) -> CodecOptions[dict[str, Any]]:
+        from bson.codec_options import CodecOptions
+
+        return CodecOptions(tz_aware=True)
+
+    @cached_property
+    def _builtin_types(self) -> tuple[type, ...]:
+        from bson import (
+            Binary,
+            Code,
+            DBRef,
+            Decimal128,
+            Int64,
+            MaxKey,
+            MinKey,
+            ObjectId,
+            Regex,
+            Timestamp,
+        )
+        from bson.datetime_ms import DatetimeMS
+
+        return (
+            bytes,
+            datetime,
+            DatetimeMS,
+            ObjectId,
+            Decimal128,
+            Binary,
+            Int64,
+            Regex,
+            Timestamp,
+            MinKey,
+            MaxKey,
+            Code,
+            DBRef,
+            re.Pattern,
+        )
+
+    def for_write(self, document: dict[str, Any]) -> dict[str, Any]:
+        """Return the document in the form a subsequent read will decode."""
+        builtin_types = self._builtin_types
+        while True:
+            try:
+                return self._round_trip(document, builtin_types)
+            except _UnmappedValue as exc:
+                builtin_types += (exc.value_type,)
+
+    def for_filter(self, value: object) -> object:
+        """Use BSON equality values or raise the Mongo query-validation error."""
+        from bson.errors import BSONError
+
+        try:
+            return self._round_trip({"value": value}, self._builtin_types)["value"]
+        except _UnmappedValue as exc:
+            raise InvalidValue(f"Cannot encode {exc.value_type.__name__} for MongoDB") from exc
+        except (BSONError, OverflowError) as exc:
+            raise InvalidValue(f"Cannot encode {type(value).__name__} for MongoDB") from exc
+
+    def _round_trip(
+        self, document: dict[str, Any], builtin_types: tuple[type, ...]
+    ) -> dict[str, Any]:
+        from bson import decode, encode
+
+        expanded = msgspec.to_builtins(
+            document, builtin_types=builtin_types, enc_hook=self._unmapped
+        )
+        return decode(encode(expanded), codec_options=self._codec_options)
+
+    @staticmethod
+    def _unmapped(value: object) -> object:
+        raise _UnmappedValue(value)
+
+
+MONGO_VALUES = MongoValues()

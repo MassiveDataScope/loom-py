@@ -28,7 +28,7 @@ from ._fake import FakeMongoClient
 from .doubles import (
     AcmeArticleView,
     AcmeArticleViewRepository,
-    AcmeMongoNote,
+    AcmeObjectNote,
     Article,
     ArticleCreate,
     NoteCreate,
@@ -82,11 +82,11 @@ class TestMongoRegistry:
         client = FakeMongoClient()
         container = registry_container(client, id_policy=ObjectIdPolicy())
 
-        created = await container.resolve(Creatable[AcmeMongoNote]).create(
+        created = await container.resolve(Creatable[AcmeObjectNote]).create(
             make(NoteCreate, body="hi")
         )
 
-        assert ObjectId(created.id) in client.collection("notes").documents
+        assert ObjectId(created.id) in client.collection("object_notes").documents
 
     def test_store_builder_builds_the_registered_subclass(
         self,
