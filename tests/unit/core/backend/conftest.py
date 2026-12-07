@@ -428,24 +428,10 @@ def memory_relation_batch() -> tuple[_doubles.Request, _doubles.Request]:
 
 
 @pytest.fixture
-def memory_creator() -> _doubles.RequestCreator:
-    return _doubles.RequestCreator()
+def memory_relation_repository() -> InMemoryRepository[_doubles.Request]:
+    return InMemoryRepository(_doubles.Request)
 
 
 @pytest.fixture
-def memory_relation_repository(
-    memory_creator: _doubles.RequestCreator,
-) -> InMemoryRepository[_doubles.Request]:
-    return InMemoryRepository(_doubles.Request, creator=memory_creator)
-
-
-@pytest.fixture(
-    params=[
-        pytest.param({}, id="default"),
-        pytest.param({"creator": lambda row, _: row}, id="custom"),
-    ]
-)
-def memory_assignment_repository(
-    request: pytest.FixtureRequest,
-) -> InMemoryRepository[_doubles.Assignment]:
-    return InMemoryRepository(_doubles.Assignment, **request.param)
+def memory_assignment_repository() -> InMemoryRepository[_doubles.Assignment]:
+    return InMemoryRepository(_doubles.Assignment)

@@ -22,7 +22,6 @@ entry-point load into a ``ConfigError`` naming the extra.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any, ClassVar, cast
@@ -31,12 +30,12 @@ from pymongo import AsyncMongoClient
 from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.errors import PyMongoError
 
-from loom.core.concurrency import held_task
+from loom.core.concurrency import run_to_completion
 from loom.core.errors import InvalidUse
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.alone import EntersAlone
-from loom.core.stores.uow.coordinator import CommitUncertain, PhysicalStore
+from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, CommitUncertain, PhysicalStore
 from loom.core.stores.uow.scope import current_handle
 
 _log = logging.getLogger(__name__)
@@ -230,23 +229,18 @@ class MongoUnitOfWork(EntersAlone):
         _log.debug(UowEvent.TRANSACTION_ROLLED_BACK)
 
     async def close(self) -> None:
-        """End the session under ``asyncio.shield``, so a cancellation lets it finish.
+        """Wait for the session to end even when the owner is cancelled.
 
-        A failure while ending is logged, not raised.
-        """
-        await asyncio.shield(held_task(self._end_session()))
-
-    async def _end_session(self) -> None:
-        """End the session; the unit of work holds none afterwards.
-
-        A failure while ending is logged, not raised: it would otherwise
-        replace the exception the use case is already propagating.
+        Driver failures are logged. A timeout is reported to the coordinator
+        so it can annotate any error the invocation is already propagating.
         """
         session, self._session = self._session, None
         if session is None:
             return
         try:
-            await session.end_session()
+            await run_to_completion(session.end_session(), timeout=ROLLBACK_TIMEOUT_S)
+        except TimeoutError:
+            raise
         except Exception:
             _log.exception(UowEvent.CLOSE_FAILED)
 

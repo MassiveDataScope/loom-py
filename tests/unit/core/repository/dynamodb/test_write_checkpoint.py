@@ -16,7 +16,7 @@ from loom.core.errors import (
     UndeclaredStoreWrite,
 )
 from loom.core.model import BaseModel, Field, Integer, String
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import OnConflict
 from loom.core.stores.uow.coordinator import NonTransactional, OrderedCommits
 from loom.core.stores.uow.scope import Frame, invocation, invocation_error
@@ -25,9 +25,7 @@ from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from tests.helpers.dynamodb import MotoTable
 from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
 
-from .doubles import Product, ProductCreate, ProductUpdate
-
-AUDIT = StoreKey("audit")
+from .doubles import AUDIT, Product, ProductCreate, ProductUpdate
 
 Write = Callable[[DynamoDBRepository[Any, int]], Awaitable[object]]
 
@@ -52,13 +50,6 @@ WRITES = [
 ]
 
 
-@pytest.fixture
-def coordinator() -> OrderedCommits:
-    return OrderedCommits(
-        {DEFAULT_STORE: DynamoDBUnitOfWorkFactory(), AUDIT: DynamoDBUnitOfWorkFactory()}
-    )
-
-
 class TestDynamoDBUndeclaredStoreWrite:
     @pytest.mark.parametrize("write", WRITES)
     async def test_a_write_to_an_undeclared_store_calls_no_client_method(
@@ -74,6 +65,14 @@ class TestDynamoDBUndeclaredStoreWrite:
         async with invocation(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
             with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
                 await write(audit)
+
+    async def test_empty_patch_reads_an_undeclared_store(
+        self, coordinator: OrderedCommits, products_table: MotoTable
+    ) -> None:
+        audit = DynamoDBRepository(products_table.client, "products", AuditEntry)
+
+        async with invocation(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
+            assert await audit.update(19, {}) is None
 
 
 class TestDynamoDBDeclaredWrite:

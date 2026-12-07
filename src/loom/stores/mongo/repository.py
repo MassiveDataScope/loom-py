@@ -34,7 +34,7 @@ from bson import ObjectId
 from pymongo import ReturnDocument
 from pymongo.asynchronous.client_session import AsyncClientSession
 from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError
-from pymongo.results import DeleteResult, InsertManyResult, InsertOneResult
+from pymongo.results import DeleteResult, InsertManyResult
 
 from loom.core.errors import Conflict
 from loom.core.model.convert import to_struct
@@ -69,6 +69,8 @@ from loom.core.stores.repository import (
 from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
     CLIENT_FILL_GENERATORS,
+    RecordCreation,
+    RecordUpdate,
     RecordWrite,
     RecordWrites,
     WriteCapabilities,
@@ -114,10 +116,6 @@ class MongoCollection(Protocol):
     other optional parameters before it, satisfy the protocol structurally.
     """
 
-    async def insert_one(
-        self, document: Document, *, session: AsyncClientSession | None = None
-    ) -> InsertOneResult: ...
-
     async def insert_many(
         self,
         documents: Iterable[Document],
@@ -157,6 +155,8 @@ class MongoCollection(Protocol):
 
 
 class MongoRepository(
+    RecordCreation[OutputT],
+    RecordUpdate[OutputT],
     Readable[OutputT],
     FieldReadable[OutputT],
     Creatable[OutputT],
@@ -277,7 +277,7 @@ class MongoRepository(
     @property
     def entity_name(self) -> str:
         """Model table name, the cache namespace shared with every backend."""
-        return ModelDeclaration(self._model).table_name
+        return self._writes.schema.entity_name
 
     async def get_by_id(self, obj_id: IdT, profile: str = "default") -> OutputT | None:
         """Fetch one entity by primary key."""
@@ -302,25 +302,8 @@ class MongoRepository(
         """Return the number of documents in the collection."""
         return await self._collection.count_documents({}, session=self._read_session())
 
-    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
-        """Insert one document and return its output struct.
-
-        Raises:
-            Conflict: If a document with the same key, or the same fields of
-                another unique index, already exists.
-        """
-        document = self._stored_values(self._writes.creation(data))
-        try:
-            await self._collection.insert_one(document, session=self._write_session())
-        except DuplicateKeyError as exc:
-            raise self._conflict(exc.details) from None
-        return self._to_output(document)
-
-    async def create_many(
-        self,
-        data: Sequence[msgspec.Struct | Mapping[str, Any]],
-        *,
-        on_conflict: OnConflict = OnConflict.ERROR,
+    async def _insert(
+        self, writes: Sequence[RecordWrite], on_conflict: OnConflict
     ) -> tuple[OutputT, ...]:
         """Insert every struct with one ``insert_many``.
 
@@ -333,11 +316,10 @@ class MongoRepository(
         write is unordered and a document whose ``_id`` already exists is
         skipped; any other write error leaves the other documents written.
         Inside a transaction the stored keys are read first, because a
-        duplicate-key error would abort it. An empty ``data`` returns ``()``
-        without a round trip.
+        duplicate-key error would abort it.
 
         Args:
-            data: Command structs to persist.
+            writes: Prepared records to persist.
             on_conflict: Whether an existing key raises (``ERROR``) or skips
                 its document (``IGNORE``).
 
@@ -352,9 +334,7 @@ class MongoRepository(
                 key's: another unique index, or no index named.
             BulkWriteError: On a write error other than a duplicate key.
         """
-        documents = [self._stored_values(self._writes.creation(item)) for item in data]
-        if not documents:
-            return ()
+        documents = [self._stored_values(write) for write in writes]
         if on_conflict is OnConflict.IGNORE:
             documents = await self._insert_new(documents)
         else:
@@ -394,9 +374,13 @@ class MongoRepository(
         session = self._write_session()
         if session is not None:
             documents = await self._not_stored(documents, session)
+        if not documents:
+            return []
         try:
             await self._collection.insert_many(documents, ordered=False, session=session)
         except BulkWriteError as exc:
+            if exc.details.get("writeConcernErrors"):
+                raise
             skipped = set(self._duplicate_indexes(exc))
             not_skippable = next(
                 (error for error in exc.details["writeErrors"] if not self._is_id_duplicate(error)),
@@ -462,23 +446,19 @@ class MongoRepository(
             exc.add_note(f"while undoing a partial create_many after: {conflict}")
             raise
 
-    async def update(self, obj_id: IdT, data: msgspec.Struct | Mapping[str, Any]) -> OutputT | None:
+    async def _apply(self, obj_id: IdT, write: RecordWrite) -> OutputT | None:
         """Update only the decided columns and return the resulting document."""
-        write = self._writes.patch(obj_id, data)
-        session = self._write_session()
         key = self._key(obj_id)
-        if write.is_empty:
-            document = await self._collection.find_one(key, session=session)
-        else:
-            try:
-                document = await self._collection.find_one_and_update(
-                    key,
-                    {"$set": self._stored_values(write)},
-                    return_document=ReturnDocument.AFTER,
-                    session=session,
-                )
-            except DuplicateKeyError as exc:
-                raise self._conflict(exc.details) from None
+        changes = self._stored_values(write)
+        try:
+            document = await self._collection.find_one_and_update(
+                key,
+                {"$set": changes},
+                return_document=ReturnDocument.AFTER,
+                session=self._write_session(),
+            )
+        except DuplicateKeyError as exc:
+            raise self._conflict(exc.details) from None
         return None if document is None else self._to_output(document)
 
     async def delete(self, obj_id: IdT) -> bool:
@@ -639,11 +619,10 @@ class MongoRepository(
         return Conflict(f"{self._model.__qualname__} with the same {fields} already exists.")
 
     def _stored_values(self, write: RecordWrite) -> Document:
-        """Translate decided columns and execute the requested fills."""
-        values = self._writes.materialize(write)
+        """Encode decided columns as their BSON readback values."""
         key_converter = self._ids.to_storage
         document = {}
-        for name, value in values.items():
+        for name, value in write.values.items():
             if name == self._id_attr:
                 name = _ID
                 if key_converter is not None:

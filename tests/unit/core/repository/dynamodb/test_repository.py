@@ -176,6 +176,16 @@ class TestDynamoDBUuidPrimaryKey:
 
 
 class TestDynamoDBCreateMany:
+    async def test_singleton_batch_uses_a_conditional_put(
+        self, product_repository: DynamoDBRepository[Product, int], products_table: MotoTable
+    ) -> None:
+        with products_table.record_calls() as calls:
+            await product_repository.create_many([make(ProductCreate, id=1)])
+
+        assert [(name, params.get("ConditionExpression")) for name, params in calls] == [
+            ("PutItem", "attribute_not_exists(#pk)")
+        ]
+
     async def test_error_writes_every_item_in_input_order_one_transaction_per_hundred(
         self,
         product_repository: DynamoDBRepository[Product, int],

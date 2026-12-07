@@ -7,7 +7,10 @@ from uuid import UUID
 
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, Field, Float, Integer, LoomStruct, String
+from loom.core.stores.catalog import StoreKey
 from loom.stores.dynamodb.repository import DynamoDBRepository
+
+AUDIT = StoreKey("audit")
 
 
 class AcmeProductView(LoomStruct):

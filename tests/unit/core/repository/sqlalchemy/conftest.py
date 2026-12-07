@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Annotated, Any, cast
 
 import msgspec
 import pytest
+from sqlalchemy import event
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,10 +18,11 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import FilterParams, PageParams
+from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
-from loom.stores.sqlalchemy.transactional import record_mutation, transactional
+from loom.stores.sqlalchemy.transactional import transactional
 from loom.testing import make
 from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core.conftest import SessionManagerFactory
@@ -69,8 +71,14 @@ class MockSessionManager:
         self._session = session
 
     @asynccontextmanager
-    async def session(self) -> AsyncIterator[AsyncSession]:
-        yield self._session
+    async def session(
+        self, *, close: Callable[[AsyncSession], Awaitable[None]] | None = None
+    ) -> AsyncIterator[AsyncSession]:
+        try:
+            yield self._session
+        finally:
+            if close is not None:
+                await close(self._session)
 
     def current_settings(self) -> dict[str, str]:
         return {}
@@ -179,7 +187,11 @@ class ServiceWithMixedDependencies:
 
     @transactional
     async def execute(self) -> None:
-        record_mutation(MutationEvent(entity="incident", op="update", ids=(7,)))
+        scope = current_scope()
+        assert scope is not None
+        scope.collect_mutation(
+            lambda: make(MutationEvent, entity="incident", op="update", ids=(7,))
+        )
 
 
 class RepositoryWithTransactionalMethod(SQLAlchemyRepository[msgspec.Struct, int]):
@@ -257,19 +269,49 @@ def owner_without_session_manager() -> ServiceWithoutSessionManager:
 
 
 @pytest.fixture
-def mutations(monkeypatch: pytest.MonkeyPatch) -> list[MutationEvent]:
-    """Record every mutation event the repository emits."""
-    events: list[MutationEvent] = []
-    monkeypatch.setattr("loom.stores.sqlalchemy.mixins.record_mutation", events.append)
-    return events
+async def bulk_session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
+    return await sqlite_manager_for(_Item)
+
+
+@pytest.fixture
+def statements(bulk_session_manager: SessionManager) -> Iterator[list[str]]:
+    captured: list[str] = []
+
+    def _capture(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:
+        captured.append(statement)
+
+    sync_engine = bulk_session_manager.engine.sync_engine
+    event.listen(sync_engine, "before_cursor_execute", _capture)
+    yield captured
+    event.remove(sync_engine, "before_cursor_execute", _capture)
+
+
+@pytest.fixture
+def transactions(bulk_session_manager: SessionManager) -> Iterator[list[str]]:
+    captured: list[str] = []
+
+    def _begin(conn: Any) -> None:
+        captured.append("BEGIN")
+
+    def _commit(conn: Any) -> None:
+        captured.append("COMMIT")
+
+    sync_engine = bulk_session_manager.engine.sync_engine
+    event.listen(sync_engine, "begin", _begin)
+    event.listen(sync_engine, "commit", _commit)
+    yield captured
+    event.remove(sync_engine, "begin", _begin)
+    event.remove(sync_engine, "commit", _commit)
 
 
 @pytest.fixture
 def item_repository(
-    session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+    bulk_session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
 ) -> SQLAlchemyRepository[_Item, int]:
     return SQLAlchemyRepository(
-        session_manager=session_manager, model=_Item, cursor_codec=ephemeral_cursor_codec
+        session_manager=bulk_session_manager, model=_Item, cursor_codec=ephemeral_cursor_codec
     )
 
 

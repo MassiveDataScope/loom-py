@@ -378,8 +378,7 @@ class CachedRepository(
         self._config = config
         self._cache = cache
         self._resolver = dependency_resolver
-        fallback_name = repository.__class__.__name__.lower()
-        self._entity_name = getattr(repository, "entity_name", fallback_name)
+        self._entity_name = getattr(repository, "entity_name", ModelDeclaration(model).entity_name)
         self._depends_on = self._parse_dependency_specs(self._collect_dependency_specs(repository))
         self._primary_key = _PrimaryKey.from_model(model)
         self._single_flight = SingleFlight(self._log_abandoned_load)
@@ -634,7 +633,6 @@ class CachedRepository(
                 entity=self.entity_name,
                 op="create",
                 ids=() if entity_id is None else (entity_id,),
-                changed_fields=frozenset(self._write_fields(data)),
             )
         )
         return created
@@ -648,7 +646,6 @@ class CachedRepository(
                 entity=self.entity_name,
                 op="update",
                 ids=(obj_id,),
-                changed_fields=frozenset(self._write_fields(data)),
             )
         )
         return updated
@@ -803,8 +800,6 @@ class CachedRepository(
         *,
         on_conflict: OnConflict = OnConflict.ERROR,
     ) -> tuple[OutputT, ...]:
-        if not data:
-            return ()
         bulk = cast(BulkCreatable[OutputT], self._repository)
         created = await bulk.create_many(data, on_conflict=on_conflict)
         if not created:
@@ -815,13 +810,11 @@ class CachedRepository(
             for entity_id in [self._extract_entity_id(item)]
             if entity_id is not None
         )
-        changed_fields = frozenset(key for item in data for key in self._write_fields(item))
         await self._publish_invalidation(
             MutationEvent(
                 entity=self.entity_name,
                 op="create",
                 ids=ids,
-                changed_fields=changed_fields,
             )
         )
         return created
@@ -1194,7 +1187,7 @@ class CachedRepository(
                 (
                     dependency.entity,
                     f"{dependency.entity}:list",
-                    f"{dependency.entity}:{dependency.fk_field}:{obj_id}",
+                    MutationEvent.column_tag(dependency.entity, dependency.fk_field, obj_id),
                 )
             )
         return tags
@@ -1270,14 +1263,6 @@ class CachedRepository(
             ],
         }
 
-    def _write_fields(self, payload: msgspec.Struct | Mapping[str, Any]) -> list[str]:
-        if isinstance(payload, Mapping):
-            return [name for name, value in payload.items() if value is not msgspec.UNSET]
-        data = msgspec.to_builtins(payload)
-        if isinstance(data, dict):
-            return list(data.keys())
-        return []
-
 
 def _protocol_surface(protocol: type) -> frozenset[str]:
     """Return the public method names *protocol* and its bases declare."""
@@ -1292,12 +1277,8 @@ def _protocol_surface(protocol: type) -> frozenset[str]:
 def _passes_a_session(signature: inspect.Signature, args: tuple[Any, ...], kwargs: Any) -> bool:
     """Whether a call hands the method a ``session`` that is not ``None``.
 
-    *signature* is the method's own, not the one ``functools.wraps`` exposes,
-    so a method decorated with
-    :func:`~loom.stores.sqlalchemy.repository.with_session_scope`
-    is read as it is called: its ``session`` is a keyword-only parameter.
-    A method whose outermost wrapper takes ``(*args, **kwargs)`` exposes no
-    positional ``session``, so only a ``session=`` keyword is seen there.
+    *signature* is the outermost wrapper's signature. A wrapper with only
+    ``(*args, **kwargs)`` exposes a caller-supplied session by keyword only.
     A call the signature cannot bind is passed through, to fail in the method.
     """
     if kwargs.get("session") is not None:

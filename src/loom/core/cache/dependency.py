@@ -109,7 +109,7 @@ class GenerationalDependencyResolver(DependencyResolver, BatchFingerprintResolve
         for event in events:
             bump_keys.add(self._tag_key(f"{event.entity}:list"))
             for entity_id in event.ids:
-                bump_keys.add(self._tag_key(f"{event.entity}:id:{entity_id}"))
+                bump_keys.add(self._tag_key(event.identity_tag(event.entity, entity_id)))
             for tag in event.tags:
                 bump_keys.add(self._tag_key(tag))
         await asyncio.gather(*(self._cache.incr(key, delta=1) for key in bump_keys))
@@ -126,7 +126,7 @@ class GenerationalDependencyResolver(DependencyResolver, BatchFingerprintResolve
         """
         tags = [entity]
         if entity_id is not None:
-            tags.append(f"{entity}:id:{entity_id}")
+            tags.append(MutationEvent.identity_tag(entity, entity_id))
         return tags
 
     def list_tags(self, entity: str, filter_fingerprint: str) -> list[str]:

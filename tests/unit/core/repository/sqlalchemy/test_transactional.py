@@ -7,8 +7,11 @@ from sqlalchemy import DateTime  # noqa: F401
 
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.mutation import MutationEvent
+from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.transactional import record_mutation, transactional
+from loom.stores.sqlalchemy.transactional import transactional
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+from loom.testing import make
 
 from ...conftest import RecordingSession
 from .conftest import RepositoryWithTransactionalMethod, ServiceWithoutSessionManager
@@ -24,7 +27,11 @@ class _ServiceWithTransaction:
 
     @transactional
     async def execute(self) -> str:
-        record_mutation(MutationEvent(entity="incident", op="update", ids=(1,)))
+        scope = current_scope()
+        assert scope is not None
+        scope.collect_mutation(
+            lambda: make(MutationEvent, entity="incident", op="update", ids=(1,))
+        )
         return "ok"
 
 
@@ -55,6 +62,16 @@ class TestTransactionalDecorator:
         assert session_double.count("commit") == 1
         assert session_double.count("rollback") == 0
         assert len(service.committed_events) == 1
+
+    async def test_plain_unit_of_work_does_not_collect_mutations(
+        self, mock_session_manager: Any
+    ) -> None:
+        async with SQLAlchemyUnitOfWork(mock_session_manager):
+            scope = current_scope()
+            assert scope is not None
+            scope.collect_mutation(lambda: pytest.fail("disabled collector built an event"))
+
+            assert scope.mutations is None
 
     async def test_nested_transaction_reuses_same_session(
         self,

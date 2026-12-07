@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
 
 import pytest
 from sqlalchemy.engine import make_url
@@ -20,14 +19,8 @@ from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWorkFactory
 from tests.helpers.driver_errors import sqlite_integrity_error
 
-from ..conftest import RecordingSession, RecordingSessionManager, make_session
+from ..conftest import RecordingSessionManager, make_session
 from .conftest import SessionPair
-
-
-async def _close(uow: SQLAlchemyUnitOfWork) -> None:
-    """Close a hand-driven unit of work the documented way: through ``__aexit__``."""
-    await uow.__aexit__(RuntimeError, RuntimeError("test cleanup"), None)
-
 
 # ---------------------------------------------------------------------------
 # Protocol conformance
@@ -51,8 +44,8 @@ class TestSqlAlchemyUnitOfWorkSession:
         uow = SQLAlchemyUnitOfWork(sm)
 
         await uow.begin()
-        assert uow._session is session
-        await _close(uow)
+        assert uow.session is session
+        await uow.close()
 
     async def test_commit_calls_session_commit(self) -> None:
         session = make_session()
@@ -62,7 +55,7 @@ class TestSqlAlchemyUnitOfWorkSession:
         await uow.begin()
         await uow.commit()
         assert session.count("commit") == 1
-        await _close(uow)
+        await uow.close()
 
     async def test_rollback_calls_session_rollback(self) -> None:
         session = make_session()
@@ -72,7 +65,7 @@ class TestSqlAlchemyUnitOfWorkSession:
         await uow.begin()
         await uow.rollback()
         assert session.count("rollback") == 1
-        await _close(uow)
+        await uow.close()
 
     async def test_begin_before_commit_raises(self) -> None:
         session = make_session()
@@ -98,18 +91,12 @@ class TestSqlAlchemyUnitOfWorkSession:
         await uow.begin()
         with pytest.raises(RuntimeError, match="called twice"):
             await uow.begin()
-        await _close(uow)
+        await uow.close()
 
 
 # ---------------------------------------------------------------------------
 # Context manager — the unit of work is the participant of its store
 # ---------------------------------------------------------------------------
-
-
-def _participant_session(sm: Any) -> object:
-    scope = current_scope()
-    assert scope is not None
-    return scope.participants[sm.store].handle
 
 
 class TestSqlAlchemyUnitOfWorkContextManager:
@@ -118,7 +105,9 @@ class TestSqlAlchemyUnitOfWorkContextManager:
         sm = RecordingSessionManager(session)
 
         async with SQLAlchemyUnitOfWork(sm):
-            assert _participant_session(sm) is session
+            scope = current_scope()
+            assert scope is not None
+            assert scope.participants[sm.store].handle is session
 
     async def test_the_context_manager_unpublishes_its_scope_on_a_clean_exit(self) -> None:
         uow = SQLAlchemyUnitOfWork(RecordingSessionManager(make_session()))
@@ -432,30 +421,6 @@ class TestPhased:
 
         assert uow.session is None
 
-    async def test_a_cancelled_close_still_exits_the_session(self) -> None:
-        gate = asyncio.Event()
-        sm = _GatedSessionManager(make_session(), gate)
-        uow = SQLAlchemyUnitOfWork(sm)  # type: ignore[arg-type]
-        observed: list[bool] = []
-
-        async def close() -> None:
-            await uow.begin()
-            try:
-                await uow.close()
-            finally:
-                observed.append(uow.session is None)
-
-        task = asyncio.create_task(close())
-        await sm.exiting.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        gate.set()
-        await asyncio.sleep(0)
-
-        assert observed == [True]
-        assert sm.exits == 1
-
     async def test_a_close_cancelled_while_invalidating_still_exits_the_session(
         self,
     ) -> None:
@@ -482,27 +447,15 @@ class TestPhased:
         task = asyncio.create_task(close())
         await invalidating.wait()
         task.cancel()
+        await asyncio.sleep(0)
+        pending = not task.done()
+        gate.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        gate.set()
-        await asyncio.sleep(0)
 
+        assert pending
         assert observed == [True]
         assert sm.exits == 1
-
-
-class _GatedSessionManager(RecordingSessionManager):
-    """Session manager whose exit blocks on ``gate``; ``exiting`` is set when it starts."""
-
-    def __init__(self, session: RecordingSession, gate: asyncio.Event) -> None:
-        super().__init__(session)
-        self._gate = gate
-        self.exiting = asyncio.Event()
-
-    async def __aexit__(self, *exc: object) -> None:
-        self.exiting.set()
-        await self._gate.wait()
-        await super().__aexit__(*exc)
 
 
 # ---------------------------------------------------------------------------

@@ -10,12 +10,14 @@ import pytest
 from loom.core.di.container import LoomContainer
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.stores.dynamodb.registry import build_dynamodb_repository_registration_module
 from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 
-from .doubles import Badge, Product, RegistryContainer
+from .doubles import AUDIT, Badge, Product, RegistryContainer
 
 
 @pytest.fixture
@@ -98,3 +100,10 @@ def recording_repository() -> tuple[DynamoDBRepository[Product, int], list[dict[
         transact_write_items=lambda **kwargs: calls.append(kwargs),
     )
     return DynamoDBRepository(client, "products", Product), calls
+
+
+@pytest.fixture
+def coordinator() -> OrderedCommits:
+    return OrderedCommits(
+        {DEFAULT_STORE: DynamoDBUnitOfWorkFactory(), AUDIT: DynamoDBUnitOfWorkFactory()}
+    )

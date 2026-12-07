@@ -25,14 +25,12 @@ Usage::
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any, ClassVar
 
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.concurrency import held_task
 from loom.core.errors import InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.alone import EntersAlone
@@ -83,7 +81,7 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         if self._session is not None:
             raise InvalidUse("SQLAlchemyUnitOfWork.begin() called twice without commit/rollback")
 
-        self._session_cm = self._session_manager.session()
+        self._session_cm = self._session_manager.session(close=self._close_session)
         self._session = await self._session_cm.__aenter__()
         _log.debug(UowEvent.TRANSACTION_BEGAN)
 
@@ -168,21 +166,19 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         _log.debug(UowEvent.TRANSACTION_ROLLED_BACK)
 
     async def close(self) -> None:
-        """Close the session, if any, under ``asyncio.shield``: a cancellation lets it finish."""
-        await asyncio.shield(held_task(self._exit_session()))
-
-    async def _exit_session(self) -> None:
-        """Exit the session context manager; the session is gone afterwards.
-
-        A transaction still open, its rollback timed out before it began, is
-        invalidated first: its connection is closed, not reset and pooled.
-        """
-        session_cm, session = self._session_cm, self._session
-        self._session_cm, self._session = None, None
-        if session is not None and session.in_transaction():
-            await self._invalidate(session)
+        """Wait for the session to close even when the owner is cancelled."""
+        session_cm, self._session_cm, self._session = self._session_cm, None, None
         if session_cm is not None:
             await session_cm.__aexit__(None, None, None)
+
+    async def _close_session(self, session: AsyncSession) -> None:
+        """Close the session after invalidating any transaction left by a failed rollback.
+
+        Invalidation keeps the affected connection from returning to the pool.
+        """
+        if session.in_transaction():
+            await self._invalidate(session)
+        await session.close()
 
 
 class SQLAlchemyUnitOfWorkFactory:

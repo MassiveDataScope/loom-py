@@ -21,6 +21,7 @@ from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.mongo.repository import MongoCollection, MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
+from loom.testing import make
 
 from ._fake import FakeCollection, FakeMongoClient
 from .doubles import Article
@@ -36,12 +37,14 @@ class _RecordedCollection:
     def __init__(self, inner: FakeCollection) -> None:
         self._inner = inner
         self.calls: list[str] = []
+        self.sessions: list[object] = []
 
     def __getattr__(self, name: str) -> Callable[..., Any]:
         method = getattr(self._inner, name)
 
         def recorded(*args: Any, **kwargs: Any) -> Any:
             self.calls.append(name)
+            self.sessions.append(kwargs.get("session"))
             return method(*args, **kwargs)
 
         return recorded
@@ -125,11 +128,45 @@ class TestMongoUndeclaredWrite:
 
         assert stores.collection.calls != []
 
+    @pytest.mark.parametrize(
+        "read",
+        [
+            pytest.param(lambda repo: repo.get_by_id("a"), id="get"),
+            pytest.param(lambda repo: repo.update("a", {}), id="empty-patch"),
+        ],
+    )
     async def test_a_read_of_an_undeclared_store_is_not_refused(
-        self, stores: AcmeUndeclaredWriteStores
+        self, stores: AcmeUndeclaredWriteStores, read: ArticleWrite
     ) -> None:
         async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
-            found = await stores.articles.get_by_id("a")
+            found = await read(stores.articles)
 
         assert found is not None
         assert found.title == "A"
+
+    async def test_empty_patch_reads_the_callers_uncommitted_update(
+        self,
+        stores: AcmeUndeclaredWriteStores,
+    ) -> None:
+        coordinator = stores.coordinator()
+        async with invocation(coordinator) as scope:
+            async with scope.frame(make(Frame, primary=DEFAULT_STORE, joined=frozenset({AUDIT}))):
+                await stores.articles.update("a", {"views": 9})
+                scope.mutations = []
+
+                row = await stores.articles.update("a", {})
+
+                assert row is not None
+                assert (row.views, stores.collection.calls, scope.mutations) == (
+                    9,
+                    ["find_one_and_update", "find_one"],
+                    [],
+                )
+                handle = scope.participants[AUDIT].handle
+                assert stores.collection.sessions == [handle, handle]
+                assert len(stores.audit.sessions) == int(stores.audit_rolls_back)
+                assert all(
+                    session is handle and not session.ended for session in stores.audit.sessions
+                )
+            await coordinator.finish(scope, None)
+        assert all(session.ended for session in stores.audit.sessions)

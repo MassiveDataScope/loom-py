@@ -2,19 +2,35 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from contextvars import ContextVar
 from datetime import date, datetime, time
 from enum import Enum
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from loom.core.cache import CachedRepository, GenerationalDependencyResolver
 from loom.core.cache.decorators import cache_query
 from loom.core.command import Command
-from loom.core.model import BaseModel, ColumnField, ColumnType, DateTime, Postgres, Real, String
+from loom.core.engine.post_commit import PostCommitChannel
+from loom.core.model import (
+    BaseModel,
+    ColumnField,
+    ColumnType,
+    DateTime,
+    Postgres,
+    Real,
+    ServerDefault,
+    String,
+)
+from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.transactional import transactional
 
 
 class AcmeBulkSku(BaseModel):
@@ -156,3 +172,130 @@ class Sample(BaseModel):
     due_on: date = ColumnField()
     opens_at: time = ColumnField()
     closes_at: time = ColumnField(ColumnType("Time", kwargs={"timezone": True}))
+
+
+class CreateSku(Command, frozen=True):
+    id: int
+    code: str | None = None
+
+
+class AcmeBulkTag(BaseModel):
+    __tablename__ = "loom_it_bulk_tags"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    label: str = ColumnField(length=32)
+    created_at: datetime = ColumnField(server_default=ServerDefault.NOW)
+    attributes: dict[str, Any] | None = ColumnField(default=None)
+
+
+class CreateTag(Command, frozen=True):
+    label: str
+    id: int | None = None
+
+
+class GeneratedRow(BaseModel):
+    __tablename__ = "loom_it_bulk_generated"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    created_at: datetime = ColumnField(server_default=ServerDefault.NOW, unique=True)
+
+
+class RejectedWrite(Exception):
+    """Abort the transaction after the nested write."""
+
+
+class SessionProbe:
+    """Track physical session lifetimes and allow a deterministic cancellation."""
+
+    def __init__(self) -> None:
+        self.sessions: list[AsyncSession] = []
+        self.closed: list[AsyncSession] = []
+        self.close_started = asyncio.Event()
+        self.allow_close = asyncio.Event()
+        self.allow_close.set()
+        self.loans = 0
+        self.peak = 0
+
+    def checkout(self, *args: object) -> None:
+        self.loans += 1
+        self.peak = max(self.peak, self.loans)
+
+    def checkin(self, *args: object) -> None:
+        self.loans -= 1
+
+    async def wait_for_blocked_insert(self, observer: AsyncConnection) -> None:
+        waiting = text(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted "
+            "AND relation = 'loom_it_bulk_skus'::regclass AND mode = 'RowExclusiveLock')"
+        )
+        while not await observer.scalar(waiting):
+            await asyncio.sleep(0.01)
+
+    def instrument(self) -> type[AsyncSession]:
+        probe = self
+
+        class ObservedSession(AsyncSession):
+            def __init__(self, **options: Any) -> None:
+                super().__init__(**options)
+                probe.sessions.append(self)
+
+            async def close(self) -> None:
+                probe.close_started.set()
+                await probe.allow_close.wait()
+                await super().close()
+                probe.closed.append(self)
+
+        return ObservedSession
+
+
+class TracedResolver(GenerationalDependencyResolver):
+    def __init__(self, cache: Any, trace: list[str]) -> None:
+        super().__init__(cache)
+        self.trace = trace
+
+    async def bump_from_events(self, events: tuple[MutationEvent, ...]) -> None:
+        self.trace.append("tagged-cache" if any(event.tags for event in events) else "cache")
+        await super().bump_from_events(events)
+
+
+class TransactionTrace:
+    def __init__(
+        self,
+        manager: SessionManager,
+        repository: CachedRepository[AcmeBulkSku, Any, Any, int],
+        trace: list[str],
+    ) -> None:
+        self.session_manager = manager
+        self.repository = repository
+        self.trace = trace
+        self.events: tuple[MutationEvent, ...] = ()
+
+    @transactional
+    async def outer(self) -> None:
+        await self.repository.create({"id": 1, "code": "outer"})
+        await self.inner()
+
+    @transactional
+    async def reject(self) -> None:
+        await self.outer()
+        raise RejectedWrite("outer write rejected")
+
+    @transactional
+    async def inner(self) -> None:
+        await self.repository.create({"id": 2, "code": "inner"})
+        channel = PostCommitChannel.active_channel()
+        assert channel is not None
+        channel.enqueue_publish(self.publish)
+
+    def publish(self) -> None:
+        self.trace.append("publish")
+
+    async def on_transaction_committed(self, events: tuple[MutationEvent, ...]) -> None:
+        self.events = events
+        self.trace.append("hook")
+
+    def committed(self, connection: object) -> None:
+        self.trace.append("commit")
+
+    def rolled_back(self, connection: object) -> None:
+        self.trace.append("rollback")

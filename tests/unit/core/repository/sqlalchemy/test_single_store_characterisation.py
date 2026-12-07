@@ -30,6 +30,7 @@ from loom.core.authz.elevation import elevate_scope, elevated_scopes, elevation_
 from loom.core.command import Command
 from loom.core.discovery.base import AppComponents
 from loom.core.engine.post_commit import PostCommitChannel
+from loom.core.errors import ForeignSessionError
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import CursorCodec, PageParams, RepoFor
@@ -39,7 +40,7 @@ from loom.core.use_case.invoker import ApplicationInvoker
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
-from loom.stores.sqlalchemy.transactional import ForeignSessionError, transactional
+from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import (
     SQLAlchemyUnitOfWork,
     SQLAlchemyUnitOfWorkFactory,

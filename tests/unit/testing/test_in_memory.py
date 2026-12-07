@@ -2,26 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import msgspec
 import pytest
-from msgspec import UnsetType
 
-from loom.core.errors import InvalidUse, InvalidValue
+from loom.core.errors import InvalidUse
 from loom.core.model import (
     BaseModel,
     Cardinality,
     ColumnField,
-    CreatedAtField,
     ProjectionField,
     RelationField,
-    UpdatedAtField,
 )
 from loom.core.projection.loaders import CountLoader
-from loom.testing import make
 from loom.testing.in_memory import InMemoryRepository
 
 # ---------------------------------------------------------------------------
@@ -207,16 +202,6 @@ class TestCreate:
         result = await repo.create(CreateWidgetCmd(name="New"))
         assert result.id == 11
 
-    @pytest.mark.asyncio
-    async def test_uses_creator_callable_when_provided(self) -> None:
-        def _creator(cmd: Any, next_id: int) -> Widget:
-            return make(Widget, id=next_id * 100, name=cmd.name.upper())
-
-        repo: InMemoryRepository[Widget] = InMemoryRepository(Widget, creator=_creator)
-        result = await repo.create(SimpleNamespace(name="hello"))
-        assert result.id == 100
-        assert result.name == "HELLO"
-
 
 # ---------------------------------------------------------------------------
 # update
@@ -337,22 +322,6 @@ class TestProjectionProfiles:
         assert payload["reviewCount"] == 0
 
 
-class _Stamped(BaseModel):
-    __tablename__ = "in_memory_stamped"
-
-    key: str = ColumnField(primary_key=True, length=16)
-    note: str = ColumnField(length=16)
-    created_at: datetime | UnsetType = CreatedAtField()
-    updated_at: datetime | UnsetType = UpdatedAtField()
-
-
-class _NoteCmd(msgspec.Struct):
-    note: str | UnsetType = msgspec.UNSET
-
-    def to_entity(self, next_id: int) -> _Stamped:
-        return make(_Stamped, key=f"k{next_id}", note=str(self.note))
-
-
 class TestGeneratedSequence:
     async def test_only_a_generated_identity_advances_the_sequence(self) -> None:
         repository = InMemoryRepository(Widget)
@@ -361,24 +330,15 @@ class TestGeneratedSequence:
 
         assert tuple(row.id for row in made) == (50, 1)
 
-    async def test_invalid_batch_without_creator_keeps_the_sequence(self) -> None:
+    async def test_invalid_batch_keeps_the_sequence(self) -> None:
         repository = InMemoryRepository(Widget)
         with pytest.raises(InvalidUse, match="unknown write fields"):
             await repository.create_many([{"name": "valid"}, {"unknown": "invalid"}])
 
         assert (await repository.create({"name": "next"})).id == 1
 
-    async def test_invalid_creator_batch_keeps_the_sequence(self) -> None:
-        repository = InMemoryRepository(
-            Widget, creator=lambda command, number: make(Widget, id=number, **command)
-        )
-        with pytest.raises(InvalidValue, match="Expected `str`, got `int`"):
-            await repository.create_many([{"name": "valid"}, {"name": 17}])
 
-        assert (await repository.create({"name": "next"})).id == 1
-
-
-class TestCreatorFills:
+class TestWriteCommand:
     @pytest.mark.parametrize(
         "value",
         ["not a command", 42, None, SimpleNamespace(name="new")],
@@ -391,40 +351,3 @@ class TestCreatorFills:
     async def test_bulk_refuses_plain_objects(self) -> None:
         with pytest.raises(InvalidUse, match="write commands must be named structs or mappings"):
             await InMemoryRepository(Widget).create_many([SimpleNamespace(name="bulk")])
-
-    async def test_creator_and_generated_id_share_the_reserved_value(self) -> None:
-        repo = InMemoryRepository(
-            Widget,
-            creator=lambda command, number: make(
-                Widget, name=f"{command['name']}-{number}", id=msgspec.UNSET
-            ),
-        )
-
-        created = await repo.create_many([{"name": "first"}, {"name": "second"}])
-
-        assert [(row.id, row.name) for row in created] == [(1, "first-1"), (2, "second-2")]
-
-    @pytest.mark.parametrize("batch", [False, True], ids=["successive", "batch"])
-    async def test_each_creator_invocation_reserves_an_id(self, batch: bool) -> None:
-        repo = InMemoryRepository(_Stamped, creator=_NoteCmd.to_entity)
-        first = make(_NoteCmd, note="first")
-        second = make(_NoteCmd, note="second")
-
-        created = (
-            await repo.create_many([first, second])
-            if batch
-            else (await repo.create(first), await repo.create(second))
-        )
-
-        assert tuple(row.key for row in created) == ("k1", "k2")
-
-    async def test_a_creator_entity_is_stamped_like_a_command_one(self) -> None:
-        repo = InMemoryRepository(_Stamped, creator=_NoteCmd.to_entity)
-        before = datetime.now(UTC)
-
-        created = await repo.create(make(_NoteCmd, note="new"))
-
-        assert created.key == "k1"
-        assert isinstance(created.created_at, datetime)
-        assert before <= created.created_at <= datetime.now(UTC)
-        assert created.updated_at == created.created_at

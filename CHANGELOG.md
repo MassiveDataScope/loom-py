@@ -2,8 +2,27 @@
 
 ## 💥 Breaking
 
-- InMemory leaves its generated ID sequence unchanged when a custom creator
-  fails before the batch is built.
+- SQLAlchemy, MongoDB, DynamoDB, and InMemory share their create, bulk create,
+  and update operations. An empty patch uses the normal read path and no longer
+  raises `UndeclaredStoreWrite`. Missing rows still return `None`.
+- Repository create and update events report model column names, including
+  store-filled fields. MongoDB, DynamoDB, and InMemory also record events when
+  an invocation collects them. Cache wrapper invalidations carry entity and
+  IDs without inspecting the command. Repositories without their own entity
+  name use the model declaration's namespace. `InvocationScope.collect_mutation`
+  accepts an event builder and runs it only for an active collector.
+- SQLAlchemy singleton creates use the bulk INSERT and readback strategy.
+- Mutation dependency tags use enum values for both scalar fields and
+  identities. JSON, array, and text-search columns produce no column tags.
+  InMemory refuses writes during a read-only invocation or from a task that
+  does not own the active invocation. MongoDB `IGNORE` propagates a write-concern failure even
+  when its write errors are duplicate identities.
+- Generated-key batches use ordered executemany RETURNING only when the
+  dialect supports it and otherwise preserve input order through per-row inserts.
+- MongoDB singleton creates use the ordered bulk insert path. DynamoDB
+  singleton batches use conditional `PutItem`.
+- InMemory no longer accepts a `creator` constructor argument. To translate a
+  custom command, override `create` and delegate to `super().create()`.
 
 - Inject client fill generators through the repository's `generators` mapping.
   Repository construction checks a generated sample for type and width and
@@ -570,6 +589,13 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- SQL bulk returns follow input order and omit skipped rows. A fallback SELECT refreshes values already in the identity map.
+  SQL RETURNING reflects the insert statement's result. Changes made by
+  AFTER INSERT triggers are outside that readback contract.
+- SQL and Mongo session teardown waits through repeated cancellation within
+  one deadline. A close timeout is attached to an existing body error.
+- Repositories assemble mutation events only when their invocation collects them.
 
 - **Mongo:** A transactional unit of work cancelled while its transaction starts
   ends its session. The unit of work holds the session before

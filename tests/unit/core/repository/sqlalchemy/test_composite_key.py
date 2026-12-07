@@ -14,7 +14,6 @@ from loom.core.stores.repository import (
     QuerySpec,
     SortSpec,
 )
-from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
@@ -219,18 +218,3 @@ class TestEveryKeyColumn:
         page = await repository.list_paginated(make(PageParams, page=1, limit=10))
 
         assert [(item.account_id, item.id) for item in page.items] == sorted(keys)
-
-    async def test_create_records_the_full_key_in_ids_and_tags(
-        self, session_manager: SessionManager, mutations: list[MutationEvent]
-    ) -> None:
-        repository: SQLAlchemyRepository[_Entry, _Key] = SQLAlchemyRepository(
-            session_manager=session_manager,
-            model=_Entry,
-            cursor_codec=_CODEC,
-        )
-
-        await repository.create(_CreateEntry(account_id=8, id=4, rank=1))
-
-        (created,) = mutations
-        assert created.ids == ((8, 4),)
-        assert "composite_entries:id:(8, 4)" in created.tags

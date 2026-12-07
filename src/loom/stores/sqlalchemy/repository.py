@@ -26,11 +26,9 @@ from loom.core.stores.repository.mutation import MutationEvent
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.mixins import (
-    SQLAlchemyBulkCreateMixin,
-    SQLAlchemyCreateMixin,
     SQLAlchemyDeleteMixin,
     SQLAlchemyReadMixin,
-    SQLAlchemyUpdateMixin,
+    SQLAlchemyWriteMixin,
 )
 from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
 
@@ -82,10 +80,8 @@ def with_session_scope(
 
 
 class SQLAlchemyRepository(
-    SQLAlchemyCreateMixin[OutputT, IdT],
-    SQLAlchemyBulkCreateMixin[OutputT, IdT],
     SQLAlchemyReadMixin[OutputT, IdT],
-    SQLAlchemyUpdateMixin[OutputT, IdT],
+    SQLAlchemyWriteMixin[OutputT, IdT],
     SQLAlchemyDeleteMixin[OutputT, IdT],
     Readable[OutputT],
     FieldReadable[OutputT],

@@ -1325,7 +1325,7 @@ class TestRepositoryRelationValues:
             await write(sql_repository_for(_doubles.Request), {"approver": {"id": 5}})
 
     @_relation_operations
-    async def test_memory_refuses_before_creator_or_missing_row(
+    async def test_memory_refuses_relations_even_for_missing_rows(
         self,
         memory_relation_repository: InMemoryRepository[_doubles.Request],
         write: Callable[..., Any],
@@ -1344,28 +1344,6 @@ class TestRepositoryRelationValues:
             await memory_relation_repository.create_many(memory_relation_batch)
 
         assert await memory_relation_repository.get_by_id(1) is None
-
-    async def test_memory_refuses_a_batch_before_calling_creator(
-        self,
-        memory_relation_repository: InMemoryRepository[_doubles.Request],
-        memory_relation_batch: tuple[_doubles.Request, _doubles.Request],
-        memory_creator: _doubles.RequestCreator,
-    ) -> None:
-        with pytest.raises(InvalidUse, match=r"Request\.approver.*set `approver_id`"):
-            await memory_relation_repository.create_many(memory_relation_batch)
-
-        assert memory_creator.commands == []
-
-    async def test_memory_passes_the_original_command_to_the_creator(
-        self,
-        memory_relation_repository: InMemoryRepository[_doubles.Request],
-        memory_creator: _doubles.RequestCreator,
-    ) -> None:
-        command = make(_doubles.Request, approver=None)
-
-        await memory_relation_repository.create(command)
-
-        assert memory_creator.commands[0] is command
 
     async def test_memory_updates_a_row_created_with_default_relations(
         self, memory_assignment_repository: InMemoryRepository[_doubles.Assignment]

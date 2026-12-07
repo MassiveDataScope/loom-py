@@ -45,6 +45,8 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.record import (
     CLIENT_FILL_GENERATORS,
+    RecordCreation,
+    RecordUpdate,
     RecordWrite,
     RecordWrites,
     WriteCapabilities,
@@ -61,6 +63,8 @@ _SERIALIZATION_FAILURE = "{}: cannot serialize value for DynamoDB"
 
 
 class DynamoDBRepository(
+    RecordCreation[OutputT],
+    RecordUpdate[OutputT],
     Readable[OutputT],
     Creatable[OutputT],
     BulkCreatable[OutputT],
@@ -140,7 +144,7 @@ class DynamoDBRepository(
         Distinct from ``table_name``: several models may share one DynamoDB
         table, but each keeps its own cache namespace.
         """
-        return ModelDeclaration(self._model).table_name
+        return self._writes.schema.entity_name
 
     async def get_by_id(self, obj_id: IdT, profile: str = "default") -> OutputT | None:
         """Fetch one entity by its partition key via ``GetItem``."""
@@ -155,35 +159,21 @@ class DynamoDBRepository(
             return None
         return self._to_output(self._decode_item(item))
 
-    async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
-        """Persist a new item with a conditional ``PutItem`` (insert, not upsert).
-
-        The ``attribute_not_exists`` condition rejects an overwrite of an
-        existing item; a failed condition is surfaced as
-        :class:`~loom.core.errors.Conflict`.
-        """
-        internal = self._stored_values(self._writes.creation(data))
-        await self._put_new(self._new_item_put(internal))
-        return self._to_output(internal)
-
-    async def create_many(
-        self,
-        data: Sequence[msgspec.Struct | Mapping[str, Any]],
-        *,
-        on_conflict: OnConflict = OnConflict.ERROR,
+    async def _insert(
+        self, writes: Sequence[RecordWrite], on_conflict: OnConflict
     ) -> tuple[OutputT, ...]:
         """Persist new items, each conditioned on its key not existing yet.
 
-        With ``ERROR`` the items are written with ``TransactWriteItems`` in
+        One item uses a conditional ``PutItem``. With ``ERROR`` larger batches
+        are written with ``TransactWriteItems`` in
         chunks of 100: each chunk is atomic, the batch as a whole is not, so
         a conflict in a later chunk leaves the earlier chunks written. A key
-        repeated in *data* raises before anything is written. With
+        repeated in *writes* raises before anything is written. With
         ``IGNORE`` every item is written with its own conditional
-        ``PutItem`` and an item whose key exists is skipped. An empty *data*
-        returns ``()`` without a call.
+        ``PutItem`` and an item whose key exists is skipped.
 
         Args:
-            data: Command structs to persist.
+            writes: Prepared records to persist.
             on_conflict: Whether an existing key raises (``ERROR``) or skips
                 its item (``IGNORE``).
 
@@ -193,9 +183,9 @@ class DynamoDBRepository(
 
         Raises:
             Conflict: With ``ERROR``, on a key that already exists or is
-                repeated in *data*.
+                repeated in *writes*.
         """
-        items = [self._stored_values(self._writes.creation(item)) for item in data]
+        items = [self._stored_values(write) for write in writes]
         if on_conflict is OnConflict.ERROR:
             self._refuse_repeated_keys(items)
         puts = [self._new_item_put(item) for item in items]
@@ -207,18 +197,17 @@ class DynamoDBRepository(
                 except Conflict:
                     continue
                 written.append(item)
+        elif len(puts) == 1:
+            await self._put_new(puts[0])
+            written = items
         else:
             for start in range(0, len(puts), _TRANSACTION_LIMIT):
                 await self._put_all_new(puts[start : start + _TRANSACTION_LIMIT])
             written = items
         return tuple(self._to_output(item) for item in written)
 
-    async def update(self, obj_id: IdT, data: msgspec.Struct | Mapping[str, Any]) -> OutputT | None:
+    async def _apply(self, obj_id: IdT, write: RecordWrite) -> OutputT | None:
         """Update decided attributes, returning the complete item from DynamoDB."""
-        write = self._writes.patch(obj_id, data)
-        if write.is_empty:
-            self._check_write()
-            return await self.get_by_id(obj_id)
         changes = self._stored_values(write)
         names = {"#pk": self._id_attr}
         values = {}
@@ -342,10 +331,9 @@ class DynamoDBRepository(
                 scope.record_write(participant)
 
     def _stored_values(self, write: RecordWrite) -> dict[str, Any]:
-        """Translate decided attributes and execute the requested fills."""
-        values = self._writes.materialize(write)
+        """Encode decided attributes as plain Python values."""
         try:
-            return cast(dict[str, Any], msgspec.to_builtins(dict(values)))
+            return cast(dict[str, Any], msgspec.to_builtins(dict(write.values)))
         except (TypeError, ValueError):
             raise InvalidValue(
                 f"{self._model.__name__}: cannot encode values for DynamoDB"

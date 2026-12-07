@@ -13,18 +13,28 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, cast
 from uuid import UUID
 
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.core.model import (
     BaseModel,
     ModelDeclaration,
 )
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.repository import CursorCodec, FilterGroup, FilterOp, FilterSpec, SortSpec
+from loom.core.stores.repository import (
+    CursorCodec,
+    FilterGroup,
+    FilterOp,
+    FilterSpec,
+    OnConflict,
+    SortSpec,
+)
+from loom.core.stores.uow.alone import single_store
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
 from loom.stores.mongo.repository import MongoRepository
@@ -282,3 +292,31 @@ def _mongo_transactional_case(mongo_clients: dict[Any, FakeMongoClient]) -> Back
 )
 def case(request: pytest.FixtureRequest) -> BackendCase:
     return request.getfixturevalue(request.param)
+
+
+@pytest.fixture
+def collecting_scope(
+    case: BackendCase,
+) -> Callable[[Any], AbstractAsyncContextManager[InvocationScope]]:
+    @asynccontextmanager
+    async def open_scope(repository: Any) -> AsyncIterator[InvocationScope]:
+        uow = case.unit_of_work(repository) if case.unit_of_work else DynamoDBUnitOfWork()
+        async with single_store(DEFAULT_STORE, uow) as scope:
+            scope.mutations = []
+            yield scope
+
+    return open_scope
+
+
+@pytest.fixture
+def non_write(request: pytest.FixtureRequest) -> Callable[[Any, dict[str, Any]], Any]:
+    async def reject(repository: Any, command: dict[str, Any]) -> None:
+        with pytest.raises(InvalidValue, match="required columns missing: label"):
+            await repository.create({"id": command["id"] + 1})
+
+    return {
+        "empty-patch": lambda repo, command: repo.update(command["id"], {}),
+        "missing": lambda repo, command: repo.update(command["id"] + 1, {"label": "missing"}),
+        "ignored": lambda repo, command: repo.create_many([command], on_conflict=OnConflict.IGNORE),
+        "rejected": reject,
+    }[request.param]

@@ -11,24 +11,100 @@ this conftest with only the ``testing`` extra.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
+import asyncio
+import weakref
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import yaml
 
+from loom.core.concurrency import run_to_completion
 from loom.core.model import LoomStruct
+from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository.registry import repository_for
 from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.locator_fixtures.cross_store import SQLITE_STORE
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from loom.stores.mongo.uow import MongoUnitOfWork
     from loom.stores.sqlalchemy.session_manager import SessionManager
+    from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 
 SessionManagerFactory = Callable[[type], Awaitable["SessionManager"]]
+
+
+class DriverCloseProbe(asyncio.Event):
+    """The driver waits on a future whose lifetime depends on its cleanup task."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.pending: weakref.ReferenceType[asyncio.Future[bool]]
+        self.finished = False
+        self.close_task: int | None = None
+        self.invalidate_task: int | None = None
+
+    async def wait(self) -> bool:
+        ready = asyncio.get_running_loop().create_future()
+        self.pending = weakref.ref(ready)
+        self.close_task = id(asyncio.current_task())
+        self.started.set()
+        result = await ready
+        self.finished = True
+        return result
+
+    def session_class(self) -> type[AsyncSession]:
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        probe = self
+
+        class ObservedSession(AsyncSession):
+            async def close(self) -> None:
+                await probe.wait()
+                await super().close()
+
+            async def invalidate(self) -> None:
+                probe.invalidate_task = id(asyncio.current_task())
+                await super().invalidate()
+
+        return ObservedSession
+
+
+@pytest.fixture
+def driver_close_probe() -> DriverCloseProbe:
+    return DriverCloseProbe()
+
+
+@pytest.fixture
+def observed_sql_manager(
+    session_manager_at: SessionManagerAt, driver_close_probe: DriverCloseProbe
+) -> SessionManager:
+    manager = session_manager_at()
+    manager.session_factory.class_ = driver_close_probe.session_class()
+    return manager
+
+
+@pytest.fixture(params=("sqlalchemy", "mongo"))
+def unit_of_work_with_close_probe(
+    request: pytest.FixtureRequest, driver_close_probe: DriverCloseProbe
+) -> SQLAlchemyUnitOfWork | MongoUnitOfWork:
+    if request.param == "sqlalchemy":
+        from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+
+        return SQLAlchemyUnitOfWork(request.getfixturevalue("observed_sql_manager"))
+    from loom.stores.mongo.uow import MongoUnitOfWork
+    from tests.unit.core.repository.mongo._fake import FakeMongoClient
+
+    client = FakeMongoClient()
+    client.end_gate = driver_close_probe
+    return MongoUnitOfWork(cast(Any, client), DEFAULT_STORE)
 
 
 class RecordingSession:
@@ -123,13 +199,18 @@ class RecordingSessionManager:
         self._log = log
         self.exits = 0
 
-    def session(self) -> RecordingSessionManager:
-        return self
+    @asynccontextmanager
+    async def session(
+        self, *, close: Callable[[Any], Awaitable[None]] | None = None
+    ) -> AsyncIterator[Any]:
+        try:
+            yield self._session
+        finally:
+            await run_to_completion(self._close(close), timeout=1)
 
-    async def __aenter__(self) -> Any:
-        return self._session
-
-    async def __aexit__(self, *args: object) -> None:
+    async def _close(self, close: Callable[[Any], Awaitable[None]] | None) -> None:
+        if close is not None:
+            await close(self._session)
         self.exits += 1
         if self._log is not None:
             self._log.append("session_closed")

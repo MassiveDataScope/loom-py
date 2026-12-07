@@ -145,6 +145,11 @@ class ColumnFieldInfo:
         return kind is not None and kind in ColumnKind and ColumnKind(kind).is_json
 
     @property
+    def is_scalar(self) -> bool:
+        """Whether the declared column stores a scalar value."""
+        return self.kind not in _NON_SCALAR_KINDS
+
+    @property
     def kind(self) -> ColumnKind | None:
         """The kind of the column type, ``None`` when none could be settled."""
         column_type = self.resolved.column_type
@@ -550,6 +555,17 @@ class ModelDeclaration:
         return table if isinstance(table, str) else None
 
     @property
+    def entity_name(self) -> str:
+        """The cache and mutation namespace, including models without a table."""
+        return self._entity_name(self.model)
+
+    @staticmethod
+    @stored_on_class("__loom_entity_name__")
+    def _entity_name(model: type) -> str:
+        name = ModelDeclaration(model)._own_table_name
+        return model.__name__.lower() if name is None else name
+
+    @property
     def table_name(self) -> str:
         """The model's own table name.
 
@@ -586,7 +602,7 @@ class ModelDeclaration:
         return {
             name: annotation
             for name, annotation in self.column_annotations().items()
-            if fields[name].kind not in _NON_SCALAR_KINDS
+            if fields[name].is_scalar
         }
 
     @property
