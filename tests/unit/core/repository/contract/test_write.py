@@ -591,8 +591,25 @@ class TestDestinationFills:
         assert created.touched_at is None
         assert before <= updated.touched_at <= timestamp_now(UTC)
 
+    async def test_patch_advances_the_dual_stamp(
+        self, case: BackendCase, fixed_clock_repository: Any
+    ) -> None:
+        if not case.accepts_clock:
+            pytest.skip("This store supplies its own clock")
+        instant = datetime(2040, 1, 1, tzinfo=UTC)
+        async with fixed_clock_repository(StampedRecord, clock=lambda: instant) as repository:
+            await repository.create({"id": 1, "label": "first"})
+            instant = datetime(2040, 1, 2, tzinfo=UTC)
+            updated = await repository.update(1, {"label": "second"})
+        assert updated.updated_at == datetime(2040, 1, 2, tzinfo=UTC)
+
 
 class TestReadback:
+    async def test_patch_checks_identity_before_other_fields(self, open_repository: Any) -> None:
+        async with open_repository(CheckedRecord) as repository:
+            with pytest.raises(InvalidUse, match=r"CheckedRecord\.id: cannot change primary key"):
+                await repository.update(1, {"id": 2, "quantity": None})
+
     async def test_C9_C10_readback_failure_has_the_store_durability(
         self, case: BackendCase, open_repository: Any, stored_row: Any
     ) -> None:
@@ -603,10 +620,13 @@ class TestReadback:
                 if case.joins_caller_transaction
                 else nullcontext()
             )
-            with pytest.raises(ValueError, match="quantity must be non-negative"):
+            with pytest.raises(
+                msgspec.ValidationError, match="quantity must be non-negative"
+            ) as exc:
                 async with unit_of_work:
                     await repository.update(1, {"quantity": -1})
             row = await stored_row(repository, 1)
+        assert type(exc.value) is msgspec.ValidationError
         assert row["quantity"] == (1 if case.rejects_write_on_readback_failure else -1)
 
 

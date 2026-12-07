@@ -648,8 +648,8 @@ class MongoRepository(
                 name = _ID
                 if key_converter is not None:
                     value = key_converter(value)
-            document[name] = MONGO_VALUES.for_write(value)
-        return document
+            document[name] = value
+        return MONGO_VALUES.for_write(document)
 
     def _to_output(self, document: Document) -> OutputT:
         """Build the output struct: ``_id`` back to the key field, unknown keys dropped."""

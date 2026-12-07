@@ -7,6 +7,7 @@ from uuid import UUID
 import msgspec
 import pytest
 from bson import ObjectId
+from bson.datetime_ms import DatetimeMS
 
 from loom.core.errors import UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField
@@ -173,16 +174,14 @@ class TestOperators:
 
 
 class TestStorageValues:
-    def test_native_object_id_in_filter_keeps_its_identity(
-        self, ledger: MongoQueryCompiler
-    ) -> None:
+    def test_native_object_id_in_filter_keeps_its_value(self, ledger: MongoQueryCompiler) -> None:
         value = ObjectId("65a000000000000000000001")
 
         query = ledger.compile_filter(
             _single(make(FilterSpec, field="ref", op=FilterOp.EQ, value=value))
         )
 
-        assert query["$and"][0]["ref"]["$eq"] is value
+        assert query["$and"][0]["ref"]["$eq"] == ObjectId("65a000000000000000000001")
 
     """Filter values take the form the document stores (FR: same conversion as writes)."""
 
@@ -202,15 +201,24 @@ class TestStorageValues:
 
         assert ledger.compile_filter(group) == {"$and": [{field: {"$eq": stored}}]}
 
-    def test_datetime_takes_the_bson_form(self, compiler: MongoQueryCompiler) -> None:
+    @pytest.mark.parametrize(
+        ("value", "stored"),
+        [
+            pytest.param(
+                datetime(2026, 1, 3, 12, 0, 0, 123456),
+                datetime(2026, 1, 3, 12, 0, 0, 123000, tzinfo=UTC),
+                id="naive",
+            ),
+            pytest.param(DatetimeMS(0), datetime(1970, 1, 1, tzinfo=UTC), id="datetime-ms"),
+        ],
+    )
+    def test_datetime_takes_the_bson_form(
+        self, compiler: MongoQueryCompiler, value: object, stored: datetime
+    ) -> None:
         """Naive means UTC and BSON keeps milliseconds, so the value is compared as stored."""
-        group = _single(
-            FilterSpec("published_at", FilterOp.GT, datetime(2026, 1, 3, 12, 0, 0, 123456))
-        )
+        group = _single(make(FilterSpec, field="published_at", op=FilterOp.GT, value=value))
 
-        assert compiler.compile_filter(group) == {
-            "$and": [{"published_at": {"$gt": datetime(2026, 1, 3, 12, 0, 0, 123000, tzinfo=UTC)}}]
-        }
+        assert compiler.compile_filter(group) == {"$and": [{"published_at": {"$gt": stored}}]}
 
     def test_in_converts_every_member(self, ledger: MongoQueryCompiler) -> None:
         group = _single(FilterSpec("day", FilterOp.IN, (date(2026, 1, 3), date(2026, 1, 4))))

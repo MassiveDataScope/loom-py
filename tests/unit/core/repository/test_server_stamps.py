@@ -60,36 +60,37 @@ class TestRecordFills:
 
         assert (values["id"], values["code"]) == ("65a00000-0000-4000-8000-000000000001", generated)
 
-    @pytest.mark.parametrize(
-        "constraint",
-        [msgspec.Meta(max_length=5), msgspec.Meta(pattern="^fixed$")],
-        ids=["length", "pattern"],
-    )
-    def test_uuid_generation_must_fit_the_model_at_construction(
-        self, constraint: msgspec.Meta
-    ) -> None:
-        model = type(
-            "ShortUuid",
-            (BaseModel,),
-            {
-                "__annotations__": {"id": Annotated[str, constraint]},
-                "id": ColumnField(primary_key=True, server_default=ServerDefault.UUID4),
-            },
-        )
-
-        with pytest.raises(InvalidUse, match=r"ShortUuid\.id: uuid4 cannot satisfy"):
-            InMemoryRepository(model)
-
-    async def test_uuid_generator_can_satisfy_a_pattern(self) -> None:
-        class PatternKey(BaseModel):
-            id: Annotated[str, msgspec.Meta(pattern=r"^[0-9a-f]{8}-")] = ColumnField(
+    def test_uuid_generation_must_fit_the_model_at_construction(self) -> None:
+        class ShortUuid(BaseModel):
+            id: Annotated[str, msgspec.Meta(max_length=5)] = ColumnField(
                 primary_key=True, server_default=ServerDefault.UUID4
             )
 
-        repository = InMemoryRepository(PatternKey)
-        created = await repository.create({})
+        with pytest.raises(InvalidUse, match=r"ShortUuid\.id: uuid4 cannot satisfy"):
+            InMemoryRepository(ShortUuid)
 
-        assert UUID(created.id).version == 4
+    @pytest.mark.parametrize(
+        "pattern", ["^fixed$", "^a", r"^[0-9a-f]{8}-"], ids=["fixed", "prefix", "format"]
+    )
+    def test_uuid_generator_cannot_guarantee_a_pattern(self, pattern: str) -> None:
+        model = type(
+            "PatternKey",
+            (BaseModel,),
+            {
+                "__annotations__": {"id": Annotated[str, msgspec.Meta(pattern=pattern)]},
+                "id": ColumnField(primary_key=True, server_default=ServerDefault.UUID4),
+            },
+        )
+        samples = iter(
+            map(
+                UUID,
+                ("a5a00000-0000-4000-8000-000000000001", "b5a00000-0000-4000-8000-000000000001"),
+            )
+        )
+        with pytest.raises(
+            InvalidUse, match="generated values cannot be guaranteed to match a pattern"
+        ):
+            InMemoryRepository(model, generators={StoreFill.UUID4: samples.__next__})
 
     def test_uuid_generation_must_fit_the_column_width(self) -> None:
         class NarrowKey(BaseModel):

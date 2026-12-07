@@ -229,12 +229,6 @@ class PrimaryKey:
         values = self.values_in(row)
         return values[0] if len(values) == 1 else values
 
-    def remove_matching_values(self, values: dict[str, Any], identity: tuple[Any, ...]) -> None:
-        """Remove echoed key fields after validation, refusing any different value."""
-        for name, expected in zip(self.names, identity, strict=True):
-            if name in values and values.pop(name) != expected:
-                self.refuse_change(name)
-
     def refuse_change(self, name: str) -> Never:
         """Refuse an invalid or changed value on the primary-key field."""
         raise InvalidUse(f"{self.model_name}.{name}: cannot change primary key")

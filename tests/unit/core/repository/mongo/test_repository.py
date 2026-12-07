@@ -11,7 +11,7 @@ from uuid import UUID
 
 import msgspec
 import pytest
-from bson import Decimal128, ObjectId, Regex
+from bson import Binary, Code, DBRef, Decimal128, ObjectId, Regex
 from bson.errors import InvalidDocument
 from pymongo.errors import AutoReconnect, BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult
@@ -251,6 +251,18 @@ class TestStorageForm:
             ),
             pytest.param(Decimal128("19.90"), Decimal128("19.90"), id="decimal"),
             pytest.param(re.compile("tag", re.I), Regex("tag", "iu"), id="pattern"),
+            pytest.param(b"ab", b"ab", id="bytes"),
+            pytest.param(Binary(b"ab", 0), b"ab", id="binary-subtype-zero"),
+            pytest.param(
+                DBRef("readings", 1, at=datetime(2026, 1, 3, microsecond=123456)),
+                DBRef("readings", 1, at=datetime(2026, 1, 3, microsecond=123000, tzinfo=UTC)),
+                id="dbref-metadata",
+            ),
+            pytest.param(
+                Code("return at", {"at": datetime(2026, 1, 3, microsecond=123456)}),
+                Code("return at", {"at": datetime(2026, 1, 3, microsecond=123000, tzinfo=UTC)}),
+                id="code-scope",
+            ),
         ],
     )
     async def test_native_bson_value_round_trips(
@@ -429,12 +441,16 @@ class TestIdGeneration:
         assert created.id == "client-id"
         assert "client-id" in collection.documents
 
-    async def test_objectid_policy_yields_string_id(self, collection: FakeCollection) -> None:
-        repo = _notes(collection, ObjectIdPolicy())
+    async def test_objectid_policy_yields_string_id(
+        self, collection: FakeCollection, object_id_policy: tuple[ObjectIdPolicy, list[object]]
+    ) -> None:
+        policy, keys = object_id_policy
+        repo = _notes(collection, policy)
 
-        created = await repo.create(NoteCreate(body="first"))
+        created = await repo.create(make(NoteCreate, body="first"))
 
         assert isinstance(created.id, str)
+        assert isinstance(keys[0], ObjectId)
         stored_key = next(iter(collection.documents))
         assert isinstance(stored_key, ObjectId)
         assert str(stored_key) == created.id

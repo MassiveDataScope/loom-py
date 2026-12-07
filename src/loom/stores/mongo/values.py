@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from functools import cached_property
+from typing import TYPE_CHECKING, Any
 
 import msgspec
 
 from loom.core.errors import InvalidValue
 
-_MICROSECONDS_PER_MILLISECOND = 1000
-_SCALARS = frozenset({str, int, float, bool, type(None)})
+if TYPE_CHECKING:
+    from bson.codec_options import CodecOptions
 
 
 class _UnmappedValue(TypeError):
@@ -22,7 +23,13 @@ class _UnmappedValue(TypeError):
 
 
 class MongoValues:
-    """Expand model values while preserving native BSON leaves and UTC precision."""
+    """Translate documents and filters into the values decoded from BSON."""
+
+    @cached_property
+    def _codec_options(self) -> CodecOptions[dict[str, Any]]:
+        from bson.codec_options import CodecOptions
+
+        return CodecOptions(tz_aware=True)
 
     @cached_property
     def _builtin_types(self) -> tuple[type, ...]:
@@ -38,9 +45,12 @@ class MongoValues:
             Regex,
             Timestamp,
         )
+        from bson.datetime_ms import DatetimeMS
 
         return (
+            bytes,
             datetime,
+            DatetimeMS,
             ObjectId,
             Decimal128,
             Binary,
@@ -54,49 +64,39 @@ class MongoValues:
             re.Pattern,
         )
 
-    def for_write(self, value: object) -> object:
-        """Expand a value, leaving unknown leaf types for the driver to serialize."""
-        if type(value) in _SCALARS:
-            return value
+    def for_write(self, document: dict[str, Any]) -> dict[str, Any]:
+        """Return the document in the form a subsequent read will decode."""
         builtin_types = self._builtin_types
         while True:
             try:
-                return self._expand(value, builtin_types)
+                return self._round_trip(document, builtin_types)
             except _UnmappedValue as exc:
                 builtin_types += (exc.value_type,)
 
     def for_filter(self, value: object) -> object:
-        """Expand a filter value or raise the Mongo query-validation error."""
-        if type(value) in _SCALARS:
-            return value
+        """Use BSON equality values or raise the Mongo query-validation error."""
+        from bson.errors import BSONError
+
         try:
-            return self._expand(value, self._builtin_types)
+            return self._round_trip({"value": value}, self._builtin_types)["value"]
         except _UnmappedValue as exc:
             raise InvalidValue(f"Cannot encode {exc.value_type.__name__} for MongoDB") from exc
+        except (BSONError, OverflowError) as exc:
+            raise InvalidValue(f"Cannot encode {type(value).__name__} for MongoDB") from exc
 
-    def _expand(self, value: object, builtin_types: tuple[type, ...]) -> object:
-        return self._normalize(
-            msgspec.to_builtins(value, builtin_types=builtin_types, enc_hook=self._unmapped)
+    def _round_trip(
+        self, document: dict[str, Any], builtin_types: tuple[type, ...]
+    ) -> dict[str, Any]:
+        from bson import decode, encode
+
+        expanded = msgspec.to_builtins(
+            document, builtin_types=builtin_types, enc_hook=self._unmapped
         )
+        return decode(encode(expanded), codec_options=self._codec_options)
 
     @staticmethod
     def _unmapped(value: object) -> object:
         raise _UnmappedValue(value)
-
-    def _normalize(self, value: object) -> object:
-        if isinstance(value, datetime):
-            utc = value.replace(tzinfo=UTC) if value.utcoffset() is None else value.astimezone(UTC)
-            truncated = utc.microsecond - utc.microsecond % _MICROSECONDS_PER_MILLISECOND
-            return utc.replace(microsecond=truncated)
-        if isinstance(value, re.Pattern):
-            from bson import Regex
-
-            return Regex.from_native(value)
-        if isinstance(value, dict):
-            return {key: self._normalize(item) for key, item in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [self._normalize(item) for item in value]
-        return value
 
 
 MONGO_VALUES = MongoValues()

@@ -11,7 +11,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec
-from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
+from loom.stores.mongo.ids import IdPolicy, ObjectIdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.query_compiler import MongoQueryCompiler
 from loom.stores.mongo.registry import MongoDatabase, build_mongo_repository_registration_module
 from loom.stores.mongo.repository import MongoRepository
@@ -30,6 +30,19 @@ class BsonCollection(FakeCollection):
 @pytest.fixture
 def bson_collection() -> FakeCollection:
     return BsonCollection()
+
+
+@pytest.fixture
+def object_id_policy() -> tuple[ObjectIdPolicy, list[object]]:
+    keys: list[object] = []
+
+    class ObservedPolicy(ObjectIdPolicy):
+        @staticmethod
+        def to_storage(value: object) -> object:
+            keys.append(value)
+            return ObjectIdPolicy.to_storage(value)
+
+    return ObservedPolicy(), keys
 
 
 @pytest.fixture

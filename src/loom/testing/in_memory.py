@@ -30,6 +30,7 @@ from typing import Any, Generic, TypeVar
 import msgspec
 
 from loom.core.errors import Conflict, InvalidValue
+from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.model.keys import PrimaryKey
@@ -235,8 +236,9 @@ class InMemoryRepository(
             return None
         if write.is_empty:
             return entity
-        updated = self._entity_type(
-            **{
+        updated = to_struct(
+            self._entity_type,
+            {
                 **RecordLayout.from_struct(type(entity)).to_values(entity),
                 **self._writes.materialize(write),
             },
@@ -319,7 +321,7 @@ class InMemoryRepository(
         for name, fill in write.store_fills.items():
             if fill is StoreFill.GENERATED_ID:
                 values[name] = next(sequence)
-        return self._entity_type(**values)
+        return to_struct(self._entity_type, values)
 
     def _business_key_of(self, entity: T) -> tuple[Any, ...]:
         return tuple(getattr(entity, name) for name in self._business_key_fields)

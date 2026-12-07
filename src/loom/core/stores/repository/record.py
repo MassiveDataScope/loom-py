@@ -14,10 +14,10 @@ from uuid import uuid4
 import msgspec
 
 from loom.core.errors import BoundaryValidationError, InvalidUse, InvalidValue
-from loom.core.model._loom_type import _msgspec_violation
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
+from loom.core.model.inference import Annotation
 from loom.core.model.introspection import ColumnFieldInfo, ModelDeclaration, ModelKeys
 from loom.core.model.keys import DerivedKey, PrimaryKey
 from loom.core.model.types import ColumnType
@@ -214,6 +214,24 @@ class WriteSchema:
                 f"{self.model.__name__}: required columns missing: {', '.join(sorted(missing))}"
             )
 
+    def remove_identity_echo(self, values: dict[str, Any], obj_id: Any) -> None:
+        """Remove matching key fields before validating the remaining patch."""
+        key = self.primary_key
+        try:
+            identity = key.values_of(obj_id)
+        except InvalidValue as exc:
+            raise InvalidUse(str(exc)) from exc
+        for name, expected in zip(key.names, identity, strict=True):
+            if name not in values:
+                continue
+            supplied = RecordLayout.validation_input(values.pop(name))
+            try:
+                typed = msgspec.convert(supplied, type=self.columns[name].source.annotation)
+            except msgspec.ValidationError:
+                key.refuse_change(name)
+            if typed != expected:
+                key.refuse_change(name)
+
     def refuse_nulls(self, columns: Mapping[str, Any]) -> None:
         """Report all null values supplied for non-nullable columns."""
         nulls = sorted(
@@ -284,22 +302,29 @@ class RecordWrites:
             if not capabilities.supports(fill, key=name in self.schema.primary_key.names):
                 raise InvalidUse(f"{model.__name__}.{name}: the store cannot execute {fill}")
             if (generator := capabilities.fills[fill]) is not None:
-                self._check_generated_value(name, fill, generator())
+                self._check_generated_value(name, fill, generator)
 
-    def _check_generated_value(self, name: str, fill: StoreFill, generated: Any) -> None:
-        """Validate one real generated value against the field and its storage width."""
+    def _check_generated_value(
+        self, name: str, fill: StoreFill, generator: Callable[[], Any]
+    ) -> None:
+        """Refuse unsupported constraints and check a sample for type and width."""
         column = self.schema.columns[name]
+        annotation = column.source.annotation
+        field = f"{self.schema.model.__name__}.{name}"
+        if fill in (StoreFill.UUID4, StoreFill.OBJECT_ID) and Annotation(annotation).mentions(
+            lambda value: isinstance(value, msgspec.Meta) and value.pattern is not None
+        ):
+            raise InvalidUse(f"{field}: generated values cannot be guaranteed to match a pattern")
         column_type = column.column_type
         length = column_type.length if column_type is not None else None
+        generated = generator()
         try:
             value = column.fill_value(fill, generated)
-            msgspec.convert(value, type=column.source.annotation)
+            msgspec.convert(value, type=annotation)
             if length is not None and isinstance(value, str):
                 msgspec.convert(value, type=Annotated[str, msgspec.Meta(max_length=length)])
         except (msgspec.ValidationError, TypeError) as exc:
-            raise InvalidUse(
-                f"{self.schema.model.__name__}.{name}: {fill} cannot satisfy the field"
-            ) from exc
+            raise InvalidUse(f"{field}: {fill} cannot satisfy the field") from exc
 
     def creation(self, command: msgspec.Struct | Mapping[str, Any]) -> RecordWrite:
         """Validate a creation with the full model and identify destination values."""
@@ -327,37 +352,22 @@ class RecordWrites:
     def patch(self, obj_id: Any, command: msgspec.Struct | Mapping[str, Any]) -> RecordWrite:
         """Validate a column patch and reject changes to the record's identity."""
         schema = self.schema
-        key = schema.primary_key
         values = schema.named_values(command)
-        try:
-            identity = key.values_of(obj_id)
-        except InvalidValue as exc:
-            raise InvalidUse(str(exc)) from exc
-
+        schema.remove_identity_echo(values, obj_id)
         if schema.derived is not None:
-            schema.derived.refuse_change(values.keys() - key.names)
+            schema.derived.refuse_change(values)
         for name in ModelDeclaration(schema.model).stamped & values.keys():
             del values[name]
-        if values:
-            schema.refuse_nulls(
-                {name: value for name, value in values.items() if name not in key.names}
-            )
-            try:
-                partial = to_struct(schema.patch_type, RecordLayout.validation_input(values))
-            except msgspec.ValidationError as exc:
-                field, _ = _msgspec_violation(str(exc))
-                for name in key.names:
-                    if schema.columns[name].resolved.encode_name == field:
-                        key.refuse_change(name)
-                raise InvalidValue(str(exc)) from exc
-            except ValueError as exc:
-                raise InvalidValue(str(exc)) from exc
-            columns = {name: getattr(partial, name) for name in values}
-            key.remove_matching_values(columns, identity)
-            if columns:
-                schema.check_offsets(columns)
-                return RecordWrite(MappingProxyType(columns), schema.update_fills)
-        return RecordWrite(MappingProxyType({}), MappingProxyType({}))
+        if not values:
+            return RecordWrite(MappingProxyType({}), MappingProxyType({}))
+        schema.refuse_nulls(values)
+        try:
+            partial = to_struct(schema.patch_type, RecordLayout.validation_input(values))
+        except ValueError as exc:
+            raise InvalidValue(str(exc)) from exc
+        columns = {name: getattr(partial, name) for name in values}
+        schema.check_offsets(columns)
+        return RecordWrite(MappingProxyType(columns), schema.update_fills)
 
     def materialize(self, write: RecordWrite) -> Mapping[str, Any]:
         """Execute client fills, leaving destination fills to the adapter."""
@@ -368,6 +378,9 @@ class RecordWrites:
         for name, fill in write.store_fills.items():
             generator = self._capabilities.fills[fill]
             if generator is None:
+                continue
+            if fill is StoreFill.OBJECT_ID:
+                values[name] = generator()
                 continue
             if fill is StoreFill.NOW:
                 if now is None:

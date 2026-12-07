@@ -222,9 +222,11 @@ def fixed_clock_repository(
     if not case.accepts_clock:
         return open_repository
 
-    def open_at(model: type) -> AbstractAsyncContextManager[Any]:
+    def open_at(
+        model: type, *, clock: Callable[[], datetime] | None = None
+    ) -> AbstractAsyncContextManager[Any]:
         return open_repository(
-            model, generators={StoreFill.NOW: lambda: datetime(2040, 1, 1, tzinfo=UTC)}
+            model, generators={StoreFill.NOW: clock or (lambda: datetime(2040, 1, 1, tzinfo=UTC))}
         )
 
     return open_at

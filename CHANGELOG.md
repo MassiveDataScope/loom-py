@@ -6,10 +6,19 @@
   fails before the batch is built.
 
 - Inject client fill generators through the repository's `generators` mapping.
-  Repository construction checks actual generated values against the declared
-  constraints, including patterns.
+  Repository construction checks a generated sample for type and width and
+  refuses client-generated UUID4 and ObjectId fills on pattern-constrained
+  fields with `InvalidUse`.
 - MongoDB reports unsupported BSON write values through PyMongo's serialization
   error. Query validation continues to report `InvalidValue`.
+- MongoDB builds create and bulk-create results from the BSON-decoded
+  document and stores bytes as BSON binary. Filters use the same BSON conversion and accept
+  `bson.datetime_ms.DatetimeMS` values. Generated ObjectIds reach BSON encoding
+  in native form.
+- Patch validation checks a typed primary-key echo before other patch values
+  and raises `InvalidUse` when the echo changes the key.
+- InMemory builds written entities using model conversion. An invariant
+  failure during readback raises `msgspec.ValidationError`.
 - SQLAlchemy mapped tables no longer attach model defaults as client-side
   column defaults. Repository writes supply defaults from the model.
 
