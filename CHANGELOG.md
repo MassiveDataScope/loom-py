@@ -2,6 +2,17 @@
 
 ## 💥 Breaking
 
+- **REST composition:** Use `CompiledApi.from_kernel` in place of
+  `loom.rest.fastapi.app.compile_api`. The request stack is mounted with
+  `RestDeclaration.mount_request_stack(app, scrape_app=...)`.
+  `RestDeclaration.metrics` replaces its `metrics_cfg` constructor argument
+  and attribute. Use `RestDeclaration.build_introspection` to build the
+  introspection result.
+- **REST composition:** Use `RestRoutes(project, selector)` for the
+  `components` and `sources` previously returned by `served_routes`.
+  `RestDeclaration.compose` and `LambdaHTTPHandler.compose` replace the
+  module functions `compose_rest` and `compose_http`.
+
 - SQLAlchemy, MongoDB, DynamoDB, and InMemory share their create, bulk create,
   and update operations. An empty patch uses the normal read path and no longer
   raises `UndeclaredStoreWrite`. Missing rows still return `None`.

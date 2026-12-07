@@ -200,12 +200,11 @@ def _http_event(
 ) -> dict[str, Any]:
     """The routes of the function's interfaces, as published, and the authentication it verifies."""
     from loom.rest.compiler import InterfaceCompilationError
-    from loom.rest.fastapi.runtime import served_routes
+    from loom.rest.fastapi.runtime import RestRoutes
 
     served = http_function(project.config, name, functions)
     try:
-        _, sources = served_routes(project, served.select)
-        published = sources.published_keys()
+        published = RestRoutes(project, served.select).sources.published_keys()
     except (InterfaceCompilationError, RuntimeError) as exc:
         raise ConfigError(f"lambda.functions.{name} cannot be composed: {exc}") from exc
     routes = sorted(published, key=lambda route: (route.full_path, route.method))

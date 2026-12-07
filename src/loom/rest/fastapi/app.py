@@ -6,7 +6,7 @@ kernel and REST interface declarations into a runnable
 
 It is intentionally kept thin — route validation happens during
 :class:`~loom.rest.compiler.RestInterfaceCompiler` compilation, the cursor-key
-check in :func:`compile_api` (both fail-fast at startup; a route that merely lets
+check in :meth:`CompiledApi.from_kernel` (both fail-fast at startup; a route that merely lets
 callers choose cursor pages is refused per request without a key), and all request
 handling is delegated to :func:`~loom.rest.fastapi.router.mount_interfaces`.
 
@@ -56,24 +56,6 @@ from loom.rest.model import RestApiDefaults
 _MiddlewareClass = Any
 
 
-def _require_route_sources(routes: object) -> RouteSources:
-    """Return *routes*, refusing anything that is not a ``RouteSources``.
-
-    A bare sequence of interfaces would otherwise surface much later as an
-    attribute error on the sequence, which says nothing about how to fix the
-    call.
-
-    Raises:
-        TypeError: If *routes* is not a ``RouteSources`` instance.
-    """
-    if not isinstance(routes, RouteSources):
-        raise InvalidType(
-            "create_fastapi_app()'s 'routes' must be a RouteSources, "
-            f"got {type(routes).__name__}. Pass RouteSources(python=[...])."
-        )
-    return routes
-
-
 @dataclass(frozen=True)
 class CompiledApi:
     """The compiled routes of an application, and what runs their use cases.
@@ -88,35 +70,83 @@ class CompiledApi:
     factory: UseCaseFactory
     executor: UseCaseExecutor
 
+    @classmethod
+    def from_kernel(
+        cls,
+        kernel: Kernel,
+        routes: RouteSources,
+        *,
+        defaults: RestApiDefaults | None = None,
+    ) -> CompiledApi:
+        """Compile *routes* against *kernel*, as every HTTP transport serves them.
 
-def compile_api(
-    kernel: Kernel,
-    routes: RouteSources,
-    *,
-    defaults: RestApiDefaults | None = None,
-) -> CompiledApi:
-    """Compile *routes* against *kernel*, as every HTTP transport serves them.
+        Raises:
+            TypeError: If *routes* is not a ``RouteSources``.
+            InterfaceCompilationError: If any interface fails structural validation,
+                or a route declares ``pagination: cursor`` while no cursor key is
+                configured under ``stores.settings.cursors``.
+        """
+        if not isinstance(routes, RouteSources):
+            raise InvalidType(
+                "create_fastapi_app()'s 'routes' must be a RouteSources, "
+                f"got {type(routes).__name__}. Pass RouteSources(python=[...])."
+            )
+        compiled = RestInterfaceCompiler(kernel.compiler, defaults=defaults).compile_sources(routes)
+        codec = kernel.container.resolve_or_none(CursorCodec) or CursorCodec.disabled()
+        if not codec.is_enabled:
+            for route in compiled:
+                if route.effective_pagination_mode is PaginationMode.CURSOR:
+                    raise InterfaceCompilationError(
+                        f"{route.interface_name}: route ({route.route.method.upper()}, "
+                        f"{route.route.path!r}) declares pagination: cursor, but no cursor key is "
+                        f"configured: set keys under {CURSORS_SECTION}"
+                    )
+        return cls(routes=tuple(compiled), factory=kernel.factory, executor=kernel.executor)
 
-    Raises:
-        TypeError: If *routes* is not a ``RouteSources``.
-        InterfaceCompilationError: If any interface fails structural validation,
-            or a route declares ``pagination: cursor`` while no cursor key is
-            configured under ``stores.settings.cursors``.
-    """
-    resolved_routes = _require_route_sources(routes)
-    compiled = RestInterfaceCompiler(kernel.compiler, defaults=defaults).compile_sources(
-        resolved_routes
-    )
-    codec = kernel.container.resolve_or_none(CursorCodec) or CursorCodec.disabled()
-    if not codec.is_enabled:
-        for route in compiled:
-            if route.effective_pagination_mode is PaginationMode.CURSOR:
-                raise InterfaceCompilationError(
-                    f"{route.interface_name}: route ({route.route.method.upper()}, "
-                    f"{route.route.path!r}) declares pagination: cursor, but no cursor key is "
-                    f"configured: set keys under {CURSORS_SECTION}"
-                )
-    return CompiledApi(routes=tuple(compiled), factory=kernel.factory, executor=kernel.executor)
+    def mount_fastapi(
+        self,
+        *,
+        observability: Observability | None = None,
+        middleware: Sequence[_MiddlewareClass] = (),
+        **fastapi_kwargs: Any,
+    ) -> FastAPI:
+        """Bind the compiled routes and their OpenAPI schemas to FastAPI."""
+        runtime = observability or Observability.noop()
+        app = FastAPI(**fastapi_kwargs)
+        register_error_handlers(app)
+
+        for mw_class in middleware:
+            app.add_middleware(mw_class)
+
+        component_registry = mount_interfaces(
+            app,
+            self.routes,
+            self.factory,
+            self.executor,
+            observability=runtime,
+        )
+        if component_registry:
+            self._register_openapi_components(app, component_registry)
+
+        return app
+
+    @staticmethod
+    def _register_openapi_components(app: FastAPI, schemas: dict[str, Any]) -> None:
+        """Patch ``app.openapi`` to inject ``schemas`` into ``components.schemas``.
+
+        Args:
+            app: FastAPI application whose OpenAPI generator to patch.
+            schemas: Mapping of component name → JSON Schema fragment collected
+                during route binding (nested ``$defs`` from msgspec/pydantic).
+        """
+        original_openapi = app.openapi
+
+        def _openapi() -> dict[str, Any]:
+            doc = original_openapi()
+            doc.setdefault("components", {}).setdefault("schemas", {}).update(schemas)
+            return doc
+
+        app.openapi = _openapi  # type: ignore[method-assign]
 
 
 def create_fastapi_app(
@@ -192,40 +222,5 @@ def create_fastapi_app(
             version="2.0.0",
         )
     """
-    api = compile_api(kernel, routes, defaults=defaults)
-    runtime = observability or Observability.noop()
-    app = FastAPI(**fastapi_kwargs)
-    register_error_handlers(app)
-
-    for mw_class in middleware:
-        app.add_middleware(mw_class)
-
-    component_registry = mount_interfaces(
-        app,
-        api.routes,
-        api.factory,
-        api.executor,
-        observability=runtime,
-    )
-    if component_registry:
-        _register_openapi_components(app, component_registry)
-
-    return app
-
-
-def _register_openapi_components(app: FastAPI, schemas: dict[str, Any]) -> None:
-    """Patch ``app.openapi`` to inject ``schemas`` into ``components.schemas``.
-
-    Args:
-        app: FastAPI application whose OpenAPI generator to patch.
-        schemas: Mapping of component name → JSON Schema fragment collected
-            during route binding (nested ``$defs`` from msgspec/pydantic).
-    """
-    original_openapi = app.openapi
-
-    def _openapi() -> dict[str, Any]:
-        doc = original_openapi()
-        doc.setdefault("components", {}).setdefault("schemas", {}).update(schemas)
-        return doc
-
-    app.openapi = _openapi  # type: ignore[method-assign]
+    api = CompiledApi.from_kernel(kernel, routes, defaults=defaults)
+    return api.mount_fastapi(observability=observability, middleware=middleware, **fastapi_kwargs)

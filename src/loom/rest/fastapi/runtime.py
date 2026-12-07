@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import functools
 import logging
 import warnings
 from collections.abc import AsyncGenerator, Callable, Collection, Mapping
@@ -45,11 +44,9 @@ from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.core.stores import (
     SERVER_PROFILE,
     PoolMetricsSink,
-    StorePlugin,
 )
-from loom.core.stores.catalog import SQLALCHEMY_BACKEND, StoreKey, store_of
+from loom.core.stores.catalog import SQLALCHEMY_BACKEND, store_of
 from loom.core.stores.repository.registry import RepositoryRegistration
-from loom.core.use_case.constants import CrudOp
 from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
 from loom.prometheus import PrometheusExecutionObserver
 from loom.prometheus.db_pool import PrometheusPoolMetrics
@@ -118,393 +115,30 @@ class _RestConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     interfaces: dict[str, Any] = msgspec.field(default_factory=dict)
     disable_routes: tuple[Any, ...] = ()
 
+    @classmethod
+    def from_context(cls, ctx: ConfigContext) -> _RestConfig:
+        """Decode ``app.rest`` or use its defaults when the section is absent.
 
-def _fold_config_interfaces(
-    discovered: AppComponents,
-    config_interfaces: tuple[type[RestInterface[Any]], ...],
-) -> AppComponents:
-    """Extend discovery with interfaces declared in ``app.rest.interfaces``.
+        ``interfaces`` and ``disable_routes`` come out untouched: :class:`RestRoutes`
+        validates and decodes them, naming the entry at fault.
 
-    Folded in right after discovery so every later step — CRUD gating, model
-    registration, use-case compilation — treats a config interface exactly
-    like a Python one.  Additive only: a use case or model discovery already
-    found is never duplicated, so a use case reached by both a Python route
-    and the package scan still compiles once.
+        Raises:
+            ConfigError: If the section does not decode.
+        """
+        return ctx.section_or_default(_REST_SECTION, cls, cls())
 
-    Args:
-        discovered: What the scan of ``app.packages`` found.
-        config_interfaces: Interfaces built from ``app.rest.interfaces``.
+    def documentation_paths(self, metrics: _RestMetrics) -> tuple[str, ...]:
+        """Return the effective docs, schema, metrics and health paths of the application."""
+        candidates = [self.docs_url, self.redoc_url, self.openapi_url]
+        if metrics.is_enabled:
+            candidates.append(metrics.path)
+        candidates.append(HEALTH_PATH)
+        return tuple(dict.fromkeys(path for path in candidates if path))
 
-    Returns:
-        *discovered*, unchanged when ``config_interfaces`` is empty, else
-        with its ``models`` and ``use_cases`` extended.
-    """
-    if not config_interfaces:
-        return discovered
-    new_use_cases = _unknown_route_use_cases(discovered, config_interfaces)
-    models = list(discovered.models)
-    known_models = set(models)
-    for use_case in new_use_cases:
-        model = use_case.main_repo_model()
-        if model is None:
-            continue
-        persistible = ModelDeclaration(model).persistible_model
-        if persistible is not None and persistible not in known_models:
-            models.append(persistible)
-            known_models.add(persistible)
-    return discovered.with_changes(
-        models=tuple(models),
-        use_cases=discovered.use_cases + new_use_cases,
-    )
-
-
-def _unknown_route_use_cases(
-    discovered: AppComponents, interfaces: tuple[type[RestInterface[Any]], ...]
-) -> tuple[type[Any], ...]:
-    """The use cases the routes of *interfaces* reference that *discovered* does not hold."""
-    known = set(discovered.use_cases)
-    return tuple(use_case for use_case in route_use_cases(interfaces) if use_case not in known)
-
-
-def _reject_autocrud_without_model(
-    discovered: AppComponents, interfaces: tuple[type[RestInterface[Any]], ...]
-) -> None:
-    """Reject generated CRUD routes over a model discovery never found.
-
-    Auto-CRUD derives its operations from the model's repository, so an
-    interface whose generated routes name an undiscovered model would mount
-    routes that fail on their first request — whatever backend serves them, and
-    including ``none``, which registers no repository at all. An interface that
-    declared its own routes generates none and is left alone.
-
-    Raises:
-        RuntimeError: When such an interface exists, naming both classes.
-    """
-    known = set(discovered.models)
-    for interface in interfaces:
-        model = interface.auto_crud_model
-        if model is not None and model not in known:
-            raise InvalidUse(
-                f"{interface.__name__} generates CRUD routes over "
-                f"{model.__name__}, which discovery did not find. Add its package to "
-                "app.packages so its "
-                "repository is registered."
-            )
-
-
-def _gate_autocrud_capabilities(
-    discovered: AppComponents,
-    interfaces: tuple[type[RestInterface[Any]], ...],
-    project: Project,
-) -> AppComponents:
-    """Mount only the CRUD operations the serving repository class declares.
-
-    The repository is the explicit ``repository_for`` class when there is one,
-    else the ``repository_type`` of the backend of the model's store. An
-    empty ``include`` is recomputed from scratch and narrowed to the declared
-    capabilities, so a later boot on another backend in the same process
-    sees its own routes; an explicit ``include`` is honoured verbatim or
-    refused.
-
-    Returns:
-        The application components without the use cases of the routes that were
-        pruned, so the kernel neither compiles nor registers them.
-
-    Raises:
-        RuntimeError: When the backend serves no repositories, when an
-            explicit ``include`` names an operation the repository lacks, or
-            when narrowing leaves no route; each names model and backend.
-    """
-    pruned: set[type[Any]] = set()
-    for interface in interfaces:
-        if interface.auto_crud_model is not None:
-            model = interface.auto_crud_model
-            key = store_of(model)
-            backend = project.resolve_store_plugin(key, default=SQLALCHEMY_BACKEND)
-            pruned.update(_gate_interface(interface, model, key, backend))
-    mounted = {route.use_case for iface in interfaces for route in iface.routes}
-    dropped = pruned - mounted
-    return discovered.with_changes(
-        use_cases=tuple(uc for uc in discovered.use_cases if uc not in dropped),
-    )
-
-
-def _gate_interface(
-    interface: type[RestInterface[Any]],
-    model: type[Any],
-    key: StoreKey,
-    backend: StorePlugin,
-) -> frozenset[type[Any]]:
-    """Narrow one interface's generated routes; return the use cases pruned from it."""
-    backend_name = backend.name
-    repository_type = RepositoryRegistration.repository_type_for(model, backend.repository_type)
-    if repository_type is None:
-        raise InvalidUse(
-            f"{interface.__name__} generates CRUD routes over {model.__name__}, but "
-            f"stores.{key}.backend {backend_name!r} serves no repositories."
-        )
-    supported = GeneratedCrud.supported_crud_ops(repository_type)
-    if interface.include:
-        _reject_unsupported_include(interface, model, backend_name, supported)
-        return frozenset()
-    generated = GeneratedCrud(model).routes(())
-    interface.routes = tuple(
-        r for r in generated if GeneratedCrud.crud_op_of(r.use_case) in supported
-    )
-    if not interface.routes:
-        raise InvalidUse(
-            f"{interface.__name__} generates CRUD routes over {model.__name__}, but "
-            f"backend {backend_name!r} ({repository_type.__name__}) supports none of "
-            f"{sorted(op.value for op in CRUD_OP_CAPABILITY)}."
-        )
-    kept = {route.use_case for route in interface.routes}
-    return frozenset(route.use_case for route in generated if route.use_case not in kept)
-
-
-def _reject_unsupported_include(
-    interface: type[RestInterface[Any]],
-    model: type[Any],
-    backend_name: str,
-    supported: frozenset[CrudOp],
-) -> None:
-    missing = [op for op in interface.include if op in CRUD_OP_CAPABILITY and op not in supported]
-    if missing:
-        raise InvalidUse(
-            f"{interface.__name__} includes {missing[0]!r} over {model.__name__}, which "
-            f"backend {backend_name!r} does not support (missing: {missing})."
-        )
-
-
-def _discover_components(project: Project) -> AppComponents:
-    """Run discovery, add its interfaces' use cases, and refuse a result with nothing to serve.
-
-    Use cases, REST interfaces and ``app.agents`` are each optional on their
-    own: an application whose only content is agents has neither use cases nor
-    interfaces. Only a result with none of the three is an error.
-    """
-    discovered = project.discovered
-    interfaces = interfaces_in(discovered)
-    if not discovered.use_cases and not interfaces and not discovered.agent_specs:
-        raise InvalidUse(
-            "Nothing discovered: no UseCase, no RestInterface and no agents. "
-            "Set app.packages or app.agents."
-        )
-    return discovered.with_changes(
-        use_cases=discovered.use_cases + _unknown_route_use_cases(discovered, interfaces)
-    )
-
-
-def _documentation_paths(
-    rest_cfg: _RestConfig,
-    metrics_cfg: PrometheusObservabilityConfig,
-) -> tuple[str, ...]:
-    """Return the effective docs, schema, metrics and health paths of the application."""
-    candidates = [rest_cfg.docs_url, rest_cfg.redoc_url, rest_cfg.openapi_url]
-    if metrics_cfg.enabled:
-        candidates.append(_metrics_path(metrics_cfg))
-    candidates.append(HEALTH_PATH)
-    return tuple(dict.fromkeys(path for path in candidates if path))
-
-
-def _build_metrics_adapter(
-    cfg: PrometheusObservabilityConfig,
-    registry: CollectorRegistry | None,
-) -> Any | None:
-    """Return a ``PrometheusExecutionObserver`` when metrics are enabled, else ``None``.
-
-    Args:
-        cfg: Metrics feature config.
-        registry: Optional Prometheus registry override.
-
-    Returns:
-        ``PrometheusExecutionObserver`` or ``None``.
-    """
-    if not cfg.enabled:
-        return None
-    return PrometheusExecutionObserver(registry=registry)
-
-
-def _build_pool_metrics(
-    cfg: PrometheusObservabilityConfig,
-    registry: CollectorRegistry | None,
-    application: str,
-) -> PoolMetricsSink | None:
-    """Return the connection-pool metrics sink when metrics are enabled, else ``None``.
-
-    Shares the registry of :func:`_build_metrics_adapter`, so the pool gauges
-    are served on the same scrape path as every other metric.
-    """
-    if not cfg.enabled:
-        return None
-    return PrometheusPoolMetrics(registry, application=application, entrypoint=SERVER_PROFILE.name)
-
-
-def _metrics_path(cfg: PrometheusObservabilityConfig) -> str:
-    """Return the REST metrics path declared in the Prometheus config."""
-    return cfg.config.path if cfg.config is not None else "/metrics"
-
-
-def mount_request_stack(
-    app: Starlette,
-    declared: RestDeclaration,
-    *,
-    mount_metrics: Callable[[], None] | None = None,
-) -> None:
-    """Mount the request middlewares every HTTP transport serves, in their one order.
-
-    Each call wraps the previous one: from the outside in, CORS, metrics,
-    request tracing, the body cap and authentication. The body cap sits
-    outside authentication, so an oversized body is refused before any token
-    is verified; tracing wraps the cap, so its ``413`` and every ``401`` carry
-    a trace id; CORS goes outermost, so a preflight ``OPTIONS`` is answered
-    without reaching authentication, which would refuse it for carrying no
-    credentials.
-
-    Args:
-        app: Application to mutate.
-        declared: What the recipe resolved.
-        mount_metrics: Mounts the metrics middleware, for a transport serving
-            a scrape.
-    """
-    _mount_authentication(app, declared.auth)
-    _mount_request_guards(app, declared.rest)
-    if mount_metrics is not None:
-        mount_metrics()
-    _mount_cors(app, declared.rest.cors)
-
-
-def _mount_request_guards(app: Starlette, rest_cfg: _RestConfig) -> None:
-    """Mount the body cap and, around it, request tracing."""
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes=rest_cfg.max_body_bytes)
-    app.add_middleware(TraceIdMiddleware)
-
-
-def _mount_cors(app: Starlette, cors_cfg: CorsConfig | None) -> None:
-    """Mount the CORS middleware when ``app.rest.cors`` is configured.
-
-    Absent section means no middleware at all: an application that never
-    intended to be called cross-origin does not start answering preflights.
-    """
-    if cors_cfg is None:
-        return
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(cors_cfg.allow_origins),
-        allow_origin_regex=cors_cfg.allow_origin_regex,
-        allow_methods=list(cors_cfg.allow_methods),
-        allow_headers=list(cors_cfg.allow_headers),
-        allow_credentials=cors_cfg.allow_credentials,
-        expose_headers=list(cors_cfg.expose_headers),
-        max_age=cors_cfg.max_age,
-    )
-
-
-def _mount_metrics(
-    app: FastAPI,
-    cfg: PrometheusObservabilityConfig,
-    registry: CollectorRegistry | None,
-) -> None:
-    """Add Prometheus middleware and scrape endpoint to *app*.
-
-    Args:
-        app: FastAPI application to mutate.
-        cfg: Metrics feature config.
-        registry: Optional Prometheus registry override.
-    """
-    path = _metrics_path(cfg)
-    if "{" in path:
-        raise InvalidValue("metrics.path must not contain path parameters")
-    app.add_middleware(PrometheusMiddleware, registry=registry)
-    scrape_registry = registry or prometheus_client.REGISTRY
-
-    def _scrape() -> Response:
-        return Response(
-            content=prometheus_client.generate_latest(scrape_registry),
-            media_type=prometheus_client.CONTENT_TYPE_LATEST,
-        )
-
-    def _scrape_trailing_slash() -> Response:
-        return Response(status_code=404)
-
-    app.add_api_route(path, _scrape, methods=["GET"], include_in_schema=False)
-    app.add_api_route(f"{path}/", _scrape_trailing_slash, methods=["GET"], include_in_schema=False)
-
-
-def _section_rest_config(ctx: ConfigContext) -> _RestConfig:
-    """Decode ``app.rest``; its defaults when the section is absent.
-
-    ``interfaces`` and ``disable_routes`` come out untouched: :func:`served_routes`
-    validates and decodes them, naming the entry at fault.
-
-    Raises:
-        ConfigError: If the section does not decode.
-    """
-    return ctx.section_or_default(_REST_SECTION, _RestConfig, _RestConfig())
-
-
-def _route_config(
-    ctx: ConfigContext,
-) -> tuple[dict[str, RestInterfaceConfig], tuple[DisableRouteConfig, ...]]:
-    """Validate route declarations and decode them without resolving REST auth."""
-    raw_interfaces = convert_section(ctx.raw(_INTERFACES_KEY, {}), _INTERFACES_KEY, dict[str, Any])
-    validate_interfaces_config(raw_interfaces)
-    raw_disable_routes = convert_section(
-        ctx.raw(_DISABLE_ROUTES_KEY, ()), _DISABLE_ROUTES_KEY, tuple[Any, ...]
-    )
-    validate_disable_routes_config(raw_disable_routes)
-    return (
-        convert_section(raw_interfaces, _INTERFACES_KEY, dict[str, RestInterfaceConfig]),
-        convert_section(raw_disable_routes, _DISABLE_ROUTES_KEY, tuple[DisableRouteConfig, ...]),
-    )
-
-
-def _build_introspection(name: str, rest_cfg: _RestConfig, ai: AiWiring) -> AppIntrospection:
-    """Build the self-description of the application under construction.
-
-    The AI contribution is a *string* reference resolved only when the
-    description is asked for, so an application without an ``ai:`` section
-    never imports the pillar.
-    """
-    contributors: tuple[ContributorRef, ...] = ()
-    if ai.config is not None:
-        contributors = (
-            ContributorRef(
-                section=_AGENTS_SECTION,
-                contributor=_AGENTS_CONTRIBUTOR,
-                subject=ai.plans,
-            ),
-        )
-    return AppIntrospection(
-        name=name,
-        version=rest_cfg.version,
-        contributors=contributors,
-    )
-
-
-def _warn_anonymous_schema(rest_cfg: _RestConfig, auth: _AuthWiring) -> None:
-    """Warn when an authenticated application publishes its schema anonymously.
-
-    The OpenAPI document lists every route, parameter and field: it is the map
-    of the attack surface. An application that bothers to authenticate and then
-    serves that map without credentials is almost always an oversight.
-    """
-    if auth.authenticator is None:
-        return
-    anonymous = [
-        path
-        for path in (rest_cfg.openapi_url, rest_cfg.docs_url, rest_cfg.redoc_url)
-        if path and path in auth.exclude_paths
-    ]
-    if not anonymous:
-        return
-    warnings.warn(
-        f"Authentication is enabled but {', '.join(anonymous)} "
-        f"{'are' if len(anonymous) > 1 else 'is'} served without it: the API schema "
-        "describes every route, parameter and field of this service. Set "
-        "'app.rest.openapi_url: null' (and the docs urls) in production, or remove "
-        "them from the authentication 'exclude_paths'.",
-        stacklevel=3,
-    )
+    def mount_cors(self, app: Starlette) -> None:
+        """Mount CORS on the application when configured."""
+        if self.cors is not None:
+            app.add_middleware(CORSMiddleware, **self.cors.middleware_options())
 
 
 InterfaceSelector = Callable[
@@ -514,132 +148,420 @@ InterfaceSelector = Callable[
 its class name, a YAML one by its ``app.rest.interfaces`` key."""
 
 
-def _interfaces_by_name(
-    python: tuple[type[RestInterface[Any]], ...],
-    yaml_keys: Collection[str],
-    config: tuple[type[RestInterface[Any]], ...],
-) -> dict[str, tuple[type[RestInterface[Any]], ...]]:
-    named: dict[str, list[type[RestInterface[Any]]]] = {}
-    for interface in python:
-        named.setdefault(interface.__name__, []).append(interface)
-    for key, interface in zip(yaml_keys, config, strict=True):
-        named.setdefault(key, []).append(interface)
-    return {name: tuple(found) for name, found in named.items()}
+class RestRoutes:
+    """Discover, select and validate the routes served from a project.
 
-
-def served_routes(
-    project: Project,
-    select_interfaces: InterfaceSelector | None = None,
-) -> tuple[AppComponents, RouteSources]:
-    """Validate REST config, discover routes, and narrow to *select_interfaces*.
-
-    Reads no authentication, so it resolves no secret.
-
-    Returns:
-        What the kernel composes, and the routes the transport mounts.
-
-    Raises:
-        RestInterfaceConfigError: When a YAML interface is malformed.
-        RuntimeError: When discovery finds nothing to serve, or a CRUD
-            route cannot be served by the backend.
+    Route discovery reads no authentication secrets. The resulting components
+    describe what the kernel composes, and sources describe what the transport mounts.
     """
-    interfaces, disabled = _route_config(project.config)
-    config_interfaces = build_interfaces_from_config(interfaces)
-    discovered = _discover_components(project)
-    python_interfaces = interfaces_in(discovered)
-    unserved: tuple[type[RestInterface[Any]], ...] = ()
-    if select_interfaces is not None:
-        named = _interfaces_by_name(python_interfaces, interfaces, config_interfaces)
-        served = frozenset(select_interfaces(named))
-        unserved = tuple(i for i in python_interfaces if i not in served)
-        python_interfaces = tuple(i for i in python_interfaces if i in served)
-        config_interfaces = tuple(i for i in config_interfaces if i in served)
-    discovered = _fold_config_interfaces(discovered, config_interfaces)
-    served_interfaces = python_interfaces + config_interfaces
-    _reject_autocrud_without_model(discovered, served_interfaces)
-    discovered = _gate_autocrud_capabilities(discovered, served_interfaces, project)
-    routes = RouteSources(
-        python=python_interfaces,
-        config=config_interfaces,
-        disabled=tuple((d.method, d.path) for d in disabled),
-        unserved=unserved,
-    )
-    return discovered, routes
+
+    def __init__(
+        self, project: Project, select_interfaces: InterfaceSelector | None = None
+    ) -> None:
+        self._project = project
+        interfaces, disabled = self._route_config()
+        self._configured = dict(
+            zip(interfaces, build_interfaces_from_config(interfaces), strict=True)
+        )
+        discovered = project.discovered
+        self._python = interfaces_in(discovered)
+        if not discovered.use_cases and not self._python and not discovered.agent_specs:
+            raise InvalidUse(
+                "Nothing discovered: no UseCase, no RestInterface and no agents. "
+                "Set app.packages or app.agents."
+            )
+        discovered = discovered.with_changes(
+            use_cases=discovered.use_cases + self._unknown_route_use_cases(discovered, self._python)
+        )
+
+        python_interfaces = self._python
+        config_interfaces = tuple(self._configured.values())
+        unserved: tuple[type[RestInterface[Any]], ...] = ()
+        if select_interfaces is not None:
+            selection = frozenset(select_interfaces(self._interfaces_by_name()))
+            unserved = tuple(i for i in python_interfaces if i not in selection)
+            python_interfaces = tuple(i for i in python_interfaces if i in selection)
+            config_interfaces = tuple(i for i in config_interfaces if i in selection)
+        served = python_interfaces + config_interfaces
+        components = self._fold_config_interfaces(discovered, config_interfaces)
+        self._reject_autocrud_without_model(components, served)
+        self.components = self._gate_autocrud_capabilities(components, served)
+        self.sources = RouteSources(
+            python=python_interfaces,
+            config=config_interfaces,
+            disabled=tuple((d.method, d.path) for d in disabled),
+            unserved=unserved,
+        )
+
+    def _route_config(
+        self,
+    ) -> tuple[dict[str, RestInterfaceConfig], tuple[DisableRouteConfig, ...]]:
+        """Validate route declarations and decode them without resolving REST auth."""
+        ctx = self._project.config
+        raw_interfaces = convert_section(
+            ctx.raw(_INTERFACES_KEY, {}), _INTERFACES_KEY, dict[str, Any]
+        )
+        validate_interfaces_config(raw_interfaces)
+        raw_disable_routes = convert_section(
+            ctx.raw(_DISABLE_ROUTES_KEY, ()), _DISABLE_ROUTES_KEY, tuple[Any, ...]
+        )
+        validate_disable_routes_config(raw_disable_routes)
+        return (
+            convert_section(raw_interfaces, _INTERFACES_KEY, dict[str, RestInterfaceConfig]),
+            convert_section(
+                raw_disable_routes, _DISABLE_ROUTES_KEY, tuple[DisableRouteConfig, ...]
+            ),
+        )
+
+    def _fold_config_interfaces(
+        self, components: AppComponents, config_interfaces: tuple[type[RestInterface[Any]], ...]
+    ) -> AppComponents:
+        """Extend discovery with interfaces declared in ``app.rest.interfaces``.
+
+        Folded in right after discovery so every later step — CRUD gating, model
+        registration, use-case compilation — treats a config interface exactly
+        like a Python one.  Additive only: a use case or model discovery already
+        found is never duplicated, so a use case reached by both a Python route
+        and the package scan still compiles once.
+
+        """
+        if not config_interfaces:
+            return components
+        new_use_cases = self._unknown_route_use_cases(components, config_interfaces)
+        models = list(components.models)
+        known_models = set(models)
+        for use_case in new_use_cases:
+            model = use_case.main_repo_model()
+            if model is None:
+                continue
+            persistible = ModelDeclaration(model).persistible_model
+            if persistible is not None and persistible not in known_models:
+                models.append(persistible)
+                known_models.add(persistible)
+        return components.with_changes(
+            models=tuple(models),
+            use_cases=components.use_cases + new_use_cases,
+        )
+
+    @staticmethod
+    def _unknown_route_use_cases(
+        components: AppComponents, interfaces: tuple[type[RestInterface[Any]], ...]
+    ) -> tuple[type[Any], ...]:
+        """Return the routes' use cases missing from the discovered components."""
+        known = set(components.use_cases)
+        return tuple(use_case for use_case in route_use_cases(interfaces) if use_case not in known)
+
+    def _interfaces_by_name(self) -> dict[str, tuple[type[RestInterface[Any]], ...]]:
+        named: dict[str, list[type[RestInterface[Any]]]] = {}
+        for interface in self._python:
+            named.setdefault(interface.__name__, []).append(interface)
+        for key, interface in self._configured.items():
+            named.setdefault(key, []).append(interface)
+        return {name: tuple(found) for name, found in named.items()}
+
+    @staticmethod
+    def _reject_autocrud_without_model(
+        components: AppComponents, served: tuple[type[RestInterface[Any]], ...]
+    ) -> None:
+        """Reject generated CRUD routes over a model discovery never found.
+
+        Auto-CRUD derives its operations from the model's repository, so an
+        interface whose generated routes name an undiscovered model would mount
+        routes that fail on their first request — whatever backend serves them, and
+        including ``none``, which registers no repository at all. An interface that
+        declared its own routes generates none and is left alone.
+
+        Raises:
+            RuntimeError: When such an interface exists, naming both classes.
+        """
+        known = set(components.models)
+        for interface in served:
+            model = interface.auto_crud_model
+            if model is not None and model not in known:
+                raise InvalidUse(
+                    f"{interface.__name__} generates CRUD routes over "
+                    f"{model.__name__}, which discovery did not find. Add its package to "
+                    "app.packages so its "
+                    "repository is registered."
+                )
+
+    def _gate_autocrud_capabilities(
+        self, components: AppComponents, served: tuple[type[RestInterface[Any]], ...]
+    ) -> AppComponents:
+        """Mount only the CRUD operations the serving repository class declares.
+
+        The repository is the explicit ``repository_for`` class when there is one,
+        else the ``repository_type`` of the backend of the model's store. An
+        empty ``include`` is recomputed from scratch and narrowed to the declared
+        capabilities, so a later boot on another backend in the same process
+        sees its own routes; an explicit ``include`` is honoured verbatim or
+        refused.
+
+        Use cases of pruned routes are removed from the application components
+        so the kernel neither compiles nor registers them.
+
+        Raises:
+            RuntimeError: When the backend serves no repositories, when an
+                explicit ``include`` names an operation the repository lacks, or
+                when narrowing leaves no route; each names model and backend.
+        """
+        pruned: set[type[Any]] = set()
+        for interface in served:
+            if interface.auto_crud_model is not None:
+                pruned.update(self._gate_interface(interface, interface.auto_crud_model))
+        mounted = {route.use_case for interface in served for route in interface.routes}
+        dropped = pruned - mounted
+        return components.with_changes(
+            use_cases=tuple(uc for uc in components.use_cases if uc not in dropped),
+        )
+
+    def _gate_interface(
+        self, interface: type[RestInterface[Any]], model: type[Any]
+    ) -> frozenset[type[Any]]:
+        """Narrow one interface's generated routes; return the use cases pruned from it."""
+        key = store_of(model)
+        backend = self._project.resolve_store_plugin(key, default=SQLALCHEMY_BACKEND)
+        backend_name = backend.name
+        repository_type = RepositoryRegistration.repository_type_for(model, backend.repository_type)
+        if repository_type is None:
+            raise InvalidUse(
+                f"{interface.__name__} generates CRUD routes over {model.__name__}, but "
+                f"stores.{key}.backend {backend_name!r} serves no repositories."
+            )
+        supported = GeneratedCrud.supported_crud_ops(repository_type)
+        if interface.include:
+            missing = [
+                op for op in interface.include if op in CRUD_OP_CAPABILITY and op not in supported
+            ]
+            if missing:
+                raise InvalidUse(
+                    f"{interface.__name__} includes {missing[0]!r} over {model.__name__}, which "
+                    f"backend {backend_name!r} does not support (missing: {missing})."
+                )
+            return frozenset()
+        generated = GeneratedCrud(model).routes(())
+        interface.routes = tuple(
+            r for r in generated if GeneratedCrud.crud_op_of(r.use_case) in supported
+        )
+        if not interface.routes:
+            raise InvalidUse(
+                f"{interface.__name__} generates CRUD routes over {model.__name__}, but "
+                f"backend {backend_name!r} ({repository_type.__name__}) supports none of "
+                f"{sorted(op.value for op in CRUD_OP_CAPABILITY)}."
+            )
+        kept = {route.use_case for route in interface.routes}
+        return frozenset(route.use_case for route in generated if route.use_case not in kept)
+
+
+class _RestMetrics:
+    """Build and mount the Prometheus metrics that share a registry and scrape path."""
+
+    def __init__(
+        self, config: PrometheusObservabilityConfig, registry: CollectorRegistry | None
+    ) -> None:
+        self._config = config
+        self._registry = registry
+
+    @property
+    def is_enabled(self) -> bool:
+        """Whether the application exports Prometheus metrics."""
+        return self._config.enabled
+
+    @property
+    def path(self) -> str:
+        """Return the configured scrape path."""
+        config = self._config.config
+        return config.path if config is not None else "/metrics"
+
+    def build_execution_observer(self) -> PrometheusExecutionObserver | None:
+        """Build the lifecycle observer when metrics are enabled."""
+        if not self.is_enabled:
+            return None
+        return PrometheusExecutionObserver(registry=self._registry)
+
+    def build_pool_metrics(self, application: str) -> PoolMetricsSink | None:
+        """Build the pool metrics sink when metrics are enabled."""
+        if not self.is_enabled:
+            return None
+        return PrometheusPoolMetrics(
+            self._registry, application=application, entrypoint=SERVER_PROFILE.name
+        )
+
+    def mount(self, app: FastAPI) -> None:
+        """Mount the middleware and scrape endpoint when metrics are enabled."""
+        if not self.is_enabled:
+            return
+        path = self.path
+        if "{" in path:
+            raise InvalidValue("metrics.path must not contain path parameters")
+        app.add_middleware(PrometheusMiddleware, registry=self._registry)
+        scrape_registry = self._registry or prometheus_client.REGISTRY
+
+        def _scrape() -> Response:
+            return Response(
+                content=prometheus_client.generate_latest(scrape_registry),
+                media_type=prometheus_client.CONTENT_TYPE_LATEST,
+            )
+
+        def _scrape_trailing_slash() -> Response:
+            return Response(status_code=404)
+
+        app.add_api_route(path, _scrape, methods=["GET"], include_in_schema=False)
+        app.add_api_route(
+            f"{path}/", _scrape_trailing_slash, methods=["GET"], include_in_schema=False
+        )
 
 
 @dataclasses.dataclass(frozen=True)
 class RestDeclaration:
-    """What :func:`compose_rest` resolved and an HTTP runtime's ``mount`` mounts."""
+    """The routes, authentication and request stack resolved for one HTTP application."""
 
     name: str
     rest: _RestConfig
     auth: _AuthWiring
-    metrics_cfg: PrometheusObservabilityConfig
+    metrics: _RestMetrics
     routes: RouteSources
 
+    def build_introspection(self, ai: AiWiring) -> AppIntrospection:
+        """Build the self-description of the application under construction.
 
-def compose_rest(
-    project: Project,
-    *,
-    authenticator: Authenticator | None = None,
-    metrics_registry: CollectorRegistry | None = None,
-    serves_documentation: bool = True,
-    auth_section: str | None = None,
-    select_interfaces: InterfaceSelector | None = None,
-) -> tuple[Recipe, RestDeclaration]:
-    """Validate ``app.rest``, discover, add the YAML routes and prune the CRUD ones.
+        The AI contribution is a *string* reference resolved only when the
+        description is asked for, so an application without an ``ai:`` section
+        never imports the pillar.
+        """
+        contributors: tuple[ContributorRef, ...] = ()
+        if ai.config is not None:
+            contributors = (
+                ContributorRef(
+                    section=_AGENTS_SECTION,
+                    contributor=_AGENTS_CONTRIBUTOR,
+                    subject=ai.plans,
+                ),
+            )
+        return AppIntrospection(
+            name=self.name,
+            version=self.rest.version,
+            contributors=contributors,
+        )
 
-    The one composition of every HTTP runtime, so the configuration, the
-    authentication, discovery and the CRUD gating have one source of truth.
+    def mount_request_stack(
+        self,
+        app: Starlette,
+        *,
+        scrape_app: FastAPI | None = None,
+    ) -> None:
+        """Mount the request middlewares every HTTP transport serves, in their one order.
 
-    Args:
-        project: What the entry point composes from.
-        authenticator: Custom authentication mechanism; requires
-            ``app.rest.auth.custom: true``.
-        metrics_registry: Prometheus registry of the metrics; the global one
-            when ``None``.
-        serves_documentation: Whether the transport serves the docs, schema,
-            metrics and health paths. The default authentication exclusions
-            are those paths, so they are none when it does not; an explicit
-            ``exclude_paths`` is honoured as written either way.
-        auth_section: Dot-path of a section with the ``app.rest.auth``
-            schema that replaces it.
-        select_interfaces: Narrows the served interfaces; every one when ``None``.
+        Each call wraps the previous one: from the outside in, CORS, metrics,
+        request tracing, the body cap and authentication. The body cap sits
+        outside authentication, so an oversized body is refused before any token
+        is verified; tracing wraps the cap, so its ``413`` and every ``401`` carry
+        a trace id; CORS goes outermost, so a preflight ``OPTIONS`` is answered
+        without reaching authentication, which would refuse it for carrying no
+        credentials.
 
-    Raises:
-        ConfigError: When ``app.rest``, the authentication or an SQL
-            endpoint is misdeclared; before any discovery.
-        RestInterfaceConfigError: When a YAML interface or disabled route
-            is malformed.
-        RuntimeError: When discovery finds nothing to serve, or a CRUD
-            route cannot be served by the backend.
-    """
-    ctx = project.config
-    rest_cfg = _section_rest_config(ctx)
-    metrics_cfg = project.observability_config.prometheus
-    auth_cfg = rest_cfg.auth if auth_section is None else ctx.section(auth_section, _RestAuthConfig)
-    auth = _resolve_authentication(
-        auth_cfg,
-        authenticator,
-        _documentation_paths(rest_cfg, metrics_cfg) if serves_documentation else (),
-    )
-    _require_deployed_jwt_claims(ctx, project.environment, auth.jwt_config)
-    _check_sql_section(ctx, auth)
-    discovered, routes = served_routes(project, select_interfaces)
-    declared = RestDeclaration(
-        name=project.app.name, rest=rest_cfg, auth=auth, metrics_cfg=metrics_cfg, routes=routes
-    )
-    recipe = Recipe(
-        profile=SERVER_PROFILE,
-        discovered=discovered,
-        default_store_plugin=SQLALCHEMY_BACKEND,
-        check_scope=CheckScope(required=frozenset({ConfigSection.APP_REST})),
-        agents=True,
-        log_runtime=LogRuntime.FASTAPI,
-        execution_observer=_build_metrics_adapter(metrics_cfg, metrics_registry),
-        pool_metrics=_build_pool_metrics(metrics_cfg, metrics_registry, project.app.name),
-    )
-    return recipe, declared
+        Args:
+            app: Application to mutate.
+            scrape_app: The FastAPI application serving the Prometheus endpoint.
+        """
+        _mount_authentication(app, self.auth)
+        app.add_middleware(BodySizeLimitMiddleware, max_bytes=self.rest.max_body_bytes)
+        app.add_middleware(TraceIdMiddleware)
+        if scrape_app is not None:
+            self.metrics.mount(scrape_app)
+        self.rest.mount_cors(app)
+
+    def warn_anonymous_schema(self) -> None:
+        """Warn when an authenticated application publishes its schema anonymously.
+
+        The OpenAPI document lists every route, parameter and field: it is the map
+        of the attack surface. An application that bothers to authenticate and then
+        serves that map without credentials is almost always an oversight.
+        """
+        if self.auth.authenticator is None:
+            return
+        anonymous = [
+            path
+            for path in (self.rest.openapi_url, self.rest.docs_url, self.rest.redoc_url)
+            if path and path in self.auth.exclude_paths
+        ]
+        if not anonymous:
+            return
+        warnings.warn(
+            f"Authentication is enabled but {', '.join(anonymous)} "
+            f"{'are' if len(anonymous) > 1 else 'is'} served without it: the API schema "
+            "describes every route, parameter and field of this service. Set "
+            "'app.rest.openapi_url: null' (and the docs urls) in production, or remove "
+            "them from the authentication 'exclude_paths'.",
+            stacklevel=3,
+        )
+
+    @classmethod
+    def compose(
+        cls,
+        project: Project,
+        *,
+        authenticator: Authenticator | None = None,
+        metrics_registry: CollectorRegistry | None = None,
+        serves_documentation: bool = True,
+        auth_section: str | None = None,
+        select_interfaces: InterfaceSelector | None = None,
+    ) -> tuple[Recipe, RestDeclaration]:
+        """Validate ``app.rest``, discover, add the YAML routes and prune the CRUD ones.
+
+        The one composition of every HTTP runtime, so the configuration, the
+        authentication, discovery and the CRUD gating have one source of truth.
+
+        Args:
+            project: What the entry point composes from.
+            authenticator: Custom authentication mechanism; requires
+                ``app.rest.auth.custom: true``.
+            metrics_registry: Prometheus registry of the metrics; the global one
+                when ``None``.
+            serves_documentation: Whether the transport serves the docs, schema,
+                metrics and health paths. The default authentication exclusions
+                are those paths, so they are none when it does not; an explicit
+                ``exclude_paths`` is honoured as written either way.
+            auth_section: Dot-path of a section with the ``app.rest.auth``
+                schema that replaces it.
+            select_interfaces: Narrows the served interfaces; every one when ``None``.
+
+        Raises:
+            ConfigError: When ``app.rest``, the authentication or an SQL
+                endpoint is misdeclared; before any discovery.
+            RestInterfaceConfigError: When a YAML interface or disabled route
+                is malformed.
+            RuntimeError: When discovery finds nothing to serve, or a CRUD
+                route cannot be served by the backend.
+        """
+        ctx = project.config
+        rest_cfg = _RestConfig.from_context(ctx)
+        metrics = _RestMetrics(project.observability_config.prometheus, metrics_registry)
+        auth_cfg = (
+            rest_cfg.auth if auth_section is None else ctx.section(auth_section, _RestAuthConfig)
+        )
+        auth = _resolve_authentication(
+            auth_cfg,
+            authenticator,
+            rest_cfg.documentation_paths(metrics) if serves_documentation else (),
+        )
+        _require_deployed_jwt_claims(ctx, project.environment, auth.jwt_config)
+        _check_sql_section(ctx, auth)
+        served = RestRoutes(project, select_interfaces)
+        declared = cls(
+            name=project.app.name, rest=rest_cfg, auth=auth, metrics=metrics, routes=served.sources
+        )
+        recipe = Recipe(
+            profile=SERVER_PROFILE,
+            discovered=served.components,
+            default_store_plugin=SQLALCHEMY_BACKEND,
+            check_scope=CheckScope(required=frozenset({ConfigSection.APP_REST})),
+            agents=True,
+            log_runtime=LogRuntime.FASTAPI,
+            execution_observer=metrics.build_execution_observer(),
+            pool_metrics=metrics.build_pool_metrics(project.app.name),
+        )
+        return recipe, declared
 
 
 class FastAPIRuntime:
@@ -682,7 +604,7 @@ class FastAPIRuntime:
             raise CompositionStateError(
                 CompositionErrorCode.RUNTIME_ALREADY_COMPOSED.issue(component="FastAPIRuntime")
             )
-        recipe, self._declared = compose_rest(
+        recipe, self._declared = RestDeclaration.compose(
             project,
             authenticator=self._authenticator,
             metrics_registry=self._metrics_registry,
@@ -719,7 +641,7 @@ class FastAPIRuntime:
             lifespan=lifespan,
         )
         mount_health(app, application.readiness_probes())
-        mount_request_stack(app, declared, mount_metrics=self._metrics_mounter(app, declared))
+        declared.mount_request_stack(app, scrape_app=app)
         sql = application.sql
         if sql.config is not None:
             mount_sql_endpoints(
@@ -734,17 +656,9 @@ class FastAPIRuntime:
         setattr(
             app.state,
             INTROSPECTION_STATE_ATTR,
-            _build_introspection(declared.name, rest_cfg, application.ai),
+            declared.build_introspection(application.ai),
         )
         reject_health_collision(app)
         verify_exclusion_paths(app, auth.exclude_paths)
-        _warn_anonymous_schema(rest_cfg, auth)
+        declared.warn_anonymous_schema()
         return app
-
-    def _metrics_mounter(
-        self, app: FastAPI, declared: RestDeclaration
-    ) -> Callable[[], None] | None:
-        """Mount the metrics middleware and scrape endpoint, when metrics are enabled."""
-        if not declared.metrics_cfg.enabled:
-            return None
-        return functools.partial(_mount_metrics, app, declared.metrics_cfg, self._metrics_registry)

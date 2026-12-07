@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +18,8 @@ from loom.rest.fastapi._auto_auth import _AuthWiring
 from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.runtime import (
     RestDeclaration,
-    _mount_metrics,
     _RestConfig,
-    mount_request_stack,
+    _RestMetrics,
 )
 from loom.rest.middleware import TraceIdMiddleware
 from loom.testing import make
@@ -35,7 +33,9 @@ class TestRequestObservabilityStack:
             RestDeclaration,
             rest=make(_RestConfig, cors=cors),
             auth=make(_AuthWiring, authenticator=None, exclude_paths=(), jwt_config=None),
-            metrics_cfg=make(PrometheusObservabilityConfig, enabled=True, config=None),
+            metrics=_RestMetrics(
+                make(PrometheusObservabilityConfig, enabled=True), CollectorRegistry()
+            ),
             routes=make(RouteSources),
         )
 
@@ -44,7 +44,7 @@ class TestRequestObservabilityStack:
     ) -> None:
         app = FastAPI()
 
-        mount_request_stack(app, self._declaration())
+        self._declaration().mount_request_stack(app)
 
         assert TraceIdMiddleware in [m.cls for m in app.user_middleware]
 
@@ -54,11 +54,7 @@ class TestRequestObservabilityStack:
         app = FastAPI()
         declared = self._declaration(make(CorsConfig, allow_origins=("https://app.example",)))
 
-        mount_request_stack(
-            app,
-            declared,
-            mount_metrics=partial(_mount_metrics, app, declared.metrics_cfg, CollectorRegistry()),
-        )
+        declared.mount_request_stack(app, scrape_app=app)
 
         outer_to_inner: list[Any] = [m.cls for m in app.user_middleware]
         assert outer_to_inner == [

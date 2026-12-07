@@ -19,7 +19,8 @@ from loom.core.config.errors import ConfigError
 from loom.core.identity import Identity
 from loom.rest.auth import AuthenticationMiddleware, RequestCredentials
 from loom.rest.cors import CorsConfig
-from loom.rest.fastapi.runtime import _mount_cors
+from loom.rest.fastapi.runtime import _RestConfig
+from loom.testing import make
 
 _ORIGIN = "https://app.example.com"
 _OTHER_ORIGIN = "https://evil.example.com"
@@ -36,35 +37,6 @@ class AcmePreflightRefusingAuthenticator:
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         del credentials
         return None
-
-
-def _app(cors: CorsConfig | None, *, authenticated: bool = False) -> FastAPI:
-    app = FastAPI()
-
-    @app.get(_PATH)
-    async def ping() -> dict[str, str]:
-        return {"status": "ok"}
-
-    if authenticated:
-        app.add_middleware(
-            AuthenticationMiddleware, authenticator=AcmePreflightRefusingAuthenticator()
-        )
-    _mount_cors(app, cors)
-    return app
-
-
-def _client(cors: CorsConfig | None, *, authenticated: bool = False) -> TestClient:
-    return TestClient(_app(cors, authenticated=authenticated), raise_server_exceptions=False)
-
-
-def _preflight(client: TestClient, origin: str = _ORIGIN) -> Any:
-    return client.options(
-        _PATH,
-        headers={
-            "Origin": origin,
-            "Access-Control-Request-Method": "GET",
-        },
-    )
 
 
 class TestCorsOriginRules:
@@ -92,23 +64,48 @@ class TestCorsOriginRules:
         self,
     ) -> None:
         """Naming the origins is exactly the safe way to use credentials."""
-        config = CorsConfig(allow_origins=(_ORIGIN,), allow_credentials=True)
+        config = make(CorsConfig, allow_origins=(_ORIGIN,), allow_credentials=True)
         assert config.allow_origins == (_ORIGIN,)
 
 
 class TestCorsResponseHeaders:
+    @staticmethod
+    def _client(cors: CorsConfig | None, *, authenticated: bool = False) -> TestClient:
+        app = FastAPI()
+
+        @app.get(_PATH)
+        async def ping() -> dict[str, str]:
+            return {"status": "ok"}
+
+        if authenticated:
+            app.add_middleware(
+                AuthenticationMiddleware, authenticator=AcmePreflightRefusingAuthenticator()
+            )
+        make(_RestConfig, cors=cors).mount_cors(app)
+        return TestClient(app, raise_server_exceptions=False)
+
+    @staticmethod
+    def _preflight(client: TestClient, origin: str = _ORIGIN) -> Any:
+        return client.options(
+            _PATH,
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+
     def test_without_the_section_no_cors_headers_are_added(
         self,
     ) -> None:
         """An application that never intended to be called cross-origin stays as it was."""
-        response = _client(None).get(_PATH, headers={"Origin": _ORIGIN})
+        response = self._client(None).get(_PATH, headers={"Origin": _ORIGIN})
         assert _ALLOW_ORIGIN not in response.headers
 
     def test_an_allowed_origin_receives_the_header(
         self,
     ) -> None:
         """The ordinary case: a browser call from a listed origin is permitted."""
-        response = _client(CorsConfig(allow_origins=(_ORIGIN,))).get(
+        response = self._client(make(CorsConfig, allow_origins=(_ORIGIN,))).get(
             _PATH, headers={"Origin": _ORIGIN}
         )
         assert response.headers[_ALLOW_ORIGIN] == _ORIGIN
@@ -117,7 +114,7 @@ class TestCorsResponseHeaders:
         self,
     ) -> None:
         """The allowlist is the point: an unlisted site gets nothing to work with."""
-        client = _client(CorsConfig(allow_origins=(_ORIGIN,)))
+        client = self._client(make(CorsConfig, allow_origins=(_ORIGIN,)))
         response = client.get(_PATH, headers={"Origin": _OTHER_ORIGIN})
         assert _ALLOW_ORIGIN not in response.headers
 
@@ -125,21 +122,21 @@ class TestCorsResponseHeaders:
         self,
     ) -> None:
         """A browser will not send the real request until the preflight succeeds."""
-        response = _preflight(_client(CorsConfig(allow_origins=(_ORIGIN,))))
+        response = self._preflight(self._client(make(CorsConfig, allow_origins=(_ORIGIN,))))
         assert response.status_code == 200
 
     def test_a_preflight_is_answered_even_with_authentication_enabled(
         self,
     ) -> None:
         """A preflight carries no credentials by definition: a 401 would break CORS."""
-        client = _client(CorsConfig(allow_origins=(_ORIGIN,)), authenticated=True)
-        response = _preflight(client)
+        client = self._client(make(CorsConfig, allow_origins=(_ORIGIN,)), authenticated=True)
+        response = self._preflight(client)
         assert (response.status_code, response.headers[_ALLOW_ORIGIN]) == (200, _ORIGIN)
 
     def test_the_real_request_is_still_authenticated(
         self,
     ) -> None:
         """CORS answers the preflight; it never exempts the request that follows."""
-        client = _client(CorsConfig(allow_origins=(_ORIGIN,)), authenticated=True)
+        client = self._client(make(CorsConfig, allow_origins=(_ORIGIN,)), authenticated=True)
         response = client.get(_PATH, headers={"Origin": _ORIGIN})
         assert response.status_code == 401

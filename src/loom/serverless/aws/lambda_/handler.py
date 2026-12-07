@@ -187,9 +187,9 @@ class LambdaRuntime:
             raise ConfigError(
                 f"{COMPONENT} jobs=, use_cases= and execution_observer= run jobs, not http"
             )
-        from loom.serverless.aws.lambda_.triggers.http import compose_http
+        from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 
-        return compose_http(project, name, self._authenticator)
+        return LambdaHTTPHandler.compose(project, name, self._authenticator)
 
     def _compose_jobs(
         self, project: Project, name: str, trigger: JobsTrigger | EventTrigger

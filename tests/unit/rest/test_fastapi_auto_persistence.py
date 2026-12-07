@@ -29,7 +29,7 @@ from loom.core.stores.event import StoresKey
 from loom.core.stores.profile import SERVER_PROFILE, StorePluginContext
 from loom.core.use_case.use_case import UseCase
 from loom.rest.fastapi.auto import create_app
-from loom.rest.fastapi.runtime import _discover_components
+from loom.rest.fastapi.runtime import RestRoutes
 from loom.rest.model import RestInterface, RestRoute
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.stores.mongo.uow import MongoUnitOfWorkFactory
@@ -273,7 +273,7 @@ class TestDiscoverComponents:
         self, agents_only_discovery: None
     ) -> None:
         project = composition_project(ConfigContext.from_dict({"app": {"name": "demo"}}))
-        discovered = _discover_components(project)
+        discovered = RestRoutes(project).components
 
         assert discovered.agent_specs == ("agents/*.yaml",)
 
@@ -287,7 +287,7 @@ class TestDiscoverComponents:
         project = composition_project(ConfigContext.from_dict({"app": {"name": "demo"}}))
 
         with pytest.raises(RuntimeError, match="Nothing discovered") as exc_info:
-            _discover_components(project)
+            RestRoutes(project)
 
         message = str(exc_info.value)
         assert "app.packages" in message

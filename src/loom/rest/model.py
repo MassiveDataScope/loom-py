@@ -140,29 +140,6 @@ class RestRoute:
     sortable: DeclaredFields | None = None
 
 
-def _extract_model_type(cls: type[Any]) -> type[Any] | None:
-    """Return the concrete model type from ``RestInterface[Model]``.
-
-    Walks ``__orig_bases__`` to find the parameterised ``RestInterface``
-    and extracts its first type argument.  Returns ``None`` when the class
-    does not carry a concrete type parameter (e.g. intermediate abstract
-    bases).
-
-    Args:
-        cls: ``RestInterface`` subclass to inspect.
-
-    Returns:
-        Concrete model type, or ``None`` if not resolvable.
-    """
-    for base in getattr(cls, "__orig_bases__", ()):
-        if get_origin(base) is not RestInterface:
-            continue
-        args = get_args(base)
-        if args and isinstance(args[0], type):
-            return args[0]
-    return None
-
-
 class RestInterface(Generic[T]):
     """Base class for declarative REST interface definitions.
 
@@ -242,13 +219,24 @@ class RestInterface(Generic[T]):
         super().__init_subclass__(**kwargs)
         if not cls.auto or cls.routes:
             return
-        model_type = _extract_model_type(cls)
+        model_type = cls._generic_model_type()
         if model_type is None:
             return
         from loom.rest.autocrud import GeneratedCrud
 
         cls.routes = GeneratedCrud(model_type).routes(cls.include)
         cls.auto_crud_model = model_type
+
+    @classmethod
+    def _generic_model_type(cls) -> type[Any] | None:
+        """Return the concrete model of this interface, if declared."""
+        for base in getattr(cls, "__orig_bases__", ()):
+            if get_origin(base) is not RestInterface:
+                continue
+            args = get_args(base)
+            if args and isinstance(args[0], type):
+                return args[0]
+        return None
 
 
 @dataclass(frozen=True)
