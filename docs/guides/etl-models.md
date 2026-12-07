@@ -144,6 +144,7 @@ One row per kind. The lake unit for time is microseconds.
 | `TinyInteger` / `SmallInteger` / `Integer` | byte / short / integer | Int8 / Int16 / Int32 | Byte / Short / Integer |
 | `BigInteger`, and a bare `int` | long | Int64 | LongType |
 | `Float` | double | Float64 | DoubleType |
+| `Real` | float | Float32 | FloatType |
 | `Boolean` | boolean | Boolean | BooleanType |
 | `String(n)`, `Text`, `JsonStr` | string | String | StringType |
 | `Uuid` (canonical text) | string | String | StringType |

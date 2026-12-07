@@ -27,6 +27,7 @@ class ColumnKind(StrEnum):
     TINY_INTEGER = "TinyInteger"
     SMALL_INTEGER = "SmallInteger"
     FLOAT = "Float"
+    REAL = "Real"
     BOOLEAN = "Boolean"
     NUMERIC = "Numeric"
     JSON = "JSON"
@@ -87,6 +88,7 @@ SmallInteger = ColumnType(ColumnKind.SMALL_INTEGER)
 Integer = ColumnType(ColumnKind.INTEGER)
 BigInteger = ColumnType(ColumnKind.BIG_INTEGER)
 Float = ColumnType(ColumnKind.FLOAT)
+Real = ColumnType(ColumnKind.REAL)
 Boolean = ColumnType(ColumnKind.BOOLEAN)
 Text = ColumnType(ColumnKind.TEXT)
 JSON = ColumnType(ColumnKind.JSON)

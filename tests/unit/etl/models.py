@@ -18,6 +18,7 @@ from loom.core.model.types import (
     JsonStr,
     Numeric,
     Postgres,
+    Real,
     SmallInteger,
     String,
     Text,
@@ -91,6 +92,7 @@ LAKE_ROWS = {
     "int": (int, LoomDtype.INT64),
     "bigint": (Annotated[int, BigInteger], LoomDtype.INT64),
     "float": (Annotated[float, Float], LoomDtype.FLOAT64),
+    "real": (Annotated[float, Real], LoomDtype.FLOAT32),
     "bool": (bool, LoomDtype.BOOLEAN),
     "bytes": (bytes, LoomDtype.BINARY),
     "date": (date, LoomDtype.DATE),
@@ -115,6 +117,10 @@ LAKE_ROWS = {
     "postgres_uuid": (Annotated[UUID, Postgres.UUID], LoomDtype.UTF8),
     "postgres_inet": (Annotated[str, Postgres.INET], LoomDtype.UTF8),
     "postgres_array": (Annotated[list[str], Postgres.ARRAY(String())], ListType(LoomDtype.UTF8)),
+    "postgres_real_array": (
+        Annotated[list[float], Postgres.ARRAY(Real)],
+        ListType(LoomDtype.FLOAT32),
+    ),
 }
 LAKE_TYPES = {name: frame_type for name, (_, frame_type) in LAKE_ROWS.items()}
 LAKE_FRAME_TYPES = {
