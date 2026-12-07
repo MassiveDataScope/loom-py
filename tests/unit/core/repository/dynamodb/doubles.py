@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from functools import partial
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Event
 from typing import Annotated, Any, Protocol
 from uuid import UUID
-
-from botocore.exceptions import ClientError
 
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, Field, Float, Integer, LoomStruct, String
@@ -53,60 +52,32 @@ class Badge(BaseModel):
     label: str = ""
 
 
-class GatedDynamoWrite:
-    """Pause one accepted client call until the test releases it."""
+class WriteCancellationExecutor(ThreadPoolExecutor):
+    """Cancel the caller when a selected request starts on the worker."""
 
-    def __init__(self, client: Any) -> None:
-        self._client = client
-        self._loop = asyncio.get_running_loop()
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self.requests: list[Future[Any]] = []
         self._release = Event()
-        self._finished = asyncio.Event()
-        self._owner: asyncio.Task[Any] | None = None
-        self._prefix = 0
-        self._rejection: ClientError | None = None
-        self.started: list[str] = []
-        self.finished: list[str] = []
-        self.acknowledged: list[str] = []
+        self.acknowledged_prefix = 0
 
-    def cancel_on_acceptance(self, acknowledged: int = 0) -> None:
-        """Cancel the calling task when a request follows the acknowledged prefix."""
-        self._owner = asyncio.current_task()
-        self._prefix = acknowledged
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        if len(self.requests) == self.acknowledged_prefix:
+            owner = asyncio.current_task()
+            assert owner is not None
 
-    def __getattr__(self, name: str) -> Any:
-        return partial(self._call, name)
-
-    def _call(self, name: str, **kwargs: Any) -> Any:
-        self.started.append(name)
-        owner = self._owner
-        blocked = owner is not None and len(self.started) == self._prefix + 1
-        try:
-            if blocked:
-                assert owner is not None
-                self._loop.call_soon_threadsafe(owner.cancel, "accepted write")
+            def accepted() -> Any:
+                owner.get_loop().call_soon_threadsafe(owner.cancel, "accepted write")
                 if not self._release.wait(timeout=10):
                     raise TimeoutError("test did not release the DynamoDB write")
-                if self._rejection is not None:
-                    raise self._rejection
-            response = getattr(self._client, name)(**kwargs)
-            self.acknowledged.append(name)
-            return response
-        finally:
-            self.finished.append(name)
-            if blocked:
-                self._loop.call_soon_threadsafe(self._finished.set)
+                return fn(*args, **kwargs)
+
+            request = super().submit(accepted)
+        else:
+            request = super().submit(fn, *args, **kwargs)
+        self.requests.append(request)
+        return request
 
     def release(self) -> None:
-        """Let the accepted call reach the backing client."""
+        """Let the accepted call reach DynamoDB."""
         self._release.set()
-
-    def reject(self) -> None:
-        """Release the call with a definitive conditional rejection."""
-        self._rejection = ClientError(
-            {"Error": {"Code": "ConditionalCheckFailedException"}}, self.started[-1]
-        )
-        self.release()
-
-    async def wait_for_finish(self) -> None:
-        """Wait for the accepted call, independent of its cancelled waiter."""
-        await asyncio.wait_for(self._finished.wait(), timeout=10)

@@ -18,8 +18,8 @@ ends every participant and records the :class:`InvocationOutcome`.
 A single-phase participant (any unit of work that does not declare the
 ``is_phased`` marker of :class:`PhasedUnitOfWork`) commits and closes in the
 same ``__aexit__`` call, so it commits at its LIFO position in phase 3,
-after every phased participant. Its writes are never recorded by loom's
-repositories, so it would sit among "the rest" of the commit order anyway.
+after every phased participant. Loom repositories may record writes for a
+single-phase participant, as DynamoDB does after acknowledging a chunk.
 
 Interruptions (``asyncio.CancelledError``, ``KeyboardInterrupt``,
 ``SystemExit``) never cut the sequence short: the first one becomes the

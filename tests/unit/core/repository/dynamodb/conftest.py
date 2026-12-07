@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
-from concurrent.futures import ThreadPoolExecutor
+import asyncio
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any, NoReturn
 from uuid import UUID
@@ -12,6 +12,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
+from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
 from loom.stores.dynamodb.registry import build_dynamodb_repository_registration_module
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
@@ -20,7 +21,13 @@ from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
 
-from .doubles import AUDIT, Badge, GatedDynamoWrite, Product, RegistryContainer
+from .doubles import (
+    AUDIT,
+    Badge,
+    Product,
+    RegistryContainer,
+    WriteCancellationExecutor,
+)
 
 
 @pytest.fixture
@@ -113,27 +120,35 @@ def coordinator() -> OrderedCommits:
 
 
 @pytest.fixture
-async def gated_write(
+def gated_write(
     products_table: MotoTable,
-) -> AsyncIterator[tuple[GatedDynamoWrite, DynamoDBRepository[Product, int]]]:
-    client = GatedDynamoWrite(products_table.client)
-    with ThreadPoolExecutor(max_workers=1) as executor:
+) -> Iterator[tuple[WriteCancellationExecutor, DynamoDBRepository[Product, int]]]:
+    with WriteCancellationExecutor() as executor:
         repository: DynamoDBRepository[Product, int] = DynamoDBRepository(
-            client, products_table.name, Product, executor=executor
+            products_table.client, products_table.name, Product, executor=executor
         )
         try:
-            yield client, repository
+            yield executor, repository
         finally:
-            client.release()
+            executor.release()
 
 
 @pytest.fixture
-def transactional_peer() -> PhasedStore:
-    return PhasedStore(AUDIT, make(Ledger))
+def cancellation_coordinator() -> tuple[OrderedCommits, PhasedStore]:
+    peer = PhasedStore(AUDIT, make(Ledger))
+    return OrderedCommits({DEFAULT_STORE: DynamoDBUnitOfWorkFactory(), AUDIT: Factory(peer)}), peer
 
 
 @pytest.fixture
-def cancellation_coordinator(transactional_peer: PhasedStore) -> OrderedCommits:
-    return OrderedCommits(
-        {DEFAULT_STORE: DynamoDBUnitOfWorkFactory(), AUDIT: Factory(transactional_peer)}
-    )
+async def interrupted_write(
+    request: pytest.FixtureRequest,
+    gated_write: tuple[WriteCancellationExecutor, DynamoDBRepository[Product, int]],
+    coordinator: OrderedCommits,
+) -> tuple[InvocationScope, asyncio.CancelledError]:
+    executor, repository = gated_write
+    prefix, write = request.param
+    executor.acknowledged_prefix = prefix
+    async with invocation(coordinator) as scope, scope.frame(make(Frame, primary=DEFAULT_STORE)):
+        with pytest.raises(asyncio.CancelledError) as cancelled:
+            await write(repository)
+    return scope, cancelled.value
