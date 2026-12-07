@@ -115,10 +115,10 @@ SQL_FILL_EXPRESSIONS = {
 
 
 @dataclass(slots=True)
-class _Compilation:
-    """Published models and plans for one metadata, assembled in isolated batches."""
+class SqlCompilation:
+    """Compile tables, model mappings and read plans for one SQLAlchemy metadata."""
 
-    metadata: MetaData
+    metadata: MetaData = field(default_factory=MetaData)
     compiled: dict[type, Any] = field(default_factory=dict)
     model_tables: dict[type, Table] = field(default_factory=dict)
     models: dict[str, type] = field(default_factory=dict)
@@ -129,7 +129,7 @@ class _Compilation:
     _compiling: bool = False
 
     @contextmanager
-    def _batch(self) -> Generator[_Compilation, None, None]:
+    def _batch(self) -> Generator[SqlCompilation, None, None]:
         candidate = replace(
             self,
             compiled=self.compiled.copy(),
@@ -155,7 +155,7 @@ class _Compilation:
         finally:
             self._compiling = False
 
-    def _publish(self, candidate: _Compilation) -> None:
+    def _publish(self, candidate: SqlCompilation) -> None:
         self.compiled = candidate.compiled
         self.model_tables = candidate.model_tables
         self.models = candidate.models
@@ -209,13 +209,13 @@ class _Compilation:
                 "lake table with an entry in storage.tables"
             )
         column_fields = declaration.column_fields
-        _refuse_undeclared_column_types(struct_cls, column_fields)
+        self._refuse_undeclared_column_types(struct_cls, column_fields)
         scopes = RowScope(struct_cls).columns()
         boundary = next((scope for scope in scopes if scope.is_boundary), None)
         constraints, composite_columns = self._foreign_key_constraints(
             struct_cls, column_fields, boundary, models_by_table
         )
-        constraints += _declared_constraints(struct_cls, table_name)
+        constraints += self._declared_constraints(struct_cls, table_name)
         partition = ModelConstraints(struct_cls).partition()
         update_fills = declaration.update_fills(struct_cls)
         columns = [
@@ -228,8 +228,8 @@ class _Compilation:
             else {}
         )
         table = Table(table_name, self.metadata, *columns, *constraints, **options)
-        _check_declared_name_lengths(struct_cls, constraints)
-        _check_distinct_names(struct_cls, table)
+        self._check_declared_name_lengths(struct_cls, constraints)
+        self._check_distinct_names(struct_cls, table)
         self.model_tables[struct_cls] = table
         self.models[table.fullname] = struct_cls
         self._register_protection(struct_cls, table, scopes, partition)
@@ -334,7 +334,7 @@ class _Compilation:
         return {
             name: target
             for name, projection in ModelDeclaration(owner).projections.items()
-            if (target := _resolve_loader_model(projection.loader)) is not None
+            if (target := self._resolve_loader_model(projection.loader)) is not None
             and ModelDeclaration(target).persistible_model is not None
         }
 
@@ -407,12 +407,16 @@ class _Compilation:
             return None
         target_boundary = next((s for s in RowScope(target).columns() if s.is_boundary), None)
         if boundary is None:
-            _check_c7(struct_cls, reference.table, target_boundary)
+            if target_boundary is not None:
+                raise InvalidValue(
+                    f"C7: {struct_cls.__name__} is unscoped and cannot reference scoped "
+                    f"{reference.table}"
+                )
             return None
         if target_boundary is None:
-            _check_c9(struct_cls, field.on_delete, target)
+            self._check_c9(struct_cls, field.on_delete, target)
             return None
-        return _composite_fk(
+        return self._composite_fk(
             struct_cls, name, field, boundary, target, target_boundary, reference.column
         )
 
@@ -439,7 +443,7 @@ class _Compilation:
         update_fill: StoreFill | None,
     ) -> Column[Any]:
         column = info.field
-        col_type = _build_sa_column_type(cast(ColumnType, info.column_type))
+        col_type = self._build_sa_column_type(cast(ColumnType, info.column_type))
         if isinstance(col_type, JSON):
             col_type = type(col_type)(none_as_null=True)
         kwargs: dict[str, Any] = {
@@ -497,6 +501,236 @@ class _Compilation:
                 table, schema=schema, scoped=scoped, privileges=declaration.privileges
             )
 
+    def sa_table_for(self, struct_cls: type, name: str) -> Table:
+        """Return a Core ``Table`` named *name* whose columns are those of *struct_cls*.
+
+        Each column has the type :func:`compile_model` gives the field; keys,
+        constraints and defaults are left out, and so is nullability: every column
+        is nullable, since the table is built for inserts and no DDL is issued
+        from it. The table uses this compilation's metadata and has no
+        registered model mapping. Use a fresh compilation for an isolated table.
+
+        Raises:
+            InvalidValue: If a field is undeclared: a ``Decimal``, plain enum,
+                ``Literal`` or other type with no inferred column and no declared one.
+        """
+        column_fields = ModelDeclaration(struct_cls).column_fields
+        self._refuse_undeclared_column_types(struct_cls, column_fields)
+        columns = [
+            Column(
+                field_name,
+                self._build_sa_column_type(cast(ColumnType, info.column_type)),
+                info={COLUMN_TYPE_INFO: info.column_type},
+            )
+            for field_name, info in column_fields.items()
+        ]
+        return Table(name, self.metadata, *columns)
+
+    @staticmethod
+    def _refuse_undeclared_column_types(
+        struct_cls: type, column_fields: Mapping[str, ColumnFieldInfo]
+    ) -> None:
+        """Refuse a field whose column type is neither declared nor inferred.
+
+        Raises:
+            InvalidValue: Naming the model, the field, why no type is inferred and
+                how to declare one.
+        """
+        for name, info in column_fields.items():
+            if info.resolved.is_undeclared:
+                raise InvalidValue(
+                    f"{struct_cls.__name__}.{name}: no column type is inferred from "
+                    f"{info.resolved.reason}; declare it, e.g. "
+                    "`Annotated[Decimal, Numeric(precision=12, scale=2)]` for a Decimal, "
+                    "`ColumnField(String(20))` for an Enum or Literal, "
+                    "`ColumnField(JSON)` to store it as JSON, "
+                    "or store a str, int or Decimal and convert it in the domain"
+                )
+
+    def _build_sa_column_type(self, col_type: ColumnType) -> Any:
+        sa_type_cls = _SA_TYPE_MAP.get(col_type.kind)
+        if sa_type_cls is None:
+            raise InvalidValue(f"Unsupported column type: {col_type.kind}")
+        args = tuple(
+            self._build_sa_column_type(arg) if isinstance(arg, ColumnType) else arg
+            for arg in col_type.args
+        )
+        return sa_type_cls(*args, **dict(col_type.kwargs))
+
+    def _declared_constraints(self, struct_cls: type, table_name: str) -> list[Constraint | Index]:
+        """Keys, indexes and checks declared on the model, in declaration order.
+
+        ``__unique__`` constraints are unnamed, so the metadata's naming convention
+        names them. ``__checks__`` are named by their rule, which a ``ck``
+        convention may use as ``%(constraint_name)s``. Indexes carry a name loom
+        builds; :class:`~sqlalchemy.sql.naming.conv` marks it final so no convention
+        renames it, and :meth:`_check_declared_name_lengths` refuses one over
+        Postgres's limit.
+
+        Alembic's autogenerate does not compare CHECK constraints and does not
+        compare the ``WHERE`` predicate of an index: adding, changing or removing a
+        check on an existing table, and changing a predicate, are written by hand in
+        a revision, and ``check`` does not report them as drift.
+        """
+        ModelKeys.derived_key(struct_cls)
+        constraints: list[Constraint | Index] = [
+            UniqueConstraint(*columns) for columns in ModelConstraints(struct_cls).unique()
+        ]
+        constraints += [
+            Index(
+                conv(f"ix_{table_name}_{'_'.join(columns)}"),
+                *columns,
+                info={_RULE_KEY: ("__indexes__", ", ".join(columns))},
+            )
+            for columns in ModelConstraints(struct_cls).indexes()
+        ]
+        constraints += [
+            self._partial_index_of(table_name, partial)
+            for partial in (
+                *ModelConstraints(struct_cls).partial_unique(),
+                *ModelConstraints(struct_cls).partial_indexes(),
+            )
+        ]
+        constraints += [
+            _check_constraint(rule, expression)
+            for rule, expression in ModelConstraints(struct_cls).checks().items()
+        ]
+        return constraints
+
+    @staticmethod
+    def _partial_index_of(table_name: str, partial: PartialIndex) -> Index:
+        """The index of one ``__partial_unique__`` or ``__partial_indexes__`` rule.
+
+        ``partial.where`` is a Postgres DDL fragment the product declared on its
+        model; other dialects build the index without it. It must be a static
+        literal with no runtime input; loom checks only that it is a non-empty
+        string.
+        """
+        return Index(
+            conv(partial.name_in(table_name)),
+            *partial.columns,
+            unique=partial.kind.is_unique,
+            postgresql_where=text(partial.where),
+            info={_RULE_KEY: (partial.kind, partial.rule)},
+        )
+
+    @staticmethod
+    def _check_declared_name_lengths(
+        struct_cls: type, constraints: list[Constraint | Index]
+    ) -> None:
+        """Refuse a declared check or index whose final name Postgres would truncate.
+
+        SQLAlchemy would raise only when emitting DDL for a plain name, and would
+        shorten a final (``conv``) name with a hash; both are refused here instead.
+        """
+        for constraint in constraints:
+            declared = constraint.info.get(_RULE_KEY)
+            if declared is None:
+                continue
+            name = str(constraint.name)
+            if len(name.encode()) > MAX_IDENTIFIER_LENGTH:
+                raise InvalidValue(
+                    f"{struct_cls.__name__}: {_declaration(*declared)} is named {name!r}, "
+                    f"longer than the {MAX_IDENTIFIER_LENGTH} bytes Postgres keeps; shorten it"
+                )
+
+    @staticmethod
+    def _check_distinct_names(struct_cls: type, table: Table) -> None:
+        """Refuse a table where two constraints or indexes resolve to the same name.
+
+        Postgres would reject the second one at DDL time. When both come from a
+        model declaration the message names the two; when a foreign key is one of
+        them it recommends ``fk_%(table_name)s_%(column_0_N_name)s``, since every
+        composite FK of a scoped table starts with the boundary column.
+        """
+        seen: dict[str, Constraint | Index] = {}
+        items: list[Constraint | Index] = [*table.constraints, *table.indexes]
+        for item in items:
+            if item.name is None:
+                continue
+            name = str(item.name)
+            first = seen.setdefault(name, item)
+            if first is item:
+                continue
+            clash = (first, item)
+            rules = [rule for side in clash if (rule := side.info.get(_RULE_KEY)) is not None]
+            sides = ""
+            if len(rules) == len(clash):
+                declarations = sorted(_declaration(attr, label) for attr, label in rules)
+                sides = f", from {' and '.join(declarations)}"
+            hint = ""
+            if any(isinstance(side, ForeignKeyConstraint) for side in clash):
+                hint = ", for FKs with fk_%(table_name)s_%(column_0_N_name)s"
+            raise InvalidValue(
+                f"{struct_cls.__name__}: table {table.name} has two constraints or indexes named "
+                f"{name!r}{sides}; name them apart{hint}"
+            )
+
+    @staticmethod
+    def _check_c9(struct_cls: type, action: OnDelete | None, target: type) -> None:
+        if action is not None and action not in (OnDelete.RESTRICT, OnDelete.NO_ACTION):
+            raise InvalidValue(f"C9: {struct_cls.__name__} references a global table with {action}")
+        for group, privileges in ModelDeclaration(target).privileges.items():
+            if privileges & {Privilege.UPDATE, Privilege.DELETE}:
+                raise InvalidValue(
+                    f"C9: {struct_cls.__name__} references {target.__name__}, "
+                    f"writable by group {group}"
+                )
+
+    def _composite_fk(
+        self,
+        struct_cls: type,
+        column: str,
+        column_field: Field,
+        boundary: ScopeColumn,
+        target: type,
+        target_boundary: ScopeColumn,
+        ref: str,
+    ) -> ForeignKeyConstraint:
+        action = column_field.on_delete
+        if action in (OnDelete.SET_NULL, OnDelete.SET_DEFAULT):
+            raise InvalidValue(f"C6: {struct_cls.__name__}.{column} cannot use {action}")
+        if target_boundary.scope != boundary.scope:
+            raise InvalidValue(
+                f"C6: {struct_cls.__name__}.{column} references a table scoped by "
+                f"{target_boundary.scope!r}, not {boundary.scope!r}"
+            )
+        self._check_c6_target_key(struct_cls, column, target, target_boundary.column, ref)
+        target_table = ModelDeclaration(target).table_name
+        return ForeignKeyConstraint(
+            [boundary.column, column],
+            [f"{target_table}.{target_boundary.column}", f"{target_table}.{ref}"],
+            ondelete=action.value if action is not None else None,
+        )
+
+    @staticmethod
+    def _check_c6_target_key(
+        struct_cls: type, column: str, target: type, target_boundary: str, ref: str
+    ) -> None:
+        fields = ModelDeclaration(target).column_fields
+        keys = [tuple(name for name, info in fields.items() if info.field.primary_key)]
+        keys += list(ModelConstraints(target).unique())
+        if not any({target_boundary, ref} == set(key) for key in keys):
+            raise InvalidValue(
+                f"C6: {struct_cls.__name__}.{column} needs a key on "
+                f"({target_boundary}, {ref}) in {target.__name__}"
+            )
+
+    @staticmethod
+    def _resolve_loader_model(loader: Any) -> type | None:
+        """Extract the concrete model type from a public loader descriptor.
+
+        Returns ``None`` for custom loaders: only a registered descriptor declares a
+        ``model`` the compiler may follow.  Both direct references
+        (``CountLoader(model=Note)``) and lambda-wrapped forward references
+        (``CountLoader(model=lambda: Note)``) are accepted.
+        """
+        from loom.core.projection.loaders import resolve_model_reference
+
+        if not is_projection_descriptor(loader):
+            return None
+        return resolve_model_reference(loader.model)
+
 
 _COMPILATION_KEY = "loom.compilation"
 _RULE_KEY = "loom.rule"
@@ -511,16 +745,16 @@ class _Keep(Enum):
 _KEEP_CONVENTION: Final = _Keep.CONVENTION
 
 
-_shared = _Compilation(MetaData())
+_shared = SqlCompilation()
 
 
-def _compilation_for(metadata: MetaData | None) -> _Compilation:
+def _compilation_for(metadata: MetaData | None) -> SqlCompilation:
     if metadata is None or metadata is _shared.metadata:
         return _shared
     existing = metadata.info.get(_COMPILATION_KEY)
     if existing is None:
-        existing = metadata.info[_COMPILATION_KEY] = _Compilation(metadata)
-    return cast(_Compilation, existing)
+        existing = metadata.info[_COMPILATION_KEY] = SqlCompilation(metadata)
+    return cast(SqlCompilation, existing)
 
 
 def scoped_tables(metadata: MetaData | None = None) -> ScopedTables:
@@ -533,16 +767,6 @@ def audited_tables(metadata: MetaData | None = None) -> AuditedTables:
     return dict(_compilation_for(metadata).audited)
 
 
-def _build_sa_column_type(col_type: ColumnType) -> Any:
-    sa_type_cls = _SA_TYPE_MAP.get(col_type.kind)
-    if sa_type_cls is None:
-        raise InvalidValue(f"Unsupported column type: {col_type.kind}")
-    args = tuple(
-        _build_sa_column_type(arg) if isinstance(arg, ColumnType) else arg for arg in col_type.args
-    )
-    return sa_type_cls(*args, **dict(col_type.kwargs))
-
-
 def compile_model(struct_cls: type, *, metadata: MetaData | None = None) -> Any:
     """Map a Loom model's columns as a SQLAlchemy declarative class.
 
@@ -552,147 +776,11 @@ def compile_model(struct_cls: type, *, metadata: MetaData | None = None) -> Any:
     return _compilation_for(metadata).compile_model(struct_cls)
 
 
-def _refuse_undeclared_column_types(
-    struct_cls: type, column_fields: Mapping[str, ColumnFieldInfo]
-) -> None:
-    """Refuse a field whose column type is neither declared nor inferred.
-
-    Raises:
-        InvalidValue: Naming the model, the field, why no type is inferred and
-            how to declare one.
-    """
-    for name, info in column_fields.items():
-        if info.resolved.is_undeclared:
-            raise InvalidValue(
-                f"{struct_cls.__name__}.{name}: no column type is inferred from "
-                f"{info.resolved.reason}; declare it, e.g. "
-                "`Annotated[Decimal, Numeric(precision=12, scale=2)]` for a Decimal, "
-                "`ColumnField(String(20))` for an Enum or Literal, `ColumnField(JSON)` to store "
-                "it as JSON, or store a str, int or Decimal and convert it in the domain"
-            )
-
-
-def sa_table_for(struct_cls: type, name: str) -> Table:
-    """Return a Core ``Table`` named *name* whose columns are those of *struct_cls*.
-
-    Each column has the type :func:`compile_model` gives the field; keys,
-    constraints and defaults are left out, and so is nullability: every column
-    is nullable, since the table is built for inserts and no DDL is issued
-    from it. The table is bound to a fresh ``MetaData`` and registered
-    nowhere.
-
-    Raises:
-        InvalidValue: If a field is undeclared: a ``Decimal``, plain enum,
-            ``Literal`` or other type with no inferred column and no declared one.
-    """
-    column_fields = ModelDeclaration(struct_cls).column_fields
-    _refuse_undeclared_column_types(struct_cls, column_fields)
-    columns = [
-        Column(
-            field_name,
-            _build_sa_column_type(cast(ColumnType, info.column_type)),
-            info={COLUMN_TYPE_INFO: info.column_type},
-        )
-        for field_name, info in column_fields.items()
-    ]
-    return Table(name, MetaData(), *columns)
-
-
-def _declared_constraints(struct_cls: type, table_name: str) -> list[Constraint | Index]:
-    """Keys, indexes and checks declared on the model, in declaration order.
-
-    ``__unique__`` constraints are unnamed, so the metadata's naming convention
-    names them. ``__checks__`` are named by their rule, which a ``ck``
-    convention may use as ``%(constraint_name)s``. Indexes carry a name loom
-    builds; :class:`~sqlalchemy.sql.naming.conv` marks it final so no convention
-    renames it, and :func:`_check_declared_name_lengths` refuses one over
-    Postgres's limit.
-
-    Alembic's autogenerate does not compare CHECK constraints and does not
-    compare the ``WHERE`` predicate of an index: adding, changing or removing a
-    check on an existing table, and changing a predicate, are written by hand in
-    a revision, and ``check`` does not report them as drift.
-    """
-    ModelKeys.derived_key(struct_cls)
-    constraints: list[Constraint | Index] = [
-        UniqueConstraint(*columns) for columns in ModelConstraints(struct_cls).unique()
-    ]
-    constraints += [
-        Index(
-            conv(f"ix_{table_name}_{'_'.join(columns)}"),
-            *columns,
-            info={_RULE_KEY: ("__indexes__", ", ".join(columns))},
-        )
-        for columns in ModelConstraints(struct_cls).indexes()
-    ]
-    constraints += [
-        _partial_index_of(table_name, partial)
-        for partial in (
-            *ModelConstraints(struct_cls).partial_unique(),
-            *ModelConstraints(struct_cls).partial_indexes(),
-        )
-    ]
-    constraints += [
-        _check_constraint(rule, expression)
-        for rule, expression in ModelConstraints(struct_cls).checks().items()
-    ]
-    return constraints
-
-
-def _check_distinct_names(struct_cls: type, table: Table) -> None:
-    """Refuse a table where two constraints or indexes resolve to the same name.
-
-    Postgres would reject the second one at DDL time. When both come from a
-    model declaration the message names the two; when a foreign key is one of
-    them it recommends ``fk_%(table_name)s_%(column_0_N_name)s``, since every
-    composite FK of a scoped table starts with the boundary column.
-    """
-    seen: dict[str, Constraint | Index] = {}
-    items: list[Constraint | Index] = [*table.constraints, *table.indexes]
-    for item in items:
-        if item.name is None:
-            continue
-        name = str(item.name)
-        first = seen.setdefault(name, item)
-        if first is item:
-            continue
-        clash = (first, item)
-        rules = [rule for side in clash if (rule := side.info.get(_RULE_KEY)) is not None]
-        sides = ""
-        if len(rules) == len(clash):
-            declarations = sorted(_declaration(attr, label) for attr, label in rules)
-            sides = f", from {' and '.join(declarations)}"
-        hint = ""
-        if any(isinstance(side, ForeignKeyConstraint) for side in clash):
-            hint = ", for FKs with fk_%(table_name)s_%(column_0_N_name)s"
-        raise InvalidValue(
-            f"{struct_cls.__name__}: table {table.name} has two constraints or indexes named "
-            f"{name!r}{sides}; name them apart{hint}"
-        )
-
-
 def _declaration(attr: str, label: str) -> str:
     """How messages name a declaration: ``__indexes__ (a, b)``, else ``<attr> rule 'x'``."""
     if attr == "__indexes__":
         return f"{attr} ({label})"
     return f"{attr} rule {label!r}"
-
-
-def _partial_index_of(table_name: str, partial: PartialIndex) -> Index:
-    """The index of one ``__partial_unique__`` or ``__partial_indexes__`` rule.
-
-    ``partial.where`` is a Postgres DDL fragment the product declared on its
-    model; other dialects build the index without it. It must be a static
-    literal with no runtime input; loom checks only that it is a non-empty
-    string.
-    """
-    return Index(
-        conv(partial.name_in(table_name)),
-        *partial.columns,
-        unique=partial.kind.is_unique,
-        postgresql_where=text(partial.where),
-        info={_RULE_KEY: (partial.kind, partial.rule)},
-    )
 
 
 def _check_constraint(rule: str, expression: str) -> CheckConstraint:
@@ -703,95 +791,6 @@ def _check_constraint(rule: str, expression: str) -> CheckConstraint:
     non-empty string.
     """
     return CheckConstraint(expression, name=rule, info={_RULE_KEY: ("__checks__", rule)})
-
-
-def _check_declared_name_lengths(struct_cls: type, constraints: list[Constraint | Index]) -> None:
-    """Refuse a declared check or index whose final name Postgres would truncate.
-
-    SQLAlchemy would raise only when emitting DDL for a plain name, and would
-    shorten a final (``conv``) name with a hash; both are refused here instead.
-    """
-    for constraint in constraints:
-        declared = constraint.info.get(_RULE_KEY)
-        if declared is None:
-            continue
-        name = str(constraint.name)
-        if len(name.encode()) > MAX_IDENTIFIER_LENGTH:
-            raise InvalidValue(
-                f"{struct_cls.__name__}: {_declaration(*declared)} is named {name!r}, longer than "
-                f"the {MAX_IDENTIFIER_LENGTH} bytes Postgres keeps; shorten it"
-            )
-
-
-def _check_c7(struct_cls: type, target_table: str, target_boundary: ScopeColumn | None) -> None:
-    if target_boundary is not None:
-        raise InvalidValue(
-            f"C7: {struct_cls.__name__} is unscoped and cannot reference scoped {target_table}"
-        )
-
-
-def _check_c9(struct_cls: type, action: OnDelete | None, target: type) -> None:
-    if action is not None and action not in (OnDelete.RESTRICT, OnDelete.NO_ACTION):
-        raise InvalidValue(f"C9: {struct_cls.__name__} references a global table with {action}")
-    for group, privileges in ModelDeclaration(target).privileges.items():
-        if privileges & {Privilege.UPDATE, Privilege.DELETE}:
-            raise InvalidValue(
-                f"C9: {struct_cls.__name__} references {target.__name__}, writable by group {group}"
-            )
-
-
-def _composite_fk(
-    struct_cls: type,
-    column: str,
-    column_field: Field,
-    boundary: ScopeColumn,
-    target: type,
-    target_boundary: ScopeColumn,
-    ref: str,
-) -> ForeignKeyConstraint:
-    action = column_field.on_delete
-    if action in (OnDelete.SET_NULL, OnDelete.SET_DEFAULT):
-        raise InvalidValue(f"C6: {struct_cls.__name__}.{column} cannot use {action}")
-    if target_boundary.scope != boundary.scope:
-        raise InvalidValue(
-            f"C6: {struct_cls.__name__}.{column} references a table scoped by "
-            f"{target_boundary.scope!r}, not {boundary.scope!r}"
-        )
-    _check_c6_target_key(struct_cls, column, target, target_boundary.column, ref)
-    target_table = ModelDeclaration(target).table_name
-    return ForeignKeyConstraint(
-        [boundary.column, column],
-        [f"{target_table}.{target_boundary.column}", f"{target_table}.{ref}"],
-        ondelete=action.value if action is not None else None,
-    )
-
-
-def _check_c6_target_key(
-    struct_cls: type, column: str, target: type, target_boundary: str, ref: str
-) -> None:
-    fields = ModelDeclaration(target).column_fields
-    keys = [tuple(name for name, info in fields.items() if info.field.primary_key)]
-    keys += list(ModelConstraints(target).unique())
-    if not any({target_boundary, ref} == set(key) for key in keys):
-        raise InvalidValue(
-            f"C6: {struct_cls.__name__}.{column} needs a key on "
-            f"({target_boundary}, {ref}) in {target.__name__}"
-        )
-
-
-def _resolve_loader_model(loader: Any) -> type | None:
-    """Extract the concrete model type from a public loader descriptor.
-
-    Returns ``None`` for custom loaders: only a registered descriptor declares a
-    ``model`` the compiler may follow.  Both direct references
-    (``CountLoader(model=Note)``) and lambda-wrapped forward references
-    (``CountLoader(model=lambda: Note)``) are accepted.
-    """
-    from loom.core.projection.loaders import is_projection_descriptor, resolve_model_reference
-
-    if not is_projection_descriptor(loader):
-        return None
-    return resolve_model_reference(loader.model)
 
 
 def _topological_sort(
@@ -806,23 +805,6 @@ def _topological_sort(
     ``compile_model`` is idempotent and relationships are resolved after all
     models are registered.
     """
-    in_degree, dependents = _dependency_graph(models, deps)
-    result = _release_in_dependency_order(models, in_degree, dependents)
-    processed = set(result)
-    result.extend(m for m in models if m not in processed)
-    return result
-
-
-def _dependency_graph(
-    models: list[type],
-    deps: dict[type, frozenset[type]],
-) -> tuple[dict[type, int], dict[type, list[type]]]:
-    """Index the dependency edges that stay within *models*.
-
-    Returns:
-        ``in_degree[m]``: how many of ``m``'s deps are in *models*, and
-        ``dependents[dep]``: the models depending on ``dep``, in input order.
-    """
     model_set = set(models)
     in_degree: dict[type, int] = dict.fromkeys(models, 0)
     dependents: dict[type, list[type]] = {m: [] for m in models}
@@ -831,15 +813,7 @@ def _dependency_graph(
             if dep in model_set:
                 in_degree[m] += 1
                 dependents[dep].append(m)
-    return in_degree, dependents
 
-
-def _release_in_dependency_order(
-    models: list[type],
-    in_degree: dict[type, int],
-    dependents: dict[type, list[type]],
-) -> list[type]:
-    """Run Kahn's BFS, consuming *in_degree*; models left in a cycle are omitted."""
     queue: deque[type] = deque(m for m in models if in_degree[m] == 0)
     result: list[type] = []
     while queue:
@@ -849,6 +823,8 @@ def _release_in_dependency_order(
             in_degree[dependent] -= 1
             if in_degree[dependent] == 0:
                 queue.append(dependent)
+    processed = set(result)
+    result.extend(m for m in models if m not in processed)
     return result
 
 

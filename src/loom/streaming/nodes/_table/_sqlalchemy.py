@@ -13,7 +13,7 @@ from sqlalchemy import insert as _sa_insert
 
 from loom.core.async_bridge import AsyncBridge
 from loom.core.log_names import LogField
-from loom.stores.sqlalchemy.schema import sa_table_for
+from loom.stores.sqlalchemy.schema import SqlCompilation
 from loom.stores.sqlalchemy.values import to_column_row
 from loom.streaming.event import StreamingEvent, StreamingKey
 from loom.streaming.nodes._table.common import (
@@ -54,7 +54,7 @@ class _SQLAlchemyTablePartition:
     ) -> None:
         self._bridge = bridge
         self._session_manager = session_manager
-        self._table = sa_table_for(payload_type, settings.table)
+        self._table = SqlCompilation().sa_table_for(payload_type, settings.table)
         self._chunk_size = settings.chunk_size
         self._buffer_policy = settings.buffer_policy
         self._buffer: deque[tuple[dict[str, Any], int]] = deque()

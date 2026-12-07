@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import RelationshipProperty
 
     from loom.core.model.relation import Relation
-    from loom.stores.sqlalchemy.schema import _Compilation
+    from loom.stores.sqlalchemy.schema import SqlCompilation
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +45,7 @@ class _RelationJoin:
 class RelationResolver:
     """Resolve one declared relation within one SQLAlchemy compilation."""
 
-    compilation: _Compilation
+    compilation: SqlCompilation
     owner: type
     name: str
     relation: Relation

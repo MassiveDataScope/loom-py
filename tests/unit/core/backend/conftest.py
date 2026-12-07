@@ -23,7 +23,7 @@ from loom.stores.sqlalchemy.core_model import CoreModel
 from loom.stores.sqlalchemy.relations import RelationResolver
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import (
-    _Compilation,
+    SqlCompilation,
     compile_all,
     compile_model,
     get_compiled_core,
@@ -317,7 +317,7 @@ def approver_relations() -> tuple[RelationResolver, ...]:
     request = compile_model(_doubles.Request).__table__
     request.append_constraint(ForeignKeyConstraint(["approver_id"], ["customers.alternate_id"]))
     compilation = make(
-        _Compilation,
+        SqlCompilation,
         metadata=get_metadata(),
         model_tables={
             _doubles.Customer: customer,

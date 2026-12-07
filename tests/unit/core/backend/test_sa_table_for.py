@@ -15,7 +15,7 @@ from sqlalchemy.dialects import postgresql
 from loom.core.model import BaseModel, ColumnField, LoomStruct, Numeric, String
 from loom.core.model.enums import Cardinality
 from loom.core.model.relation import RelationField
-from loom.stores.sqlalchemy.schema import compile_model, get_compiled, sa_table_for
+from loom.stores.sqlalchemy.schema import SqlCompilation, compile_model, get_compiled
 
 
 class AcmeTableShade(StrEnum):
@@ -47,14 +47,14 @@ class _Meter(BaseModel):
     )
 
 
-def _ddl_types(columns: Any) -> dict[str, str]:
-    dialect = postgresql.dialect()
-    return {column.name: column.type.compile(dialect=dialect) for column in columns}
-
-
 class TestSaTableColumns:
+    @staticmethod
+    def _ddl_types(columns: Any) -> dict[str, str]:
+        dialect = postgresql.dialect()
+        return {column.name: column.type.compile(dialect=dialect) for column in columns}
+
     def test_the_columns_are_the_column_fields_in_order_with_compile_model_types(self) -> None:
-        table = sa_table_for(_Meter, "meters")
+        table = SqlCompilation().sa_table_for(_Meter, "meters")
         compiled = compile_model(_Meter, metadata=MetaData()).__table__
 
         assert table.name == "meters"
@@ -68,10 +68,10 @@ class TestSaTableColumns:
             "blob",
             "owner_id",
         ]
-        assert _ddl_types(table.columns) == _ddl_types(compiled.columns)
+        assert self._ddl_types(table.columns) == self._ddl_types(compiled.columns)
 
     def test_keys_constraints_defaults_and_nullability_are_not_carried(self) -> None:
-        table = sa_table_for(_Meter, "meters")
+        table = SqlCompilation().sa_table_for(_Meter, "meters")
         compiled = compile_model(_Meter, metadata=MetaData()).__table__
 
         assert not compiled.c.owner_id.nullable
@@ -87,8 +87,8 @@ class TestSaTableColumns:
         class _Plain(msgspec.Struct):
             reading_id: int
 
-        first = sa_table_for(_Plain, "readings")
-        second = sa_table_for(_Plain, "readings")
+        first = SqlCompilation().sa_table_for(_Plain, "readings")
+        second = SqlCompilation().sa_table_for(_Plain, "readings")
 
         assert first.metadata is not second.metadata
         assert list(first.metadata.tables) == ["readings"]
@@ -121,4 +121,4 @@ class TestSaTableUndeclaredFields:
         self, struct_cls: type[Any], field: str
     ) -> None:
         with pytest.raises(ValueError, match=rf"^{field}: no column type is inferred"):
-            sa_table_for(struct_cls, "t")
+            SqlCompilation().sa_table_for(struct_cls, "t")
