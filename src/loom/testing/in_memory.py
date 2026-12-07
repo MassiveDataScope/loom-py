@@ -22,15 +22,14 @@ Usage::
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime
+from itertools import count, repeat
 from typing import Any, Generic, TypeVar
 
 import msgspec
 
 from loom.core.errors import Conflict, InvalidValue
-from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.model.keys import PrimaryKey
@@ -53,7 +52,7 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.record import (
-    UTC_NOW,
+    CLIENT_FILL_GENERATORS,
     RecordLayout,
     RecordWrite,
     RecordWrites,
@@ -116,7 +115,7 @@ class InMemoryRepository(
         entity_type: type[T],
         *,
         creator: Callable[[Any, int], T] | None = None,
-        clock: Callable[[], datetime] = UTC_NOW,
+        generators: Mapping[StoreFill, Callable[[], Any]] = CLIENT_FILL_GENERATORS,
     ) -> None:
         self._entity_type = entity_type
         business_key = ModelKeys.business_key(entity_type)
@@ -124,7 +123,9 @@ class InMemoryRepository(
         self._creator = creator
         self._writes = RecordWrites(
             entity_type,
-            WriteCapabilities(clock=clock, sequence=True),
+            WriteCapabilities(
+                {**CLIENT_FILL_GENERATORS, **generators, StoreFill.GENERATED_ID: None}
+            ),
         )
         self._key: PrimaryKey = self._writes.schema.primary_key
         self._store: dict[tuple[Any, ...], T] = {}
@@ -234,9 +235,8 @@ class InMemoryRepository(
             return None
         if write.is_empty:
             return entity
-        updated = to_struct(
-            self._entity_type,
-            {
+        updated = self._entity_type(
+            **{
                 **RecordLayout.from_struct(type(entity)).to_values(entity),
                 **self._writes.materialize(write),
             },
@@ -296,37 +296,30 @@ class InMemoryRepository(
             for i, entity in enumerate(entities)
         ]
 
-    def _reserve_id(self) -> int:
-        value = self._next_id
-        self._next_id += 1
-        return value
-
     def _build_entities(self, items: Sequence[Any]) -> list[T]:
+        sequence = count(self._next_id)
         creator = self._creator
-        if creator is not None:
+        if creator is None:
+            writes = [self._writes.creation(item) for item in items]
+            entities = [self._materialize_entity(write, sequence) for write in writes]
+        else:
             for item in items:
-                self._writes.refuse_read_only(item)
+                if isinstance(item, (msgspec.Struct, Mapping)):
+                    self._writes.schema.refuse_read_only(item)
             entities = []
             for item in items:
-                reserved = self._reserve_id()
+                reserved = next(sequence)
                 write = self._writes.creation(creator(item, reserved))
-                entities.append(self._materialize_entity(write, reserved))
-            return entities
+                entities.append(self._materialize_entity(write, repeat(reserved)))
+        self._next_id = next(sequence)
+        return entities
 
-        writes = [self._writes.creation(item) for item in items]
-        sequence_start = self._next_id
-        try:
-            return [self._materialize_entity(write) for write in writes]
-        except Exception:
-            self._next_id = sequence_start
-            raise
-
-    def _materialize_entity(self, write: RecordWrite, reserved: int | None = None) -> T:
+    def _materialize_entity(self, write: RecordWrite, sequence: Iterator[int]) -> T:
         values = dict(self._writes.materialize(write))
         for name, fill in write.store_fills.items():
             if fill is StoreFill.GENERATED_ID:
-                values[name] = self._reserve_id() if reserved is None else reserved
-        return to_struct(self._entity_type, values)
+                values[name] = next(sequence)
+        return self._entity_type(**values)
 
     def _business_key_of(self, entity: T) -> tuple[Any, ...]:
         return tuple(getattr(entity, name) for name in self._business_key_fields)

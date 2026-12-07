@@ -177,6 +177,7 @@ class FieldSource:
     encode_name: str
     annotation: Any
     default: Any
+    default_factory: Any = msgspec.NODEFAULT
 
     def declaration(self, declared: ColumnFieldSpec | None = None) -> FieldDeclaration:
         """The column type and ``Field`` this field declares, before any inference.
@@ -468,7 +469,9 @@ class AnnotatedClass:
         """
         if issubclass(target, msgspec.Struct):
             return tuple(
-                FieldSource(info.name, info.encode_name, info.type, info.default)
+                FieldSource(
+                    info.name, info.encode_name, info.type, info.default, info.default_factory
+                )
                 for info in msgspec.structs.fields(target)
             )
         hints = get_type_hints(target, include_extras=True)

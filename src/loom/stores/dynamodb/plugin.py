@@ -15,6 +15,7 @@ from loom.core.connections.aws import AwsClientConfig
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogEvent, LogKey
 from loom.core.model import BaseModel
+from loom.core.model.introspection import ModelKeys
 from loom.core.stores.catalog import MODELS_ONLY, StoreCapabilities, StoreSpec
 from loom.core.stores.plugin import StoreWiring
 from loom.core.stores.profile import StorePluginContext
@@ -130,7 +131,7 @@ class DynamoDBStorePlugin:
 def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
     """Reject, naming the model, any business key DynamoDB cannot keep unique."""
     for model in models:
-        DynamoDBRepository.refuse_business_key_without_hash(model)
+        ModelKeys.require_hashed_business_key(model, backend="DynamoDB")
 
 
 class _ReopenableThreads(Executor):

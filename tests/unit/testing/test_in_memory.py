@@ -10,7 +10,7 @@ import msgspec
 import pytest
 from msgspec import UnsetType
 
-from loom.core.errors import InvalidUse
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.model import (
     BaseModel,
     Cardinality,
@@ -365,6 +365,15 @@ class TestGeneratedSequence:
         repository = InMemoryRepository(Widget)
         with pytest.raises(InvalidUse, match="unknown write fields"):
             await repository.create_many([{"name": "valid"}, {"unknown": "invalid"}])
+
+        assert (await repository.create({"name": "next"})).id == 1
+
+    async def test_invalid_creator_batch_keeps_the_sequence(self) -> None:
+        repository = InMemoryRepository(
+            Widget, creator=lambda command, number: make(Widget, id=number, **command)
+        )
+        with pytest.raises(InvalidValue, match="Expected `str`, got `int`"):
+            await repository.create_many([{"name": "valid"}, {"name": 17}])
 
         assert (await repository.create({"name": "next"})).id == 1
 

@@ -5,19 +5,16 @@ from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from functools import partial
 from inspect import getattr_static
 from itertools import chain
 from typing import Any, Final, cast
 
-import msgspec
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
     Column,
-    Connection,
     Constraint,
     Date,
     DateTime,
@@ -36,9 +33,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     Uuid,
-    event,
     func,
-    null,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY
@@ -46,7 +41,6 @@ from sqlalchemy.dialects.postgresql import INET as PG_INET
 from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB
 from sqlalchemy.dialects.postgresql import TSVECTOR as PG_TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.orm import Mapper
 from sqlalchemy.orm import registry as sa_registry
 from sqlalchemy.sql.naming import conv
 from sqlalchemy.sql.schema import DEFAULT_NAMING_CONVENTION
@@ -113,7 +107,7 @@ _SA_TYPE_MAP: dict[ColumnKind, Callable[..., Any]] = {
 }
 
 
-_SERVER_DEFAULT_MAP = {
+SQL_FILL_EXPRESSIONS = {
     StoreFill.NOW: func.now,
 }
 
@@ -221,8 +215,10 @@ class _Compilation:
         )
         constraints += _declared_constraints(struct_cls, table_name)
         partition = ModelConstraints(struct_cls).partition()
+        update_fills = declaration.update_fills(struct_cls)
         columns = [
-            self._column(name, info, composite_columns) for name, info in column_fields.items()
+            self._column(name, info, composite_columns, update_fills.get(name))
+            for name, info in column_fields.items()
         ]
         options: dict[str, Any] = (
             {"postgresql_partition_by": f"RANGE ({partition.column})"}
@@ -302,28 +298,9 @@ class _Compilation:
                 {"__table__": table, "__tablename__": table.name, "__struct_cls__": cls},
             )
             self.compiled[cls] = mapped
-            nullable_defaults = tuple(
-                column.key
-                for column in table.columns
-                if column.nullable
-                and (column.default is not None or column.server_default is not None)
-            )
-            if nullable_defaults:
-                event.listen(
-                    mapped, "before_insert", partial(self._bind_explicit_nulls, nullable_defaults)
-                )
         for cls, relations in steps.items():
             self._attach_relations(cls, relations)
         registry.configure(cascade=True)
-
-    @staticmethod
-    def _bind_explicit_nulls(
-        names: tuple[str, ...], _mapper: Mapper[Any], _connection: Connection, target: Any
-    ) -> None:
-        """Bind an explicit None as SQL NULL when the ORM would apply a column default."""
-        for name in names:
-            if vars(target).get(name, msgspec.UNSET) is None:
-                setattr(target, name, null())
 
     def _compile_dependencies(self, roots: tuple[type, ...]) -> dict[type, dict[str, type]]:
         """Find named relation and projection edges in discovery order."""
@@ -452,7 +429,13 @@ class _Compilation:
 
         self.core[struct_cls] = core_model
 
-    def _column(self, name: str, info: ColumnFieldInfo, composite_columns: set[str]) -> Column[Any]:
+    def _column(
+        self,
+        name: str,
+        info: ColumnFieldInfo,
+        composite_columns: set[str],
+        update_fill: StoreFill | None,
+    ) -> Column[Any]:
         column = info.field
         col_type = _build_sa_column_type(cast(ColumnType, info.column_type))
         if isinstance(col_type, JSON):
@@ -468,15 +451,13 @@ class _Compilation:
             kwargs["unique"] = True
         if column.index:
             kwargs["index"] = True
-        if column.default not in (None, msgspec.UNSET):
-            kwargs["default"] = column.default
         fill = column.fill_on_create
-        if fill is not None and (factory := _SERVER_DEFAULT_MAP.get(fill)) is not None:
+        if fill is not None and (factory := SQL_FILL_EXPRESSIONS.get(fill)) is not None:
             kwargs["server_default"] = factory()
-        if column.fill_on_update is StoreFill.NOW:
-            now = func.now()
-            kwargs["onupdate"] = now
-            kwargs["server_onupdate"] = now
+        if update_fill is not None:
+            expression = SQL_FILL_EXPRESSIONS[update_fill]()
+            kwargs["onupdate"] = expression
+            kwargs["server_onupdate"] = expression
         if column.foreign_key is None or name in composite_columns:
             return Column(name, col_type, **kwargs)
         on_delete = None if column.on_delete is None else column.on_delete.value

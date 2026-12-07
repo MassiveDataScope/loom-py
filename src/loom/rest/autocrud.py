@@ -151,11 +151,12 @@ class GeneratedCrud:
             A ``Command`` subclass named ``{ModelName}UpdateInput``.
         """
         model = self._model
-        patch_type = WriteSchema.of(model).patch_type
-        hints = get_type_hints(patch_type)
+        schema = WriteSchema.of(model)
+        hints = get_type_hints(schema.patch_type)
         field_defs = [
             (field.name, hints[field.name], field.default)
-            for field in msgspec.structs.fields(patch_type)
+            for field in msgspec.structs.fields(schema.patch_type)
+            if field.name not in schema.primary_key.names
         ]
         return Command.define(f"{model.__name__}UpdateInput", field_defs, module=__name__)
 

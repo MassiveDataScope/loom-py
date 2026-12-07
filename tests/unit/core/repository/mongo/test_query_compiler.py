@@ -6,12 +6,14 @@ from uuid import UUID
 
 import msgspec
 import pytest
+from bson import ObjectId
 
 from loom.core.errors import UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import Cursor, FilterGroup, FilterOp, FilterSpec, SortSpec
 from loom.core.stores.repository.query_compiler import QueryCompiler
 from loom.stores.mongo.query_compiler import MongoFilter, MongoQueryCompiler, MongoSort
+from loom.testing import make
 
 from .doubles import Article
 
@@ -171,6 +173,17 @@ class TestOperators:
 
 
 class TestStorageValues:
+    def test_native_object_id_in_filter_keeps_its_identity(
+        self, ledger: MongoQueryCompiler
+    ) -> None:
+        value = ObjectId("65a000000000000000000001")
+
+        query = ledger.compile_filter(
+            _single(make(FilterSpec, field="ref", op=FilterOp.EQ, value=value))
+        )
+
+        assert query["$and"][0]["ref"]["$eq"] is value
+
     """Filter values take the form the document stores (FR: same conversion as writes)."""
 
     @pytest.mark.parametrize(

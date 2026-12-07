@@ -38,6 +38,7 @@ from pymongo.results import DeleteResult, InsertManyResult, InsertOneResult
 
 from loom.core.errors import Conflict
 from loom.core.model.convert import to_struct
+from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.types import ColumnKind
 from loom.core.stores.repository import (
@@ -67,7 +68,7 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.cursor import require_cursor_sort
 from loom.core.stores.repository.record import (
-    UTC_NOW,
+    CLIENT_FILL_GENERATORS,
     RecordWrite,
     RecordWrites,
     WriteCapabilities,
@@ -75,6 +76,7 @@ from loom.core.stores.repository.record import (
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.ids import IdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.query_compiler import MongoFilter, MongoQueryCompiler, MongoSort
+from loom.stores.mongo.values import MONGO_VALUES
 
 Document = dict[str, Any]
 SessionProvider = Callable[[bool], AsyncClientSession | None]
@@ -210,7 +212,7 @@ class MongoRepository(
         session_provider: SessionProvider = _no_session,
         *,
         cursor_codec: CursorCodec,
-        clock: Callable[[], datetime] = UTC_NOW,
+        generators: Mapping[StoreFill, Callable[[], Any]] = CLIENT_FILL_GENERATORS,
     ) -> None:
         self._model = model
         self._cursor_codec = cursor_codec
@@ -223,7 +225,10 @@ class MongoRepository(
         column_fields = ModelDeclaration(model).column_fields
         self._writes = RecordWrites(
             model,
-            WriteCapabilities(clock=clock, object_id=ObjectId, key_fills=self._ids.fills),
+            WriteCapabilities(
+                {**CLIENT_FILL_GENERATORS, StoreFill.OBJECT_ID: ObjectId, **generators},
+                self._ids.fills,
+            ),
         )
         self._column_fields = frozenset(column_fields)
         self._cursor_columns = ModelDeclaration(model).column_annotations()
@@ -636,10 +641,15 @@ class MongoRepository(
     def _stored_values(self, write: RecordWrite) -> Document:
         """Translate decided columns and execute the requested fills."""
         values = self._writes.materialize(write)
-        return {
-            _ID if name == self._id_attr else name: self._compiler.storage_value(name, value)
-            for name, value in values.items()
-        }
+        key_converter = self._ids.to_storage
+        document = {}
+        for name, value in values.items():
+            if name == self._id_attr:
+                name = _ID
+                if key_converter is not None:
+                    value = key_converter(value)
+            document[name] = MONGO_VALUES.for_write(value)
+        return document
 
     def _to_output(self, document: Document) -> OutputT:
         """Build the output struct: ``_id`` back to the key field, unknown keys dropped."""

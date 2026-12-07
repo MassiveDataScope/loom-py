@@ -18,7 +18,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import Enum, StrEnum
 from operator import attrgetter, itemgetter
-from typing import Any
+from typing import Any, Never
 from uuid import UUID
 
 import msgspec
@@ -194,12 +194,10 @@ class PrimaryKey:
     Attributes:
         model_name: The model the key belongs to, named in refusals.
         names: The primary-key field names, in key order.
-        annotations: The declared field types, in the same order.
     """
 
     model_name: str
     names: tuple[str, ...]
-    annotations: tuple[Any, ...]
 
     def require_declared(self) -> None:
         """Refuse a model without primary-key fields."""
@@ -231,23 +229,15 @@ class PrimaryKey:
         values = self.values_in(row)
         return values[0] if len(values) == 1 else values
 
-    def without_same_id(self, values: dict[str, Any], obj_id: Any) -> dict[str, Any]:
-        """Remove matching primary-key fields, refusing a different or malformed id."""
-        try:
-            identity = self.values_of(obj_id)
-        except InvalidValue as exc:
-            raise InvalidUse(str(exc)) from exc
-        for name, annotation, expected in zip(self.names, self.annotations, identity, strict=True):
-            if name not in values:
-                continue
-            refusal = f"{self.model_name}.{name}: cannot change primary key"
-            try:
-                supplied = msgspec.convert(values.pop(name), type=annotation)
-            except msgspec.ValidationError as exc:
-                raise InvalidUse(refusal) from exc
-            if supplied != expected:
-                raise InvalidUse(refusal)
-        return values
+    def remove_matching_values(self, values: dict[str, Any], identity: tuple[Any, ...]) -> None:
+        """Remove echoed key fields after validation, refusing any different value."""
+        for name, expected in zip(self.names, identity, strict=True):
+            if name in values and values.pop(name) != expected:
+                self.refuse_change(name)
+
+    def refuse_change(self, name: str) -> Never:
+        """Refuse an invalid or changed value on the primary-key field."""
+        raise InvalidUse(f"{self.model_name}.{name}: cannot change primary key")
 
 
 @dataclass(frozen=True, slots=True)

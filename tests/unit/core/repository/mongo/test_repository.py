@@ -12,12 +12,13 @@ from uuid import UUID
 import msgspec
 import pytest
 from bson import Decimal128, ObjectId, Regex
+from bson.errors import InvalidDocument
 from pymongo.errors import AutoReconnect, BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult
 
-from loom.core.errors import Conflict, InvalidUse, InvalidValue, UnsupportedQuery
+from loom.core.errors import Conflict, InvalidUse, UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField, DateTime
-from loom.core.model.enums import ServerDefault
+from loom.core.model.enums import ServerDefault, StoreFill
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.stores.repository import (
@@ -263,10 +264,12 @@ class TestStorageForm:
         assert created == await repository.get_by_id(1)
         assert created.attributes["value"] == stored
 
-    async def test_unencodable_bson_value_is_refused(self, bson_collection: FakeCollection) -> None:
+    async def test_driver_refuses_unencodable_bson_value(
+        self, bson_collection: FakeCollection
+    ) -> None:
         repository = MongoRepository(Reading, bson_collection, cursor_codec=_CODEC)
 
-        with pytest.raises(InvalidValue, match="Cannot encode object for MongoDB"):
+        with pytest.raises(InvalidDocument, match="cannot encode object"):
             await repository.create(
                 {"id": 1, "detail": {"instants": []}, "attributes": {"value": object()}}
             )
@@ -346,7 +349,7 @@ class TestStorageForm:
             AcmeMongoEvent,
             collection,
             cursor_codec=_CODEC,
-            clock=lambda: datetime(2026, 1, 3, 12, 0, 0, 999_999, tzinfo=UTC),
+            generators={StoreFill.NOW: lambda: datetime(2026, 1, 3, 12, 0, 0, 999_999, tzinfo=UTC)},
         )
 
         created = await repo.create(

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime, time
 from enum import StrEnum
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, cast
 
 import msgspec
 
@@ -78,6 +78,13 @@ class ColumnType:
     def option(self, name: str, default: Any = None) -> Any:
         """Return the keyword option *name*, or *default* when it is not set."""
         return dict(self.kwargs).get(name, default)
+
+    @property
+    def length(self) -> int | None:
+        """The declared width of a string column, where bounded."""
+        if self.kind is not ColumnKind.STRING:
+            return None
+        return cast("int | None", self.args[0] if self.args else self.option("length"))
 
     def utc_offset_refusal(self, value: object) -> str | None:
         """Explain why a temporal value's offset disagrees with this column."""

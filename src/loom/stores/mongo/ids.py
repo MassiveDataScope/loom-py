@@ -15,13 +15,12 @@ entry-point load into a ``ConfigError`` naming the extra.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import ClassVar, Protocol
 
 from bson import ObjectId
-from bson.errors import InvalidId
 
 from loom.core.model.enums import StoreFill
-from loom.stores.mongo.values import to_storage_value
 
 
 class IdPolicy(Protocol):
@@ -29,8 +28,9 @@ class IdPolicy(Protocol):
 
     fills: ClassVar[frozenset[StoreFill]]
 
-    def to_storage(self, value: object) -> object:
-        """Convert a model-level id into the value stored in ``_id``."""
+    @property
+    def to_storage(self) -> Callable[[object], object] | None:
+        """A key-specific transform, if the standard field conversion needs one."""
         ...
 
     def from_storage(self, value: object) -> object:
@@ -54,9 +54,7 @@ class Uuid4IdPolicy:
 
     fills: ClassVar[frozenset[StoreFill]] = frozenset({StoreFill.UUID4})
 
-    def to_storage(self, value: object) -> object:
-        """Encode the key with the same conversion as an ordinary document field."""
-        return to_storage_value(value)
+    to_storage = None
 
     def from_storage(self, value: object) -> object:
         """Return the stored value unchanged; the struct annotation restores the type."""
@@ -79,16 +77,10 @@ class ObjectIdPolicy:
 
     fills: ClassVar[frozenset[StoreFill]] = frozenset({StoreFill.OBJECT_ID})
 
-    def to_storage(self, value: object) -> object:
-        """Preserve native ObjectIds and encode model-level keys."""
-        if isinstance(value, str):
-            try:
-                return ObjectId(value)
-            except InvalidId:
-                return value
-        if isinstance(value, ObjectId):
-            return value
-        return to_storage_value(value)
+    @staticmethod
+    def to_storage(value: object) -> object:
+        """Translate a valid hex string to its native MongoDB key."""
+        return ObjectId(value) if isinstance(value, str) and ObjectId.is_valid(value) else value
 
     def from_storage(self, value: object) -> object:
         """Return an ``ObjectId`` as its 24-character hex string."""

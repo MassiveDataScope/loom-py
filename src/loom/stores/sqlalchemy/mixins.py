@@ -30,10 +30,14 @@ from loom.core.stores.repository import (
     QuerySpec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.repository.record import RecordWrites, WriteCapabilities
+from loom.core.stores.repository.record import (
+    CLIENT_FILL_GENERATORS,
+    RecordWrites,
+    WriteCapabilities,
+)
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
-from loom.stores.sqlalchemy.schema import get_compiled, get_compiled_core
+from loom.stores.sqlalchemy.schema import SQL_FILL_EXPRESSIONS, get_compiled, get_compiled_core
 from loom.stores.sqlalchemy.transactional import record_mutation
 from loom.stores.sqlalchemy.values import (
     to_comparison_value,
@@ -44,7 +48,9 @@ if TYPE_CHECKING:
 
 _SENTINEL = object()
 _TOTAL_COUNT_ALIAS = "__loom_total_count"
-_UPDATE_FILLS = {StoreFill.NOW: func.now}
+_SQL_WRITE_CAPABILITIES = WriteCapabilities(
+    {**CLIENT_FILL_GENERATORS, StoreFill.NOW: None, StoreFill.GENERATED_ID: None}
+)
 
 
 class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
@@ -76,7 +82,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
                 f"Model {self.model.__name__} has not been compiled. "
                 f"Call compile_model() or compile_all() before creating a repository."
             )
-        self._writes = RecordWrites(self.model, WriteCapabilities(clock=None, sequence=True))
+        self._writes = RecordWrites(self.model, _SQL_WRITE_CAPABILITIES)
         self._sa_model = sa
         schema = self._writes.schema
         declaration = ModelDeclaration(self.model)
@@ -662,7 +668,10 @@ class SQLAlchemyUpdateMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
                 .values(
                     {
                         **values,
-                        **{name: _UPDATE_FILLS[fill]() for name, fill in write.store_fills.items()},
+                        **{
+                            name: SQL_FILL_EXPRESSIONS[fill]()
+                            for name, fill in write.store_fills.items()
+                        },
                     }
                 )
                 .returning(sa_model)

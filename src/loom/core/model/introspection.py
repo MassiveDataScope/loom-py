@@ -9,6 +9,8 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
 
+import msgspec
+
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.enums import Cardinality, StoreFill
@@ -84,6 +86,7 @@ class ColumnFieldInfo:
     python_type: type
     resolved: ResolvedField
     field: Field
+    source: FieldSource = dataclass_field(compare=False, repr=False)
     derives_in_annotation: bool = dataclass_field(default=False, compare=False, repr=False)
 
     @classmethod
@@ -100,12 +103,30 @@ class ColumnFieldInfo:
                 resolved.nullable
             ),
             derives_in_annotation=declaration.derives_in_annotation,
+            source=source,
         )
 
     @property
     def column_type(self) -> ColumnType | None:
         """The column type, ``None`` when none could be settled."""
         return self.resolved.column_type
+
+    @property
+    def required(self) -> bool:
+        """Whether the command must supply this field unless a fill supplies it."""
+        source = self.source
+        return not self.field.derived and (
+            source.default is msgspec.NODEFAULT
+            and source.default_factory is msgspec.NODEFAULT
+            or source.default is msgspec.UNSET
+            and (self.field.primary_key or not self.field.nullable)
+        )
+
+    def fill_value(self, fill: StoreFill, generated: Any) -> Any:
+        """Represent a client-generated value in this field's declared Python type."""
+        if fill is StoreFill.NOW:
+            return self.now_value(generated)
+        return str(generated) if self.python_type is str else generated
 
     def now_value(self, now: datetime) -> datetime | date | time:
         """Represent one clock instant using this temporal field's declaration."""
@@ -204,6 +225,18 @@ class ModelKeys:
                     "which has no canonical form"
                 )
         return key
+
+    @staticmethod
+    def require_hashed_business_key(model: type, *, backend: str) -> None:
+        """Require a derived primary key when a backend enforces only primary-key uniqueness."""
+        from loom.core.config.errors import ConfigError
+
+        if ModelKeys.business_key(model) is not None and ModelKeys.derived_key(model) is None:
+            raise ConfigError(
+                f"{model.__qualname__} declares a business key, but {backend} only enforces "
+                "its primary key; derive the key with ColumnField(primary_key=True, "
+                "derived=KeyHash...)"
+            )
 
     @staticmethod
     @stored_on_class("__loom_derived_key__")
@@ -371,6 +404,23 @@ class ModelDeclaration:
             }
         )
 
+    @property
+    def stamped(self) -> frozenset[str]:
+        """The columns whose patch value comes from a declared timestamp fill."""
+        return self._stamped(self.model)
+
+    @staticmethod
+    @stored_on_class("__loom_stamped__")
+    def _stamped(model: type) -> frozenset[str]:
+        return frozenset(
+            {
+                name
+                for name, fill in ModelDeclaration.creation_fills(model).items()
+                if fill is StoreFill.NOW
+            }
+            | ModelDeclaration.update_fills(model).keys()
+        )
+
     @staticmethod
     @stored_on_class("__loom_column_sources__")
     def column_sources(model: type) -> tuple[tuple[FieldSource, FieldDeclaration], ...]:
@@ -448,7 +498,6 @@ class ModelDeclaration:
         return PrimaryKey(
             self.model.__name__,
             tuple(source.name for source in sources),
-            tuple(source.annotation for source in sources),
         )
 
     @property

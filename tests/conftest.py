@@ -21,6 +21,7 @@ from loom.connections.resolvers import built_in_resolvers
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
+from loom.core.model.enums import StoreFill
 from loom.core.plugins.entrypoints import list_entry_points
 from loom.testing.golden import GoldenHarness, _serialize_result, serialize_plan
 from loom.testing.jobs import JobTestData
@@ -222,7 +223,9 @@ def fixed_clock_repository(
         return open_repository
 
     def open_at(model: type) -> AbstractAsyncContextManager[Any]:
-        return open_repository(model, clock=lambda: datetime(2040, 1, 1, tzinfo=UTC))
+        return open_repository(
+            model, generators={StoreFill.NOW: lambda: datetime(2040, 1, 1, tzinfo=UTC)}
+        )
 
     return open_at
 

@@ -2,6 +2,17 @@
 
 ## 💥 Breaking
 
+- InMemory leaves its generated ID sequence unchanged when a custom creator
+  fails before the batch is built.
+
+- Inject client fill generators through the repository's `generators` mapping.
+  Repository construction checks actual generated values against the declared
+  constraints, including patterns.
+- MongoDB reports unsupported BSON write values through PyMongo's serialization
+  error. Query validation continues to report `InvalidValue`.
+- SQLAlchemy mapped tables no longer attach model defaults as client-side
+  column defaults. Repository writes supply defaults from the model.
+
 - SQLAlchemy, MongoDB, DynamoDB, and InMemory validate
   create and patch commands before I/O, including every member of a bulk insert.
   Unknown field names, encoded mapping keys, populated read-only fields,
