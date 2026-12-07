@@ -4,7 +4,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from functools import partial, wraps
-from typing import Any, ClassVar, Generic, TypeVar, cast
+from inspect import signature
+from typing import Any, ClassVar, Generic, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,9 +44,9 @@ def with_session_scope(
 ) -> Callable[[Callable[..., Awaitable[R]]], Callable[..., Awaitable[R]]]:
     """Run a repository method in its store's unit of work and inject its session.
 
-    A method of an already enlisted store joins the caller's invocation.
-    Otherwise the method opens an invocation for its store. Repositories
-    sharing the session manager join that invocation in the owning task.
+    Within an invocation, the method uses the same session rules as the
+    repository's other operations. With no invocation, it opens one for
+    its store. Repositories sharing the session manager join it in the owning task.
     To group calls in one transaction, use ``@transactional`` or a unit of work.
 
     Args:
@@ -70,7 +71,10 @@ def with_session_scope(
                 raise TypeError("got an unexpected keyword argument 'session'")
             return await self._run_scoped_method(partial(method, self, **kwargs), args, write=write)
 
-        return cast(Callable[..., Awaitable[R]], wrapper)
+        original = signature(method)
+        params = tuple(original.parameters.values())
+        vars(wrapper)["__signature__"] = original.replace(parameters=params[:1] + params[2:])
+        return wrapper
 
     return decorate
 
@@ -153,16 +157,12 @@ class SQLAlchemyRepository(
         write: bool,
     ) -> R:
         manager = self.session_manager
-        scope = current_scope()
-        if scope is not None:
-            scope.require_owner()
-            if manager.store in scope.participants:
-                async with self._session_scope(write=write) as joined:
-                    return await method(joined, *args)
-            if write:
-                scope.require_enlisted(manager.store, manager)
-        unit_of_work = SQLAlchemyUnitOfWork(manager, read_only=not write)
-        async with unit_of_work.invocation() as method_scope:
+        if current_scope() is not None:
+            async with self._session_scope(write=write) as session:
+                return await method(session, *args)
+        async with SQLAlchemyUnitOfWork(manager, read_only=not write):
+            method_scope = current_scope()
+            assert method_scope is not None
             if write:
                 method_scope.mutations = []
             try:

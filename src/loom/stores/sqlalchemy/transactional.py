@@ -13,7 +13,6 @@ from typing import (
     runtime_checkable,
 )
 
-from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import (
     InvalidType,
     PostCommitError,
@@ -86,14 +85,17 @@ def transactional(
             )
             return await method(self, *args, **kwargs)
 
-        hooks = PostCommitChannel()
-        unit_of_work = SQLAlchemyUnitOfWork(manager)
         try:
-            async with unit_of_work.invocation(post_commit=hooks) as scope:
+            async with SQLAlchemyUnitOfWork(manager):
+                scope = current_scope()
+                assert scope is not None and scope.post_commit is not None
                 scope.mutations = []
                 result = await method(self, *args, **kwargs)
                 pending = tuple(scope.mutations)
-                _enqueue_post_commit_hooks(self, pending, hooks)
+                dependencies = (value for value in vars(self).values() if value is not self)
+                for hook in (self, *dependencies):
+                    if isinstance(hook, SupportsPostCommit):
+                        scope.post_commit.enqueue(partial(hook.on_transaction_committed, pending))
         except (PostCommitError, StoresNotCommittedError):
             raise
         except Exception:
@@ -136,27 +138,3 @@ def _require_session_manager(owner: Any) -> Any:
             f"with a .session() context manager to use @transactional.",
         )
     return session_manager
-
-
-def _enqueue_post_commit_hooks(
-    owner: Any,
-    pending: tuple[MutationEvent, ...],
-    channel: PostCommitChannel,
-) -> None:
-    """Queue the owner's hook, then its dependencies' hooks, on ``channel``."""
-    hooks: list[SupportsPostCommit] = []
-    if isinstance(owner, SupportsPostCommit):
-        hooks.append(owner)
-    hooks.extend(_iter_post_commit_dependencies(owner))
-    for hook in hooks:
-        channel.enqueue(partial(hook.on_transaction_committed, pending))
-
-
-def _iter_post_commit_dependencies(owner: Any) -> list[SupportsPostCommit]:
-    dependencies: list[SupportsPostCommit] = []
-    for value in vars(owner).values():
-        if value is owner:
-            continue
-        if isinstance(value, SupportsPostCommit):
-            dependencies.append(value)
-    return dependencies

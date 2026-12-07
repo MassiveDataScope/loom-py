@@ -26,18 +26,16 @@ Usage::
 from __future__ import annotations
 
 import logging
-from contextlib import AbstractAsyncContextManager
 from typing import Any, ClassVar, Self, cast
 
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
-from loom.core.stores.uow.alone import EntersAlone, single_store
+from loom.core.stores.uow.alone import EntersAlone
 from loom.core.stores.uow.coordinator import CommitUncertain, PhysicalStore
-from loom.core.stores.uow.scope import InvocationScope, current_scope
+from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
 
@@ -80,17 +78,6 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         self._session_cm: Any = None
         self._read_only = read_only
         self._enlisted_session: AsyncSession | None = None
-
-    def invocation(
-        self, *, post_commit: PostCommitChannel | None = None
-    ) -> AbstractAsyncContextManager[InvocationScope]:
-        """Run this unit of work as the store's participant."""
-        return single_store(
-            self._store,
-            self,
-            post_commit=post_commit,
-            read_only=self._read_only,
-        )
 
     async def __aenter__(self) -> Self:
         """Join a session already enlisted by the same manager, or open an invocation."""

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
+from inspect import signature
 from typing import Any
 
 import pytest
@@ -8,6 +10,8 @@ import pytest
 from loom.core.cache import CachedRepository
 from loom.core.errors import UndeclaredStoreWrite
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 
 from ._doubles import AcmeBulkSku, DecoratedRepository, RejectedWrite, SessionProbe
 
@@ -15,6 +19,46 @@ pytestmark = pytest.mark.integration
 
 
 class TestDecoratedScope:
+    async def test_unenlisted_read_keeps_the_callers_transaction(
+        self,
+        bulk_manager: SessionManager,
+        skus: SQLAlchemyRepository[AcmeBulkSku, int],
+        other_store: DecoratedRepository,
+    ) -> None:
+        async with SQLAlchemyUnitOfWork(bulk_manager):
+            await skus.create({"id": 1, "code": "pending"})
+            seen = await other_store.read_other(skus)
+
+        assert (seen is not None, await skus.exists(1)) == (True, True)
+
+    @pytest.mark.parametrize("cached_skus", ["cold", "warm"], ids=["cold", "warm"], indirect=True)
+    async def test_unenlisted_cached_read_can_run_in_the_cache_loader(
+        self,
+        bulk_manager: SessionManager,
+        other_store: DecoratedRepository,
+        cached_skus: CachedRepository[AcmeBulkSku, Any, Any, int],
+    ) -> None:
+        async with SQLAlchemyUnitOfWork(bulk_manager):
+            assert await cached_skus.codes() == ["existing"]
+
+    async def test_unit_of_work_entry_cannot_escape_a_read_only_invocation(
+        self,
+        bulk_manager: SessionManager,
+        skus: SQLAlchemyRepository[AcmeBulkSku, int],
+    ) -> None:
+        nested = SQLAlchemyUnitOfWork(bulk_manager)
+        async with SQLAlchemyUnitOfWork(bulk_manager, read_only=True):
+            with suppress(UndeclaredStoreWrite):
+                async with getattr(nested, "invocation", lambda: nested)():
+                    await skus.create({"id": 1, "code": "escaped"})
+
+        assert await skus.count() == 0
+
+    def test_signature_excludes_the_injected_session(
+        self, decorated_repository: DecoratedRepository
+    ) -> None:
+        assert tuple(signature(decorated_repository.read_other).parameters) == ("other",)
+
     async def test_nested_write_in_read_only_method_is_refused(
         self, decorated_repository: DecoratedRepository, statements: list[str]
     ) -> None:

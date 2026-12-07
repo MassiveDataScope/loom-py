@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, nullcontext
 from itertools import groupby
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, cast
@@ -309,10 +309,16 @@ class SQLAlchemyWriteMixin(
         model = self._effective_sa_model
         columns = rows[0].keys()
         has_keys = all(name in columns for name in self._primary_key.names)
-        budget = session.get_bind().dialect.insertmanyvalues_max_parameters
-        size = max(1, budget // max(1, len(columns)))
+        dialect = session.get_bind().dialect
+        size = max(1, dialect.insertmanyvalues_max_parameters // max(1, len(columns)))
         objs: list[Any] = []
-        if not has_keys and columns and on_conflict is OnConflict.ERROR:
+        if (
+            not has_keys
+            and columns
+            and on_conflict is OnConflict.ERROR
+            and dialect.use_insertmanyvalues
+            and dialect.insert_executemany_returning_sort_by_parameter_order
+        ):
             statement = statement.returning(model, sort_by_parameter_order=True)
             for start in range(0, len(rows), size):
                 result = await session.execute(
@@ -382,11 +388,8 @@ class SQLAlchemyWriteMixin(
     async def _read_unchanged(self, obj_id: IdT) -> OutputT | None:
         """Read a pending ORM value without flushing the caller's session."""
         session = self.session_manager.active_session
-        if session is None:
+        with session.no_autoflush if session is not None else nullcontext():
             return await self.get_by_id(obj_id)
-        with session.no_autoflush:
-            obj = await session.get(self._effective_sa_model, self._id_values(obj_id))
-        return None if obj is None else cast(OutputT, self._to_output(obj))
 
     async def _apply(self, obj_id: IdT, write: RecordWrite) -> OutputT | None:
         """Update decided columns and refresh any ORM instance already in the session."""
@@ -440,7 +443,18 @@ class SQLAlchemyReadMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[OutputT,
         async with self._session_scope(write=False) as scoped_session:
             core_model = self._effective_core_model
             stmt = core_model.select(profile).where(clause).limit(1)
-            loaded = await core_model.fetch_one(scoped_session, stmt, profile=profile)
+            pending = {}
+            if not scoped_session.autoflush:
+                key = scoped_session.identity_key(self._effective_sa_model, self._id_values(obj_id))
+                if (obj := scoped_session.identity_map.get(key)) is not None:
+                    state = inspect(obj)
+                    pending = {
+                        name: state.dict[name]
+                        for name in state.committed_state.keys() & state.dict.keys()
+                    }
+            loaded = await core_model.fetch_one(
+                scoped_session, stmt, profile=profile, pending=pending
+            )
             return cast(OutputT | None, loaded)
 
     async def get_by(

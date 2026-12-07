@@ -11,7 +11,7 @@ from typing import Any, cast
 import pytest
 from sqlalchemy import MetaData, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.cache import (
@@ -22,6 +22,7 @@ from loom.core.cache import (
     GenerationalDependencyResolver,
 )
 from loom.core.model import BaseModel
+from loom.core.stores.catalog import StoreKey
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import (
     CursorCodec,
@@ -53,6 +54,7 @@ from ._doubles import (
     Measurement,
     NestedWriteRepository,
     Note,
+    NotedTag,
     NoteRepository,
     Reading,
     Sample,
@@ -164,7 +166,7 @@ def pg_platform_uri(pg_admin_uri: str, pg_schema: None) -> str:
 @pytest.fixture
 async def bulk_manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
     reset_registry()
-    compile_all(AcmeBulkSku, AcmeBulkTag, GeneratedRow)
+    compile_all(AcmeBulkSku, AcmeBulkTag, GeneratedRow, NotedTag)
     session_manager = open_session_manager_at(
         pg_admin_uri, pool=make(PoolConfig, size=1, max_overflow=0, pre_ping=False)
     )
@@ -218,6 +220,28 @@ def tags(
     bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
 ) -> SQLAlchemyRepository[AcmeBulkTag, int]:
     return SQLAlchemyRepository(bulk_manager, AcmeBulkTag, cursor_codec=ephemeral_cursor_codec)
+
+
+@pytest.fixture
+async def noted_tags(
+    bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[NotedTag, int]:
+    repo = SQLAlchemyRepository(bulk_manager, NotedTag, cursor_codec=ephemeral_cursor_codec)
+    await repo.create({"id": 1, "label": "noted"})
+    async with bulk_manager.engine.begin() as conn:
+        await conn.execute(text("INSERT INTO loom_it_bulk_tag_notes (id, tag_id) VALUES (1, 1)"))
+    return repo
+
+
+@pytest.fixture
+async def unordered_tags(
+    pg_admin_uri: str, bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> AsyncIterator[SQLAlchemyRepository[AcmeBulkTag, int]]:
+    manager = open_session_manager_at(pg_admin_uri, use_insertmanyvalues=False)
+    try:
+        yield SQLAlchemyRepository(manager, AcmeBulkTag, cursor_codec=ephemeral_cursor_codec)
+    finally:
+        await manager.close()
 
 
 @pytest.fixture
@@ -567,6 +591,19 @@ async def session_probe(bulk_manager: SessionManager) -> AsyncIterator[SessionPr
 
 
 @pytest.fixture
+async def blocked_insert(
+    pg_admin_uri: str, bulk_manager: SessionManager
+) -> AsyncIterator[AsyncConnection]:
+    observer = create_async_engine(pg_admin_uri, poolclass=NullPool)
+    try:
+        async with observer.begin() as conn:
+            await conn.execute(text("LOCK TABLE loom_it_bulk_skus IN SHARE MODE"))
+            yield conn
+    finally:
+        await observer.dispose()
+
+
+@pytest.fixture
 def nested_writes(
     bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
 ) -> NestedWriteRepository:
@@ -602,13 +639,31 @@ def decorated_repository(
 
 
 @pytest.fixture
-def cached_skus(
-    decorated_repository: DecoratedRepository, statements: list[str]
+async def cached_skus(
+    request: pytest.FixtureRequest, decorated_repository: DecoratedRepository, statements: list[str]
 ) -> CachedRepository[AcmeBulkSku, Any, Any, int]:
+    state = getattr(request, "param", None)
+    repository = decorated_repository if state is None else request.getfixturevalue("other_store")
     cache = CountingCacheStore()
-    return CachedRepository(
-        decorated_repository,
+    wrapped = CachedRepository(
+        repository,
         config=make(CacheConfig, enabled=True),
         cache=cache,
         dependency_resolver=TracedResolver(cache, statements),
     )
+    if state is not None:
+        await repository.create({"id": 1, "code": "existing"})
+    if state == "warm":
+        await wrapped.codes()
+    return wrapped
+
+
+@pytest.fixture
+async def other_store(
+    pg_admin_uri: str, bulk_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> AsyncIterator[DecoratedRepository]:
+    manager = open_session_manager_at(pg_admin_uri, store=StoreKey("other"))
+    try:
+        yield DecoratedRepository(manager, AcmeBulkSku, cursor_codec=ephemeral_cursor_codec)
+    finally:
+        await manager.close()

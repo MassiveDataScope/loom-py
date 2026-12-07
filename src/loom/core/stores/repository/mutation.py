@@ -1,15 +1,19 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import date, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import msgspec
 
 if TYPE_CHECKING:
     from loom.core.stores.repository.record import RecordWrite, WriteSchema
+
+_SCALAR_TYPES = (str, bytes, bytearray, int, float, Decimal, date, time, timedelta, UUID)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,34 +69,32 @@ class MutationEvent:
         tags = {cls.identity_tag(entity, obj_id)} if obj_id is not None else set()
         for name, info in schema.columns.items():
             value = getattr(row, name, None)
-            if value is None or value is msgspec.UNSET:
-                continue
-            if info.is_json:
-                value = msgspec.to_builtins(value, enc_hook=str)
-            tags.add(f"{entity}:{name}:{cls._tag_text(value)}")
+            if not info.is_scalar:
+                scalar = value.value if isinstance(value, Enum) else value
+                if info.kind is not None or not isinstance(scalar, _SCALAR_TYPES):
+                    continue
+            if value is not None and value is not msgspec.UNSET:
+                tags.add(cls.column_tag(entity, name, value))
         return tags
 
     @classmethod
     def identity_tag(cls, entity: str, obj_id: object) -> str:
         """Return the identity dependency tag shared by reads and mutations."""
-        return f"{entity}:id:{cls._tag_text(obj_id)}"
+        if isinstance(obj_id, tuple):
+            items = ", ".join(cls._tag_text(item, repr) for item in obj_id)
+            obj_id = f"({items},)" if len(obj_id) == 1 else f"({items})"
+        return cls.column_tag(entity, "id", obj_id)
 
     @classmethod
-    def _tag_text(cls, value: object, scalar: Callable[[object], str] = str) -> str:
-        """Render scalar and compound tags without Python's integer digit limit."""
+    def column_tag(cls, entity: str, field: str, value: object) -> str:
+        """Return the dependency tag shared by scalar columns and cache lookups."""
+        return f"{entity}:{field}:{cls._tag_text(value)}"
+
+    @staticmethod
+    def _tag_text(value: object, scalar: Callable[[object], str] = str) -> str:
+        """Render a scalar tag without Python's integer digit limit."""
         if isinstance(value, Enum):
-            return cls._tag_text(value.value, scalar)
+            value = value.value
         if isinstance(value, int) and not isinstance(value, bool):
             return str(Decimal(value))
-        if isinstance(value, Mapping):
-            items = ", ".join(
-                f"{cls._tag_text(key, repr)}: {cls._tag_text(item, repr)}"
-                for key, item in value.items()
-            )
-            return "{" + items + "}"
-        if isinstance(value, tuple):
-            items = ", ".join(cls._tag_text(item, repr) for item in value)
-            return f"({items},)" if len(value) == 1 else f"({items})"
-        if isinstance(value, list):
-            return "[" + ", ".join(cls._tag_text(item, repr) for item in value) + "]"
         return scalar(value)

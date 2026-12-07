@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from sqlalchemy import insert, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from loom.core.cache import CachedRepository, GenerationalDependencyResolver
 from loom.core.cache.decorators import cache_query
@@ -20,20 +20,25 @@ from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import ScopeOwnershipError
 from loom.core.model import (
     BaseModel,
+    Cardinality,
     ColumnField,
     ColumnType,
     DateTime,
     Postgres,
+    ProjectionField,
     Real,
+    RelationField,
     ServerDefault,
     String,
 )
+from loom.core.projection.loaders import ExistsLoader
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+from loom.testing import make
 
 
 class AcmeBulkSku(BaseModel):
@@ -203,6 +208,24 @@ class GeneratedRow(BaseModel):
     created_at: datetime = ColumnField(server_default=ServerDefault.NOW, unique=True)
 
 
+class TagNote(BaseModel):
+    __tablename__ = "loom_it_bulk_tag_notes"
+
+    id: int = ColumnField(primary_key=True)
+    tag_id: int = ColumnField(foreign_key="loom_it_bulk_noted_tags.id")
+
+
+class NotedTag(AcmeBulkTag):
+    __tablename__ = "loom_it_bulk_noted_tags"
+
+    notes: list[TagNote] = RelationField(
+        foreign_key="loom_it_bulk_tag_notes.tag_id",
+        cardinality=Cardinality.ONE_TO_MANY,
+        profiles=("detail",),
+    )
+    has_notes: bool = ProjectionField(loader=make(ExistsLoader, model=TagNote))
+
+
 class RejectedWrite(Exception):
     """Abort the transaction after the nested write."""
 
@@ -221,11 +244,9 @@ class SessionProbe:
     def __init__(self) -> None:
         self.sessions: list[AsyncSession] = []
         self.closed: list[AsyncSession] = []
-        self.write_started = asyncio.Event()
         self.close_started = asyncio.Event()
         self.allow_close = asyncio.Event()
         self.allow_close.set()
-        self.pause_write = False
         self.loans = 0
         self.peak = 0
 
@@ -236,6 +257,14 @@ class SessionProbe:
     def checkin(self, *args: object) -> None:
         self.loans -= 1
 
+    async def wait_for_blocked_insert(self, observer: AsyncConnection) -> None:
+        waiting = text(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted "
+            "AND relation = 'loom_it_bulk_skus'::regclass AND mode = 'RowExclusiveLock')"
+        )
+        while not await observer.scalar(waiting):
+            await asyncio.sleep(0.01)
+
     def instrument(self) -> type[AsyncSession]:
         probe = self
 
@@ -243,13 +272,6 @@ class SessionProbe:
             def __init__(self, **options: Any) -> None:
                 super().__init__(**options)
                 probe.sessions.append(self)
-
-            async def execute(self, *args: Any, **kwargs: Any) -> Any:
-                if probe.pause_write:
-                    await self.connection()
-                    probe.write_started.set()
-                    await asyncio.Future()
-                return await super().execute(*args, **kwargs)
 
             async def close(self) -> None:
                 probe.close_started.set()
@@ -314,6 +336,18 @@ class TransactionTrace:
 
 
 class DecoratedRepository(SQLAlchemyRepository[AcmeBulkSku, int]):
+    @with_session_scope(write=False)
+    async def read_other(
+        self, session: AsyncSession, other: SQLAlchemyRepository[AcmeBulkSku, int]
+    ) -> AcmeBulkSku | None:
+        return await other.get_by_id(1)
+
+    @cache_query(scope="list")
+    @with_session_scope(write=False)
+    async def codes(self, session: AsyncSession) -> list[str]:
+        rows = await session.execute(text("SELECT code FROM loom_it_bulk_skus ORDER BY id"))
+        return list(rows.scalars())
+
     @with_session_scope(write=False)
     async def write_from_read(self, session: AsyncSession) -> None:
         await super().create({"id": 1, "code": "read-only"})

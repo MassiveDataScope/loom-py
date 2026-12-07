@@ -12,19 +12,28 @@
   name use the model declaration's namespace. `InvocationScope.collect_mutation`
   accepts an event builder and runs it only for an active collector.
 - SQLAlchemy singleton creates use the bulk INSERT and readback strategy.
-  `with_session_scope` starts a unit of work when the store is not already
-  enlisted. Repositories sharing its session manager join the same transaction,
+  `with_session_scope` starts a unit of work when there is no invocation.
+  Within an invocation, reads of unenlisted stores use their own read session,
+  and writes to undeclared stores are refused before database access using
+  the same checks as ordinary repository writes. Repositories sharing an
+  enlisted session manager join the same transaction,
   and cache invalidations and mutation hooks wait for commit. Decorated methods
-  reject `session=` with `TypeError`. Use `@transactional` or a unit of work to
+  omit the injected session from their signature and reject `session=` with
+  `TypeError`. Use `@transactional` or a unit of work to
   group calls in one transaction. A standalone `write=False` method refuses nested writes
-  before database access. Repository calls from a child task, including
-  `asyncio.gather`, refuse the inherited scope as they do under
-  `@transactional`. SQLAlchemy sessions support one task at a time.
-  A manually entered SQL unit of work joins a compatible enlisted session.
-- Mutation dependency tags use enum values for both fields and identities.
+  before database access. A child task, including one started with
+  `asyncio.gather`, cannot share an enlisted SQLAlchemy session. Enter a
+  SQLAlchemy unit of work with `async with uow` to join a compatible enlisted
+  session.
+- Mutation dependency tags use enum values for both scalar fields and
+  identities. JSON, array, and text-search columns produce no column tags.
   InMemory refuses writes during a read-only invocation or from a task that
   does not own the active invocation. MongoDB `IGNORE` propagates a write-concern failure even
   when its write errors are duplicate identities.
+- Enlisted SQLAlchemy empty patches use the normal read profile, including
+  projections, and read pending column changes without flushing them.
+  Generated-key batches use ordered executemany RETURNING only when the
+  dialect supports it and otherwise preserve input order through per-row inserts.
 - MongoDB singleton creates use the ordered bulk insert path. DynamoDB
   singleton batches use conditional `PutItem`.
 - InMemory no longer accepts a `creator` constructor argument. To translate a

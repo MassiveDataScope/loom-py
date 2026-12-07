@@ -4,8 +4,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.errors import InvalidValue
-from loom.core.stores.repository import OnConflict, record
+from loom.core.stores.repository import record
 
 from ._doubles import DetailedRecord, StampedRecord
 
@@ -63,22 +62,21 @@ class TestRecordOperations:
                 frozenset({"label", "updated_at"}),
             )
 
+    @pytest.mark.parametrize(
+        "non_write", ["empty-patch", "missing", "ignored", "rejected"], indirect=True
+    )
     async def test_non_writes_leave_the_collector_empty(
-        self, collecting_scope: Any, open_repository: Any
+        self, collecting_scope: Any, open_repository: Any, non_write: Any
     ) -> None:
         async with open_repository(StampedRecord) as repository:
             command = {"id": 17, "label": "new"}
             await repository.create(command)
             async with collecting_scope(repository) as scope:
-                await repository.update(17, {})
-                await repository.update(18, {"label": "missing"})
-                await repository.create_many([command], on_conflict=OnConflict.IGNORE)
-                with pytest.raises(InvalidValue, match="required columns missing: label"):
-                    await repository.create({"id": 18})
+                await non_write(repository, command)
 
             assert scope.mutations == []
 
-    async def test_event_tag_uses_the_stored_json_shape(
+    async def test_event_tags_exclude_json_columns(
         self, collecting_scope: Any, open_repository: Any
     ) -> None:
         async with (
@@ -88,4 +86,10 @@ class TestRecordOperations:
             await repository.create({"item_id": 17, "label": "item", "detail": {"amount": 9}})
 
         (event,) = scope.mutations
-        assert "contract_detailed_records:detail:{'amount': 9}" in event.tags
+        assert event.tags == {
+            "contract_detailed_records:id:17",
+            "contract_detailed_records:item_id:17",
+            "contract_detailed_records:label:item",
+            "contract_detailed_records:count:0",
+            "contract_detailed_records:list",
+        }

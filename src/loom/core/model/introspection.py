@@ -145,6 +145,11 @@ class ColumnFieldInfo:
         return kind is not None and kind in ColumnKind and ColumnKind(kind).is_json
 
     @property
+    def is_scalar(self) -> bool:
+        """Whether the declared column stores a scalar value."""
+        return self.kind not in _NON_SCALAR_KINDS
+
+    @property
     def kind(self) -> ColumnKind | None:
         """The kind of the column type, ``None`` when none could be settled."""
         column_type = self.resolved.column_type
@@ -597,7 +602,7 @@ class ModelDeclaration:
         return {
             name: annotation
             for name, annotation in self.column_annotations().items()
-            if fields[name].kind not in _NON_SCALAR_KINDS
+            if fields[name].is_scalar
         }
 
     @property

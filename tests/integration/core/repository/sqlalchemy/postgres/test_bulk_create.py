@@ -1,13 +1,15 @@
-"""``create_many`` on Postgres: ``IGNORE`` skips existing keys only; chunks share a transaction."""
+"""PostgreSQL repository writes, session ownership, and mutation delivery."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.errors import Conflict, InvalidValue, ScopeOwnershipError
 from loom.core.stores.catalog import DEFAULT_STORE
@@ -26,12 +28,59 @@ from ._doubles import (
     CreateTag,
     GeneratedRow,
     NestedWriteRepository,
+    NotedTag,
     RejectedWrite,
     SessionProbe,
     TransactionTrace,
 )
 
 pytestmark = pytest.mark.integration
+
+
+class TestPostgresWriteResults:
+    async def test_generated_keys_preserve_order_without_insertmanyvalues(
+        self, unordered_tags: SQLAlchemyRepository[AcmeBulkTag, int]
+    ) -> None:
+        created = await unordered_tags.create_many([{"label": "first"}, {"label": "second"}])
+
+        assert ([(row.id, row.label) for row in created], await unordered_tags.count()) == (
+            [(1, "first"), (2, "second")],
+            2,
+        )
+
+    async def test_collected_create_accepts_deep_json(
+        self, bulk_manager: SessionManager, tags: SQLAlchemyRepository[AcmeBulkTag, int]
+    ) -> None:
+        value = json.loads("[" * 600 + "0" + "]" * 600)
+        async with single_store(DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)) as scope:
+            scope.mutations = []
+            await tags.create({"label": "deep", "attributes": {"nested": value}})
+
+        (mutation,) = scope.mutations
+        assert mutation.ids == (1,)
+
+    async def test_enlisted_empty_patch_runs_the_default_projection(
+        self, bulk_manager: SessionManager, noted_tags: SQLAlchemyRepository[NotedTag, int]
+    ) -> None:
+        async with SQLAlchemyUnitOfWork(bulk_manager):
+            loaded = await noted_tags.get_by_id(1)
+            patched = await noted_tags.update(1, {})
+
+        assert (loaded.has_notes, patched.has_notes) == (True, True)
+
+    async def test_enlisted_empty_patch_reads_an_expired_column(
+        self, bulk_manager: SessionManager, skus: SQLAlchemyRepository[AcmeBulkSku, int]
+    ) -> None:
+        async with SQLAlchemyUnitOfWork(bulk_manager) as owner:
+            await skus.create({"id": 1, "code": "original"})
+            session = owner.session
+            assert session is not None
+            obj = await session.get(get_compiled(AcmeBulkSku), 1)
+            session.expire(obj, ["code"])
+
+            patched = await skus.update(1, {})
+
+        assert patched.code == "original"
 
 
 class TestPostgresCreateManyIgnore:
@@ -263,8 +312,8 @@ class TestPostgresWriteSessions:
         skus: SQLAlchemyRepository[AcmeBulkSku, int],
         session_probe: SessionProbe,
         write_owner: AbstractAsyncContextManager[object],
+        blocked_insert: AsyncConnection,
     ) -> None:
-        session_probe.pause_write = True
         session_probe.allow_close.clear()
 
         async def write() -> None:
@@ -273,7 +322,7 @@ class TestPostgresWriteSessions:
 
         async with asyncio.timeout(5):
             task = asyncio.create_task(write())
-            await session_probe.write_started.wait()
+            await session_probe.wait_for_blocked_insert(blocked_insert)
             task.cancel()
             await session_probe.close_started.wait()
             task.cancel()
@@ -285,7 +334,6 @@ class TestPostgresWriteSessions:
             assert session_probe.closed == session_probe.sessions
             assert len(session_probe.closed) == 1
 
-            session_probe.pause_write = False
             assert await skus.count() == 0
 
     async def test_empty_patch_uses_the_caller_session_and_leaves_no_event(
@@ -312,7 +360,7 @@ class TestPostgresWriteSessions:
                 row.code,
                 len(session_probe.sessions),
                 session_probe.closed,
-                statements,
+                [sql for sql in statements if sql.startswith(("INSERT", "UPDATE"))],
                 scope.mutations,
                 session_probe.loans,
             ) == ("pending", 1, [], [], [], 1)

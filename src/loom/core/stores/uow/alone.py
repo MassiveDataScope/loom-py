@@ -90,12 +90,7 @@ class EntersAlone:
 
     _store: StoreKey
     _alone: AbstractAsyncContextManager[InvocationScope] | None = None
-
-    def invocation(
-        self, *, post_commit: PostCommitChannel | None = None
-    ) -> AbstractAsyncContextManager[InvocationScope]:
-        """Run this unit of work as the only participant in its invocation."""
-        return single_store(self._store, cast("UnitOfWork", self), post_commit=post_commit)
+    _read_only = False
 
     async def __aenter__(self) -> Self:
         """Begin the unit of work as the only participant of an invocation of its own.
@@ -108,7 +103,7 @@ class EntersAlone:
                 this transaction would commit on its own, outside the invocation.
         """
         refuse_inside_open_scope(self)
-        alone = self.invocation()
+        alone = single_store(self._store, cast("UnitOfWork", self), read_only=self._read_only)
         await alone.__aenter__()
         self._alone = alone
         return self

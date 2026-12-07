@@ -1187,7 +1187,7 @@ class CachedRepository(
                 (
                     dependency.entity,
                     f"{dependency.entity}:list",
-                    f"{dependency.entity}:{dependency.fk_field}:{obj_id}",
+                    MutationEvent.column_tag(dependency.entity, dependency.fk_field, obj_id),
                 )
             )
         return tags
