@@ -109,8 +109,8 @@ class InvocationScope:
             may write.
         mutations: What the repositories wrote in it, once ``@transactional``
             set it to collect them for its hooks.
-        opened_over: The ambient scope when a decorated read opens its own
-            read-only scope. The ambient scope still answers for its stores.
+        opened_over: The ambient scope owned elsewhere when a read-only
+            invocation opens. That scope still answers for its stores.
     """
 
     owner_task: asyncio.Task[Any] | None
@@ -183,7 +183,6 @@ class InvocationScope:
             yield scope
             return
         async with invocation(OrderedCommits({}), read_only=True) as own:
-            own.opened_over = scope
             yield own
 
     @staticmethod
@@ -615,6 +614,9 @@ async def invocation(
     with the exception that left the block if any, and the scope is
     unpublished. Neither re-raises that exception here: it propagates.
 
+    A read-only invocation opened over a scope owned elsewhere still reads
+    through that scope's checkpoint for stores it holds.
+
     Args:
         coordinator: Enlists the stores of the invocation and ends them.
         read_only: Whether a read-only execution opens it.
@@ -625,11 +627,15 @@ async def invocation(
     Raises:
         asyncio.CancelledError: If ending the participants was interrupted.
     """
+    ambient = current_scope()
     scope = InvocationScope(
         owner_task=asyncio.current_task(),
         coordinator=coordinator,
         identity=current_identity(),
         read_only=read_only,
+        opened_over=ambient
+        if read_only and ambient is not None and not ambient.is_owned_here()
+        else None,
     )
     token = _scope.set(scope)
     try:

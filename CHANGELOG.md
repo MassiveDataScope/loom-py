@@ -10,7 +10,9 @@
   an execution that declared it,
   and repository calls from a child task, including `asyncio.gather`, cannot
   join a session the parent task holds. This applies even when the child
-  opens its own decorated read on a different store.
+  opens its own decorated read on a different store. A child running a
+  read-only use case now raises `ScopeOwnershipError` before checkout when
+  it reads a store its parent holds. It can still read other stores independently.
 - A decorated read that opens its own session refuses repository writes and
   post-commit job dispatch. The existing detached dispatch path still applies
   to tasks whose inherited execution has already ended. Calling `single_store`
@@ -618,6 +620,9 @@
 
 ## 🐛 Fixes
 
+- **stores (sqlalchemy):** `@with_session_scope` accepts deferred annotations
+  that refer to the class being defined or to typing-only imports. The public
+  signature preserves the method's original receiver.
 - A DynamoDB write interrupted by caller cancellation settles as `Uncertain`.
   The original cancellation explains that the write may still land.
 

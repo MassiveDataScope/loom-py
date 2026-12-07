@@ -28,27 +28,45 @@ from tests.unit.core.conftest import SessionManagerFactory
 
 from ._doubles import (
     _KEYS,
+    CACHE_CONFIG,
     MEMORY_BACKEND,
+    ROW_A,
     SERIALIZED_BACKEND,
     AcmeCachedEntry,
     AcmeCacheWidget,
     AcmeCompositeCacheEnv,
     AcmeCreateEntry,
+    CachedEnv,
     CachedWidgetRepository,
     CodeWidget,
     CountingCacheStore,
     PlainCodeWidgetRepository,
+    ScopedRepository,
     SessionScopedWidgetRepository,
     SpyBuilder,
     _Cached,
     _EntryRepository,
+    wrap_with_cache,
 )
 
 
 @pytest.fixture
 def cache_config() -> CacheConfig:
     """Cache configuration with short, explicit TTLs."""
-    return CacheConfig(enabled=True, default_ttl=100, default_list_ttl=50)
+    return CACHE_CONFIG
+
+
+@pytest.fixture
+def scoped_repository() -> ScopedRepository:
+    rows = [make(AcmeCacheWidget, id=ROW_A, name="a"), make(AcmeCacheWidget, id=2, name="b")]
+    return ScopedRepository(rows)
+
+
+@pytest.fixture
+def scoped_cache(
+    scoped_repository: ScopedRepository, cache_config: CacheConfig
+) -> CachedEnv[AcmeCacheWidget]:
+    return wrap_with_cache(scoped_repository, cache_config)
 
 
 @pytest.fixture
@@ -135,7 +153,10 @@ async def env(
         cursor_codec=ephemeral_cursor_codec,
     )
     await repository.create_many(
-        [AcmeCreateEntry(account_id=account, id=ident, rank=ident) for account, ident in _KEYS]
+        [
+            make(AcmeCreateEntry, account_id=account, id=ident, rank=ident)
+            for account, ident in _KEYS
+        ]
     )
     backend = CountingCacheStore()
     resolver = GenerationalDependencyResolver(backend)

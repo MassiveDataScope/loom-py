@@ -120,8 +120,10 @@ Callers ask the capability, never the backend's name.
   settlement. With no participant, a permitted write owns a single-store
   unit of work. A read holds one session under a read-only frame, then
   unregisters and closes it. Nested calls in the same task find the session
-  through the usual checkpoint. A child opening a read on another store
-  still goes through its parent's checkpoint for stores the parent holds.
+  through the usual checkpoint. A child task that opens a decorated read or
+  runs a read-only use case still goes through its parent's checkpoint for
+  stores the parent holds. Reads of those stores raise `ScopeOwnershipError`
+  before checkout. Reads of other stores use independent sessions.
 - Built-in operations use `_session_scope(write=...)` for one operation.
   Custom cached queries run inline while their task holds a session so they
   can reuse that session and see its transaction's state.

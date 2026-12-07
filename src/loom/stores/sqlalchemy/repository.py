@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import sys
 from collections.abc import Awaitable, Callable
 from functools import partial, wraps
 from typing import Any, ClassVar, Concatenate, Generic, ParamSpec, TypeVar, cast
@@ -30,6 +31,9 @@ from loom.stores.sqlalchemy.mixins import (
 )
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+
+if sys.version_info >= (3, 14):
+    from annotationlib import Format
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -72,13 +76,16 @@ def with_session_scope(
             ) as session:
                 return await method(self, session, *args, **kwargs)
 
-        signature = inspect.signature(
-            partial(cast(Callable[..., Awaitable[R]], method), None, None)
-        )
-        receiver = next(iter(inspect.signature(wrapper, follow_wrapped=False).parameters.values()))
-        cast(Any, wrapper).__signature__ = signature.replace(
-            parameters=(receiver, *signature.parameters.values())
-        )
+        if sys.version_info >= (3, 14):
+            signature_of = partial(inspect.signature, annotation_format=Format.FORWARDREF)
+        else:
+            signature_of = inspect.signature
+        public = signature_of(partial(cast(Callable[..., Awaitable[R]], method), None, None))
+        receiver = next(iter(signature_of(method).parameters.values()))
+        if receiver.kind != inspect.Parameter.VAR_POSITIONAL:
+            receiver = receiver.replace(kind=inspect.Parameter.POSITIONAL_ONLY)
+            public = public.replace(parameters=(receiver, *public.parameters.values()))
+        cast(Any, wrapper).__signature__ = public
         return wrapper
 
     return decorate

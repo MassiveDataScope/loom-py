@@ -10,10 +10,12 @@ from typing import Any
 
 import pytest
 
+from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import ForeignSessionError, ScopeOwnershipError, UndeclaredStoreWrite
 from loom.core.stores.uow.alone import single_store
 from loom.core.stores.uow.scope import current_scope
-from tests.integration.support.scope_doubles import BusinessError
+from tests.integration.support.scope_doubles import BusinessError, Run
 
 from ._doubles import HELD, RETURNED, UNUSED, UNUSED_CONNECTION, ObservedStore, SinglePhase
 
@@ -178,6 +180,25 @@ class TestDecoratedScope:
             (2, 2, 0),
             last_statement,
         )
+
+    async def test_child_read_only_use_case_cannot_check_out_its_parents_store(
+        self, stores: Stores
+    ) -> None:
+        primary, secondary = stores
+        executor = UseCaseExecutor(UseCaseCompiler())
+
+        async def parent() -> None:
+            await asyncio.create_task(
+                executor.execute(Run(secondary.repository.read), read_only=True)
+            )
+            with pytest.raises(ScopeOwnershipError, match="task other than"):
+                await asyncio.create_task(
+                    executor.execute(Run(primary.repository.read), read_only=True)
+                )
+
+        await primary.in_read(parent)
+
+        assert (primary.usage(), secondary.usage()) == (RETURNED, RETURNED)
 
     async def test_decorated_writer_cannot_fan_out_to_the_enlisted_store(
         self, stores: Stores

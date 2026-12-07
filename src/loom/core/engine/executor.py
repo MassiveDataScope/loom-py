@@ -311,8 +311,10 @@ class UseCaseExecutor:
                 and enlists none.  In the task that owns the enclosing
                 invocation its reads join the stores that invocation
                 enlisted; anywhere else it opens a read-only invocation of
-                its own and its reads run with a session per call.  A use
-                case or job it runs that writes is refused.  Automatically
+                its own. Reading a store held by another task's enclosing
+                invocation raises ``ScopeOwnershipError``. Reads of other
+                stores use their own sessions. A use case or job it runs
+                that writes is refused. Automatically
                 set to ``True`` by the HTTP layer for GET routes.  Also
                 honoured when ``plan.read_only`` is ``True``.
             identity: Verified caller for this execution, supplied by the

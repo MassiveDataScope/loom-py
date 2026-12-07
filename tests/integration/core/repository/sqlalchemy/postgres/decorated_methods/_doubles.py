@@ -269,9 +269,6 @@ class SinglePhase:
     def __init__(self) -> None:
         self.committed = False
 
-    def create(self) -> SinglePhase:
-        return self
-
     async def begin(self) -> None:
         pass
 

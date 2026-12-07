@@ -250,6 +250,9 @@ class WidgetUpdate(msgspec.Struct, kw_only=True):
     name: str | msgspec.UnsetType = msgspec.UNSET
 
 
+CACHE_CONFIG = make(CacheConfig, enabled=True, default_ttl=100, default_list_ttl=50)
+
+
 class CountingCacheStore:
     """In-memory cache backend that serializes values and counts its batches.
 
@@ -271,6 +274,17 @@ class CountingCacheStore:
         self.set_ttls: list[int | None] = []
         self.multi_set_ttls: list[int | None] = []
         self.incr_keys: list[str] = []
+
+    def entity_entries(self) -> list[str]:
+        return [key for key in self.data if key.startswith("widget:") and ":list:" not in key]
+
+    def wrap(self, repository: Any) -> CachedRepository[Any, Any, Any, Any]:
+        return CachedRepository(
+            repository,
+            config=CACHE_CONFIG,
+            cache=self,
+            dependency_resolver=GenerationalDependencyResolver(self),
+        )
 
     @property
     def tag_multi_get_calls(self) -> int:
@@ -520,6 +534,24 @@ class WritableRepository(CountingRepository[RowT], Generic[RowT]):
         next_key = max((int(key) for key in self.storage), default=0) + 1
         payload = {self.id_attribute: next_key, "name": data.name}
         return msgspec.convert(payload, self._row_type)
+
+
+ROW_A = 1
+SCOPE_A = '[["loom.scope.tenant","a"]]'
+SCOPE_B = '[["loom.scope.tenant","b"]]'
+
+
+class ScopedRepository(WritableRepository[AcmeCacheWidget]):
+    """Writable double that reports the scope a test sets on it, counting the reads."""
+
+    def __init__(self, rows: Sequence[AcmeCacheWidget]) -> None:
+        super().__init__(rows, AcmeCacheWidget)
+        self.scope = SCOPE_A
+        self.reads = 0
+
+    def cache_scope(self) -> str:
+        self.reads += 1
+        return self.scope
 
 
 @cached

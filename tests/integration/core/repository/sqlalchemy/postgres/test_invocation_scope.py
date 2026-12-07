@@ -232,23 +232,19 @@ class TestInvocationScope:
 
         assert await _committed_ids(observer, table) == []
 
-    async def test_a_gather_child_running_a_read_only_execution_reads_per_call(
+    async def test_a_gather_child_running_a_read_only_execution_cannot_read_the_enlisted_store(
         self, manager: SessionManager, table: str
     ) -> None:
-        """T073: the child joins no session of the parent, so it never sees the uncommitted row."""
         executor = _executor(manager)
-        seen: list[list[int]] = []
-
-        async def read() -> None:
-            seen.append(await _visible_ids(manager, table))
 
         async def outer() -> None:
             await _insert(manager, table, 1)
-            await asyncio.gather(executor.execute(Run(read), read_only=True))
+            await asyncio.gather(
+                executor.execute(Run(lambda: _visible_ids(manager, table)), read_only=True)
+            )
 
-        await executor.execute(Run(outer))
-
-        assert seen == [[]]
+        with pytest.raises(ScopeOwnershipError, match="task other than"):
+            await executor.execute(Run(outer))
 
     async def test_a_read_only_execution_in_the_owner_task_sees_the_uncommitted_write(
         self, manager: SessionManager, table: str
