@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Event
 from typing import Annotated, Any, Protocol
 from uuid import UUID
 
@@ -46,3 +50,34 @@ class Badge(BaseModel):
     __tablename__ = "badges"
     id: UUID = ColumnField(primary_key=True)
     label: str = ""
+
+
+class WriteCancellationExecutor(ThreadPoolExecutor):
+    """Cancel the caller when a selected request starts on the worker."""
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self.requests: list[Future[Any]] = []
+        self._release = Event()
+        self.acknowledged_prefix = 0
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        if len(self.requests) == self.acknowledged_prefix:
+            owner = asyncio.current_task()
+            assert owner is not None
+
+            def accepted() -> Any:
+                owner.get_loop().call_soon_threadsafe(owner.cancel, "accepted write")
+                if not self._release.wait(timeout=10):
+                    raise TimeoutError("test did not release the DynamoDB write")
+                return fn(*args, **kwargs)
+
+            request = super().submit(accepted)
+        else:
+            request = super().submit(fn, *args, **kwargs)
+        self.requests.append(request)
+        return request
+
+    def release(self) -> None:
+        """Let the accepted call reach DynamoDB."""
+        self._release.set()
