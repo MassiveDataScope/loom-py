@@ -23,6 +23,11 @@
   singleton batches use conditional `PutItem`.
 - InMemory no longer accepts a `creator` constructor argument. To translate a
   custom command, override `create` and delegate to `super().create()`.
+- Build standalone SQLAlchemy Core tables with
+  `SqlCompilation.sa_table_for(model, name)`. Each call uses fresh metadata.
+- Use `SqlCompilation.for_metadata(metadata)` to retrieve the compilation shared
+  by the SQLAlchemy module registry. `SqlCompilation(metadata)` creates an
+  independent compilation without attaching it to metadata.
 
 - Inject client fill generators through the repository's `generators` mapping.
   Repository construction checks a generated sample for type and width and

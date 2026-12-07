@@ -1,4 +1,4 @@
-"""``sa_table_for`` gives a struct's column fields the column types ``compile_model`` gives them."""
+"""Standalone SQLAlchemy tables preserve declared column names and types."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from sqlalchemy.dialects import postgresql
 from loom.core.model import BaseModel, ColumnField, LoomStruct, Numeric, String
 from loom.core.model.enums import Cardinality
 from loom.core.model.relation import RelationField
-from loom.stores.sqlalchemy.schema import compile_model, get_compiled, sa_table_for
+from loom.stores.sqlalchemy.schema import SqlCompilation, compile_model, get_compiled, get_metadata
 
 
 class AcmeTableShade(StrEnum):
@@ -47,31 +47,26 @@ class _Meter(BaseModel):
     )
 
 
-def _ddl_types(columns: Any) -> dict[str, str]:
-    dialect = postgresql.dialect()
-    return {column.name: column.type.compile(dialect=dialect) for column in columns}
-
-
 class TestSaTableColumns:
-    def test_the_columns_are_the_column_fields_in_order_with_compile_model_types(self) -> None:
-        table = sa_table_for(_Meter, "meters")
-        compiled = compile_model(_Meter, metadata=MetaData()).__table__
+    def test_the_columns_are_the_column_fields_in_order_with_declared_types(self) -> None:
+        table = SqlCompilation.sa_table_for(_Meter, "meters")
+        dialect = postgresql.dialect()
+        columns = [(column.name, column.type.compile(dialect=dialect)) for column in table.columns]
 
         assert table.name == "meters"
-        assert [column.name for column in table.columns] == [
-            "id",
-            "label",
-            "amount",
-            "shade",
-            "taken_on",
-            "opens_at",
-            "blob",
-            "owner_id",
+        assert columns == [
+            ("id", "BIGINT"),
+            ("label", "VARCHAR(12)"),
+            ("amount", "NUMERIC(12, 2)"),
+            ("shade", "VARCHAR"),
+            ("taken_on", "DATE"),
+            ("opens_at", "TIME WITHOUT TIME ZONE"),
+            ("blob", "BYTEA"),
+            ("owner_id", "BIGINT"),
         ]
-        assert _ddl_types(table.columns) == _ddl_types(compiled.columns)
 
     def test_keys_constraints_defaults_and_nullability_are_not_carried(self) -> None:
-        table = sa_table_for(_Meter, "meters")
+        table = SqlCompilation.sa_table_for(_Meter, "meters")
         compiled = compile_model(_Meter, metadata=MetaData()).__table__
 
         assert not compiled.c.owner_id.nullable
@@ -87,11 +82,13 @@ class TestSaTableColumns:
         class _Plain(msgspec.Struct):
             reading_id: int
 
-        first = sa_table_for(_Plain, "readings")
-        second = sa_table_for(_Plain, "readings")
+        first = SqlCompilation.sa_table_for(_Plain, "readings")
+        second = SqlCompilation.sa_table_for(_Plain, "readings")
 
+        assert first is not second
         assert first.metadata is not second.metadata
         assert list(first.metadata.tables) == ["readings"]
+        assert "readings" not in get_metadata().tables
         assert get_compiled(_Plain) is None
 
 
@@ -121,4 +118,4 @@ class TestSaTableUndeclaredFields:
         self, struct_cls: type[Any], field: str
     ) -> None:
         with pytest.raises(ValueError, match=rf"^{field}: no column type is inferred"):
-            sa_table_for(struct_cls, "t")
+            SqlCompilation.sa_table_for(struct_cls, "t")

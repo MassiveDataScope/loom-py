@@ -130,77 +130,81 @@ class MongoStorePlugin:
             minPoolSize=0,
             maxIdleTimeMS=pool.recycle_s * 1000,
         )
-        sessions = MongoSessions(client, spec.key)
+        binding = _MongoStoreBinding(client, spec.key)
         return StoreWiring(
-            uow_factory=_unit_of_work_factory(client, spec.key, mongo_cfg),
-            repo_registration_module=_with_sessions(
+            uow_factory=binding.unit_of_work_factory(mongo_cfg),
+            repo_registration_module=binding.with_sessions(
                 build_mongo_repository_registration_module(
                     client[mongo_cfg.database],
                     models,
                     collections=mongo_cfg.collections,
                     id_policy=_ID_POLICIES[mongo_cfg.id](),
-                    session_provider=sessions,
+                    session_provider=binding.sessions,
                     cursor_codec=cursor_codec,
                     store=spec.key,
                     repository_type=self.repository_type,
-                ),
-                sessions,
+                )
             ),
-            lifespan_init=lambda: _lifespan(client),
-            prepare_models=_prepare_models,
-            readiness=lambda: _readiness(client),
+            lifespan_init=binding.lifespan,
+            prepare_models=self._prepare_models,
+            readiness=binding.readiness,
         )
 
-
-def _unit_of_work_factory(
-    client: AsyncMongoClient[Any], store: StoreKey, mongo_cfg: MongoRepositoryConfig
-) -> MongoUnitOfWorkFactory:
-    _logger.info(
-        MongoEvent.UNIT_OF_WORK_CHOSEN, extra={MongoKey.TRANSACTIONS: mongo_cfg.transactions}
-    )
-    if mongo_cfg.transactions:
-        return MongoUnitOfWorkFactory.transactional(client, store)
-    return MongoUnitOfWorkFactory.without_transactions()
+    @staticmethod
+    def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
+        """Validate each model's derived-key declaration before registering repositories."""
+        for model in models:
+            ModelKeys.derived_key(model)
 
 
-def _with_sessions(
-    module: Callable[[LoomContainer], None], sessions: MongoSessions
-) -> Callable[[LoomContainer], None]:
-    """Register the store's :class:`MongoSessions` next to its repositories."""
+class _MongoStoreBinding:
+    """Own the client and sessions shared by one build's store callbacks."""
 
-    def register(container: LoomContainer) -> None:
-        module(container)
-        container.register_instance(store_binding(MongoSessions, sessions.store), sessions)
+    def __init__(self, client: AsyncMongoClient[Any], store: StoreKey) -> None:
+        self._client = client
+        self.sessions = MongoSessions(client, store)
 
-    return register
+    def unit_of_work_factory(self, config: MongoRepositoryConfig) -> MongoUnitOfWorkFactory:
+        """Select and log the configured transaction mode for this store."""
+        _logger.info(
+            MongoEvent.UNIT_OF_WORK_CHOSEN, extra={MongoKey.TRANSACTIONS: config.transactions}
+        )
+        if config.transactions:
+            return MongoUnitOfWorkFactory.transactional(self._client, self.sessions.store)
+        return MongoUnitOfWorkFactory.without_transactions()
 
+    def with_sessions(
+        self, module: Callable[[LoomContainer], None]
+    ) -> Callable[[LoomContainer], None]:
+        """Register the store's :class:`MongoSessions` next to its repositories."""
 
-def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
-    """Validate each model's derived-key declaration before registering repositories."""
-    for model in models:
-        ModelKeys.derived_key(model)
+        def register(container: LoomContainer) -> None:
+            module(container)
+            container.register_instance(
+                store_binding(MongoSessions, self.sessions.store), self.sessions
+            )
 
+        return register
 
-async def _readiness(client: AsyncMongoClient[Any]) -> bool:
-    """Probe the server with ``ping``.
+    async def readiness(self) -> bool:
+        """Probe the server with ``ping``.
 
-    Any failure is logged with its traceback and reported as not ready: the
-    probe exists to be answered, never to raise.
-    """
-    try:
-        await client.admin.command("ping")
-    except Exception:
-        _logger.warning(MongoEvent.READINESS_PROBE_FAILED, exc_info=True)
-        return False
-    return True
+        Any failure is logged with its traceback and reported as not ready.
+        """
+        try:
+            await self._client.admin.command("ping")
+        except Exception:
+            _logger.warning(MongoEvent.READINESS_PROBE_FAILED, exc_info=True)
+            return False
+        return True
 
-
-@asynccontextmanager
-async def _lifespan(client: AsyncMongoClient[Any]) -> AsyncGenerator[None]:
-    try:
-        yield
-    finally:
-        await client.close()
+    @asynccontextmanager
+    async def lifespan(self) -> AsyncGenerator[None]:
+        """Close the store's client when the lifespan ends."""
+        try:
+            yield
+        finally:
+            await self._client.close()
 
 
 __all__ = ["MongoStorePlugin", "MongoRepositoryConfig"]

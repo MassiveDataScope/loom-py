@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import MetaData
 
 from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
 from loom.core.model.types import Integer, String
 from loom.stores.sqlalchemy.schema import (
+    SqlCompilation,
     compile_all,
+    compile_model,
+    get_compiled,
     get_metadata,
     reset_registry,
     scoped_tables,
@@ -25,6 +29,27 @@ class Second(BaseModel, RowScoped):
 
 
 class TestApplicationMetadata:
+    def test_direct_construction_creates_independent_compilations(self) -> None:
+        metadata = MetaData()
+        compilation = SqlCompilation(metadata)
+
+        assert SqlCompilation(metadata) is not compilation
+
+    def test_for_metadata_reuses_the_attached_compilation(self) -> None:
+        metadata = MetaData()
+        compilation = SqlCompilation.for_metadata(metadata)
+
+        assert SqlCompilation.for_metadata(metadata) is compilation
+
+    @pytest.mark.parametrize("shared", [False, True], ids=["explicit", "shared"])
+    def test_for_metadata_and_registry_share_the_model_mapping(self, shared: bool) -> None:
+        metadata = get_metadata() if shared else MetaData()
+        compiler = SqlCompilation.for_metadata(metadata)
+        compiled = compiler.compile_model(First)
+
+        assert get_compiled(First, metadata=metadata) is compiled
+        assert compile_model(First, metadata=metadata) is compiled
+
     def test_compiling_into_a_given_metadata_leaves_the_shared_one_untouched(self) -> None:
         reset_registry()
         own = MetaData()
