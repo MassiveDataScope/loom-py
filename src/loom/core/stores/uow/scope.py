@@ -332,11 +332,6 @@ class InvocationScope:
             elif error is None:
                 channel.discard_dispatches(log=True)
 
-    def transfer_store_actions(self, into: PostCommitChannel) -> None:
-        """Hand store actions to the caller that still owns their transaction."""
-        for channel in self.store_channels.values():
-            into.adopt(channel)
-
     def owners_of(self, store: StoreKey | None) -> frozenset[StoreKey] | None:
         """Return the stores an action that depends on ``store`` waits for, while this task settles.
 

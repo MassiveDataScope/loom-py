@@ -14,9 +14,9 @@
 - SQLAlchemy singleton creates use the bulk INSERT and readback strategy.
   `with_session_scope` starts a unit of work when the store is not already
   enlisted. Repositories sharing its session manager join the same transaction,
-  and cache invalidations and mutation hooks wait for commit. Explicit sessions
-  stay caller-owned. A writing method requires an explicit session that controls
-  its connection transaction. A standalone `write=False` method refuses nested writes
+  and cache invalidations and mutation hooks wait for commit. Decorated methods
+  reject `session=` with `TypeError`. Use `@transactional` or a unit of work to
+  group calls in one transaction. A standalone `write=False` method refuses nested writes
   before database access. Repository calls from a child task, including
   `asyncio.gather`, refuse the inherited scope as they do under
   `@transactional`. SQLAlchemy sessions support one task at a time.

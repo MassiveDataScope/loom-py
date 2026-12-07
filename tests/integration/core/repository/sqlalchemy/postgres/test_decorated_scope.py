@@ -4,12 +4,10 @@ import asyncio
 from typing import Any
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.cache import CachedRepository
-from loom.core.errors import InvalidUse, UndeclaredStoreWrite
+from loom.core.errors import UndeclaredStoreWrite
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.session_manager import SessionManager
 
 from ._doubles import AcmeBulkSku, DecoratedRepository, RejectedWrite, SessionProbe
 
@@ -80,65 +78,3 @@ class TestDecoratedScope:
 
         assert "cache" not in statements
         assert await decorated_repository.get_by_id(1) is None
-
-    async def test_explicit_session_delivers_invalidation_on_caller_commit(
-        self,
-        decorated_repository: DecoratedRepository,
-        cached_skus: CachedRepository[AcmeBulkSku, Any, Any, int],
-        bulk_manager: SessionManager,
-        statements: list[str],
-    ) -> None:
-        async with bulk_manager.session() as caller:
-            await decorated_repository.write_cached(cached_skus, session=caller)
-            assert "cache" not in statements
-            await caller.commit()
-
-        assert statements[-2:] == ["COMMIT", "cache"]
-
-    async def test_explicit_session_rollback_discards_invalidation(
-        self,
-        decorated_repository: DecoratedRepository,
-        cached_skus: CachedRepository[AcmeBulkSku, Any, Any, int],
-        bulk_manager: SessionManager,
-        statements: list[str],
-    ) -> None:
-        async with bulk_manager.session() as caller:
-            await decorated_repository.write_cached(cached_skus, session=caller)
-            await caller.rollback()
-
-        assert "cache" not in statements
-        assert await decorated_repository.get_by_id(1) is None
-
-    async def test_explicit_session_can_commit_after_catching_a_method_error(
-        self,
-        decorated_repository: DecoratedRepository,
-        cached_skus: CachedRepository[AcmeBulkSku, Any, Any, int],
-        bulk_manager: SessionManager,
-        statements: list[str],
-    ) -> None:
-        async with bulk_manager.session() as caller:
-            with pytest.raises(RejectedWrite, match="outer write rejected"):
-                await decorated_repository.reject_cached(cached_skus, session=caller)
-            assert "cache" not in statements
-            await caller.commit()
-
-        assert statements[-2:] == ["COMMIT", "cache"]
-
-    async def test_a_session_that_cannot_commit_its_connection_is_refused_before_write(
-        self,
-        decorated_repository: DecoratedRepository,
-        cached_skus: CachedRepository[AcmeBulkSku, Any, Any, int],
-        bulk_manager: SessionManager,
-        statements: list[str],
-    ) -> None:
-        async with (
-            bulk_manager.engine.connect() as connection,
-            connection.begin(),
-            AsyncSession(bind=connection) as caller,
-        ):
-            with pytest.raises(
-                InvalidUse, match="caller session must own its connection transaction"
-            ):
-                await decorated_repository.write_cached(cached_skus, session=caller)
-
-        assert statements == ["BEGIN", "COMMIT"]

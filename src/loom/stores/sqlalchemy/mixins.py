@@ -250,10 +250,8 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         return msgspec.convert(dict(payload), type=self.model)
 
     @abstractmethod
-    def _session_scope(
-        self, session: AsyncSession | None = None, *, write: bool
-    ) -> AbstractAsyncContextManager[AsyncSession]:
-        """Open the session the operation runs in, reusing *session* when given.
+    def _session_scope(self, *, write: bool) -> AbstractAsyncContextManager[AsyncSession]:
+        """Open the store session the operation runs in.
 
         ``write`` is the operation's intent, which the invocation scope checks.
         """

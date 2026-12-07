@@ -29,19 +29,15 @@ import logging
 from contextlib import AbstractAsyncContextManager
 from typing import Any, ClassVar, Self, cast
 
-from sqlalchemy import event
-from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, SessionTransaction
-from sqlalchemy.util import await_only
 
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.alone import EntersAlone, single_store
 from loom.core.stores.uow.coordinator import CommitUncertain, PhysicalStore
-from loom.core.stores.uow.scope import InvocationScope, current_scope, unscoped
+from loom.core.stores.uow.scope import InvocationScope, current_scope
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
 
@@ -77,33 +73,24 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         session_manager: SessionManager,
         *,
         read_only: bool = False,
-        session: AsyncSession | None = None,
     ) -> None:
         self._session_manager = session_manager
         self._store = session_manager.store
         self._session: AsyncSession | None = None
         self._session_cm: Any = None
         self._read_only = read_only
-        self._caller_session = session
         self._enlisted_session: AsyncSession | None = None
 
     def invocation(
         self, *, post_commit: PostCommitChannel | None = None
     ) -> AbstractAsyncContextManager[InvocationScope]:
         """Run this unit of work as the store's participant."""
-        if self._caller_session is not None and not self._read_only:
-            _CallerOwnedCommit.require_transaction_owner(self._caller_session)
         return single_store(
             self._store,
             self,
             post_commit=post_commit,
             read_only=self._read_only,
-            defer=self._defer_to_caller if self._caller_session is not None else None,
         )
-
-    def _defer_to_caller(self, channel: PostCommitChannel) -> None:
-        if self._caller_session is not None and channel.has_actions:
-            _CallerOwnedCommit.for_session(self._caller_session).adopt(channel)
 
     async def __aenter__(self) -> Self:
         """Join a session already enlisted by the same manager, or open an invocation."""
@@ -144,9 +131,6 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         if self._session is not None:
             raise InvalidUse("SQLAlchemyUnitOfWork.begin() called twice without commit/rollback")
 
-        if self._caller_session is not None:
-            self._session = self._caller_session
-            return
         self._session_cm = self._session_manager.session(close=self._close_session)
         self._session = await self._session_cm.__aenter__()
         _log.debug(UowEvent.TRANSACTION_BEGAN)
@@ -180,7 +164,7 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         session = self.session
         if session is None:
             raise InvalidUse("SQLAlchemyUnitOfWork.flush() called before begin()")
-        if self._read_only or self._caller_session is not None:
+        if self._read_only:
             return
         if self._enlisted_session is not None:
             self.owner.joined_session(write=True)
@@ -205,7 +189,7 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         """
         if self._session is None:
             raise InvalidUse("SQLAlchemyUnitOfWork.commit() called before begin()")
-        if self._read_only or self._caller_session is not None:
+        if self._read_only:
             return
         try:
             await self._session.commit()
@@ -235,8 +219,6 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         """
         if self._session is None:
             raise InvalidUse("SQLAlchemyUnitOfWork.rollback() called before begin()")
-        if self._caller_session is not None:
-            return
         await self._session.rollback()
         _log.debug(UowEvent.TRANSACTION_ROLLED_BACK)
 
@@ -254,59 +236,6 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         if not self._read_only and session.in_transaction():
             await self._invalidate(session)
         await session.close()
-
-
-class _CallerOwnedCommit:
-    """Deliver queued work when an externally supplied session's root transaction ends."""
-
-    def __init__(self, session: Session) -> None:
-        self._pending = PostCommitChannel()
-        self._committed = False
-        event.listen(session, "after_commit", self._after_commit)
-        event.listen(session, "after_transaction_end", self._after_transaction_end)
-
-    @staticmethod
-    def require_transaction_owner(session: AsyncSession) -> None:
-        """Refuse sessions whose commit cannot settle the connection's transaction."""
-        bind = session.get_bind()
-        if (
-            isinstance(bind, Connection)
-            and bind.in_transaction()
-            and (
-                bind.in_nested_transaction()
-                or session.sync_session.join_transaction_mode != "control_fully"
-            )
-        ):
-            raise InvalidUse("the caller session must own its connection transaction")
-
-    @classmethod
-    def for_session(cls, session: AsyncSession) -> Self:
-        """Reuse the delivery channel installed on this caller's session."""
-        key = "loom_caller_owned_commit"
-        delivery = session.info.get(key)
-        if delivery is None:
-            delivery = session.info[key] = cls(session.sync_session)
-        return delivery
-
-    def adopt(self, channel: PostCommitChannel) -> None:
-        self._pending.adopt(channel)
-
-    def _after_commit(self, session: Session) -> None:
-        if not session.in_nested_transaction():
-            self._committed = True
-
-    def _after_transaction_end(self, session: Session, transaction: SessionTransaction) -> None:
-        if transaction.parent is not None:
-            return
-        pending, self._pending = self._pending, PostCommitChannel()
-        committed, self._committed = self._committed, False
-        if committed and pending.has_actions:
-            token = PostCommitChannel.bind_channel(None)
-            try:
-                with unscoped():
-                    await_only(pending.drain(committed=True))
-            finally:
-                PostCommitChannel.reset_channel(token)
 
 
 class SQLAlchemyUnitOfWorkFactory:

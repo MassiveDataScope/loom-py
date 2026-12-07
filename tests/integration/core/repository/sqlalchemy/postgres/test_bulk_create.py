@@ -8,7 +8,6 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.errors import Conflict, InvalidValue, ScopeOwnershipError
 from loom.core.stores.catalog import DEFAULT_STORE
@@ -241,17 +240,17 @@ class TestPostgresWriteSessions:
         )
         assert [statement.split(maxsplit=1)[0] for statement in statements] == ["BEGIN", "SELECT"]
 
-    @pytest.mark.parametrize("write_owner", ["standalone", "enlisted", "explicit"], indirect=True)
+    @pytest.mark.parametrize("write_owner", ["standalone", "enlisted"], indirect=True)
     async def test_nested_create_is_rolled_back_by_the_session_owner(
         self,
         nested_writes: NestedWriteRepository,
         session_probe: SessionProbe,
-        write_owner: AbstractAsyncContextManager[dict[str, AsyncSession]],
+        write_owner: AbstractAsyncContextManager[object],
     ) -> None:
         async with asyncio.timeout(2):
             with pytest.raises(RejectedWrite, match="outer write rejected"):
-                async with write_owner as options:
-                    await nested_writes.create_then_reject(**options)
+                async with write_owner:
+                    await nested_writes.create_then_reject()
 
             assert session_probe.sessions == session_probe.closed
             assert len(session_probe.sessions) == 1
@@ -263,7 +262,7 @@ class TestPostgresWriteSessions:
         self,
         skus: SQLAlchemyRepository[AcmeBulkSku, int],
         session_probe: SessionProbe,
-        write_owner: AbstractAsyncContextManager[dict[str, AsyncSession]],
+        write_owner: AbstractAsyncContextManager[object],
     ) -> None:
         session_probe.pause_write = True
         session_probe.allow_close.clear()

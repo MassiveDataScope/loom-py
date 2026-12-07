@@ -19,6 +19,7 @@ from loom.core.cache.keys import (
 from loom.core.errors import InvalidType
 from loom.core.stores.repository import PageParams
 from loom.core.stores.repository.query import QuerySpec
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
 
 from ._doubles import (
@@ -492,7 +493,7 @@ class TestASessionScopedReadFollowsTheSameRule:
         assert len(repository.sessions_seen) == 1
 
     @pytest.mark.asyncio
-    async def test_a_read_given_a_session_is_not_cached(
+    async def test_a_read_inside_a_unit_of_work_is_not_cached(
         self,
         cached_sql_widgets: tuple[
             SessionScopedWidgetRepository, CachedRepository[AcmeCacheWidget, Any, Any, int]
@@ -501,9 +502,10 @@ class TestASessionScopedReadFollowsTheSameRule:
         repository, wrapper = cached_sql_widgets
 
         await wrapper.names_with("a")
-        async with repository.session_manager.session() as session:
-            await wrapper.names_with("a", session=session)
+        async with SQLAlchemyUnitOfWork(repository.session_manager) as unit_of_work:
+            session = unit_of_work.session
+            await wrapper.names_with("a")
 
-        opened, explicit = repository.sessions_seen
+        opened, enlisted = repository.sessions_seen
         assert opened is not session
-        assert explicit is session
+        assert enlisted is session

@@ -11,7 +11,7 @@ from typing import Any, cast
 import pytest
 from sqlalchemy import MetaData, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.cache import (
@@ -286,24 +286,10 @@ def tag_insert(
 @pytest.fixture
 def write_owner(
     request: pytest.FixtureRequest, bulk_manager: SessionManager
-) -> AbstractAsyncContextManager[dict[str, AsyncSession]]:
-    @asynccontextmanager
-    async def enlisted() -> AsyncIterator[dict[str, AsyncSession]]:
-        async with SQLAlchemyUnitOfWork(bulk_manager):
-            yield {}
-
-    @asynccontextmanager
-    async def explicit() -> AsyncIterator[dict[str, AsyncSession]]:
-        async with bulk_manager.session() as caller:
-            yield {"session": caller}
-
-    match request.param:
-        case "enlisted":
-            return enlisted()
-        case "explicit":
-            return explicit()
-        case _:
-            return nullcontext({})
+) -> AbstractAsyncContextManager[object]:
+    if request.param == "enlisted":
+        return SQLAlchemyUnitOfWork(bulk_manager)
+    return nullcontext()
 
 
 @pytest.fixture

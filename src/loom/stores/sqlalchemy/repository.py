@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from functools import partial, wraps
 from typing import Any, ClassVar, Generic, TypeVar, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.errors import ForeignSessionError
 from loom.core.stores.repository import (
     BulkCreatable,
     Countable,
@@ -25,13 +24,12 @@ from loom.core.stores.repository import (
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
-from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.mixins import (
     SQLAlchemyDeleteMixin,
     SQLAlchemyReadMixin,
     SQLAlchemyWriteMixin,
 )
-from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
+from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 
 R = TypeVar("R")
@@ -48,7 +46,7 @@ def with_session_scope(
     A method of an already enlisted store joins the caller's invocation.
     Otherwise the method opens an invocation for its store. Repositories
     sharing the session manager join that invocation in the owning task.
-    A passed session remains under the caller's control.
+    To group calls in one transaction, use ``@transactional`` or a unit of work.
 
     Args:
         write: Whether the method writes. A standalone read-only method
@@ -66,12 +64,11 @@ def with_session_scope(
         async def wrapper(
             self: SQLAlchemyRepository[Any, Any],
             *args: Any,
-            session: AsyncSession | None = None,
             **kwargs: Any,
         ) -> R:
-            return await self._run_scoped_method(
-                partial(method, self, **kwargs), args, session=session, write=write
-            )
+            if "session" in kwargs:
+                raise TypeError("got an unexpected keyword argument 'session'")
+            return await self._run_scoped_method(partial(method, self, **kwargs), args, write=write)
 
         return cast(Callable[..., Awaitable[R]], wrapper)
 
@@ -153,7 +150,6 @@ class SQLAlchemyRepository(
         method: Callable[..., Awaitable[R]],
         args: tuple[Any, ...],
         *,
-        session: AsyncSession | None,
         write: bool,
     ) -> R:
         manager = self.session_manager
@@ -161,13 +157,11 @@ class SQLAlchemyRepository(
         if scope is not None:
             scope.require_owner()
             if manager.store in scope.participants:
-                async with self._session_scope(session, write=write) as joined:
+                async with self._session_scope(write=write) as joined:
                     return await method(joined, *args)
             if write:
                 scope.require_enlisted(manager.store, manager)
-        if session is not None:
-            self._require_own(session, None)
-        unit_of_work = SQLAlchemyUnitOfWork(manager, read_only=not write, session=session)
+        unit_of_work = SQLAlchemyUnitOfWork(manager, read_only=not write)
         async with unit_of_work.invocation() as method_scope:
             if write:
                 method_scope.mutations = []
@@ -181,45 +175,6 @@ class SQLAlchemyRepository(
                         pending = tuple(method_scope.mutations)
                         channel.enqueue(partial(self.on_transaction_committed, pending))
 
-    def _require_own(self, session: AsyncSession, joined: AsyncSession | None) -> None:
-        """Refuse *session* unless it is *joined*, or, with no participant, runs on this engine."""
-        engine = session.get_bind().engine
-        manager = self.session_manager
-        if session is joined or (joined is None and engine is manager.engine.sync_engine):
-            return
-        raise ForeignSessionError.between(
-            ForeignSessionError.side(manager.store, manager.target),
-            ForeignSessionError.side(manager.store, "a session this invocation did not open")
-            if joined is not None
-            else f"another engine ({bare_url(engine.url)})",
-        )
-
-    @asynccontextmanager
-    async def _session_scope(
-        self, session: AsyncSession | None = None, *, write: bool
-    ) -> AsyncGenerator[AsyncSession]:
-        """Yield *session*, checked, or else :meth:`SessionManager.operation_session`'s.
-
-        Either way an ``IntegrityError`` raised in the block becomes loom's
-        error (:func:`~loom.stores.sqlalchemy.integrity.translate_integrity_errors`).
-
-        Args:
-            session: A session the caller already holds.
-            write: Whether the operation writes; a write is checked and
-                recorded for the commit order (:meth:`SessionManager.joined_session`).
-
-        Raises:
-            ScopeOwnershipError: See :meth:`SessionManager.joined_session`.
-            ForeignSessionError: When *session* is not the participant's or,
-                with no participant, comes from another engine; or see
-                :meth:`SessionManager.joined_session`.
-            UndeclaredStoreWrite: See :meth:`SessionManager.joined_session`.
-        """
-        if session is None:
-            async with self.session_manager.operation_session(write=write) as own:
-                yield own
-            return
-        joined = self.session_manager.joined_session(write=write)
-        self._require_own(session, joined)
-        async with translate_integrity_errors():
-            yield session
+    def _session_scope(self, *, write: bool) -> AbstractAsyncContextManager[AsyncSession]:
+        """Use the store's checked session for this operation."""
+        return self.session_manager.operation_session(write=write)
