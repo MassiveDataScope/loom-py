@@ -31,7 +31,7 @@ from loom.core.observability.observability import Observability
 from loom.core.use_case.factory import UseCaseFactory
 from loom.rest.auth import AuthenticationMiddleware
 from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.router import FastAPIRouter
 from tests.helpers.delegation import acting_as, assert_new_delegation
 from tests.helpers.loggers import CapturedLog, user_hash
 
@@ -45,7 +45,7 @@ def client(factory: UseCaseFactory, compiler: UseCaseCompiler) -> Callable[..., 
     def serve(caller: Identity | None) -> TestClient:
         app = FastAPI()
         routes = RestInterfaceCompiler(compiler).compile(AcmeRoutes)
-        mount_interfaces(app, routes, factory, UseCaseExecutor(compiler), Observability.noop())
+        FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(routes)
         return TestClient(as_caller(app, caller))  # type: ignore[arg-type]
 
     return serve

@@ -10,10 +10,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, cast
 
-from starlette.applications import Starlette
-from starlette.testclient import TestClient
-
-from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.identity.wire import Delegation
@@ -22,31 +18,21 @@ from loom.core.job.envelope import JobEnvelope
 from loom.core.job.policy import Redelivery
 from loom.core.observability.observability import Observability
 from loom.core.use_case.factory import UseCaseFactory
-from loom.rest.compiler import RestInterfaceCompiler
 from loom.serverless.aws.lambda_._jobs import JobConsumer, job_runner
-from loom.serverless.aws.lambda_.triggers.http import (
-    _route,  # pyright: ignore[reportPrivateUsage]
-)
-from loom.testing import make
+from loom.testing import LambdaTestClient, make
 
-from .doubles import ALICE, CALLERS, AcmeProbeJob, AcmeRecordingFactory, AcmeRoutes, as_caller
+from .doubles import ALICE, CALLERS, AcmeProbeJob, AcmeRecordingFactory
 
 
 class TestLambdaHttpRoute:
     @CALLERS
     def test_builds_and_runs_inside_one_execution_as_the_request_caller(
         self,
-        factory: UseCaseFactory,
-        compiler: UseCaseCompiler,
         caller: Identity | None,
         subject: str,
+        lambda_route_client: LambdaTestClient,
     ) -> None:
-        api = SimpleNamespace(factory=factory, executor=UseCaseExecutor(compiler))
-        noop = Observability.noop()
-        [compiled] = RestInterfaceCompiler(compiler).compile(AcmeRoutes)
-        app = Starlette(routes=[_route(compiled, cast(Any, api), noop)])
-
-        response = TestClient(as_caller(app, caller)).get("/acme/")  # type: ignore[arg-type]
+        response = lambda_route_client.get("/acme/")
 
         assert response.json() == {
             "built_as": subject,

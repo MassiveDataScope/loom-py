@@ -187,9 +187,9 @@ class LambdaRuntime:
             raise ConfigError(
                 f"{COMPONENT} jobs=, use_cases= and execution_observer= run jobs, not http"
             )
-        from loom.serverless.aws.lambda_.triggers.http import compose_http
+        from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 
-        return compose_http(project, name, self._authenticator)
+        return LambdaHTTPHandler.compose(project, name, self._authenticator)
 
     def _compose_jobs(
         self, project: Project, name: str, trigger: JobsTrigger | EventTrigger
@@ -201,106 +201,105 @@ class LambdaRuntime:
         )
         if not isinstance(trigger, EventTrigger):
             assert trigger.queue is not None
-            return recipe, functools.partial(_bind_jobs, declared, trigger.queue.name)
+            return recipe, functools.partial(self._bind_jobs, declared, trigger.queue.name)
         job_type = trigger_job(name, trigger, declared)
         if trigger.is_queued:
-            return recipe, functools.partial(_bind_queued_events, name, trigger, job_type)
-        return recipe, functools.partial(_bind_direct_events, name, trigger, job_type)
+            return recipe, functools.partial(self._bind_queued_events, name, trigger, job_type)
+        return recipe, functools.partial(self._bind_direct_events, name, trigger, job_type)
+
+    @staticmethod
+    def _bind_jobs(
+        declared: Mapping[str, type[Job[Any]]],
+        queue_name: str,
+        application: Application,
+    ) -> LambdaHandler:
+        """The SQS batch handler of a ``jobs`` function: a final failure is abandoned."""
+        served = [
+            job
+            for job in declared.values()
+            if application.job_settings.options_for(job).queue == queue_name
+        ]
+        consumer = QueueConsumer.from_application(application, queue_name, served)
+        return SQSBatch(application, declared, open_host(application), consumer)
+
+    @staticmethod
+    def _bind_queued_events(
+        name: str,
+        trigger: EventTrigger,
+        job_type: type[Job[Any]],
+        application: Application,
+    ) -> LambdaHandler:
+        """The SQS batch handler of a queued event trigger: a final failure is abandoned."""
+        assert trigger.queue is not None
+        consumer = QueueConsumer.from_application(application, trigger.queue.name, [job_type])
+        reader = _EventReader(name, trigger)
+        source = QueueSource(
+            read=lambda body: reader(parsed(body, "the SQS message body")),
+            label=trigger.job,
+            job=job_type,
+        )
+        host = open_host(application)
+        return SQSBatch(application, {}, host, consumer, source)
+
+    @staticmethod
+    def _bind_direct_events(
+        name: str, trigger: EventTrigger, job_type: type[Job[Any]], application: Application
+    ) -> LambdaHandler:
+        """The handler of a direct trigger: any failure fails the event, retried, then sent on."""
+        read = _EventReader(name, trigger)
+        host = open_host(application)
+        runner = job_runner(application, Redelivery.SAME)
+        return _DirectEvents(application, runner, host, job_type, read, trigger.job, name)
 
 
-def _bind_jobs(
-    declared: Mapping[str, type[Job[Any]]],
-    queue_name: str,
-    application: Application,
-) -> LambdaHandler:
-    """The SQS batch handler of a ``jobs`` function: a final failure is abandoned."""
-    served = [
-        job
-        for job in declared.values()
-        if application.job_settings.options_for(job).queue == queue_name
-    ]
-    consumer = QueueConsumer.from_application(application, queue_name, served)
-    return SQSBatch(application, declared, open_host(application), consumer)
+class _EventReader:
+    """Decode a function's events into job envelopes using its declared identity."""
 
+    def __init__(self, name: str, trigger: EventTrigger) -> None:
+        self._name = name
+        self._trigger = trigger
+        self._source = source_of(trigger)
+        decoders = _VIA_SQS if trigger.is_queued else _DIRECT
+        self._decode = decoders[self._source]
+        self._system = self._identity(None)
 
-def _bind_queued_events(
-    name: str,
-    trigger: EventTrigger,
-    job_type: type[Job[Any]],
-    application: Application,
-) -> LambdaHandler:
-    """The SQS batch handler of a queued event trigger: a final failure is abandoned."""
-    assert trigger.queue is not None
-    consumer = QueueConsumer.from_application(application, trigger.queue.name, [job_type])
-    reader = _event_reader(name, trigger, _VIA_SQS, trusts_requester=False)
-    source = QueueSource(
-        read=lambda body: reader(parsed(body, "the SQS message body")),
-        label=trigger.job,
-        job=job_type,
-    )
-    host = open_host(application)
-    return SQSBatch(application, {}, host, consumer, source)
-
-
-def _bind_direct_events(
-    name: str, trigger: EventTrigger, job_type: type[Job[Any]], application: Application
-) -> LambdaHandler:
-    """The handler of a direct trigger: any failure fails the event, retried, then sent on."""
-    read = _event_reader(name, trigger, _DIRECT, trusts_requester=True)
-    host = open_host(application)
-    runner = job_runner(application, Redelivery.SAME)
-    return _DirectEvents(application, runner, host, job_type, read, trigger.job, name)
-
-
-def _event_reader(
-    name: str, trigger: EventTrigger, decoders: Mapping[str, Decoder], *, trusts_requester: bool
-) -> Read:
-    """Reads an event of *trigger*'s source into the envelopes of its job and identity.
-
-    *trusts_requester* is true only when AWS delivers the event to the function
-    itself. A queued event is an SQS message body: whoever may send to the queue
-    writes it, the caller fields included, so it never names a requester.
-    """
-    source = source_of(trigger)
-    decode = decoders[source]
-    system = _identity(name, source, trigger, None)
-
-    def identity_of(item: Decoded) -> dict[str, Any] | None:
-        if not trusts_requester or item.requester is None:
-            return system
-        return _identity(name, source, trigger, item.requester)
-
-    def read(document: Any) -> tuple[tuple[JobEnvelope, str | None], ...]:
+    def __call__(self, document: Any) -> tuple[tuple[JobEnvelope, str | None], ...]:
+        """Decode one delivery in the source's record order."""
         return tuple(
             (
-                JobEnvelope(job=trigger.job, payload=item.payload, identity=identity_of(item)),
+                JobEnvelope(
+                    job=self._trigger.job,
+                    payload=item.payload,
+                    identity=self._identity_for(item),
+                ),
                 item.event_id,
             )
-            for item in decode(document)
+            for item in self._decode(document)
         )
 
-    return read
+    def _identity_for(self, item: Decoded) -> dict[str, Any] | None:
+        """Use an AWS-recorded requester only for direct delivery."""
+        if self._trigger.is_queued or item.requester is None:
+            return self._system
+        return self._identity(item.requester)
 
+    def _identity(self, requester: str | None) -> dict[str, Any] | None:
+        """The declared system identity of the trigger, encoded for its envelopes.
 
-def _identity(
-    name: str, source: str, trigger: EventTrigger, requester: str | None
-) -> dict[str, Any] | None:
-    """The declared system identity of *trigger*, encoded for its envelopes.
-
-    It acts on behalf of *requester*, the caller AWS recorded for the event,
-    when there is one: the only writer of ``loom:on_behalf_of``.
-    """
-    declared = trigger.identity
-    attributes = dict(declared.attributes)
-    if requester is not None:
-        attributes[ON_BEHALF_OF_ATTRIBUTE] = requester
-    identity = Identity(
-        subject=declared.subject,
-        roles=declared.roles,
-        attributes=attributes,
-        mechanism=f"lambda:{name}:{source}",
-    )
-    return Delegation(identity, None).encoded()
+        It acts on behalf of *requester*, the caller AWS recorded for the event,
+        when there is one: the only writer of ``loom:on_behalf_of``.
+        """
+        declared = self._trigger.identity
+        attributes = dict(declared.attributes)
+        if requester is not None:
+            attributes[ON_BEHALF_OF_ATTRIBUTE] = requester
+        identity = Identity(
+            subject=declared.subject,
+            roles=declared.roles,
+            attributes=attributes,
+            mechanism=f"lambda:{self._name}:{self._source}",
+        )
+        return Delegation(identity, None).encoded()
 
 
 class _DirectEvents:

@@ -24,7 +24,7 @@ from loom.core.identity import Identity
 from loom.core.identity.wire import Delegation
 from loom.core.job.envelope import JobEnvelope
 from loom.serverless.aws.lambda_.functions import S3Trigger, TriggerIdentity
-from loom.serverless.aws.lambda_.handler import _identity
+from loom.serverless.aws.lambda_.handler import _EventReader
 from tests.helpers.celery import WorkerDouble, isolated_signals
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.apps.audit_jobs import AddMemoJob
@@ -72,8 +72,9 @@ class TestAuditJobs:
         trigger = S3Trigger(job="AddMemoJob", identity=TriggerIdentity(subject="svc:importer"))
 
         _run(config, Delegation(Identity(subject="ana", mechanism="jwt"), None).encoded())
-        _run(config, _identity("importer", "s3", trigger, None))
-        _run(config, _identity("importer", "s3", trigger, "arn:aws:iam::1:user/ana"))
+        reader = _EventReader("importer", trigger)
+        _run(config, reader._identity(None))
+        _run(config, reader._identity("arn:aws:iam::1:user/ana"))
 
         engine = create_async_engine(database.superuser, poolclass=NullPool)
         try:

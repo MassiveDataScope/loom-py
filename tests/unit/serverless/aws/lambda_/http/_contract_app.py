@@ -11,6 +11,9 @@ from typing import Any
 import jwt
 import yaml
 
+from loom.core.stores.repository.query import QuerySpec
+from loom.core.use_case.use_case import UseCase
+
 SECRET = "contract-suite-secret-of-at-least-32-bytes"
 AUDIENCE = "loom-api"
 ISSUER = "loom-contract-idp"
@@ -125,6 +128,13 @@ class HealthLikeInterface(RestInterface[Item]):
     prefix = "/health"
     routes = (RestRoute(use_case=WhoAmI, method="POST", path=""),)
 """
+
+
+class ListItems(UseCase[Any, dict[str, Any]]):
+    """Expose the resolved query settings through either HTTP adapter."""
+
+    async def execute(self, query: QuerySpec, profile: str) -> dict[str, Any]:
+        return {"limit": query.limit, "mode": query.pagination.value, "profile": profile}
 
 
 def _module_of(directory: Path) -> str:

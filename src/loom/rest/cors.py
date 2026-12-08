@@ -13,6 +13,8 @@ parse, with the reason.
 
 from __future__ import annotations
 
+from typing import Any
+
 from loom.core.config.errors import ConfigError
 from loom.core.model import LoomFrozenStruct
 
@@ -71,3 +73,15 @@ class CorsConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fie
     def __post_init__(self) -> None:
         if self.allow_credentials and WILDCARD_ORIGIN in self.allow_origins:
             raise ConfigError(_CREDENTIALS_WILDCARD_ERROR)
+
+    def middleware_options(self) -> dict[str, Any]:
+        """Build keyword arguments for ASGI CORS middleware."""
+        return {
+            "allow_origins": list(self.allow_origins),
+            "allow_origin_regex": self.allow_origin_regex,
+            "allow_methods": list(self.allow_methods),
+            "allow_headers": list(self.allow_headers),
+            "allow_credentials": self.allow_credentials,
+            "expose_headers": list(self.expose_headers),
+            "max_age": self.max_age,
+        }

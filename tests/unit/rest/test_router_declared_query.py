@@ -24,8 +24,8 @@ from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
-from loom.rest.fastapi.app import _register_openapi_components
-from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.app import CompiledApi
+from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
 
 _CUSTOMER = "12345678-1234-5678-1234-567812345678"
@@ -144,14 +144,10 @@ def client(factory: _RecordingFactory) -> TestClient:
         factory.register(route.use_case)
     app = FastAPI()
     register_error_handlers(app)
-    registry = mount_interfaces(
-        app,
-        RestInterfaceCompiler(compiler).compile(AcmeOrderQueryApi),
-        factory,
-        UseCaseExecutor(compiler),
-        Observability.noop(),
+    registry = FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
+        RestInterfaceCompiler(compiler).compile(AcmeOrderQueryApi)
     )
-    _register_openapi_components(app, registry)
+    CompiledApi._register_openapi_components(app, registry)
     return TestClient(app)
 
 

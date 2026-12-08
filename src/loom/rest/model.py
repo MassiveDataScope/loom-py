@@ -27,10 +27,12 @@ Usage::
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, ClassVar, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
 
+from loom.core.model.struct import StrictStruct
+from loom.core.model.types import PositiveInt
 from loom.core.stores.repository.query import PaginationMode
 from loom.core.use_case.field_ref import FieldRef
 from loom.core.use_case.use_case import UseCase
@@ -140,29 +142,6 @@ class RestRoute:
     sortable: DeclaredFields | None = None
 
 
-def _extract_model_type(cls: type[Any]) -> type[Any] | None:
-    """Return the concrete model type from ``RestInterface[Model]``.
-
-    Walks ``__orig_bases__`` to find the parameterised ``RestInterface``
-    and extracts its first type argument.  Returns ``None`` when the class
-    does not carry a concrete type parameter (e.g. intermediate abstract
-    bases).
-
-    Args:
-        cls: ``RestInterface`` subclass to inspect.
-
-    Returns:
-        Concrete model type, or ``None`` if not resolvable.
-    """
-    for base in getattr(cls, "__orig_bases__", ()):
-        if get_origin(base) is not RestInterface:
-            continue
-        args = get_args(base)
-        if args and isinstance(args[0], type):
-            return args[0]
-    return None
-
-
 class RestInterface(Generic[T]):
     """Base class for declarative REST interface definitions.
 
@@ -242,7 +221,7 @@ class RestInterface(Generic[T]):
         super().__init_subclass__(**kwargs)
         if not cls.auto or cls.routes:
             return
-        model_type = _extract_model_type(cls)
+        model_type = cls._generic_model_type()
         if model_type is None:
             return
         from loom.rest.autocrud import GeneratedCrud
@@ -250,10 +229,24 @@ class RestInterface(Generic[T]):
         cls.routes = GeneratedCrud(model_type).routes(cls.include)
         cls.auto_crud_model = model_type
 
+    @classmethod
+    def _generic_model_type(cls) -> type[Any] | None:
+        """Return the concrete model of this interface, if declared."""
+        for base in getattr(cls, "__orig_bases__", ()):
+            if get_origin(base) is not RestInterface:
+                continue
+            args = get_args(base)
+            if args and isinstance(args[0], type):
+                return args[0]
+        return None
 
-@dataclass(frozen=True)
-class RestApiDefaults:
+
+class RestApiDefaults(StrictStruct):
     """Global REST API defaults applied when interface or route level is unset.
+
+    Configuration decoding validates the fields and requires a positive
+    ``max_limit``. Direct construction requires keywords and does not
+    validate field values.
 
     Args:
         pagination_mode: Default pagination strategy.  Defaults to
@@ -279,5 +272,5 @@ class RestApiDefaults:
     pagination_mode: PaginationMode = PaginationMode.OFFSET
     allow_pagination_override: bool = True
     profile_default: str = "default"
-    allowed_profiles: tuple[str, ...] = field(default_factory=tuple)
-    max_limit: int = 1000
+    allowed_profiles: tuple[str, ...] = ()
+    max_limit: PositiveInt = 1000

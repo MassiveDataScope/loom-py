@@ -25,9 +25,9 @@ from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.fastapi.app import _register_openapi_components
-from loom.rest.fastapi.openapi import _command_request_schema
-from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.app import CompiledApi
+from loom.rest.fastapi.openapi import _SchemaComponents
+from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 
@@ -68,12 +68,12 @@ class TestRequestSchema:
         if command is _LateMarkers:
             command.__command_fields__ = _OwnMarkers.__command_fields__
         components: dict[str, Any] = {}
-        _command_request_schema(command, components)
+        _SchemaComponents(components).command_request(command)
         assert set(components[f"{command.__name__}Request"]["properties"]) == properties
 
     def test_keeps_the_rest_component_reference_without_mutating_the_input(self) -> None:
         original_attributes = dict(vars(Foo))
-        assert _command_request_schema(Foo, {}) == {
+        assert _SchemaComponents({}).command_request(Foo) == {
             "$ref": "#/components/schemas/loom.rest.fastapi.openapi.FooRequest"
         }
         assert dict(vars(Foo)) == original_attributes
@@ -145,14 +145,10 @@ def _openapi() -> dict[str, Any]:
         compiler.compile(route.use_case)
         factory.register(route.use_case)
     app = FastAPI()
-    registry = mount_interfaces(
-        app,
-        RestInterfaceCompiler(compiler).compile(Payments),
-        factory,
-        UseCaseExecutor(compiler),
-        Observability.noop(),
+    registry = FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
+        RestInterfaceCompiler(compiler).compile(Payments)
     )
-    _register_openapi_components(app, registry)
+    CompiledApi._register_openapi_components(app, registry)
     document: dict[str, Any] = TestClient(app).get("/openapi.json").json()
     return document
 

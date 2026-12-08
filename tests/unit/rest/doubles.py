@@ -7,17 +7,38 @@ from dataclasses import dataclass
 from typing import Any, Protocol, TypedDict, Unpack
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from httpx2 import Response
 from typing_extensions import override
 
 from loom.composition import Project
 from loom.core.discovery.base import AppComponents
+from loom.core.identity import Identity
 from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationField
 from loom.core.observability.event import LifecycleEvent
 from loom.core.stores import StorePlugin
 from loom.core.stores.catalog import StoreKey
 from loom.core.use_case.use_case import UseCase
+from loom.rest.auth import Authenticator, RequestCredentials
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
+
+
+class CorsClient(Protocol):
+    def __call__(
+        self, cors: dict[str, Any] | None = None, authenticator: Authenticator | None = None
+    ) -> TestClient: ...
+
+
+class RefusingAuthenticator:
+    """Authenticator that never accepts anyone, to prove preflights bypass it."""
+
+    name = "never"
+    provides_roles = False
+
+    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
+        del credentials
+        return None
 
 
 class PaginationOptions(TypedDict, total=False):
@@ -59,6 +80,35 @@ class CompileBooks(Protocol):
     def __call__(
         self, *routes: RestRoute, **attrs: Unpack[RestInterfaceOptions]
     ) -> list[CompiledRoute]: ...
+
+
+class MountedApp(Protocol):
+    def __call__(
+        self, interface: type[RestInterface[Any]], *, identity: Identity | None = None
+    ) -> FastAPI: ...
+
+
+BUILDS: list[str] = []
+
+
+class ReportUseCase(UseCase[Any, dict[str, str]]):
+    """Records its own construction so denials can be proven to skip it."""
+
+    def __init__(self) -> None:
+        BUILDS.append(type(self).__name__)
+
+    async def execute(self) -> dict[str, str]:
+        return {"status": "ok"}
+
+
+class GetReport(Protocol):
+    def __call__(
+        self,
+        identity: Identity | None,
+        *,
+        route_roles: tuple[str, ...] = (),
+        interface_roles: tuple[str, ...] = (),
+    ) -> Response: ...
 
 
 class CompileColumns(Protocol):

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import types
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import msgspec
@@ -45,7 +46,6 @@ __all__ = [
     "RestInterfaceConfig",
     "RestInterfaceConfigError",
     "RestRouteConfig",
-    "build_interfaces_from_config",
     "validate_disable_routes_config",
     "validate_interfaces_config",
 ]
@@ -64,6 +64,44 @@ class RestInterfaceConfigError(ConfigError):
     Args:
         message: Human-readable description naming the interface at fault.
     """
+
+
+@dataclass(frozen=True, slots=True)
+class _InterfaceReferences:
+    """Resolve symbols named by one configuration entry."""
+
+    interface_name: str
+
+    def use_case(self, reference: str) -> type[UseCase[Any, Any, Any]]:
+        """Resolve the route's use case, requiring a UseCase subclass."""
+        symbol = self._resolve("use_case", reference)
+        if not (isinstance(symbol, type) and issubclass(symbol, UseCase)):
+            raise RestInterfaceConfigError(
+                f"app.rest.interfaces.{self.interface_name}: use_case {reference!r} does not "
+                "resolve to a UseCase subclass."
+            )
+        return symbol
+
+    def model(self, reference: str) -> type[Any]:
+        """Resolve the interface model, requiring a class."""
+        symbol = self._resolve("model", reference)
+        if not isinstance(symbol, type):
+            raise RestInterfaceConfigError(
+                f"app.rest.interfaces.{self.interface_name}: model {reference!r} does not "
+                "resolve to a class."
+            )
+        return symbol
+
+    def _resolve(self, field: str, reference: str) -> object:
+        """Resolve a ``module:Symbol`` reference, naming interface and field on failure."""
+
+        try:
+            return import_symbol(reference)
+        except (ImportError, AttributeError, ValueError) as exc:
+            raise RestInterfaceConfigError(
+                f"app.rest.interfaces.{self.interface_name}: {field} {reference!r} does not "
+                f"resolve ({exc}). Use the 'module:Symbol' form of an importable name."
+            ) from exc
 
 
 class RestRouteConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
@@ -108,6 +146,25 @@ class RestRouteConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     requires_roles: tuple[str, ...] = ()
     filterable: tuple[str, ...] | Literal["all"] | None = None
     sortable: tuple[str, ...] | Literal["all"] | None = None
+
+    def _build_route(self, references: _InterfaceReferences) -> RestRoute:
+        """Build the route and resolve its use case within this interface."""
+        return RestRoute(
+            use_case=references.use_case(self.use_case),
+            method=self.method,
+            path=self.path,
+            summary=self.summary,
+            description=self.description,
+            status_code=self.status_code,
+            pagination_mode=self.pagination_mode,
+            allow_pagination_override=self.allow_pagination_override,
+            profile_default=self.profile_default,
+            allowed_profiles=self.allowed_profiles,
+            expose_profile=self.expose_profile,
+            requires_roles=self.requires_roles,
+            filterable=_declared_fields(self.filterable),
+            sortable=_declared_fields(self.sortable),
+        )
 
 
 class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
@@ -159,6 +216,92 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
     filterable: tuple[str, ...] | Literal["all"] | None = None
     sortable: tuple[str, ...] | Literal["all"] | None = None
 
+    def build_interface(self, interface_name: str) -> type[RestInterface[Any]]:
+        """Build a REST interface subclass from this named entry."""
+        self._validate_structural(interface_name)
+        class_name = f"{interface_name}RestInterface"
+        references = _InterfaceReferences(interface_name)
+        namespace: dict[str, Any] = {
+            "prefix": self.prefix,
+            "tags": self.tags,
+            "auto": self.auto,
+            "include": self.include,
+            "routes": tuple(route._build_route(references) for route in self.routes),
+            "pagination_mode": self.pagination_mode,
+            "allow_pagination_override": self.allow_pagination_override,
+            "profile_default": self.profile_default,
+            "allowed_profiles": self.allowed_profiles,
+            "expose_profile": self.expose_profile,
+            "requires_roles": self.requires_roles,
+            "filterable": _declared_fields(self.filterable),
+            "sortable": _declared_fields(self.sortable),
+            "__module__": __name__,
+            "__qualname__": class_name,
+            "__doc__": (
+                f"RestInterface generated from app.rest.interfaces.{interface_name}. "
+                "See loom.rest.config.RestInterfaceConfig.build_interface."
+            ),
+        }
+        base = self._interface_base(references)
+        return types.new_class(class_name, (base,), exec_body=lambda ns: ns.update(namespace))
+
+    def _validate_structural(self, interface_name: str) -> None:
+        """Reject the three structural faults ``RestInterfaceCompiler`` would otherwise catch.
+
+        Run before generating the class so errors name the configuration
+        entry and tell the author how to correct it in YAML.
+
+        An unknown ``include`` entry is caught here too: left to
+        :meth:`~loom.rest.autocrud.GeneratedCrud.routes`, it is silently dropped
+        (a typo removes an endpoint with no warning) instead of aborting startup.
+        A ``model`` given without ``auto: true`` is caught for the same reason:
+        ``RestInterface.__init_subclass__`` returns before CRUD generation reads
+        it, so the reference would otherwise resolve, then be silently ignored.
+        """
+        if not self.prefix:
+            raise RestInterfaceConfigError(
+                f"app.rest.interfaces.{interface_name}: 'prefix' must be a non-empty string "
+                "(e.g. '/users')."
+            )
+        if not self.auto and not self.routes:
+            raise RestInterfaceConfigError(
+                f"app.rest.interfaces.{interface_name}: 'routes' is empty. Declare at least one "
+                "route, or set 'auto: true' with a 'model' reference to generate CRUD routes."
+            )
+        if self.model and not self.auto:
+            raise RestInterfaceConfigError(
+                f"app.rest.interfaces.{interface_name}: 'model' is set but 'auto' is not. "
+                "'model' only takes effect for auto-CRUD generation — set 'auto: true', "
+                "or remove 'model' if this interface only declares explicit 'routes'."
+            )
+        unknown_ops = [op for op in self.include if op not in _VALID_CRUD_OPS]
+        if unknown_ops:
+            valid = ", ".join(sorted(_VALID_CRUD_OPS))
+            raise RestInterfaceConfigError(
+                f"app.rest.interfaces.{interface_name}: 'include' has unknown operation(s) "
+                f"{unknown_ops!r}. Valid operations are: {valid}."
+            )
+
+    def _interface_base(self, references: _InterfaceReferences) -> type[RestInterface[Any]]:
+        """Return the base ``RestInterface`` requests CRUD generation subclass from.
+
+        Parameterises ``RestInterface[Model]`` when ``model`` is given, exactly as
+        a Python author would to enable auto-CRUD. Raises when ``auto`` CRUD is
+        requested with no explicit routes and no ``model`` to derive them from —
+        the one case configuration cannot express without it.
+        """
+        wants_generated_routes = self.auto and not self.routes
+        if not self.model:
+            if wants_generated_routes:
+                raise RestInterfaceConfigError(
+                    f"app.rest.interfaces.{references.interface_name}: 'auto' CRUD needs a 'model' "
+                    "reference (module:Symbol) — YAML cannot spell the interface's "
+                    "generic parameter the way a Python subclass does."
+                )
+            return RestInterface
+        model_type = references.model(self.model)
+        return RestInterface[model_type]  # type: ignore[valid-type]
+
 
 class DisableRouteConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     """One ``app.rest.disable_routes`` entry.
@@ -178,183 +321,9 @@ class DisableRouteConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tru
     path: str
 
 
-def _import_reference(interface_name: str, field: str, reference: str) -> object:
-    """Resolve a ``module:Symbol`` reference, naming interface and field on failure."""
-
-    try:
-        return import_symbol(reference)
-    except (ImportError, AttributeError, ValueError) as exc:
-        raise RestInterfaceConfigError(
-            f"app.rest.interfaces.{interface_name}: {field} {reference!r} does not "
-            f"resolve ({exc}). Use the 'module:Symbol' form of an importable name."
-        ) from exc
-
-
-def _resolve_use_case(interface_name: str, reference: str) -> type[UseCase[Any, Any, Any]]:
-    symbol = _import_reference(interface_name, "use_case", reference)
-    if not (isinstance(symbol, type) and issubclass(symbol, UseCase)):
-        raise RestInterfaceConfigError(
-            f"app.rest.interfaces.{interface_name}: use_case {reference!r} does not "
-            "resolve to a UseCase subclass."
-        )
-    return symbol
-
-
-def _resolve_model(interface_name: str, reference: str) -> type[Any]:
-    symbol = _import_reference(interface_name, "model", reference)
-    if not isinstance(symbol, type):
-        raise RestInterfaceConfigError(
-            f"app.rest.interfaces.{interface_name}: model {reference!r} does not "
-            "resolve to a class."
-        )
-    return symbol
-
-
-def _build_route(interface_name: str, route_cfg: RestRouteConfig) -> RestRoute:
-    return RestRoute(
-        use_case=_resolve_use_case(interface_name, route_cfg.use_case),
-        method=route_cfg.method,
-        path=route_cfg.path,
-        summary=route_cfg.summary,
-        description=route_cfg.description,
-        status_code=route_cfg.status_code,
-        pagination_mode=route_cfg.pagination_mode,
-        allow_pagination_override=route_cfg.allow_pagination_override,
-        profile_default=route_cfg.profile_default,
-        allowed_profiles=route_cfg.allowed_profiles,
-        expose_profile=route_cfg.expose_profile,
-        requires_roles=route_cfg.requires_roles,
-        filterable=_declared_fields(route_cfg.filterable),
-        sortable=_declared_fields(route_cfg.sortable),
-    )
-
-
 def _declared_fields(value: tuple[str, ...] | Literal["all"] | None) -> DeclaredFields | None:
     """Map the YAML ``all`` spelling to :data:`~loom.rest.model.ALL`."""
     return ALL if isinstance(value, str) else value
-
-
-def _class_name(interface_name: str) -> str:
-    """Build a readable class name from *interface_name*, always distinct."""
-    return f"{interface_name}RestInterface"
-
-
-def _interface_base(interface_name: str, cfg: RestInterfaceConfig) -> type[RestInterface[Any]]:
-    """Return the base ``RestInterface`` requests CRUD generation subclass from.
-
-    Parameterises ``RestInterface[Model]`` when ``model`` is given, exactly as
-    a Python author would to enable auto-CRUD. Raises when ``auto`` CRUD is
-    requested with no explicit routes and no ``model`` to derive them from —
-    the one case configuration cannot express without it.
-    """
-    wants_generated_routes = cfg.auto and not cfg.routes
-    if not cfg.model:
-        if wants_generated_routes:
-            raise RestInterfaceConfigError(
-                f"app.rest.interfaces.{interface_name}: 'auto' CRUD needs a 'model' "
-                "reference (module:Symbol) — YAML cannot spell the interface's "
-                "generic parameter the way a Python subclass does."
-            )
-        return RestInterface
-    model_type = _resolve_model(interface_name, cfg.model)
-    return RestInterface[model_type]  # type: ignore[valid-type]
-
-
-def _validate_structural(interface_name: str, cfg: RestInterfaceConfig) -> None:
-    """Reject the three structural faults ``RestInterfaceCompiler`` would otherwise catch.
-
-    Runs before the dynamic class is generated, so the diagnostic names the
-    config entry that actually caused it — the same way :func:`_resolve_model`
-    and :func:`_resolve_use_case` already do — instead of the compiler naming
-    a generated class nobody wrote by hand, and in the ``routes`` case,
-    advising to "declare a RestRoute", which makes no sense for a
-    config-declared interface.
-
-    An unknown ``include`` entry is caught here too: left to
-    :meth:`~loom.rest.autocrud.GeneratedCrud.routes`, it is silently dropped
-    (a typo removes an endpoint with no warning) instead of aborting startup.
-    A ``model`` given without ``auto: true`` is caught for the same reason:
-    ``RestInterface.__init_subclass__`` returns before CRUD generation reads
-    it, so the reference would otherwise resolve, then be silently ignored.
-    """
-    if not cfg.prefix:
-        raise RestInterfaceConfigError(
-            f"app.rest.interfaces.{interface_name}: 'prefix' must be a non-empty string "
-            "(e.g. '/users')."
-        )
-    if not cfg.auto and not cfg.routes:
-        raise RestInterfaceConfigError(
-            f"app.rest.interfaces.{interface_name}: 'routes' is empty. Declare at least one "
-            "route, or set 'auto: true' with a 'model' reference to generate CRUD routes."
-        )
-    if cfg.model and not cfg.auto:
-        raise RestInterfaceConfigError(
-            f"app.rest.interfaces.{interface_name}: 'model' is set but 'auto' is not. "
-            "'model' only takes effect for auto-CRUD generation — set 'auto: true', "
-            "or remove 'model' if this interface only declares explicit 'routes'."
-        )
-    unknown_ops = [op for op in cfg.include if op not in _VALID_CRUD_OPS]
-    if unknown_ops:
-        valid = ", ".join(sorted(_VALID_CRUD_OPS))
-        raise RestInterfaceConfigError(
-            f"app.rest.interfaces.{interface_name}: 'include' has unknown operation(s) "
-            f"{unknown_ops!r}. Valid operations are: {valid}."
-        )
-
-
-def _build_interface_class(
-    interface_name: str, cfg: RestInterfaceConfig
-) -> type[RestInterface[Any]]:
-    _validate_structural(interface_name, cfg)
-    class_name = _class_name(interface_name)
-    namespace: dict[str, Any] = {
-        "prefix": cfg.prefix,
-        "tags": cfg.tags,
-        "auto": cfg.auto,
-        "include": cfg.include,
-        "routes": tuple(_build_route(interface_name, route) for route in cfg.routes),
-        "pagination_mode": cfg.pagination_mode,
-        "allow_pagination_override": cfg.allow_pagination_override,
-        "profile_default": cfg.profile_default,
-        "allowed_profiles": cfg.allowed_profiles,
-        "expose_profile": cfg.expose_profile,
-        "requires_roles": cfg.requires_roles,
-        "filterable": _declared_fields(cfg.filterable),
-        "sortable": _declared_fields(cfg.sortable),
-        "__module__": __name__,
-        "__qualname__": class_name,
-        "__doc__": (
-            f"RestInterface generated from app.rest.interfaces.{interface_name}. "
-            "See loom.rest.config.build_interfaces_from_config."
-        ),
-    }
-    base = _interface_base(interface_name, cfg)
-    return types.new_class(class_name, (base,), exec_body=lambda ns: ns.update(namespace))
-
-
-def build_interfaces_from_config(
-    interfaces: Mapping[str, RestInterfaceConfig],
-) -> tuple[type[RestInterface[Any]], ...]:
-    """Convert ``app.rest.interfaces`` into ``RestInterface`` subclasses.
-
-    Produces the same objects a Python ``RestInterface`` subclass would, in
-    the same order the mapping declares them, ready for the same
-    :class:`~loom.rest.compiler.RestInterfaceCompiler` that compiles the
-    Python-declared interfaces.
-
-    Args:
-        interfaces: Decoded ``app.rest.interfaces`` section.
-
-    Returns:
-        One dynamically built ``RestInterface`` subclass per entry.
-
-    Raises:
-        RestInterfaceConfigError: If a reference does not resolve, an
-            ``auto`` interface declares no routes and no ``model``,
-            ``include`` names an operation that is not a CRUD operation, or
-            ``model`` is set without ``auto``.
-    """
-    return tuple(_build_interface_class(name, cfg) for name, cfg in interfaces.items())
 
 
 def _known_field_names(struct_type: type[msgspec.Struct]) -> frozenset[str]:
@@ -398,7 +367,7 @@ def validate_interfaces_config(raw: Mapping[str, Any]) -> None:
 
     Each entry is read as ``Any``, not ``Mapping[str, Any]``: the caller
     decodes the section that way on purpose (see
-    :func:`~loom.rest.fastapi.runtime._section_rest_config`) so a malformed
+    :meth:`~loom.rest.fastapi.runtime.RestRoutes._route_config`) so a malformed
     entry — a string where a mapping belongs — reaches the type guard below
     instead of failing earlier inside ``msgspec`` with a diagnostic that
     does not name the interface.

@@ -22,8 +22,7 @@ from loom.core.bootstrap import Kernel, create_kernel
 from loom.core.command import Command, Internal
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import UseCaseExecutor
+from loom.core.errors import InvalidType
 from loom.core.model import BaseModel, ColumnField, LoomStruct, String
 from loom.core.observability.event import EventKind as ObservabilityEventKind
 from loom.core.observability.event import LifecycleEvent as ObservabilityLifecycleEvent
@@ -36,23 +35,20 @@ from loom.core.stores.repository.query import (
     PaginationMode,
     QuerySpec,
 )
-from loom.core.stores.repository.registration import classify_key
-from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.field_ref import F
 from loom.core.use_case.markers import Exists, Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import (
-    CompiledRoute,
     InterfaceCompilationError,
-    RestInterfaceCompiler,
     RouteSources,
 )
-from loom.rest.fastapi.app import _register_openapi_components, create_fastapi_app
-from loom.rest.fastapi.router import mount_interfaces, path_param_annotation
+from loom.rest.fastapi.app import create_fastapi_app
+from loom.rest.fastapi.router import path_param_annotation
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.testing import make
+from tests.unit.rest.doubles import MountedApp
 
 # ---------------------------------------------------------------------------
 # Dummy use cases
@@ -252,16 +248,6 @@ class EntryFilterTypesUseCase(EntryFilterValuesUseCase):
         return {field: type(value).__name__ for field, value in values.items()}
 
 
-def _filters_seen(
-    query: str, use_case: type[EntryFilterValuesUseCase] = EntryFilterValuesUseCase
-) -> dict[str, Any]:
-    FILTERS_SEEN.clear()
-    response = _entry_client(use_case).get(f"/entries/?{query}")
-    assert response.status_code == 200, response.text
-    (values,) = FILTERS_SEEN
-    return values
-
-
 SORTS_SEEN: list[list[list[str]]] = []
 """The sort each ``EntrySortUseCase`` call received, in call order."""
 
@@ -317,21 +303,6 @@ class _AutoItem(LoomStruct):
 # ---------------------------------------------------------------------------
 
 
-def _uc_compiler(*types: type[UseCase[Any, Any]]) -> UseCaseCompiler:
-    c = UseCaseCompiler()
-    for t in types:
-        c.compile(t)
-    return c
-
-
-def _factory(uc_compiler: UseCaseCompiler, *types: type[UseCase[Any, Any]]) -> UseCaseFactory:
-    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    factory = UseCaseFactory(container)
-    for t in types:
-        factory.register(t)
-    return factory
-
-
 def _resolve_schema(schema_ref: dict[str, Any], openapi_doc: dict[str, Any]) -> dict[str, Any]:
     """Follow a ``$ref`` to its component definition when present."""
     ref = schema_ref.get("$ref", "")
@@ -339,40 +310,6 @@ def _resolve_schema(schema_ref: dict[str, Any], openapi_doc: dict[str, Any]) -> 
         name = ref.removeprefix("#/components/schemas/")
         return openapi_doc["components"]["schemas"][name]  # type: ignore[no-any-return]
     return schema_ref
-
-
-def _make_app(
-    *compiled_routes: CompiledRoute,
-    observability: Observability | None = None,
-    **factory_types: Any,
-) -> FastAPI:
-    """Build a minimal FastAPI app from pre-compiled routes."""
-    # Extract use case types from compiled routes
-    types = [cr.route.use_case for cr in compiled_routes]
-    uc_comp = _uc_compiler(*types)
-    factory = _factory(uc_comp, *types)
-    executor = UseCaseExecutor(uc_comp)
-    app = FastAPI()
-    component_registry = mount_interfaces(
-        app,
-        list(compiled_routes),
-        factory,
-        executor,
-        observability=observability or Observability.noop(),
-    )
-    if component_registry:
-        _register_openapi_components(app, component_registry)
-    return app
-
-
-def _compile_routes(
-    interface: type[RestInterface[Any]],
-    *extra_use_cases: type[UseCase[Any, Any]],
-) -> list[CompiledRoute]:
-    """Compile a RestInterface, pre-compiling all declared use cases."""
-    use_case_types = [r.use_case for r in interface.routes] + list(extra_use_cases)
-    uc_comp = _uc_compiler(*use_case_types)
-    return RestInterfaceCompiler(uc_comp).compile(interface)
 
 
 class RecordingObservabilityObserver:
@@ -383,42 +320,6 @@ class RecordingObservabilityObserver:
         self.events.append(event)
 
 
-def _entry_client(
-    use_case: type[UseCase[_Entry, Any]] = EntryFilterValuesUseCase,
-) -> TestClient:
-    class IFace(RestInterface[_Entry]):
-        prefix = "/entries"
-        filterable = (
-            F(_Entry).code,
-            F(_Entry).rank,
-            F(_Entry).quota,
-            "active",
-            "tone",
-            "phase",
-            "due",
-            "seen_at",
-            "sort_order",
-            "nickname",
-        )
-        routes = (
-            RestRoute(
-                use_case=use_case,
-                method="GET",
-                path="/",
-                sortable=(F(_Entry).seen_at,) if use_case is EntrySortUseCase else None,
-            ),
-        )
-
-    return TestClient(_make_app(*_compile_routes(IFace)), raise_server_exceptions=False)
-
-
-def _refusal(response: Any) -> dict[str, Any]:
-    assert response.status_code == 400
-    detail: dict[str, Any] = response.json()["detail"]
-    assert detail["code"] == "unsupported_query"
-    return {key: value for key, value in detail.items() if key != "trace_id"}
-
-
 # ---------------------------------------------------------------------------
 # create_fastapi_app — integration
 # ---------------------------------------------------------------------------
@@ -427,16 +328,16 @@ def _refusal(response: Any) -> dict[str, Any]:
 class _FakeConfig:
     debug: bool = False
 
-
-def _bootstrap(*use_cases: type[UseCase[Any, Any]]) -> Kernel:
-    return create_kernel(config=_FakeConfig(), use_cases=list(use_cases))
+    @classmethod
+    def build_kernel(cls, *use_cases: type[UseCase[Any, Any]]) -> Kernel:
+        return create_kernel(config=cls(), use_cases=list(use_cases))
 
 
 class TestRoutesArgument:
     """``routes`` is the one way to name the interfaces to mount."""
 
     def test_routes_are_required(self) -> None:
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         observability = Observability.noop()
         with pytest.raises(TypeError, match="routes"):
             create_fastapi_app(result, observability=observability)  # type: ignore[call-arg]
@@ -446,7 +347,7 @@ class TestRoutesArgument:
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         observability = Observability.noop()
         with pytest.raises(TypeError, match="routes"):
             create_fastapi_app(  # type: ignore[call-arg]
@@ -460,7 +361,7 @@ class TestRoutesArgument:
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         observability = Observability.noop()
         with pytest.raises(TypeError, match="RouteSources"):
             create_fastapi_app(
@@ -473,28 +374,26 @@ class TestRoutesArgument:
 class TestMountInterfacesRouting:
     def test_mount_interfaces_registers_route(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/ping/")
         assert response.status_code == 200
         assert response.json() == "pong"
 
     def test_mount_interfaces_content_type_is_json(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/ping/")
         assert "application/json" in response.headers["content-type"]
 
@@ -515,14 +414,13 @@ class TestMountInterfacesRouting:
 
     def test_mount_interfaces_path_param_extracted(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             routes = (RestRoute(use_case=ItemUseCase, method="GET", path="/{item_id}"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/items/42")
         assert response.status_code == 200
         assert response.json()["item_id"] == "42"
@@ -535,15 +433,15 @@ class TestMountInterfacesRouting:
         ],
     )
     def test_mount_interfaces_path_param_typed_from_execute_signature(
-        self, use_case: type[UseCase[Any, dict[str, Any]]]
+        self,
+        mounted_app: MountedApp,
+        use_case: type[UseCase[Any, dict[str, Any]]],
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/typed-items"
             routes = (RestRoute(use_case=use_case, method="GET", path="/{item_id}"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/typed-items/42")
         assert response.status_code == 200
         assert response.json()["item_id"] == 42
@@ -556,19 +454,20 @@ class TestMountInterfacesRouting:
         ],
     )
     def test_mount_interfaces_path_param_validation_uses_typed_signature(
-        self, use_case: type[UseCase[Any, dict[str, Any]]]
+        self,
+        mounted_app: MountedApp,
+        use_case: type[UseCase[Any, dict[str, Any]]],
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/typed-items"
             routes = (RestRoute(use_case=use_case, method="GET", path="/{item_id}"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         assert client.get("/typed-items/not-an-int").status_code == 422
 
     def test_mount_interfaces_status_code_respected(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/things"
@@ -576,14 +475,13 @@ class TestMountInterfacesRouting:
                 RestRoute(use_case=AcmePingUseCase, method="POST", path="/", status_code=201),
             )
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.post("/things/")
         assert response.status_code == 201
 
     def test_mount_interfaces_multiple_routes(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/v1"
@@ -592,9 +490,7 @@ class TestMountInterfacesRouting:
                 RestRoute(use_case=ItemUseCase, method="GET", path="/items/{item_id}"),
             )
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         assert client.get("/v1/ping").json() == "pong"
         assert client.get("/v1/items/7").json()["item_id"] == "7"
 
@@ -602,28 +498,26 @@ class TestMountInterfacesRouting:
 class TestMountInterfacesRequestBody:
     def test_mount_interfaces_request_body_decoded(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/echo"
             routes = (RestRoute(use_case=EchoUseCase, method="POST", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.post("/echo/", json={"name": "loom"})
         assert response.status_code == 200
         assert response.json() == {"status": "received"}
 
     def test_mount_interfaces_empty_body_no_payload(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/ping/")
         assert response.status_code == 200
 
@@ -631,35 +525,34 @@ class TestMountInterfacesRequestBody:
 class TestMountInterfacesProfile:
     def test_mount_interfaces_rejects_profile_query_when_not_exposed(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/ping/?profile=detail")
         assert response.status_code == 400
         assert "not allowed" in response.json()["detail"]
 
     def test_mount_interfaces_passes_default_profile_when_use_case_accepts_it(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             profile_default = "summary"
             routes = (RestRoute(use_case=ProfileAwareUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/items/")
         assert response.status_code == 200
         assert response.json() == {"profile": "summary"}
 
     def test_mount_interfaces_accepts_profile_query_when_exposed(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -668,15 +561,14 @@ class TestMountInterfacesProfile:
             profile_default = "summary"
             routes = (RestRoute(use_case=ProfileAwareUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/items/?profile=detail")
         assert response.status_code == 200
         assert response.json() == {"profile": "detail"}
 
     def test_mount_interfaces_rejects_disallowed_profile_query(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -684,9 +576,7 @@ class TestMountInterfacesProfile:
             allowed_profiles = ("summary",)
             routes = (RestRoute(use_case=ProfileAwareUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/items/?profile=detail")
         assert response.status_code == 400
         assert "Invalid profile" in response.json()["detail"]
@@ -695,14 +585,13 @@ class TestMountInterfacesProfile:
 class TestMountInterfacesPagination:
     def test_mount_interfaces_builds_query_spec_from_offset_url_params(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/items/?page=2&limit=10")
         assert response.status_code == 200
         assert response.json() == {
@@ -719,14 +608,13 @@ class TestMountInterfacesPagination:
 
     def test_mount_interfaces_builds_query_spec_from_cursor_url_params(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/items/?after=abc123&limit=1")
         assert response.status_code == 200
         assert response.json() == {
@@ -743,12 +631,13 @@ class TestMountInterfacesPagination:
 
     def test_mount_interfaces_refuses_a_page_whose_offset_overflows(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
 
-        client = TestClient(_make_app(*_compile_routes(IFace)), raise_server_exceptions=False)
+        client = TestClient(mounted_app(IFace), raise_server_exceptions=False)
 
         response = client.get(f"/items/?page={2**63}&limit=2")
 
@@ -759,21 +648,21 @@ class TestMountInterfacesPagination:
 
     def test_mount_interfaces_uses_compiled_default_pagination_mode(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             pagination_mode = PaginationMode.CURSOR
             routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/items/?limit=1")
         assert response.status_code == 200
         assert response.json()["pagination"] == PaginationMode.CURSOR.value
 
     def test_mount_interfaces_rejects_pagination_override_when_disabled(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -781,17 +670,66 @@ class TestMountInterfacesPagination:
             allow_pagination_override = False
             routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/items/?pagination=cursor")
         assert response.status_code == 400
         assert "cannot override" in response.json()["detail"]
 
 
 class TestMountInterfacesFilters:
+    def _entry_client(
+        self,
+        mounted_app: MountedApp,
+        use_case: type[UseCase[_Entry, Any]] = EntryFilterValuesUseCase,
+    ) -> TestClient:
+        class IFace(RestInterface[_Entry]):
+            prefix = "/entries"
+            filterable = (
+                F(_Entry).code,
+                F(_Entry).rank,
+                F(_Entry).quota,
+                "active",
+                "tone",
+                "phase",
+                "due",
+                "seen_at",
+                "sort_order",
+                "nickname",
+            )
+            routes = (
+                RestRoute(
+                    use_case=use_case,
+                    method="GET",
+                    path="/",
+                    sortable=(F(_Entry).seen_at,) if use_case is EntrySortUseCase else None,
+                ),
+            )
+
+        return TestClient(mounted_app(IFace), raise_server_exceptions=False)
+
+    def _filters_seen(
+        self,
+        mounted_app: MountedApp,
+        query: str,
+        use_case: type[EntryFilterValuesUseCase] = EntryFilterValuesUseCase,
+    ) -> dict[str, Any]:
+        FILTERS_SEEN.clear()
+        response = self._entry_client(mounted_app, use_case).get(f"/entries/?{query}")
+        assert response.status_code == 200, response.text
+        (values,) = FILTERS_SEEN
+        return values
+
+    @staticmethod
+    def _refusal(response: Any) -> dict[str, Any]:
+        assert response.status_code == 400
+        detail: dict[str, Any] = response.json()["detail"]
+        assert detail["code"] == "unsupported_query"
+        return {key: value for key, value in detail.items() if key != "trace_id"}
+
     def test_mount_interfaces_answers_400_when_the_repository_refuses_a_filter_field(
-        self, ephemeral_cursor_codec: CursorCodec
+        self,
+        mounted_app: MountedApp,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
         class IdOnlyFilterUseCase(CompiledFilterUseCase):
             allowed_fields = frozenset({"id"})
@@ -803,7 +741,7 @@ class TestMountInterfacesFilters:
             allow_pagination_override = False
             routes = (RestRoute(use_case=IdOnlyFilterUseCase, method="GET", path="/"),)
 
-        client = TestClient(_make_app(*_compile_routes(IFace)), raise_server_exceptions=False)
+        client = TestClient(mounted_app(IFace), raise_server_exceptions=False)
 
         response = client.get("/rows/?rank=7")
 
@@ -820,30 +758,35 @@ class TestMountInterfacesFilters:
         ],
     )
     def test_mount_interfaces_sorts_by_a_declared_column_or_the_primary_key(
-        self, query: str, expected: list[list[str]]
+        self,
+        mounted_app: MountedApp,
+        query: str,
+        expected: list[list[str]],
     ) -> None:
         SORTS_SEEN.clear()
-        response = _entry_client(EntrySortUseCase).get(f"/entries/?{query}")
+        response = self._entry_client(mounted_app, EntrySortUseCase).get(f"/entries/?{query}")
 
         assert response.status_code == 200
         assert [expected] == SORTS_SEEN
 
     def test_mount_interfaces_refuses_a_sort_on_any_undeclared_column_alike(
         self,
+        mounted_app: MountedApp,
     ) -> None:
-        client = _entry_client(EntrySortUseCase)
+        client = self._entry_client(mounted_app, EntrySortUseCase)
 
-        existing = _refusal(client.get("/entries/?sort=code"))
-        missing = _refusal(client.get("/entries/?sort=nope"))
+        existing = self._refusal(client.get("/entries/?sort=code"))
+        missing = self._refusal(client.get("/entries/?sort=nope"))
 
         assert existing["message"].replace("'code'", "'nope'") == missing["message"]
 
     @pytest.mark.parametrize("query", ["id=1", "id__like=1%25", "id__is_null=true"])
     def test_mount_interfaces_refuses_a_filter_on_an_undeclared_field_for_every_operator(
         self,
+        mounted_app: MountedApp,
         query: str,
     ) -> None:
-        detail = _refusal(_entry_client().get(f"/entries/?{query}"))
+        detail = self._refusal(self._entry_client(mounted_app).get(f"/entries/?{query}"))
 
         assert detail["message"] == "Filtering on field 'id' is not allowed by this route."
 
@@ -857,13 +800,21 @@ class TestMountInterfacesFilters:
         ],
     )
     def test_mount_interfaces_refuses_an_operator_the_declared_field_cannot_take(
-        self, query: str, message: str
+        self,
+        mounted_app: MountedApp,
+        query: str,
+        message: str,
     ) -> None:
-        assert _refusal(_entry_client().get(f"/entries/?{query}"))["message"] == message
+        assert (
+            self._refusal(self._entry_client(mounted_app).get(f"/entries/?{query}"))["message"]
+            == message
+        )
 
     @pytest.mark.parametrize("raw", ["0123", "true", "1.5"])
-    def test_mount_interfaces_keeps_a_string_field_filter_value_as_sent(self, raw: str) -> None:
-        assert _filters_seen(f"code={raw}") == {"code": raw}
+    def test_mount_interfaces_keeps_a_string_field_filter_value_as_sent(
+        self, mounted_app: MountedApp, raw: str
+    ) -> None:
+        assert self._filters_seen(mounted_app, f"code={raw}") == {"code": raw}
 
     @pytest.mark.parametrize(
         ("query", "expected"),
@@ -875,42 +826,57 @@ class TestMountInterfacesFilters:
         ],
     )
     def test_mount_interfaces_converts_a_filter_value_by_its_field_type(
-        self, query: str, expected: dict[str, Any]
+        self,
+        mounted_app: MountedApp,
+        query: str,
+        expected: dict[str, Any],
     ) -> None:
-        assert _filters_seen(query) == expected
+        assert self._filters_seen(mounted_app, query) == expected
 
     @pytest.mark.parametrize(
         ("query", "expected"),
         [("nickname=ann", {"nickname": "ann"}), ("nickname__like=an%25", {"nickname": "an%"})],
     )
     def test_mount_interfaces_filters_an_unset_text_column_by_value_and_pattern(
-        self, query: str, expected: dict[str, Any]
+        self,
+        mounted_app: MountedApp,
+        query: str,
+        expected: dict[str, Any],
     ) -> None:
-        assert _filters_seen(query) == expected
+        assert self._filters_seen(mounted_app, query) == expected
 
     def test_mount_interfaces_builds_enum_and_temporal_filter_values(
         self,
+        mounted_app: MountedApp,
     ) -> None:
-        seen = _filters_seen(
-            "tone=dark&due=2026-01-02&seen_at__gte=2026-01-02T03:04:05Z", EntryFilterTypesUseCase
+        seen = self._filters_seen(
+            mounted_app,
+            "tone=dark&due=2026-01-02&seen_at__gte=2026-01-02T03:04:05Z",
+            EntryFilterTypesUseCase,
         )
 
         assert seen == {"tone": "_Tone", "due": "date", "seen_at": "datetime"}
 
     def test_mount_interfaces_filters_a_str_enum_column_declared_filterable_by_its_value(
         self,
+        mounted_app: MountedApp,
     ) -> None:
-        assert _filters_seen("phase=closed") == {"phase": "closed"}
-        assert _filters_seen("phase=closed", EntryFilterTypesUseCase) == {"phase": "_Phase"}
+        assert self._filters_seen(mounted_app, "phase=closed") == {"phase": "closed"}
+        assert self._filters_seen(mounted_app, "phase=closed", EntryFilterTypesUseCase) == {
+            "phase": "_Phase"
+        }
 
     @pytest.mark.parametrize(
         ("query", "field"),
         [("rank=s3cr3t", "rank"), ("active=1", "active"), ("rank__in=1,s3cr3t", "rank")],
     )
     def test_mount_interfaces_answers_400_when_a_filter_value_is_not_its_field_type(
-        self, query: str, field: str
+        self,
+        mounted_app: MountedApp,
+        query: str,
+        field: str,
     ) -> None:
-        response = _entry_client().get(f"/entries/?{query}")
+        response = self._entry_client(mounted_app).get(f"/entries/?{query}")
 
         assert response.status_code == 400
         body = response.json()["detail"]
@@ -926,43 +892,44 @@ class TestMountInterfacesFilters:
         ],
     )
     def test_mount_interfaces_converts_each_in_filter_item_by_its_field_type(
-        self, query: str, expected: dict[str, Any]
+        self,
+        mounted_app: MountedApp,
+        query: str,
+        expected: dict[str, Any],
     ) -> None:
-        assert _filters_seen(query) == expected
+        assert self._filters_seen(mounted_app, query) == expected
 
 
 class TestMountInterfacesOpenApi:
     def test_mount_interfaces_tags_on_routes(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/ping"
             tags = ("Pings",)
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        # Verify OpenAPI schema has the tag on the route
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         operation = schema["paths"]["/ping/"]["get"]
         assert "Pings" in operation.get("tags", [])
 
-    def test_the_operation_is_named_after_the_use_case(self) -> None:
+    def test_the_operation_is_named_after_the_use_case(self, mounted_app: MountedApp) -> None:
         class IFace(RestInterface[str]):
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        schema = TestClient(_make_app(*_compile_routes(IFace))).get("/openapi.json").json()
+        schema = TestClient(mounted_app(IFace)).get("/openapi.json").json()
 
         assert schema["paths"]["/ping/"]["get"]["operationId"] == "handle_AcmePingUseCase_ping__get"
 
-    def test_every_route_endpoint_is_a_coroutine_function(self) -> None:
+    def test_every_route_endpoint_is_a_coroutine_function(self, mounted_app: MountedApp) -> None:
         class IFace(RestInterface[str]):
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        app = _make_app(*_compile_routes(IFace))
+        app = mounted_app(IFace)
         endpoints = [r.endpoint for r in app.routes if getattr(r, "path", "") == "/ping/"]
 
         assert endpoints
@@ -970,14 +937,13 @@ class TestMountInterfacesOpenApi:
 
     def test_mount_interfaces_uses_use_case_docstring_for_route_docs(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/docs"
             routes = (RestRoute(use_case=DocUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         operation = schema["paths"]["/docs/"]["get"]
         assert operation["summary"] == "Doc summary from use case."
@@ -985,14 +951,13 @@ class TestMountInterfacesOpenApi:
 
     def test_openapi_response_schema_inferred_from_use_case_return_type(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         response_schema = schema["paths"]["/ping/"]["get"]["responses"]["200"]["content"][
             "application/json"
@@ -1001,14 +966,13 @@ class TestMountInterfacesOpenApi:
 
     def test_openapi_request_schema_from_command_excludes_internal_fields(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             routes = (RestRoute(use_case=CreateItemUseCase, method="POST", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         raw_schema = schema["paths"]["/items/"]["post"]["requestBody"]["content"][
             "application/json"
@@ -1020,14 +984,13 @@ class TestMountInterfacesOpenApi:
 
     def test_openapi_request_schema_for_plain_command_type(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/plain"
             routes = (RestRoute(use_case=PlainCreateUseCase, method="POST", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         raw_schema = schema["paths"]["/plain/"]["post"]["requestBody"]["content"][
             "application/json"
@@ -1040,14 +1003,13 @@ class TestMountInterfacesOpenApi:
 class TestMountInterfacesBoundaryValidation:
     def test_mount_interfaces_bad_body_field_maps_to_422_boundary_validation(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             routes = (RestRoute(use_case=CreateItemUseCase, method="POST", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.post("/items/", json={"fullName": 12})
         assert response.status_code == 422
         detail = response.json()["detail"]
@@ -1058,14 +1020,13 @@ class TestMountInterfacesBoundaryValidation:
 
     def test_mount_interfaces_missing_body_field_reports_that_field(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             routes = (RestRoute(use_case=CreateItemUseCase, method="POST", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.post("/items/", json={})
         assert response.status_code == 422
         assert response.json()["detail"]["violations"][0]["field"] == "fullName"
@@ -1074,14 +1035,13 @@ class TestMountInterfacesBoundaryValidation:
 class TestMountInterfacesBaseModelResult:
     def test_mount_interfaces_basemodel_result_renders_as_json_object(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/model"
             routes = (RestRoute(use_case=ModelResultUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         response = client.get("/model/")
         assert response.status_code == 200
         assert response.json() == {"fullName": "Alice"}
@@ -1090,14 +1050,13 @@ class TestMountInterfacesBaseModelResult:
 class TestOpenApiPydanticSchemas:
     def test_openapi_response_schema_for_basemodel_return_type(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/model"
             routes = (RestRoute(use_case=ModelResultUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         raw_schema = schema["paths"]["/model/"]["get"]["responses"]["200"]["content"][
             "application/json"
@@ -1108,14 +1067,13 @@ class TestOpenApiPydanticSchemas:
 
     def test_openapi_response_schema_for_basemodel_list_return_type(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/models"
             routes = (RestRoute(use_case=ModelListResultUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         response_schema = schema["paths"]["/models/"]["get"]["responses"]["200"]["content"][
             "application/json"
@@ -1126,14 +1084,13 @@ class TestOpenApiPydanticSchemas:
 
     def test_openapi_response_schema_for_root_model_return_type(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/root"
             routes = (RestRoute(use_case=RootModelResultUseCase, method="GET", path="/"),)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         raw_schema = schema["paths"]["/root/"]["get"]["responses"]["200"]["content"][
             "application/json"
@@ -1143,15 +1100,14 @@ class TestOpenApiPydanticSchemas:
 
     def test_openapi_autocrud_list_has_response_schema_and_query_parameters(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[_AutoItem]):
             prefix = "/auto-items"
             auto = True
             include = ("list",)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         operation = schema["paths"]["/auto-items/"]["get"]
 
@@ -1164,30 +1120,28 @@ class TestOpenApiPydanticSchemas:
 
     def test_openapi_autocrud_summary_uses_generated_docstring(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[_AutoItem]):
             prefix = "/auto-docs"
             auto = True
             include = ("list",)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         operation = schema["paths"]["/auto-docs/"]["get"]
         assert operation["summary"] == "List _AutoItem with filtering, sorting and pagination."
 
     def test_openapi_autocrud_get_path_param_uses_model_id_type(
         self,
+        mounted_app: MountedApp,
     ) -> None:
         class IFace(RestInterface[_AutoItem]):
             prefix = "/auto-item"
             auto = True
             include = ("get",)
 
-        routes = _compile_routes(IFace)
-        app = _make_app(*routes)
-        client = TestClient(app)
+        client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
         operation = schema["paths"]["/auto-item/{id}"]["get"]
         id_param = next(param for param in operation["parameters"] if param["name"] == "id")
@@ -1195,6 +1149,12 @@ class TestOpenApiPydanticSchemas:
 
 
 class TestCreateFastApiApp:
+    def test_invalid_route_sources_report_a_rest_compilation_error(self) -> None:
+        kernel = _FakeConfig.build_kernel(AcmePingUseCase)
+
+        with pytest.raises(InvalidType, match="REST compilation requires routes as RouteSources"):
+            create_fastapi_app(kernel, routes=[])  # type: ignore[arg-type]
+
     def test_create_fastapi_app_returns_fastapi_instance(
         self,
     ) -> None:
@@ -1202,7 +1162,7 @@ class TestCreateFastApiApp:
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         app = create_fastapi_app(
             result,
             routes=RouteSources(python=[IFace]),
@@ -1217,7 +1177,7 @@ class TestCreateFastApiApp:
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         app = create_fastapi_app(
             result,
             routes=RouteSources(python=[IFace]),
@@ -1233,7 +1193,7 @@ class TestCreateFastApiApp:
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         app = create_fastapi_app(
             result,
             routes=RouteSources(python=[IFace]),
@@ -1255,7 +1215,7 @@ class TestCreateFastApiApp:
             prefix = "/items"
             routes = (RestRoute(use_case=ItemUseCase, method="GET", path="/{item_id}"),)
 
-        result = _bootstrap(AcmePingUseCase, ItemUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase, ItemUseCase)
         app = create_fastapi_app(
             result,
             routes=RouteSources(python=[PingIFace, ItemIFace]),
@@ -1273,7 +1233,7 @@ class TestCreateFastApiApp:
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
         # bootstrap with NO use cases — AcmePingUseCase not compiled
-        result = _bootstrap()
+        result = _FakeConfig.build_kernel()
         observability = Observability.noop()
         route_sources = RouteSources(python=[IFace])
         with pytest.raises(InterfaceCompilationError, match="not been compiled"):
@@ -1291,7 +1251,7 @@ class TestCreateFastApiApp:
             prefix = "/ping"
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         result.container.register_instance(CursorCodec, ephemeral_cursor_codec)
         defaults = RestApiDefaults(pagination_mode=PaginationMode.CURSOR)
         app = create_fastapi_app(
@@ -1315,7 +1275,7 @@ class TestCreateFastApiApp:
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
         defaults = RestApiDefaults(pagination_mode=PaginationMode.CURSOR)
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         if registered is not None:
             result.container.register_instance(CursorCodec, registered)
 
@@ -1337,7 +1297,7 @@ class TestCreateFastApiApp:
             routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
 
         app = create_fastapi_app(
-            _bootstrap(QueryAwareUseCase),
+            _FakeConfig.build_kernel(QueryAwareUseCase),
             routes=RouteSources(python=[IFace]),
             observability=Observability.noop(),
             defaults=RestApiDefaults(allow_pagination_override=True),
@@ -1351,7 +1311,7 @@ class TestCreateFastApiApp:
             routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
         app = create_fastapi_app(
-            _bootstrap(AcmePingUseCase),
+            _FakeConfig.build_kernel(AcmePingUseCase),
             routes=RouteSources(python=[IFace]),
             observability=Observability.noop(),
         )
@@ -1406,7 +1366,7 @@ class TestUseCaseSpans:
 
         observer = RecordingObservabilityObserver()
         runtime = Observability([observer])
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         app = create_fastapi_app(
             result,
             routes=RouteSources(python=[IFace]),
@@ -1460,7 +1420,7 @@ class TestUseCaseSpans:
                 with host_tracer.start_as_current_span("host:request"):
                     await self.app(scope, receive, send)
 
-        result = _bootstrap(AcmePingUseCase)
+        result = _FakeConfig.build_kernel(AcmePingUseCase)
         app = create_fastapi_app(
             result,
             routes=RouteSources(python=[IFace]),

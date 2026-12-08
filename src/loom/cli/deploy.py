@@ -14,7 +14,7 @@ import typer
 
 from loom.cli.check import ConfigArgument, check_config, print_report
 from loom.core.config.errors import ConfigError
-from loom.serverless.aws.lambda_.manifest import build_manifest
+from loom.serverless.aws.lambda_.manifest import DeployManifest
 
 deploy_app = typer.Typer(no_args_is_help=True, help="Describe what a deployment needs.")
 
@@ -44,7 +44,7 @@ def manifest(
         print_report(checked, err=True)
         if checked.report.errors:
             raise typer.Exit(1)
-        document = build_manifest(checked.project, function)
+        document = DeployManifest.from_project(checked.project, function)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
