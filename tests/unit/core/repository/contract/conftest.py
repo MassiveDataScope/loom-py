@@ -46,6 +46,7 @@ from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 from tests.helpers.persistence import open_session_manager_at
+from tests.helpers.transaction import OneUnitOfWork
 
 from ..mongo._fake import FakeMongoClient
 from ._doubles import SEED, STANDARD_CAPABILITIES, AcmeContractOrder, BackendCase
@@ -300,7 +301,7 @@ def collecting_scope(
     @asynccontextmanager
     async def open_scope(repository: Any) -> AsyncIterator[InvocationScope]:
         uow = case.unit_of_work(repository) if case.unit_of_work else DynamoDBUnitOfWork()
-        async with InvocationScope.single_store(DEFAULT_STORE, uow) as scope:
+        async with OneUnitOfWork(DEFAULT_STORE, uow).transaction() as scope:
             scope.mutations = []
             yield scope
 

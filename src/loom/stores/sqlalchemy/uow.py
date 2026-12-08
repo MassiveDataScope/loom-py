@@ -28,23 +28,22 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any, ClassVar, Self
+from typing import Any, Self
 
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.errors import InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
-from loom.core.stores.uow.alone import EntersAlone
 from loom.core.stores.uow.coordinator import CommitUncertain, Participant, PhysicalStore
-from loom.core.stores.uow.scope import InvocationScope
+from loom.core.stores.uow.scope import InvocationScope, TransactionalUnitOfWork
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
 
 _log = logging.getLogger(__name__)
 
 
-class SQLAlchemyUnitOfWork(EntersAlone):
+class SQLAlchemyUnitOfWork(TransactionalUnitOfWork):
     """Async SQLAlchemy Unit of Work backed by ``SessionManager``.
 
     Manages a single ``AsyncSession`` lifetime: opens it in :meth:`begin`,
@@ -65,12 +64,9 @@ class SQLAlchemyUnitOfWork(EntersAlone):
             await repo.create(entity)
     """
 
-    is_transactional: ClassVar[bool] = True
-    is_phased: ClassVar[bool] = True
-
     def __init__(self, session_manager: SessionManager) -> None:
         self._session_manager = session_manager
-        self._store = session_manager.store
+        self.store = session_manager.store
         self._session: AsyncSession | None = None
         self._session_cm: Any = None
 

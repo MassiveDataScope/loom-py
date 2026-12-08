@@ -69,26 +69,16 @@ class OpensScope:
             JoinedAutocommitStore: When a joined store cannot roll back.
         """
         plan = execution.plan
-        result: Any = None
-        error: BaseException | None = None
-        async with InvocationScope.open(self.coordinator) as scope:
-            scope.post_commit = PostCommitChannel.active_channel()
-            try:
-                async with scope.frame(plan.frame):
-                    if plan.joined:
-                        plan.refuse_autocommit_joined(scope.participants)
-                    result = await execution.work()
-            except BaseException as exc:
-                error = exc
-            try:
-                outcome = await execution.started.committing(scope, error)
-            finally:
-                execution.settled = PostCommitChannel()
-                scope.settle_post_commit(execution.settled, error)
-        failure = outcome.exception_to_raise(error or scope.poisoned)
-        if failure is not None:
-            raise failure
-        return result
+        execution.settled = PostCommitChannel()
+        async with InvocationScope.transaction(
+            self.coordinator,
+            plan.frame,
+            settled=execution.settled,
+            finish=execution.started.committing,
+        ) as scope:
+            if plan.joined:
+                plan.refuse_autocommit_joined(scope.participants)
+            return await execution.work()
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,10 +237,10 @@ class _Run:
     """One execution of *plan* running *work* in its boundary, observed by *started*.
 
     It holds the post-commit channel the execution opened, when *opens*, and
-    the one its outcome settled. ``settled`` is set once the coordinator has
-    ended the invocation scope this execution owns: the actions its stores'
-    outcomes let run, drained even on failure. Without it the opened channel
-    is discarded.
+    the one its outcome settled. ``settled`` is set when the execution opens a
+    transaction of its own and receives, once the coordinator has ended it, the
+    actions its stores' outcomes let run, drained even on failure. Without it
+    the opened channel is discarded.
     """
 
     __slots__ = ("_token", "opened", "plan", "settled", "started", "work")

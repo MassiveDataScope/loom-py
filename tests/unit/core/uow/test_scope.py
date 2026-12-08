@@ -50,6 +50,7 @@ from loom.core.stores.uow.scope import (
     unscoped,
 )
 from loom.testing import make
+from tests.helpers.transaction import OneUnitOfWork
 
 from ._coordinator_fakes import (
     Boom,
@@ -545,7 +546,7 @@ class TestUnscoped:
         assert after is scope
 
 
-class TestSingleStore:
+class TestTransaction:
     def _unit_of_work(self, store: PhasedStore) -> UnitOfWork:
         assert isinstance(store, UnitOfWork)
         return store
@@ -554,7 +555,7 @@ class TestSingleStore:
         ledger = Ledger()
         store = PhasedStore(S0, ledger)
 
-        async with InvocationScope.single_store(S0, self._unit_of_work(store)):
+        async with OneUnitOfWork(S0, self._unit_of_work(store)).transaction():
             store.write("row")
 
         assert ledger.persisted[S0] == ["row"]
@@ -562,7 +563,7 @@ class TestSingleStore:
     async def test_the_unit_of_work_is_the_participant_of_its_store(self) -> None:
         store = PhasedStore(S0, Ledger())
 
-        async with InvocationScope.single_store(S0, self._unit_of_work(store)) as scope:
+        async with OneUnitOfWork(S0, self._unit_of_work(store)).transaction() as scope:
             handle = scope.participants[S0].handle
 
         assert handle is not None
@@ -572,7 +573,7 @@ class TestSingleStore:
         store = PhasedStore(S0, ledger)
 
         async def fail() -> None:
-            async with InvocationScope.single_store(S0, self._unit_of_work(store)):
+            async with OneUnitOfWork(S0, self._unit_of_work(store)).transaction():
                 store.write("row")
                 raise Boom("body")
 
@@ -585,14 +586,14 @@ class TestSingleStore:
         store = PhasedStore(S0, Ledger(), Fault("commit", Effect.RAISE))
 
         async def commit() -> None:
-            async with InvocationScope.single_store(S0, self._unit_of_work(store)):
+            async with OneUnitOfWork(S0, self._unit_of_work(store)).transaction():
                 pass
 
         with pytest.raises(Boom, match="commit failed"):
             await commit()
 
     async def test_the_scope_is_unpublished_afterwards(self) -> None:
-        async with InvocationScope.single_store(S0, self._unit_of_work(PhasedStore(S0, Ledger()))):
+        async with OneUnitOfWork(S0, self._unit_of_work(PhasedStore(S0, Ledger()))).transaction():
             pass
 
         assert current_scope() is None

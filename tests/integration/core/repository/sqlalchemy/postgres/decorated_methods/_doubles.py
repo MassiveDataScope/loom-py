@@ -472,11 +472,6 @@ class Writes:
     async def enter_uow(self) -> None:
         await self.uow_owner(self.main_create)
 
-    async def enter_single_store(self) -> None:
-        manager = self.main.session_manager
-        async with InvocationScope.single_store(manager.store, SQLAlchemyUnitOfWork(manager)):
-            await self.main_create()
-
 
 AUDIT = StoreKey("audit")
 ELEVATION_FLAG = "loom.scope.editor.any"

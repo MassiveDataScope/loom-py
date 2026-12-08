@@ -14,9 +14,10 @@ from loom.core.errors import Conflict, StoresNotCommittedError
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.abc import UnitOfWork, UnitOfWorkFactory, UowEvent
 from loom.core.stores.uow.coordinator import InvocationOutcome, PhysicalStore, RolledBack, Uncertain
-from loom.core.stores.uow.scope import InvocationScope, current_scope
+from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWorkFactory
 from tests.helpers.driver_errors import sqlite_integrity_error
+from tests.helpers.transaction import OneUnitOfWork
 
 from ..conftest import RecordingSessionManager, make_session
 from .conftest import SessionPair
@@ -307,7 +308,7 @@ class TestSqlAlchemyCommitFailure:
         raised_type = StoresNotCommittedError if outcome is Uncertain else type(error)
 
         with pytest.raises(raised_type) as raised:
-            async with InvocationScope.single_store(DEFAULT_STORE, uow) as scope:
+            async with OneUnitOfWork(DEFAULT_STORE, uow).transaction() as scope:
                 pass
 
         assert (raised.value.__cause__ if outcome is Uncertain else raised.value) is error
@@ -323,7 +324,7 @@ class TestSqlAlchemyCommitFailure:
         uow = SQLAlchemyUnitOfWork(RecordingSessionManager(session))  # type: ignore[arg-type]
 
         with pytest.raises(Conflict) as raised:
-            async with InvocationScope.single_store(DEFAULT_STORE, uow) as scope:
+            async with OneUnitOfWork(DEFAULT_STORE, uow).transaction() as scope:
                 pass
 
         assert scope.outcome == InvocationOutcome((RolledBack(DEFAULT_STORE, raised.value),))
@@ -338,7 +339,7 @@ class TestSqlAlchemyCommitFailure:
         uow = SQLAlchemyUnitOfWork(RecordingSessionManager(session))  # type: ignore[arg-type]
 
         with pytest.raises(StoresNotCommittedError) as raised:
-            async with InvocationScope.single_store(DEFAULT_STORE, uow) as scope:
+            async with OneUnitOfWork(DEFAULT_STORE, uow).transaction() as scope:
                 pass
 
         assert raised.value.__cause__ is error

@@ -12,7 +12,6 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.errors import Conflict, InvalidValue, ScopeOwnershipError
-from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import OnConflict
 from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -47,12 +46,12 @@ class TestPostgresWriteResults:
         )
 
     async def test_collected_create_accepts_deep_json(
-        self, bulk_manager: SessionManager, tags: SQLAlchemyRepository[AcmeBulkTag, int]
+        self,
+        bulk_transaction: Callable[[], AbstractAsyncContextManager[InvocationScope]],
+        tags: SQLAlchemyRepository[AcmeBulkTag, int],
     ) -> None:
         value = json.loads("[" * 600 + "0" + "]" * 600)
-        async with InvocationScope.single_store(
-            DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)
-        ) as scope:
+        async with bulk_transaction() as scope:
             scope.mutations = []
             await tags.create({"label": "deep", "attributes": {"nested": value}})
 
@@ -315,13 +314,11 @@ class TestPostgresWriteSessions:
     async def test_empty_patch_uses_the_caller_session_and_leaves_no_event(
         self,
         skus: SQLAlchemyRepository[AcmeBulkSku, int],
-        bulk_manager: SessionManager,
+        bulk_transaction: Callable[[], AbstractAsyncContextManager[InvocationScope]],
         session_probe: SessionProbe,
         statements: list[str],
     ) -> None:
-        async with InvocationScope.single_store(
-            DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)
-        ) as scope:
+        async with bulk_transaction() as scope:
             await skus.create({"id": 1, "code": "uncommitted"})
             scope.mutations = []
             statements.clear()
@@ -365,15 +362,13 @@ class TestPostgresWriteSessions:
     async def test_concurrent_tasks_own_independent_transactions(
         self,
         skus: SQLAlchemyRepository[AcmeBulkSku, int],
-        bulk_manager: SessionManager,
+        bulk_transaction: Callable[[], AbstractAsyncContextManager[InvocationScope]],
         session_probe: SessionProbe,
     ) -> None:
         barrier = asyncio.Barrier(4)
 
         async def write(key: int) -> tuple[object, ...]:
-            async with InvocationScope.single_store(
-                DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)
-            ) as scope:
+            async with bulk_transaction() as scope:
                 scope.mutations = []
                 await barrier.wait()
                 await skus.create({"id": key, "code": f"sku-{key}"})
@@ -388,13 +383,11 @@ class TestPostgresWriteSessions:
     async def test_inherited_scope_refuses_child_before_driver_io(
         self,
         skus: SQLAlchemyRepository[AcmeBulkSku, int],
-        bulk_manager: SessionManager,
+        bulk_transaction: Callable[[], AbstractAsyncContextManager[InvocationScope]],
         session_probe: SessionProbe,
         statements: list[str],
     ) -> None:
-        async with InvocationScope.single_store(
-            DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)
-        ) as scope:
+        async with bulk_transaction() as scope:
             scope.mutations = []
 
             with pytest.raises(ScopeOwnershipError, match="task other than the one that owns it"):

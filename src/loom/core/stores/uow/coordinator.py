@@ -205,6 +205,11 @@ class PhasedUnitOfWork(UnitOfWork, Protocol):
     """``True``: the coordinator drives this unit of work phase by phase."""
 
     @property
+    def store(self) -> StoreKey:
+        """The store this unit of work belongs to."""
+        ...
+
+    @property
     def owner(self) -> object:
         """The session manager or client every session of this unit of work comes from."""
         ...
@@ -552,6 +557,11 @@ class OrderedCommits:
         self._factories = dict(factories)
         self._rollback_timeout = rollback_timeout
 
+    @classmethod
+    def from_unit_of_work(cls, unit_of_work: PhasedUnitOfWork) -> OrderedCommits:
+        """Coordinator whose only store is ``unit_of_work``'s, enlisting that unit of work."""
+        return cls({unit_of_work.store: _Built(unit_of_work)})
+
     async def enlist(self, scope: ParticipantScope, key: StoreKey) -> Participant:
         """Create, begin and register the participant of ``key``.
 
@@ -724,3 +734,13 @@ class _Settlement:
             self._failure = self._failure or exc
             return exc
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class _Built:
+    """Hands out one unit of work already built."""
+
+    unit_of_work: UnitOfWork
+
+    def create(self) -> UnitOfWork:
+        return self.unit_of_work

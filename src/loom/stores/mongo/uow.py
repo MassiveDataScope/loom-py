@@ -34,9 +34,8 @@ from loom.core.concurrency import run_to_completion
 from loom.core.errors import InvalidUse
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
-from loom.core.stores.uow.alone import EntersAlone
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, CommitUncertain, PhysicalStore
-from loom.core.stores.uow.scope import current_handle
+from loom.core.stores.uow.scope import TransactionalUnitOfWork, current_handle
 
 _log = logging.getLogger(__name__)
 
@@ -123,7 +122,7 @@ class NoOpMongoUnitOfWork:
             await self.rollback()
 
 
-class MongoUnitOfWork(EntersAlone):
+class MongoUnitOfWork(TransactionalUnitOfWork):
     """Unit of work for ``transactions: true``: one client session and one transaction.
 
     Args:
@@ -138,12 +137,9 @@ class MongoUnitOfWork(EntersAlone):
             await repo.create(entity)
     """
 
-    is_transactional: ClassVar[bool] = True
-    is_phased: ClassVar[bool] = True
-
     def __init__(self, client: AsyncMongoClient[Any], store: StoreKey) -> None:
         self._client = client
-        self._store = store
+        self.store = store
         self._session: AsyncClientSession | None = None
 
     @property

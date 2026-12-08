@@ -385,7 +385,6 @@ def refused_write(
         "use-case": writes.write_use_case,
         "dispatch": writes.queue,
         "unit-of-work": writes.enter_uow,
-        "single-store": writes.enter_single_store,
     }
     entry = request.param
     if entry == "super":

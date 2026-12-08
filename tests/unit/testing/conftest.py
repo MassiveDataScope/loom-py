@@ -11,6 +11,7 @@ from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
 from loom.testing.in_memory import InMemoryRepository
+from tests.helpers.transaction import OneUnitOfWork
 
 CollectMutations = Callable[[], AbstractAsyncContextManager[InvocationScope]]
 
@@ -41,7 +42,7 @@ def coded_tickets() -> InMemoryRepository[CodedTicket]:
 def collect_memory_mutations() -> CollectMutations:
     @asynccontextmanager
     async def collect() -> AsyncIterator[InvocationScope]:
-        async with InvocationScope.single_store(DEFAULT_STORE, DynamoDBUnitOfWork()) as scope:
+        async with OneUnitOfWork(DEFAULT_STORE, DynamoDBUnitOfWork()).transaction() as scope:
             scope.mutations = []
             yield scope
 
