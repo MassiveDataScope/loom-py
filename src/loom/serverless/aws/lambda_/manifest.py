@@ -88,8 +88,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         handler = _literal("lambda.handler", declared.handler)
         if not _HANDLER.fullmatch(handler):
             raise ConfigError(f"lambda.handler {handler!r} must be 'module.attribute'")
-        if not declared.functions:
-            raise ConfigError("lambda.functions declares no function to deploy")
+        names = declared.deployed_names(function)
         written = ctx.raw("sqs.queues", {})
         QueueConfig.check_written_shape(written, "sqs.queues")
         queues = convert_section(written, "sqs.queues", dict[str, QueueConfig])
@@ -97,7 +96,6 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
             _literal(f"sqs.queues.{queue}.url", config.url)
         check_triggers(project)
         builder = _ManifestBuilder(project, declared.functions, queues)
-        names = sorted(declared.functions) if function is None else [function]
         return cls(
             manifest_version=MANIFEST_VERSION,
             environment=str(project.environment),

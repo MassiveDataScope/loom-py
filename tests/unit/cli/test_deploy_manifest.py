@@ -1,4 +1,4 @@
-"""``loom deploy manifest``: what each Lambda of ``lambda.functions`` needs deployed, as JSON."""
+"""``loom deploy``: what each Lambda function needs deployed, and if it composes."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from loom.core.discovery.scanner import PackageScanner
 
 pytestmark = [
     pytest.mark.timeout(30),
+    pytest.mark.usefixtures("clear_builtin_resolvers"),
     pytest.mark.filterwarnings("ignore:Discovery mode 'interfaces' is convenient"),
 ]
 
@@ -544,3 +545,139 @@ class TestDefaultConfigDirectory:
 
         assert result.exit_code == 0, result.output
         assert roots == [directory.resolve()]
+
+
+_CATALOG_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+from loom.rest.model import RestInterface
+
+
+class Item(BaseModel):
+    __tablename__ = "verify_items"
+    id: int = ColumnField(primary_key=True)
+
+
+class ItemInterface(RestInterface[Item]):
+    prefix = "/items"
+    auto = True
+"""
+
+
+_SIGNED = _set("app.rest.auth.jwt.algorithms", ["HS256"])
+_DYNAMODB = {"backend": "dynamodb", "region": "eu-west-1", "table": "shop"}
+
+
+def _verify(config: Path, *options: str) -> Any:
+    return runner.invoke(app, ["deploy", "verify", "--env", "production", *options, str(config)])
+
+
+def _verdicts(result: Any) -> list[str]:
+    """The lines verify prints about functions, among the application's own log records."""
+    return [line for line in result.stdout.splitlines() if line.startswith("lambda.functions.")]
+
+
+@pytest.fixture
+def resolvable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The deployment's secrets and parameters, served locally; the JWT keys are files."""
+    key_file = tmp_path / "jwt.key"
+    key_file.write_text("a-signing-key-of-at-least-thirty-two-bytes", encoding="utf-8")
+    placeholders = {
+        "/shop/db-url": "sqlite+aiosqlite:///:memory:",
+        "/shop/jwt.path": str(key_file),
+        "/shop/admin-key": str(key_file),
+        "/shop/admin-audience": "shop-admin",
+    }
+
+    def resolve(_resolver: object, key: str, _root_: object = None) -> str:
+        return placeholders[key]
+
+    monkeypatch.setattr(SecretsManagerResolver, "resolve", resolve)
+    monkeypatch.setattr(SsmResolver, "resolve", resolve)
+
+
+class TestDeployVerify:
+    @pytest.mark.parametrize(
+        ("options", "composed"),
+        [
+            ((), ("admin", "alerts", "invoices_in", "public", "worker")),
+            (("--function", "public"), ("public",)),
+        ],
+        ids=("every-function", "one-function"),
+    )
+    def test_each_function_composes_with_its_placeholders_resolved(
+        self,
+        project: Project,
+        resolvable: None,
+        options: tuple[str, ...],
+        composed: tuple[str, ...],
+    ) -> None:
+        result = _verify(project(_SIGNED), *options)
+
+        assert result.exit_code == 0, result.stderr
+        assert _verdicts(result) == [f"lambda.functions.{name} composes" for name in composed]
+
+    def test_an_unknown_function_is_refused_before_anything_resolves(
+        self, project: Project
+    ) -> None:
+        result = _verify(project(_SIGNED), "--function", "billing")
+
+        assert result.exit_code == 1
+        assert "declares no function 'billing'" in result.stderr
+        assert _JWT_SECRET not in result.stderr
+
+    def test_an_unresolvable_placeholder_is_named_by_its_key(self, project: Project) -> None:
+        result = _verify(project(_SIGNED))
+
+        assert result.exit_code == 1
+        assert _verdicts(result) == []
+        assert _JWT_SECRET in result.stderr
+
+    @pytest.mark.parametrize(
+        ("edit", "options", "refusal", "failing", "composed"),
+        [
+            (
+                _set("stores.default", _DYNAMODB),
+                ("--function", "catalog"),
+                "Listable[Item] is not served by the repository of Item",
+                "catalog",
+                (),
+            ),
+            (
+                _set("observability.prometheus.enabled", True),
+                (),
+                "observability.prometheus.enabled",
+                "admin",
+                (),
+            ),
+            (
+                _set("lambda.functions.invoices_in.trigger.job", "MissingJob"),
+                (),
+                "MissingJob",
+                "invoices_in",
+                ("admin", "alerts", "catalog"),
+            ),
+        ],
+        ids=("unserved-contract", "setting-lambda-refuses", "after-three-compose"),
+    )
+    def test_the_first_function_that_does_not_compose_stops_the_run_naming_its_refusal(
+        self,
+        project: Project,
+        resolvable: None,
+        tmp_path: Path,
+        package: str,
+        edit: Edit,
+        options: tuple[str, ...],
+        refusal: str,
+        failing: str,
+        composed: tuple[str, ...],
+    ) -> None:
+        (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
+        catalog = _set("lambda.functions.catalog", _trigger("http", interfaces=["ItemInterface"]))
+        config = project(lambda written: catalog(edit(_SIGNED(written))))
+
+        result = _verify(config, *options)
+
+        assert result.exit_code == 1
+        assert _verdicts(result) == [f"lambda.functions.{name} composes" for name in composed]
+        assert f"lambda.functions.{failing} does not compose" in result.stderr
+        assert refusal in result.stderr

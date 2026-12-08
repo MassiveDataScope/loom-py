@@ -182,6 +182,29 @@ construct that takes one manifest entry:
 The CI/CD integration and the policy checks (cfn-guard, Checkov) belong to
 the deployment tool and stay out of loom.
 
+## Check that each function composes: `loom deploy verify`
+
+The manifest resolves no placeholder, so it can be produced before the
+secrets a first deployment creates exist. It cannot tell whether a function
+composes: a contract the store does not serve, a missing binding, a setting a
+Lambda refuses or an invalid store or authentication section only shows when
+the function composes. `loom deploy verify` runs the same deploy checks, loads
+the project as a function loads it, composes each function and serves nothing:
+
+```bash
+loom deploy verify config/ --env production
+loom deploy verify config/ --env production --function public
+```
+
+It prints `lambda.functions.<name> composes` for each function, or exits 1 on
+the first one that does not, with `lambda.functions.<name> does not compose:
+<error>` on stderr. It resolves the placeholders the functions read, so it
+needs the credentials the deployment has, and it may open what composing
+opens. It does not open the application: what only opening shows, such as
+reaching the database, is not checked; the manifest checks the queues a
+function consumes. Run it in the pipeline after the secrets exist and before
+the code is published.
+
 ## Limits
 
 - `queues` lists what the configuration declares, not what each function uses.
