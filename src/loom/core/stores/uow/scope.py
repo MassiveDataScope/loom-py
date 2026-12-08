@@ -317,13 +317,22 @@ class InvocationScope:
         failed = error is not None or self.poisoned is not None
         if not failed and outcome.has_succeeded:
             into.adopt(unowned)
-        lanes = {store.key: _lanes(store, failed=failed) for store in outcome.stores}
+        lanes = {store.key: self._lanes(store, failed=failed) for store in outcome.stores}
         for owners, channel in self.store_channels.items():
             allowed = min(lanes.get(key, _NO_LANE) for key in owners)
             if allowed != _NO_LANE:
                 into.adopt(channel, priority_only=allowed == _PRIORITY_LANE)
             elif error is None:
                 channel.discard_dispatches(log=True)
+
+    @staticmethod
+    def _lanes(store: StoreOutcome, *, failed: bool) -> int:
+        """Return which lanes of actions depending on this store may run."""
+        if isinstance(store, RolledBack):
+            return _NO_LANE
+        if failed or isinstance(store, Uncertain):
+            return _PRIORITY_LANE
+        return _EVERY_LANE
 
     def owners_of(self, store: StoreKey | None) -> frozenset[StoreKey] | None:
         """Return the stores an action that depends on ``store`` waits for, while this task settles.
@@ -418,15 +427,6 @@ class InvocationScope:
 
 
 _NO_LANE, _PRIORITY_LANE, _EVERY_LANE = 0, 1, 2
-
-
-def _lanes(store: StoreOutcome, *, failed: bool) -> int:
-    """Which lanes of the actions depending on ``store`` may run, given its outcome."""
-    if isinstance(store, RolledBack):
-        return _NO_LANE
-    if failed or isinstance(store, Uncertain):
-        return _PRIORITY_LANE
-    return _EVERY_LANE
 
 
 def _described(owner: object) -> str:

@@ -37,6 +37,7 @@ from loom.core.stores.uow.coordinator import (
     NonTransactional,
     OrderedCommits,
     RolledBack,
+    StoreOutcome,
     Uncertain,
 )
 from loom.core.stores.uow.scope import (
@@ -49,6 +50,7 @@ from loom.core.stores.uow.scope import (
     refuse_inside_open_scope,
     unscoped,
 )
+from loom.testing import make
 
 from ._coordinator_fakes import (
     AutocommitStore,
@@ -293,7 +295,7 @@ class TestParticipantForASinglePhaseStore:
 
         outcome = await scope.coordinator.finish(scope, Boom("business"))
 
-        assert NonTransactional(S1, wrote=True) in outcome.stores
+        assert make(NonTransactional, key=S1, wrote=True) in outcome.stores
 
     async def test_a_failure_after_its_write_raises_stores_not_committed(self) -> None:
         scope = await _with_autocommit()
@@ -700,7 +702,7 @@ class TestInvocation:
         async with invocation(_coordinator(PhasedStore(S0, Ledger()))) as scope:
             await scope.coordinator.enlist(scope, S0)
 
-        assert scope.outcome == InvocationOutcome((Committed(S0),))
+        assert scope.outcome == make(InvocationOutcome, stores=(make(Committed, key=S0),))
 
     async def test_a_failure_rolls_back_what_the_caller_did_not_finish(self) -> None:
         error = Boom()
@@ -716,7 +718,9 @@ class TestInvocation:
         with pytest.raises(Boom):
             await enlist_then_fail()
 
-        assert scopes[0].outcome == InvocationOutcome((RolledBack(S0, error),))
+        assert scopes[0].outcome == make(
+            InvocationOutcome, stores=(make(RolledBack, key=S0, cause=error),)
+        )
 
     async def test_the_failure_itself_propagates(self) -> None:
         error = Boom()
@@ -801,29 +805,34 @@ def _passes_the_guard() -> bool:
     return True
 
 
-def _outcome(*stores: Any) -> InvocationOutcome:
-    return InvocationOutcome(tuple(stores))
-
-
 class TestInvocationOutcome:
     def test_a_clean_invocation_raises_nothing(self) -> None:
-        assert _outcome(Committed(S0), Committed(S1)).exception_to_raise(None) is None
+        outcome = make(InvocationOutcome, stores=(make(Committed, key=S0), make(Committed, key=S1)))
+
+        assert outcome.exception_to_raise(None) is None
 
     def test_a_non_transactional_write_beside_a_commit_raises_nothing(self) -> None:
-        outcome = _outcome(Committed(S0), NonTransactional(S1, wrote=True))
+        outcome = make(
+            InvocationOutcome,
+            stores=(make(Committed, key=S0), make(NonTransactional, key=S1, wrote=True)),
+        )
 
         assert outcome.exception_to_raise(None) is None
 
     def test_one_store_re_raises_its_commit_failure(self) -> None:
         cause = Boom("commit")
 
-        assert _outcome(RolledBack(S0, cause)).exception_to_raise(None) is cause
+        outcome = make(InvocationOutcome, stores=(make(RolledBack, key=S0, cause=cause),))
+
+        assert outcome.exception_to_raise(None) is cause
 
     def test_one_uncertain_store_raises_a_non_retryable_error_caused_by_the_driver(self) -> None:
         """T101: a retry of a commit whose result is unknown may apply it twice."""
         cause = ConnectionError("ack lost")
 
-        error = _outcome(Uncertain(S0, cause)).exception_to_raise(None)
+        error = make(
+            InvocationOutcome, stores=(make(Uncertain, key=S0, cause=cause),)
+        ).exception_to_raise(None)
 
         assert isinstance(error, StoresNotCommittedError)
         assert (error.is_retryable, error.__cause__) == (False, cause)
@@ -831,42 +840,69 @@ class TestInvocationOutcome:
     def test_one_store_re_raises_the_business_error(self) -> None:
         error = Boom("business")
 
-        assert _outcome(RolledBack(S0, error)).exception_to_raise(error) is error
+        outcome = make(InvocationOutcome, stores=(make(RolledBack, key=S0, cause=error),))
+
+        assert outcome.exception_to_raise(error) is error
 
     def test_a_business_error_beside_a_non_transactional_store_is_re_raised(self) -> None:
         error = Boom("business")
-        outcome = _outcome(NonTransactional(S0, wrote=True))
+        outcome = make(InvocationOutcome, stores=(make(NonTransactional, key=S0, wrote=True),))
 
         assert outcome.exception_to_raise(error) is error
 
     def test_two_stores_that_both_rolled_back_re_raise_the_first_failure(self) -> None:
         first, second = Boom("first"), Boom("second")
 
-        assert _outcome(RolledBack(S0, first), RolledBack(S1, second)).exception_to_raise(None) is (
-            first
+        outcome = make(
+            InvocationOutcome,
+            stores=(make(RolledBack, key=S0, cause=first), make(RolledBack, key=S1, cause=second)),
         )
+
+        assert outcome.exception_to_raise(None) is first
 
     def test_a_non_transactional_store_that_never_wrote_does_not_split(self) -> None:
         cause = Boom("commit")
-        outcome = _outcome(RolledBack(S0, cause), NonTransactional(S1, wrote=False))
+        outcome = make(
+            InvocationOutcome,
+            stores=(
+                make(RolledBack, key=S0, cause=cause),
+                make(NonTransactional, key=S1, wrote=False),
+            ),
+        )
 
         assert outcome.exception_to_raise(None) is cause
 
     @pytest.mark.parametrize(
         "stores",
         [
-            (Committed(S0), RolledBack(S1, Boom("commit"))),
-            (NonTransactional(S0, wrote=True), RolledBack(S1, Boom("commit"))),
-            (RolledBack(S0, Boom("commit")), Uncertain(S1, ConnectionError("ack"))),
-            (Uncertain(S0, ConnectionError("ack")), NonTransactional(S1, wrote=False)),
+            (make(Committed, key=S0), make(RolledBack, key=S1, cause=Boom("commit"))),
+            (
+                make(NonTransactional, key=S0, wrote=True),
+                make(RolledBack, key=S1, cause=Boom("commit")),
+            ),
+            (
+                make(RolledBack, key=S0, cause=Boom("commit")),
+                make(Uncertain, key=S1, cause=ConnectionError("ack")),
+            ),
+            (
+                make(Uncertain, key=S0, cause=ConnectionError("ack")),
+                make(NonTransactional, key=S1, wrote=False),
+            ),
         ],
         ids=["committed-and-rolled-back", "wrote-and-rolled-back", "uncertain", "uncertain-only"],
     )
-    def test_stores_that_ended_apart_raise_stores_not_committed(self, stores: Any) -> None:
-        assert isinstance(_outcome(*stores).exception_to_raise(None), StoresNotCommittedError)
+    def test_stores_that_ended_apart_raise_stores_not_committed(
+        self, stores: tuple[StoreOutcome, ...]
+    ) -> None:
+        assert isinstance(
+            make(InvocationOutcome, stores=stores).exception_to_raise(None), StoresNotCommittedError
+        )
 
     def test_stores_not_committed_carries_the_outcome(self) -> None:
-        outcome = _outcome(Committed(S0), RolledBack(S1, Boom("commit")))
+        outcome = make(
+            InvocationOutcome,
+            stores=(make(Committed, key=S0), make(RolledBack, key=S1, cause=Boom("commit"))),
+        )
 
         error = outcome.exception_to_raise(None)
 
@@ -876,7 +912,10 @@ class TestInvocationOutcome:
     def test_stores_not_committed_is_caused_by_the_first_failure(self) -> None:
         cause = Boom("commit")
 
-        error = _outcome(Committed(S0), RolledBack(S1, cause)).exception_to_raise(None)
+        error = make(
+            InvocationOutcome,
+            stores=(make(Committed, key=S0), make(RolledBack, key=S1, cause=cause)),
+        ).exception_to_raise(None)
 
         assert error is not None
         assert error.__cause__ is cause
@@ -885,7 +924,13 @@ class TestInvocationOutcome:
         self,
     ) -> None:
         error = Boom("business")
-        outcome = _outcome(NonTransactional(S0, wrote=True), RolledBack(S1, error))
+        outcome = make(
+            InvocationOutcome,
+            stores=(
+                make(NonTransactional, key=S0, wrote=True),
+                make(RolledBack, key=S1, cause=Boom("rollback")),
+            ),
+        )
 
         translated = outcome.exception_to_raise(error)
 
@@ -894,18 +939,31 @@ class TestInvocationOutcome:
 
     def test_an_interruption_is_never_translated(self) -> None:
         cancelled = asyncio.CancelledError()
-        outcome = _outcome(NonTransactional(S0, wrote=True), RolledBack(S1, cancelled))
+        outcome = make(
+            InvocationOutcome,
+            stores=(
+                make(NonTransactional, key=S0, wrote=True),
+                make(RolledBack, key=S1, cause=cancelled),
+            ),
+        )
 
         assert outcome.exception_to_raise(cancelled) is cancelled
 
 
+_SPLIT_STORE_ERROR = StoresNotCommittedError.from_outcome(
+    make(
+        InvocationOutcome,
+        stores=(make(Committed, key=S0), make(RolledBack, key=S1, cause=Boom("pw=1"))),
+    )
+)
+_ONE_STORE_ERROR = StoresNotCommittedError.from_outcome(
+    make(InvocationOutcome, stores=(make(Committed, key=S0),))
+)
+
 _ERRORS = [
     pytest.param(ScopeOwnershipError("closed"), id="ownership"),
     pytest.param(UnitOfWorkInsideScope.entering(object()), id="inside-scope"),
-    pytest.param(
-        StoresNotCommittedError.from_outcome(_outcome(Committed(S0), RolledBack(S1, Boom("pw=1")))),
-        id="stores",
-    ),
+    pytest.param(_SPLIT_STORE_ERROR, id="stores"),
     pytest.param(NestedIdentityMismatch.joining("Child"), id="nested-identity"),
     pytest.param(NestedElevation.opening("Child", frozenset({"editor"})), id="nested-elevation"),
 ]
@@ -917,51 +975,48 @@ class TestErrors:
         assert error.is_retryable is False
 
     def test_stores_not_committed_names_every_store_and_how_it_ended(self) -> None:
-        error = StoresNotCommittedError.from_outcome(
-            _outcome(Committed(S0), RolledBack(S1, Boom("pw=1")))
-        )
+        error = _SPLIT_STORE_ERROR
 
         assert str(error) == (
             "the stores of this invocation did not all commit: s0=Committed, s1=RolledBack"
         )
 
     def test_stores_not_committed_has_its_code(self) -> None:
-        error = StoresNotCommittedError.from_outcome(_outcome(Committed(S0)))
+        error = _ONE_STORE_ERROR
 
         assert error.code == ErrorCode.STORES_NOT_COMMITTED
 
     def test_stores_not_committed_pickles_its_message(self) -> None:
-        error = StoresNotCommittedError.from_outcome(
-            _outcome(Committed(S0), RolledBack(S1, Boom("pw=1")))
-        )
+        error = _SPLIT_STORE_ERROR
 
         restored = pickle.loads(pickle.dumps(error))
 
         assert (type(restored), str(restored)) == (StoresNotCommittedError, str(error))
 
     def test_stores_not_committed_pickles_its_code(self) -> None:
-        error = StoresNotCommittedError.from_outcome(_outcome(Committed(S0)))
+        error = _ONE_STORE_ERROR
 
         assert pickle.loads(pickle.dumps(error)).code == ErrorCode.STORES_NOT_COMMITTED
 
     def test_stores_not_committed_leaves_the_outcome_behind(self) -> None:
-        error = StoresNotCommittedError.from_outcome(
-            _outcome(Committed(S0), RolledBack(S1, Boom("pw=1")))
-        )
+        error = _SPLIT_STORE_ERROR
 
         assert pickle.loads(pickle.dumps(error)).outcome is None
 
     def test_stores_not_committed_pickles_no_cause_text(self) -> None:
-        error = StoresNotCommittedError.from_outcome(
-            _outcome(Committed(S0), RolledBack(S1, Boom("pw=1")))
-        )
+        error = _SPLIT_STORE_ERROR
 
         assert b"pw=1" not in pickle.dumps(error)
 
     def test_stores_not_committed_pickles_with_an_unpicklable_cause(self) -> None:
         cause = Boom()
         cause.socket = _Unpicklable()  # type: ignore[attr-defined]
-        error = StoresNotCommittedError.from_outcome(_outcome(Committed(S0), RolledBack(S1, cause)))
+        error = StoresNotCommittedError.from_outcome(
+            make(
+                InvocationOutcome,
+                stores=(make(Committed, key=S0), make(RolledBack, key=S1, cause=cause)),
+            )
+        )
 
         assert pickle.loads(pickle.dumps(error)).message == error.message
 

@@ -21,6 +21,7 @@ from loom.core.tracing import get_trace_id
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
 from loom.serverless.aws.lambda_.functions import EventTrigger
 from loom.serverless.aws.lambda_.handler import _EventReader
+from loom.testing import make
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
 from tests.helpers.loops import event_loops
@@ -67,7 +68,10 @@ def probe() -> tuple[type[Job[None]], Probe]:
             if marker == "scope":
                 raise StoresNotCommittedError("partially committed")
             if marker == "uncertain":
-                outcome = InvocationOutcome((Uncertain(DEFAULT_STORE, OSError("ack lost")),))
+                outcome = make(
+                    InvocationOutcome,
+                    stores=(make(Uncertain, key=DEFAULT_STORE, cause=OSError("ack lost")),),
+                )
                 raise outcome.exception_to_raise(None) or AssertionError(outcome)
 
     return ProbeJob, state
