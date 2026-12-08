@@ -1,18 +1,19 @@
-"""Tests for observer wiring through create_kernel → create_fastapi_app."""
+"""Tests for execution observer wiring in the kernel and HTTP runtime."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
-import pytest
-
+from loom.composition.application import Application
 from loom.core.bootstrap import create_kernel
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.execution_observer import ExecutionObserver
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.model import LoomStruct
 from loom.core.use_case.use_case import UseCase
+from loom.rest.model import RestInterface, RestRoute
+from loom.testing import HttpTestHarness, make
 
 
 class _Model(LoomStruct):
@@ -39,53 +40,34 @@ class TestKernelCarriesExecutionObserver:
         assert result.execution_observer is adapter
 
 
-class TestCreateFastapiAppWiresExecutionObserver:
+class _Interface(RestInterface[_Model]):
+    prefix = "/test"
+    routes = (make(RestRoute, use_case=_SimpleUseCase, method="GET", path="/"),)
+
+
+class TestHttpRuntimeWiresExecutionObserver:
     async def test_executor_receives_execution_observer(self) -> None:
-        """create_kernel must register UseCaseExecutor with the observer recorder."""
-        pytest.importorskip("fastapi")
-
-        from loom.rest.compiler import RouteSources
-        from loom.rest.fastapi.app import create_fastapi_app
-        from loom.rest.model import RestInterface, RestRoute
-
-        class _Adapter:
+        class Observer:
             def __init__(self) -> None:
                 self.kinds: list[EventKind] = []
 
             def on_event(self, event: ExecutionEvent) -> None:
                 self.kinds.append(event.kind)
 
-        adapter = _Adapter()
-        result = create_kernel(
-            config=object(),
-            use_cases=[_SimpleUseCase],
-            execution_observer=adapter,
-        )
+        observer = Observer()
+        harness = HttpTestHarness()
+        client = harness.build_app(interfaces=[_Interface], execution_observer=observer)
+        kernel = cast(Application, harness.application).kernel
 
-        class _Iface(RestInterface[_Model]):
-            prefix = "/test"
-            routes = (RestRoute(use_case=_SimpleUseCase, method="GET", path="/"),)
-
-        executor = result.container.resolve(UseCaseExecutor)
+        executor = kernel.container.resolve(UseCaseExecutor)
         await executor.execute(_SimpleUseCase())
-        assert adapter.kinds[-2:] == [EventKind.EXEC_START, EventKind.EXEC_DONE]
-        app = create_fastapi_app(result, RouteSources(python=[_Iface]))
-        assert app is not None
+        assert observer.kinds[-2:] == [EventKind.EXEC_START, EventKind.EXEC_DONE]
+        assert client.app is not None
 
     def test_reuses_registered_executor_when_present(self) -> None:
-        pytest.importorskip("fastapi")
+        harness = HttpTestHarness()
+        client = harness.build_app(interfaces=[_Interface])
+        kernel = cast(Application, harness.application).kernel
 
-        from loom.rest.compiler import RouteSources
-        from loom.rest.fastapi.app import create_fastapi_app
-        from loom.rest.model import RestInterface, RestRoute
-
-        result = create_kernel(config=object(), use_cases=[_SimpleUseCase])
-        shared_executor = result.container.resolve(UseCaseExecutor)
-
-        class _Iface(RestInterface[_Model]):
-            prefix = "/test"
-            routes = (RestRoute(use_case=_SimpleUseCase, method="GET", path="/"),)
-
-        app = create_fastapi_app(result, RouteSources(python=[_Iface]))
-        assert app is not None
-        assert result.container.resolve(UseCaseExecutor) is shared_executor
+        assert client.app is not None
+        assert kernel.container.resolve(UseCaseExecutor) is kernel.executor

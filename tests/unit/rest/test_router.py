@@ -1,12 +1,13 @@
-"""Unit tests for mount_interfaces and create_fastapi_app."""
+"""Unit tests for FastAPI route compilation and mounting."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum, StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 import msgspec
 import pydantic
@@ -20,8 +21,6 @@ from pydantic.alias_generators import to_camel
 
 from loom.core.bootstrap import Kernel, create_kernel
 from loom.core.command import Command, Internal
-from loom.core.di.container import LoomContainer
-from loom.core.di.scope import Scope
 from loom.core.errors import InvalidType
 from loom.core.model import BaseModel, ColumnField, LoomStruct, String
 from loom.core.observability.event import EventKind as ObservabilityEventKind
@@ -42,12 +41,12 @@ from loom.rest.compiler import (
     InterfaceCompilationError,
     RouteSources,
 )
-from loom.rest.fastapi.app import create_fastapi_app
+from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.router import path_param_annotation
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
-from loom.testing import make
+from loom.testing import HttpTestHarness, Override, make
 from tests.unit.rest.doubles import MountedApp
 
 # ---------------------------------------------------------------------------
@@ -320,11 +319,6 @@ class RecordingObservabilityObserver:
         self.events.append(event)
 
 
-# ---------------------------------------------------------------------------
-# create_fastapi_app — integration
-# ---------------------------------------------------------------------------
-
-
 class _FakeConfig:
     debug: bool = False
 
@@ -334,41 +328,19 @@ class _FakeConfig:
 
 
 class TestRoutesArgument:
-    """``routes`` is the one way to name the interfaces to mount."""
+    """``routes`` is the one way to name the interfaces to compile."""
 
     def test_routes_are_required(self) -> None:
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        observability = Observability.noop()
+        kernel = _FakeConfig.build_kernel(AcmePingUseCase)
+        compile_routes = cast(Callable[..., CompiledApi], CompiledApi.from_kernel)
         with pytest.raises(TypeError, match="routes"):
-            create_fastapi_app(result, observability=observability)  # type: ignore[call-arg]
+            compile_routes(kernel)
 
     def test_the_interfaces_keyword_is_refused(self) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        observability = Observability.noop()
-        with pytest.raises(TypeError, match="routes"):
-            create_fastapi_app(  # type: ignore[call-arg]
-                result,
-                interfaces=[IFace],
-                observability=observability,
-            )
-
-    def test_a_bare_sequence_names_route_sources(self) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        observability = Observability.noop()
-        with pytest.raises(TypeError, match="RouteSources"):
-            create_fastapi_app(
-                result,
-                [IFace],  # type: ignore[arg-type]
-                observability=observability,
-            )
+        kernel = _FakeConfig.build_kernel(AcmePingUseCase)
+        compile_routes = cast(Callable[..., CompiledApi], CompiledApi.from_kernel)
+        with pytest.raises(TypeError, match="interfaces"):
+            compile_routes(kernel, interfaces=[])
 
 
 class TestMountInterfacesRouting:
@@ -1148,208 +1120,125 @@ class TestOpenApiPydanticSchemas:
         assert id_param["schema"]["type"] == "integer"
 
 
-class TestCreateFastApiApp:
+class _PingInterface(RestInterface[str]):
+    prefix = "/ping"
+    routes = (make(RestRoute, use_case=AcmePingUseCase, method="GET", path="/"),)
+
+
+class TestCompiledApi:
     def test_invalid_route_sources_report_a_rest_compilation_error(self) -> None:
         kernel = _FakeConfig.build_kernel(AcmePingUseCase)
 
-        with pytest.raises(InvalidType, match="REST compilation requires routes as RouteSources"):
-            create_fastapi_app(kernel, routes=[])  # type: ignore[arg-type]
+        with pytest.raises(InvalidType) as error:
+            CompiledApi.from_kernel(kernel, routes=cast(RouteSources, []))
 
-    def test_create_fastapi_app_returns_fastapi_instance(
-        self,
-    ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        app = create_fastapi_app(
-            result,
-            routes=RouteSources(python=[IFace]),
-            observability=Observability.noop(),
+        assert str(error.value) == (
+            "REST route sources must be a RouteSources instance, got list. "
+            "Pass RouteSources(python=[...])."
         )
-        assert isinstance(app, FastAPI)
 
-    def test_create_fastapi_app_routes_work(
-        self,
-    ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
+    def test_a_bare_sequence_names_route_sources(self) -> None:
+        kernel = _FakeConfig.build_kernel(AcmePingUseCase)
 
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        app = create_fastapi_app(
-            result,
-            routes=RouteSources(python=[IFace]),
-            observability=Observability.noop(),
-        )
-        client = TestClient(app)
-        assert client.get("/ping/").json() == "pong"
+        with pytest.raises(TypeError, match="RouteSources"):
+            CompiledApi.from_kernel(kernel, cast(RouteSources, [_PingInterface]))
 
-    def test_create_fastapi_app_accepts_fastapi_kwargs(
-        self,
-    ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
+    def test_an_uncompiled_use_case_raises(self) -> None:
+        kernel = _FakeConfig.build_kernel()
+        route_sources = make(RouteSources, python=[_PingInterface])
 
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        app = create_fastapi_app(
-            result,
-            routes=RouteSources(python=[IFace]),
-            observability=Observability.noop(),
-            title="My API",
-            version="2.0.0",
-        )
-        assert app.title == "My API"
-        assert app.version == "2.0.0"
-
-    def test_create_fastapi_app_multiple_interfaces(
-        self,
-    ) -> None:
-        class PingIFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        class ItemIFace(RestInterface[dict[str, Any]]):
-            prefix = "/items"
-            routes = (RestRoute(use_case=ItemUseCase, method="GET", path="/{item_id}"),)
-
-        result = _FakeConfig.build_kernel(AcmePingUseCase, ItemUseCase)
-        app = create_fastapi_app(
-            result,
-            routes=RouteSources(python=[PingIFace, ItemIFace]),
-            observability=Observability.noop(),
-        )
-        client = TestClient(app)
-        assert client.get("/ping/").json() == "pong"
-        assert client.get("/items/99").json()["item_id"] == "99"
-
-    def test_create_fastapi_app_uncompiled_use_case_raises(
-        self,
-    ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        # bootstrap with NO use cases — AcmePingUseCase not compiled
-        result = _FakeConfig.build_kernel()
-        observability = Observability.noop()
-        route_sources = RouteSources(python=[IFace])
         with pytest.raises(InterfaceCompilationError, match="not been compiled"):
-            create_fastapi_app(
-                result,
-                routes=route_sources,
-                observability=observability,
-            )
-
-    def test_create_fastapi_app_accepts_defaults(
-        self,
-        ephemeral_cursor_codec: CursorCodec,
-    ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        result.container.register_instance(CursorCodec, ephemeral_cursor_codec)
-        defaults = RestApiDefaults(pagination_mode=PaginationMode.CURSOR)
-        app = create_fastapi_app(
-            result,
-            routes=RouteSources(python=[IFace]),
-            observability=Observability.noop(),
-            defaults=defaults,
-        )
-        assert isinstance(app, FastAPI)
+            CompiledApi.from_kernel(kernel, route_sources)
 
     @pytest.mark.parametrize(
-        "registered",
-        [None, CursorCodec.disabled()],
+        "codec_bindings",
+        [(), (Override.instance(CursorCodec, CursorCodec.disabled()),)],
         ids=["no-codec-registered", "disabled-codec-registered"],
     )
     def test_a_cursor_route_without_a_cursor_key_fails_at_start_up_naming_it(
-        self, registered: CursorCodec | None
+        self, codec_bindings: tuple[Override, ...]
     ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        defaults = RestApiDefaults(pagination_mode=PaginationMode.CURSOR)
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        if registered is not None:
-            result.container.register_instance(CursorCodec, registered)
+        defaults = make(RestApiDefaults, pagination_mode=PaginationMode.CURSOR)
+        harness = HttpTestHarness(overrides=codec_bindings)
 
         with pytest.raises(
-            InterfaceCompilationError, match=r"IFace.*GET.*stores\.settings\.cursors"
+            InterfaceCompilationError, match=r"_PingInterface.*GET.*stores\.settings\.cursors"
         ):
-            create_fastapi_app(
-                result,
-                routes=RouteSources(python=[IFace]),
-                observability=Observability.noop(),
-                defaults=defaults,
-            )
+            harness.build_app(interfaces=[_PingInterface], defaults=defaults)
+
+
+class TestHttpApp:
+    def test_build_returns_a_fastapi_instance(self) -> None:
+        client = HttpTestHarness().build_app(interfaces=[_PingInterface])
+        assert isinstance(client.app, FastAPI)
+
+    def test_routes_work(self) -> None:
+        client = HttpTestHarness().build_app(interfaces=[_PingInterface])
+        assert client.get("/ping/").json() == "pong"
+
+    def test_build_accepts_fastapi_kwargs(self) -> None:
+        client = HttpTestHarness().build_app(
+            interfaces=[_PingInterface], title="My API", version="2.0.0"
+        )
+        app = cast(FastAPI, client.app)
+        assert app.title == "My API"
+        assert app.version == "2.0.0"
+
+    def test_mounts_multiple_interfaces(self) -> None:
+        class ItemInterface(RestInterface[dict[str, Any]]):
+            prefix = "/items"
+            routes = (make(RestRoute, use_case=ItemUseCase, method="GET", path="/{item_id}"),)
+
+        client = HttpTestHarness().build_app(interfaces=[_PingInterface, ItemInterface])
+        assert client.get("/ping/").json() == "pong"
+        assert client.get("/items/99").json()["item_id"] == "99"
+
+    def test_build_accepts_defaults(self, ephemeral_cursor_codec: CursorCodec) -> None:
+        harness = HttpTestHarness(
+            overrides=[Override.instance(CursorCodec, ephemeral_cursor_codec)]
+        )
+        defaults = make(RestApiDefaults, pagination_mode=PaginationMode.CURSOR)
+
+        client = harness.build_app(interfaces=[_PingInterface], defaults=defaults)
+
+        assert isinstance(client.app, FastAPI)
 
     def test_a_paging_route_that_lets_callers_choose_cursor_compiles_without_a_cursor_key(
         self,
     ) -> None:
-        class IFace(RestInterface[str]):
+        class ItemsInterface(RestInterface[str]):
             prefix = "/items"
-            routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=QueryAwareUseCase, method="GET", path="/"),)
 
-        app = create_fastapi_app(
-            _FakeConfig.build_kernel(QueryAwareUseCase),
-            routes=RouteSources(python=[IFace]),
-            observability=Observability.noop(),
-            defaults=RestApiDefaults(allow_pagination_override=True),
+        client = HttpTestHarness().build_app(
+            interfaces=[ItemsInterface],
+            defaults=make(RestApiDefaults, allow_pagination_override=True),
         )
 
-        assert isinstance(app, FastAPI)
+        assert isinstance(client.app, FastAPI)
 
     def test_an_offset_route_without_a_cursor_key_compiles(self) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
+        client = HttpTestHarness().build_app(interfaces=[_PingInterface])
 
-        app = create_fastapi_app(
-            _FakeConfig.build_kernel(AcmePingUseCase),
-            routes=RouteSources(python=[IFace]),
-            observability=Observability.noop(),
-        )
+        assert isinstance(client.app, FastAPI)
 
-        assert isinstance(app, FastAPI)
-
-    def test_create_fastapi_app_exists_marker_uses_registered_repository(
-        self,
-    ) -> None:
-        class _UsersIFace(RestInterface[bool]):
+    def test_exists_marker_uses_registered_repository(self) -> None:
+        class UsersInterface(RestInterface[bool]):
             prefix = "/users"
-            routes = (RestRoute(use_case=_ExistsCheckEmailUseCase, method="POST", path="/exists"),)
+            routes = (
+                make(RestRoute, use_case=_ExistsCheckEmailUseCase, method="POST", path="/exists"),
+            )
 
-        class _FakeRepo:
+        class FakeRepo:
             model = _ExistsUserRecord
 
             async def exists_by(self, field: str, value: Any) -> bool:
                 await asyncio.sleep(0)
                 return field == "email" and value == "taken@example.com"
 
-        _repo = _FakeRepo()
-        _token = ("repo", _ExistsUserRecord)
-
-        def _register_repo(container: LoomContainer) -> None:
-            container.register(_token, lambda: _repo, scope=Scope.APPLICATION)
-            container.register_repo(_ExistsUserRecord, _token)
-
-        result = create_kernel(
-            config=_FakeConfig(),
-            use_cases=[_ExistsCheckEmailUseCase],
-            modules=[_register_repo],
-        )
-        app = create_fastapi_app(
-            result,
-            routes=RouteSources(python=[_UsersIFace]),
-            observability=Observability.noop(),
-        )
-        client = TestClient(app)
+        harness = HttpTestHarness()
+        harness.inject_repo(_ExistsUserRecord, FakeRepo())
+        client = harness.build_app(interfaces=[UsersInterface])
 
         response = client.post("/users/exists", json={"email": "taken@example.com"})
         assert response.status_code == 200
@@ -1357,22 +1246,12 @@ class TestCreateFastApiApp:
 
 
 class TestUseCaseSpans:
-    def test_create_fastapi_app_emits_use_case_span(
+    def test_a_request_emits_a_use_case_span(
         self,
     ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
         observer = RecordingObservabilityObserver()
         runtime = Observability([observer])
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        app = create_fastapi_app(
-            result,
-            routes=RouteSources(python=[IFace]),
-            observability=runtime,
-        )
-        client = TestClient(app)
+        client = HttpTestHarness().build_app(interfaces=[_PingInterface], observability=runtime)
         response = client.get("/ping/")
 
         assert response.status_code == 200
@@ -1395,10 +1274,6 @@ class TestUseCaseSpans:
         providers export separately while sharing one context and one trace.
         """
 
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
         host_exporter = InMemorySpanExporter()
         host_provider = TracerProvider()
         host_provider.add_span_processor(SimpleSpanProcessor(host_exporter))
@@ -1420,15 +1295,12 @@ class TestUseCaseSpans:
                 with host_tracer.start_as_current_span("host:request"):
                     await self.app(scope, receive, send)
 
-        result = _FakeConfig.build_kernel(AcmePingUseCase)
-        app = create_fastapi_app(
-            result,
-            routes=RouteSources(python=[IFace]),
-            observability=Observability([], tracer=loom_provider.get_tracer("loom.rest")),
+        runtime = Observability([], tracer=loom_provider.get_tracer("loom.rest"))
+        client = HttpTestHarness().build_app(
+            interfaces=[_PingInterface], observability=runtime, middleware=[_HostSpanMiddleware]
         )
-        app.add_middleware(_HostSpanMiddleware)
 
-        assert TestClient(app).get("/ping/").status_code == 200
+        assert client.get("/ping/").status_code == 200
 
         host_spans = host_exporter.get_finished_spans()
         loom_spans = loom_exporter.get_finished_spans()

@@ -47,12 +47,7 @@ class TraceIdMiddleware:
             stored as lowercase bytes internally).
             Defaults to ``"x-request-id"``.
 
-    Example — FastAPI::
-
-        from loom.rest.middleware import TraceIdMiddleware
-
-        app = create_fastapi_app(result, RouteSources(python=[...]))
-        app.add_middleware(TraceIdMiddleware)
+    The configured FastAPI runtime mounts this middleware automatically.
 
     Example — plain ASGI composition::
 
