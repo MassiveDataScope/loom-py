@@ -406,7 +406,10 @@ class TestWritesStayInTheInnermostFrame:
     async def test_a_write_to_a_store_outside_it_is_refused(self) -> None:
         stores = make(Ledger).phased_stores(S0, S1)
 
-        async with invocation(ordered_commits(*stores.values())) as scope, scope.frame(Frame(S0)):
+        async with (
+            invocation(ordered_commits(*stores.values())) as scope,
+            scope.frame(make(Frame, primary=S0)),
+        ):
             with pytest.raises(
                 UndeclaredStoreWrite,
                 match=r"a write to store 's1' .* is refused: .* declares only store 's0'; ",
@@ -424,7 +427,7 @@ class TestWritesStayInTheInnermostFrame:
         stores = make(Ledger).phased_stores(S0, S1)
 
         async with invocation(ordered_commits(*stores.values())) as scope:
-            async with scope.frame(Frame(S1)), scope.frame(Frame(S0)):
+            async with scope.frame(make(Frame, primary=S1)), scope.frame(make(Frame, primary=S0)):
                 with pytest.raises(UndeclaredStoreWrite):
                     scope.participant_for(S1, stores[S1].owner, write=True)
             wrote = scope.participants[S1].wrote
@@ -435,7 +438,7 @@ class TestWritesStayInTheInnermostFrame:
         stores = make(Ledger).phased_stores(S0, S1)
 
         async with invocation(ordered_commits(*stores.values())) as scope:
-            async with scope.frame(Frame(S1)), scope.frame(Frame(S0)):
+            async with scope.frame(make(Frame, primary=S1)), scope.frame(make(Frame, primary=S0)):
                 found = scope.participant_for(S1, stores[S1].owner, write=False)
             enlisted = scope.participants[S1]
 
@@ -444,7 +447,10 @@ class TestWritesStayInTheInnermostFrame:
     async def test_a_write_to_a_store_of_it_is_recorded(self) -> None:
         stores = make(Ledger).phased_stores(S0)
 
-        async with invocation(ordered_commits(*stores.values())) as scope, scope.frame(Frame(S0)):
+        async with (
+            invocation(ordered_commits(*stores.values())) as scope,
+            scope.frame(make(Frame, primary=S0)),
+        ):
             participant = scope.participant_for(S0, stores[S0].owner, write=True)
 
         assert participant is not None
@@ -501,7 +507,10 @@ class TestCurrentParticipant:
     async def test_it_is_the_participant_of_the_published_scope(self) -> None:
         stores = make(Ledger).phased_stores(S0)
 
-        async with invocation(ordered_commits(*stores.values())) as scope, scope.frame(Frame(S0)):
+        async with (
+            invocation(ordered_commits(*stores.values())) as scope,
+            scope.frame(make(Frame, primary=S0)),
+        ):
             enlisted = scope.participants[S0]
             found = current_participant(S0, stores[S0].owner, write=True)
 
@@ -594,14 +603,14 @@ class TestSingleStore:
 class TestFramePush:
     async def test_the_frame_is_on_top_while_the_execution_runs(self) -> None:
         scope = _scope_for(*make(Ledger).phased_stores(S0).values())
-        frame = Frame(S0)
+        frame = make(Frame, primary=S0)
 
         async with scope.frame(frame):
             assert scope.frames == [frame]
 
     async def test_frames_stack_innermost_last(self) -> None:
         scope = _scope_for(*make(Ledger).phased_stores(S0, S1).values())
-        outer, inner = Frame(S0), Frame(S1)
+        outer, inner = make(Frame, primary=S0), make(Frame, primary=S1)
 
         async with scope.frame(outer), scope.frame(inner):
             assert scope.frames == [outer, inner]
@@ -618,7 +627,7 @@ class TestFramePush:
         ledger = Ledger()
         scope = _scope_for(PhasedStore(S0, ledger))
 
-        async with scope.frame(Frame(S0)), scope.frame(Frame(S0)):
+        async with scope.frame(make(Frame, primary=S0)), scope.frame(make(Frame, primary=S0)):
             pass
 
         assert ledger.calls_of(S0) == ["begin"]
@@ -640,7 +649,7 @@ class TestFramePush:
         raised = pytest.raises(Boom) if fault is not None or fails else nullcontext()
 
         with raised:
-            async with scope.frame(Frame(S0)):
+            async with scope.frame(make(Frame, primary=S0)):
                 if fails:
                     raise Boom
 
@@ -653,7 +662,7 @@ class TestFramePush:
 
         async def run() -> None:
             scope.owner_task = asyncio.current_task()
-            async with scope.frame(Frame(S0)):
+            async with scope.frame(make(Frame, primary=S0)):
                 pass
 
         task = asyncio.create_task(run())
@@ -670,7 +679,7 @@ class TestFramePush:
         scope = _scope_for(PhasedStore(S0, Ledger()))
 
         async def push() -> None:
-            async with scope.frame(Frame(S0)):
+            async with scope.frame(make(Frame, primary=S0)):
                 pass
 
         pushing = asyncio.create_task(push())  # runs only once awaited below
