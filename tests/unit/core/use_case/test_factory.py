@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
-from typing import Any, Protocol, cast
+from typing import Any, Unpack, cast
 
 import pytest
 
 from loom.core.di.container import LoomContainer, ResolutionError
-from loom.core.di.graph import ClassNode
-from loom.core.di.introspection import KeyDependency, RepoDependency
 from loom.core.di.scope import Scope
 from loom.core.errors import InvalidUse
-from loom.core.model import LoomStruct
 from loom.core.stores.repository import Listable, RepoFor
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
+from loom.testing import make
 from tests.unit.core.doubles import FakeOrderRepo, IOrderRepo
+from tests.unit.core.use_case.doubles import (
+    AcmeProduct,
+    FakeProductRepo,
+    FakeTaskViewRepo,
+    TaskView,
+    TaskViewRepo,
+)
 
 # ---------------------------------------------------------------------------
 # Dummy domain objects
@@ -31,44 +35,6 @@ class IEmailService:
 
 class FakeEmailService(IEmailService):
     pass
-
-
-class AcmeProduct(LoomStruct):
-    id: int
-    name: str
-
-
-class TaskView(LoomStruct):
-    task_id: str
-    state: str
-
-
-class TaskViewRepo(Protocol):
-    async def get_by_id(self, obj_id: Any, profile: str = "default") -> TaskView | None: ...
-
-
-class FakeProductRepo:
-    async def get_by_id(self, obj_id: Any, profile: str = "default") -> AcmeProduct | None:
-        _ = profile
-        return await asyncio.sleep(0, result=AcmeProduct(id=int(obj_id), name="p"))
-
-    async def list_paginated(self, *args: Any, **kwargs: Any) -> Any:
-        return await asyncio.sleep(0, result=None)
-
-    async def create(self, data: LoomStruct) -> AcmeProduct:
-        return await asyncio.sleep(0, result=AcmeProduct(id=1, name="p"))
-
-    async def update(self, obj_id: Any, data: LoomStruct) -> AcmeProduct | None:
-        return await asyncio.sleep(0, result=AcmeProduct(id=int(obj_id), name="p"))
-
-    async def delete(self, obj_id: Any) -> bool:
-        return await asyncio.sleep(0, result=True)
-
-
-class FakeTaskViewRepo:
-    async def get_by_id(self, obj_id: Any, profile: str = "default") -> TaskView | None:
-        _ = profile
-        return await asyncio.sleep(0, result=TaskView(task_id=str(obj_id), state="done"))
 
 
 # ---------------------------------------------------------------------------
@@ -117,7 +83,7 @@ class MixedRepoUseCase(UseCase[AcmeProduct, str]):
 
 class AutoMainRepoUseCase(UseCase[AcmeProduct, AcmeProduct]):
     async def execute(self, **kwargs: Any) -> AcmeProduct:
-        return AcmeProduct(id=1, name="p")
+        return make(AcmeProduct, id=1, name="p")
 
 
 class AutoMainRepoExplicitModelUseCase(UseCase[AcmeProduct, bool]):
@@ -128,34 +94,6 @@ class AutoMainRepoExplicitModelUseCase(UseCase[AcmeProduct, bool]):
 class AutoMainRepoCustomContractUseCase(UseCase[TaskView, TaskView | None, TaskViewRepo]):
     async def execute(self, task_id: str) -> TaskView | None:
         return await self.main_repo.get_by_id(task_id)
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _make_provider(obj: Any) -> Any:
-    def _provider() -> Any:
-        return obj
-
-    return _provider
-
-
-def _dependencies(factory: UseCaseFactory, use_case_type: type) -> list[tuple[str, object]]:
-    """The keys and repositories the factory injects into *use_case_type*, read from its graph."""
-    return [
-        (name, dependency.key if isinstance(dependency, KeyDependency) else dependency)
-        for name, dependency in factory.graph.constructor(ClassNode(use_case_type))
-        if isinstance(dependency, KeyDependency | RepoDependency)
-    ]
-
-
-def _container_with(*pairs: tuple[type, object]) -> LoomContainer:
-    c = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    for iface, impl in pairs:
-        c.register(iface, _make_provider(impl), scope=Scope.REQUEST)
-    return c
 
 
 # ---------------------------------------------------------------------------
@@ -170,27 +108,33 @@ class TestUseCaseFactoryBuild:
         uc = factory.build(AcmeNoDepsUseCase)
         assert isinstance(uc, AcmeNoDepsUseCase)
 
-    def test_build_single_dep(self) -> None:
+    def test_build_single_dep(
+        self, container_with: Callable[[Unpack[tuple[tuple[type, object], ...]]], LoomContainer]
+    ) -> None:
         repo = FakeOrderRepo()
-        container = _container_with((IOrderRepo, repo))
+        container = container_with((IOrderRepo, repo))
         factory = UseCaseFactory(container)
 
         uc = factory.build(SingleDepUseCase)
         assert isinstance(uc, SingleDepUseCase)
         assert uc._repo is repo
 
-    def test_build_multi_deps(self) -> None:
+    def test_build_multi_deps(
+        self, container_with: Callable[[Unpack[tuple[tuple[type, object], ...]]], LoomContainer]
+    ) -> None:
         repo = FakeOrderRepo()
         email = FakeEmailService()
-        container = _container_with((IOrderRepo, repo), (IEmailService, email))
+        container = container_with((IOrderRepo, repo), (IEmailService, email))
         factory = UseCaseFactory(container)
 
         uc = factory.build(MultiDepUseCase)
         assert uc._repo is repo
         assert uc._email is email
 
-    def test_build_creates_new_instance_each_call(self) -> None:
-        container = _container_with((IOrderRepo, FakeOrderRepo()))
+    def test_build_creates_new_instance_each_call(
+        self, container_with: Callable[[Unpack[tuple[tuple[type, object], ...]]], LoomContainer]
+    ) -> None:
+        container = container_with((IOrderRepo, FakeOrderRepo()))
         factory = UseCaseFactory(container)
 
         a = factory.build(SingleDepUseCase)
@@ -206,8 +150,10 @@ class TestUseCaseFactoryBuild:
         with pytest.raises(ResolutionError, match="IOrderRepo"):
             factory.build(SingleDepUseCase)
 
-    def test_verify_compiles_the_plan_every_build_runs(self) -> None:
-        container = _container_with((IOrderRepo, FakeOrderRepo()))
+    def test_verify_compiles_the_plan_every_build_runs(
+        self, container_with: Callable[[Unpack[tuple[tuple[type, object], ...]]], LoomContainer]
+    ) -> None:
+        container = container_with((IOrderRepo, FakeOrderRepo()))
         factory = UseCaseFactory(container)
         factory.register(SingleDepUseCase)
 
@@ -283,39 +229,29 @@ class TestUseCaseFactoryBuild:
         assert uc.main_repo is repo
 
 
-def _use_case_with_unresolvable_annotations() -> type[UseCase]:
-    """Build a UseCase whose ``__init__`` annotations only ``inspect`` can read."""
-
-    def __init__(self: Any, repo: Any) -> None:
-        self._repo = repo
-
-    async def execute(self: Any) -> None:
-        return None
-
-    __init__.__annotations__ = {"repo": IOrderRepo, "return": "NotImportable"}
-    return type(
-        "UnresolvableAnnotationsUseCase",
-        (UseCase,),
-        {"__init__": __init__, "execute": execute},
-    )
-
-
 class TestUseCaseFactoryInspectFallback:
-    def test_annotation_free_init_takes_the_inspect_fallback_and_yields_no_deps(self) -> None:
+    def test_annotation_free_init_takes_the_inspect_fallback_and_yields_no_deps(
+        self, dependencies: Callable[[UseCaseFactory, type], list[tuple[str, object]]]
+    ) -> None:
         class UntypedUseCase(UseCase):
             def __init__(self, repo):
                 self._repo = repo
 
         factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
 
-        assert _dependencies(factory, UntypedUseCase) == []
+        assert dependencies(factory, UntypedUseCase) == []
 
-    def test_unresolvable_annotations_fall_back_to_the_inspect_signature(self) -> None:
-        use_case_type = _use_case_with_unresolvable_annotations()
+    def test_unresolvable_annotations_fall_back_to_the_inspect_signature(
+        self,
+        dependencies: Callable[[UseCaseFactory, type], list[tuple[str, object]]],
+        use_case_with_unresolvable_annotations: type[UseCase[Any, Any]],
+        container_with: Callable[[Unpack[tuple[tuple[type, object], ...]]], LoomContainer],
+    ) -> None:
+        use_case_type = use_case_with_unresolvable_annotations
         repo = FakeOrderRepo()
-        factory = UseCaseFactory(_container_with((IOrderRepo, repo)))
+        factory = UseCaseFactory(container_with((IOrderRepo, repo)))
 
-        assert _dependencies(factory, use_case_type) == [("repo", IOrderRepo)]
+        assert dependencies(factory, use_case_type) == [("repo", IOrderRepo)]
         assert cast(Any, factory.build(use_case_type))._repo is repo
 
 
@@ -390,34 +326,22 @@ class ListProductsUseCase(UseCase[AcmeProduct, str, Listable[AcmeProduct]]):
         return "ok"
 
 
-def _container_mapping_product_to(repo_type: type) -> LoomContainer:
-    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    container.register(repo_type, repo_type, scope=Scope.APPLICATION)
-    container.register_repo(AcmeProduct, repo_type)
-    return container
-
-
 class TestUseCaseFactoryMainRepository:
-    def test_verify_rejects_a_mapped_repository_lacking_the_declared_capability(self) -> None:
-        factory = UseCaseFactory(_container_mapping_product_to(FakeProductRepo))
-        factory.register(ListProductsUseCase)
-
-        with pytest.raises(ResolutionError, match="ListProductsUseCase") as exc_info:
-            factory.verify()
-
-        message = str(exc_info.value)
-        assert "main_repo" in message
-        assert "Listable[AcmeProduct]" in message
-
-    def test_verify_accepts_a_mapped_repository_registered_under_the_declared_capability(
-        self,
+    @pytest.mark.parametrize(
+        "unserved_product_repository", [False, True], ids=["missing", "independent"], indirect=True
+    )
+    def test_verify_rejects_an_unserved_main_repository_capability(
+        self, unserved_product_repository: LoomContainer
     ) -> None:
-        container = _container_mapping_product_to(FakeProductRepo)
-        container.register(Listable[AcmeProduct], FakeProductRepo, scope=Scope.APPLICATION)
-        factory = UseCaseFactory(container)
+        factory = UseCaseFactory(unserved_product_repository)
         factory.register(ListProductsUseCase)
 
-        factory.verify()
+        with pytest.raises(
+            ResolutionError,
+            match=r"\AListProductsUseCase: main_repo: Listable\[AcmeProduct\] is not served "
+            r"by the repository of AcmeProduct\Z",
+        ):
+            factory.verify()
 
     def test_build_with_a_capability_contract_still_resolves_through_the_repo_mapping(self) -> None:
         repo = FakeProductRepo()
@@ -433,20 +357,13 @@ class TestUseCaseFactoryMainRepository:
         assert cast(object, uc.main_repo) is repo
 
 
-def _task_view_container() -> LoomContainer:
-    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    container.register(FakeTaskViewRepo, FakeTaskViewRepo, scope=Scope.APPLICATION)
-    container.register_repo(TaskView, FakeTaskViewRepo)
-    return container
-
-
 class TestUseCaseFactoryMappingSatisfiesContract:
     @pytest.mark.parametrize(
-        ("use_case", "container_factory"),
+        ("use_case", "model", "repository"),
         [
-            (AutoMainRepoUseCase, lambda: _container_mapping_product_to(FakeProductRepo)),
-            (MainRepoUseCase, lambda: _container_mapping_product_to(FakeProductRepo)),
-            (AutoMainRepoCustomContractUseCase, _task_view_container),
+            (AutoMainRepoUseCase, AcmeProduct, FakeProductRepo),
+            (MainRepoUseCase, AcmeProduct, FakeProductRepo),
+            (AutoMainRepoCustomContractUseCase, TaskView, FakeTaskViewRepo),
         ],
         ids=[
             "default-repo-for-contract",
@@ -455,9 +372,13 @@ class TestUseCaseFactoryMappingSatisfiesContract:
         ],
     )
     def test_verify_treats_a_mapping_as_satisfying_the_main_repo_contract(
-        self, use_case: type[UseCase[Any, Any]], container_factory: Callable[[], LoomContainer]
+        self,
+        use_case: type[UseCase[Any, Any]],
+        model: type,
+        repository: type,
+        container_mapping_repository: Callable[[type, type], LoomContainer],
     ) -> None:
-        factory = UseCaseFactory(container_factory())
+        factory = UseCaseFactory(container_mapping_repository(model, repository))
         factory.register(use_case)
 
         factory.verify()
@@ -503,22 +424,30 @@ class ContainerAnnotatedUseCase(UseCase[Any, str]):
 
 
 class TestUseCaseFactoryDefaultedParameters:
-    def test_defaulted_parameter_is_not_a_dependency_regardless_of_annotation(self) -> None:
-        container = _container_mapping_product_to(FakeProductRepo)
+    def test_defaulted_parameter_is_not_a_dependency_regardless_of_annotation(
+        self,
+        dependencies: Callable[[UseCaseFactory, type], list[tuple[str, object]]],
+        container_mapping_repository: Callable[[type, type], LoomContainer],
+    ) -> None:
+        container = container_mapping_repository(AcmeProduct, FakeProductRepo)
         factory = UseCaseFactory(container)
         factory.register(TaggedUseCase)
         factory.register(OptionalListingUseCase)
 
         factory.verify()
 
-        assert [name for name, _ in _dependencies(factory, TaggedUseCase)] == ["main_repo"]
-        assert _dependencies(factory, OptionalListingUseCase) == []
+        assert [name for name, _ in dependencies(factory, TaggedUseCase)] == ["main_repo"]
+        assert dependencies(factory, OptionalListingUseCase) == []
         assert cast(Any, factory.build(TaggedUseCase))._tags == ()
 
-    def test_plain_generic_container_annotation_is_not_a_dependency(self) -> None:
-        factory = UseCaseFactory(_container_with((IOrderRepo, FakeOrderRepo())))
+    def test_plain_generic_container_annotation_is_not_a_dependency(
+        self,
+        dependencies: Callable[[UseCaseFactory, type], list[tuple[str, object]]],
+        container_with: Callable[[Unpack[tuple[tuple[type, object], ...]]], LoomContainer],
+    ) -> None:
+        factory = UseCaseFactory(container_with((IOrderRepo, FakeOrderRepo())))
 
-        assert _dependencies(factory, ContainerAnnotatedUseCase) == [("repo", IOrderRepo)]
+        assert dependencies(factory, ContainerAnnotatedUseCase) == [("repo", IOrderRepo)]
         factory.verify()
 
 
