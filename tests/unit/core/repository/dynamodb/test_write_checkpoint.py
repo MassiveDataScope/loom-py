@@ -22,6 +22,7 @@ from loom.core.stores.uow.coordinator import NonTransactional, OrderedCommits
 from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
+from loom.testing import make
 from tests.helpers.dynamodb import MotoTable
 from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
 
@@ -88,7 +89,7 @@ class TestDynamoDBDeclaredWrite:
                 await products.create(ProductCreate(id=1))
             outcome = await coordinator.finish(scope, None)
 
-        assert outcome.stores == (NonTransactional(DEFAULT_STORE, wrote=True),)
+        assert outcome.stores == (make(NonTransactional, key=DEFAULT_STORE, wrote=True),)
 
     @pytest.mark.parametrize(
         "write",
@@ -109,7 +110,7 @@ class TestDynamoDBDeclaredWrite:
                 await write(products)
             outcome = await coordinator.finish(scope, None)
 
-        assert outcome.stores == (NonTransactional(DEFAULT_STORE, wrote=False),)
+        assert outcome.stores == (make(NonTransactional, key=DEFAULT_STORE, wrote=False),)
 
     async def test_a_write_from_a_gather_child_is_refused(
         self, coordinator: OrderedCommits, products_table: MotoTable
@@ -166,7 +167,7 @@ class TestDynamoDBFailedWriteCheckpoint:
             outcome = await coordinator.finish(scope, failed.value)
 
         assert isinstance(outcome.exception_to_raise(failed.value), raised)
-        assert NonTransactional(DEFAULT_STORE, wrote=wrote) in outcome.stores
+        assert make(NonTransactional, key=DEFAULT_STORE, wrote=wrote) in outcome.stores
 
     async def test_a_cancelled_bulk_transaction_beside_a_transactional_store_is_a_conflict(
         self, products_table: MotoTable
@@ -188,4 +189,4 @@ class TestDynamoDBFailedWriteCheckpoint:
             outcome = await coordinator.finish(scope, failed.value)
 
         assert isinstance(outcome.exception_to_raise(failed.value), Conflict)
-        assert NonTransactional(DEFAULT_STORE, wrote=False) in outcome.stores
+        assert make(NonTransactional, key=DEFAULT_STORE, wrote=False) in outcome.stores

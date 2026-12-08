@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import pickle
+from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any
 
 import pytest
+from celery import Celery
 from celery.backends.base import BaseBackend
 from pymongo import AsyncMongoClient
 
@@ -35,7 +37,6 @@ from loom.core.stores.uow.coordinator import (
     Committed,
     InvocationOutcome,
     NonTransactional,
-    OrderedCommits,
     RolledBack,
     StoreOutcome,
     Uncertain,
@@ -53,49 +54,20 @@ from loom.core.stores.uow.scope import (
 from loom.testing import make
 
 from ._coordinator_fakes import (
-    AutocommitStore,
     Boom,
     Effect,
-    Factory,
     Fault,
     Ledger,
     PhasedStore,
-    ThirdPartyStore,
 )
+from .conftest import S0, S1, EnlistScope, LookupInChildTask, ordered_commits
 
-S0, S1, S2 = StoreKey("s0"), StoreKey("s1"), StoreKey("s2")
-
-
-def _coordinator(*stores: PhasedStore | ThirdPartyStore | AutocommitStore) -> OrderedCommits:
-    return OrderedCommits({store.key: Factory(store) for store in stores})
-
-
-def _stores(ledger: Ledger, *keys: StoreKey) -> dict[StoreKey, PhasedStore]:
-    return {key: PhasedStore(key, ledger) for key in keys}
+S2 = StoreKey("s2")
 
 
 def _scope_for(*stores: PhasedStore) -> InvocationScope:
-    """A scope owned by the current task over ``stores``, none enlisted yet."""
-    return InvocationScope(asyncio.current_task(), _coordinator(*stores))
-
-
-async def _enlisted(*keys: StoreKey) -> tuple[InvocationScope, dict[StoreKey, PhasedStore]]:
-    """A scope owned by the current task with ``keys`` enlisted, an execution running on them."""
-    stores = _stores(Ledger(), *keys)
-    scope = InvocationScope(asyncio.current_task(), _coordinator(*stores.values()))
-    for key in keys:
-        await scope.coordinator.enlist(scope, key)
-    scope.frames.append(Frame(keys[0], frozenset(keys)))
-    return scope, stores
-
-
-async def _in_child_task(scope: InvocationScope, key: StoreKey, *, write: bool) -> Any:
-    owner = object()
-    return await asyncio.gather(asyncio.create_task(_lookup(scope, key, owner, write)))
-
-
-async def _lookup(scope: InvocationScope, key: StoreKey, owner: object, write: bool) -> Any:
-    return scope.participant_for(key, owner, write=write)
+    """Compose a scope owned by the current task, with no stores enlisted yet."""
+    return InvocationScope(asyncio.current_task(), ordered_commits(*stores))
 
 
 class _TargetedOwner:
@@ -129,28 +101,34 @@ class TestFrame:
 
 
 class TestParticipantForFromTheOwner:
-    async def test_a_read_of_an_enlisted_store_returns_its_participant(self) -> None:
-        scope, stores = await _enlisted(S0)
+    async def test_a_read_of_an_enlisted_store_returns_its_participant(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, stores = await enlisted_scope((S0,))
 
         participant = scope.participant_for(S0, stores[S0].owner, write=False)
 
         assert participant is scope.participants[S0]
 
-    async def test_a_read_marks_no_write(self) -> None:
-        scope, stores = await _enlisted(S0)
+    async def test_a_read_marks_no_write(self, enlisted_scope: EnlistScope) -> None:
+        scope, stores = await enlisted_scope((S0,))
 
         scope.participant_for(S0, stores[S0].owner, write=False)
 
         assert scope.participants[S0].wrote is False
 
-    async def test_a_store_that_is_not_enlisted_returns_none_for_a_read(self) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_a_store_that_is_not_enlisted_returns_none_for_a_read(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, _ = await enlisted_scope((S0,))
 
         assert scope.participant_for(S1, object(), write=False) is None
 
     @pytest.mark.parametrize("key", [S0, S1], ids=["enlisted", "not-enlisted"])
-    async def test_a_write_with_no_execution_running_is_refused(self, key: StoreKey) -> None:
-        scope, stores = await _enlisted(S0)
+    async def test_a_write_with_no_execution_running_is_refused(
+        self, key: StoreKey, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, stores = await enlisted_scope((S0,))
         scope.frames.clear()
 
         with pytest.raises(
@@ -160,23 +138,27 @@ class TestParticipantForFromTheOwner:
 
         assert scope.participants[S0].wrote is False
 
-    async def test_a_write_marks_the_participant(self) -> None:
-        scope, stores = await _enlisted(S0)
+    async def test_a_write_marks_the_participant(self, enlisted_scope: EnlistScope) -> None:
+        scope, stores = await enlisted_scope((S0,))
 
         scope.participant_for(S0, stores[S0].owner, write=True)
 
         assert scope.participants[S0].wrote is True
 
-    async def test_writes_are_numbered_across_the_invocation(self) -> None:
-        scope, stores = await _enlisted(S0, S1)
+    async def test_writes_are_numbered_across_the_invocation(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, stores = await enlisted_scope((S0, S1))
 
         scope.participant_for(S1, stores[S1].owner, write=True)
         scope.participant_for(S0, stores[S0].owner, write=True)
 
         assert [scope.participants[key].first_write for key in (S1, S0)] == [0, 1]
 
-    async def test_a_later_write_keeps_the_first_write_order(self) -> None:
-        scope, stores = await _enlisted(S0, S1)
+    async def test_a_later_write_keeps_the_first_write_order(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, stores = await enlisted_scope((S0, S1))
         scope.participant_for(S0, stores[S0].owner, write=True)
         scope.participant_for(S1, stores[S1].owner, write=True)
 
@@ -186,8 +168,8 @@ class TestParticipantForFromTheOwner:
 
     async def test_the_first_write_order_drives_the_commit_order(self) -> None:
         ledger = Ledger()
-        stores = _stores(ledger, S0, S1)
-        scope = InvocationScope(asyncio.current_task(), _coordinator(*stores.values()))
+        stores = ledger.phased_stores(S0, S1)
+        scope = _scope_for(*stores.values())
         async with scope.frame(Frame(S0, frozenset({S1}))):
             scope.participant_for(S1, stores[S1].owner, write=True)
 
@@ -196,14 +178,18 @@ class TestParticipantForFromTheOwner:
         assert [key for key, call in ledger.calls if call == "commit"] == [S1, S0]
 
     @pytest.mark.parametrize("write", [False, True], ids=["read", "write"])
-    async def test_another_owner_of_the_same_store_is_refused(self, write: bool) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_another_owner_of_the_same_store_is_refused(
+        self, write: bool, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, _ = await enlisted_scope((S0,))
 
         with pytest.raises(ForeignSessionError, match=r"store 's0' \(memory://s0\)"):
             scope.participant_for(S0, object(), write=write)
 
-    async def test_the_refusal_names_another_owner_by_its_target(self) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_the_refusal_names_another_owner_by_its_target(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, _ = await enlisted_scope((S0,))
         owner = _TargetedOwner("postgresql://db-b:5432/app")
 
         with pytest.raises(ForeignSessionError, match=r"store 's0' \(postgresql://db-b:5432/app\)"):
@@ -217,17 +203,19 @@ class TestParticipantForFromTheOwner:
         ],
     )
     async def test_the_refusal_ignores_a_target_that_is_not_a_str_property(
-        self, owner: object
+        self, owner: object, enlisted_scope: EnlistScope
     ) -> None:
-        scope, _ = await _enlisted(S0)
+        scope, _ = await enlisted_scope((S0,))
 
         with pytest.raises(ForeignSessionError) as raised:
             scope.participant_for(S0, owner, write=False)
 
         assert "secret" not in str(raised.value)
 
-    async def test_the_refusal_never_prints_a_mongo_client_s_options(self) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_the_refusal_never_prints_a_mongo_client_s_options(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, _ = await enlisted_scope((S0,))
         client: AsyncMongoClient[Any] = AsyncMongoClient(
             "mongodb://loom:hunter2@db.internal/?tlsCertificateKeyFilePassword=keypass",
             connect=False,
@@ -240,8 +228,10 @@ class TestParticipantForFromTheOwner:
 
         assert "keypass" not in str(raised.value)
 
-    async def test_the_refusal_names_an_owner_without_a_target_by_its_type_only(self) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_the_refusal_names_an_owner_without_a_target_by_its_type_only(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, _ = await enlisted_scope((S0,))
         owner = _ReprLeaks()
 
         with pytest.raises(ForeignSessionError, match="another _ReprLeaks") as raised:
@@ -249,8 +239,8 @@ class TestParticipantForFromTheOwner:
 
         assert "secret" not in str(raised.value)
 
-    async def test_a_refused_write_marks_nothing(self) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_a_refused_write_marks_nothing(self, enlisted_scope: EnlistScope) -> None:
+        scope, _ = await enlisted_scope((S0,))
 
         with pytest.raises(ForeignSessionError):
             scope.participant_for(S0, object(), write=True)
@@ -261,44 +251,62 @@ class TestParticipantForFromTheOwner:
 class TestParticipantForASinglePhaseStore:
     """A single-phase participant has no owner: any repository of its store joins it."""
 
-    async def test_a_read_returns_none_as_there_is_no_session_to_join(self) -> None:
-        scope = await _with_autocommit()
+    async def test_a_read_returns_none_as_there_is_no_session_to_join(
+        self, autocommit_scope: Callable[[], InvocationScope]
+    ) -> None:
+        scope = autocommit_scope()
 
         assert scope.participant_for(S1, object(), write=False) is None
 
-    async def test_a_read_from_a_gather_child_returns_none(self) -> None:
-        scope = await _with_autocommit()
+    async def test_a_read_from_a_gather_child_returns_none(
+        self,
+        autocommit_scope: Callable[[], InvocationScope],
+        lookup_in_child_task: LookupInChildTask,
+    ) -> None:
+        scope = autocommit_scope()
 
-        assert await _in_child_task(scope, S1, write=False) == [None]
+        assert await lookup_in_child_task(scope, S1, False) == [None]
 
-    async def test_a_write_from_a_gather_child_is_refused(self) -> None:
-        scope = await _with_autocommit()
+    async def test_a_write_from_a_gather_child_is_refused(
+        self,
+        autocommit_scope: Callable[[], InvocationScope],
+        lookup_in_child_task: LookupInChildTask,
+    ) -> None:
+        scope = autocommit_scope()
 
         with pytest.raises(ScopeOwnershipError):
-            await _in_child_task(scope, S1, write=True)
+            await lookup_in_child_task(scope, S1, True)
 
-    async def test_a_write_returns_its_participant(self) -> None:
-        scope = await _with_autocommit()
+    async def test_a_write_returns_its_participant(
+        self, autocommit_scope: Callable[[], InvocationScope]
+    ) -> None:
+        scope = autocommit_scope()
 
         assert scope.participant_for(S1, object(), write=True) is scope.participants[S1]
 
-    async def test_a_write_is_recorded(self) -> None:
-        scope = await _with_autocommit()
+    async def test_a_write_is_recorded(
+        self, autocommit_scope: Callable[[], InvocationScope]
+    ) -> None:
+        scope = autocommit_scope()
 
         scope.participant_for(S1, object(), write=True)
 
         assert scope.participants[S1].wrote is True
 
-    async def test_its_write_is_reported_as_non_transactional(self) -> None:
-        scope = await _with_autocommit()
+    async def test_its_write_is_reported_as_non_transactional(
+        self, autocommit_scope: Callable[[], InvocationScope]
+    ) -> None:
+        scope = autocommit_scope()
         scope.participant_for(S1, object(), write=True)
 
         outcome = await scope.coordinator.finish(scope, Boom("business"))
 
         assert make(NonTransactional, key=S1, wrote=True) in outcome.stores
 
-    async def test_a_failure_after_its_write_raises_stores_not_committed(self) -> None:
-        scope = await _with_autocommit()
+    async def test_a_failure_after_its_write_raises_stores_not_committed(
+        self, autocommit_scope: Callable[[], InvocationScope]
+    ) -> None:
+        scope = autocommit_scope()
         scope.participant_for(S1, object(), write=True)
         error = Boom("business")
 
@@ -307,66 +315,67 @@ class TestParticipantForASinglePhaseStore:
         assert isinstance(outcome.exception_to_raise(error), StoresNotCommittedError)
 
 
-async def _with_autocommit() -> InvocationScope:
-    """A scope with a phased store ``S0`` and a single-phase autocommit store ``S1``."""
-    ledger = Ledger()
-    coordinator = _coordinator(PhasedStore(S0, ledger), AutocommitStore(S1, ledger))
-    scope = InvocationScope(asyncio.current_task(), coordinator)
-    for key in (S0, S1):
-        await coordinator.enlist(scope, key)
-    scope.frames.append(Frame(S0, frozenset({S1})))
-    return scope
-
-
 class TestOwnership:
     @pytest.mark.parametrize("write", [False, True], ids=["read", "write"])
-    async def test_a_gather_child_touching_a_participant_is_refused(self, write: bool) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_a_gather_child_touching_a_participant_is_refused(
+        self, write: bool, enlisted_scope: EnlistScope, lookup_in_child_task: LookupInChildTask
+    ) -> None:
+        scope, _ = await enlisted_scope((S0,))
 
         with pytest.raises(ScopeOwnershipError, match="task other than the one that owns it"):
-            await _in_child_task(scope, S0, write=write)
+            await lookup_in_child_task(scope, S0, write)
 
     async def test_a_gather_child_reading_a_store_that_is_not_enlisted_reads_per_call(
-        self,
+        self, enlisted_scope: EnlistScope, lookup_in_child_task: LookupInChildTask
     ) -> None:
-        scope, _ = await _enlisted(S0)
+        scope, _ = await enlisted_scope((S0,))
 
-        assert await _in_child_task(scope, S1, write=False) == [None]
+        assert await lookup_in_child_task(scope, S1, False) == [None]
 
-    async def test_a_gather_child_writing_a_store_that_is_not_enlisted_is_refused(self) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_a_gather_child_writing_a_store_that_is_not_enlisted_is_refused(
+        self, enlisted_scope: EnlistScope, lookup_in_child_task: LookupInChildTask
+    ) -> None:
+        scope, _ = await enlisted_scope((S0,))
 
         with pytest.raises(ScopeOwnershipError):
-            await _in_child_task(scope, S1, write=True)
+            await lookup_in_child_task(scope, S1, True)
 
-    async def test_a_thread_touching_a_participant_is_refused(self) -> None:
-        scope, stores = await _enlisted(S0)
+    async def test_a_thread_touching_a_participant_is_refused(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, stores = await enlisted_scope((S0,))
 
         with pytest.raises(ScopeOwnershipError, match="thread without its event loop"):
             await asyncio.to_thread(scope.participant_for, S0, stores[S0].owner, write=False)
 
-    async def test_a_thread_reading_a_store_that_is_not_enlisted_reads_per_call(self) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_a_thread_reading_a_store_that_is_not_enlisted_reads_per_call(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, _ = await enlisted_scope((S0,))
 
         assert await asyncio.to_thread(scope.participant_for, S1, object(), write=False) is None
 
-    async def test_a_closed_scope_is_refused(self) -> None:
-        scope, stores = await _enlisted(S0)
+    async def test_a_closed_scope_is_refused(self, enlisted_scope: EnlistScope) -> None:
+        scope, stores = await enlisted_scope((S0,))
         await scope.coordinator.finish(scope, None)
 
         with pytest.raises(ScopeOwnershipError, match="already closed"):
             scope.participant_for(S0, stores[S0].owner, write=False)
 
-    async def test_a_scope_without_an_owner_task_is_refused(self) -> None:
-        scope, stores = await _enlisted(S0)
+    async def test_a_scope_without_an_owner_task_is_refused(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, stores = await enlisted_scope((S0,))
         scope.owner_task = None
 
         with pytest.raises(ScopeOwnershipError, match="task other than the one that owns it"):
             scope.participant_for(S0, stores[S0].owner, write=False)
 
-    async def test_a_scope_without_an_owner_task_is_refused_from_a_loop_callback(self) -> None:
+    async def test_a_scope_without_an_owner_task_is_refused_from_a_loop_callback(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
         """No task is running in a callback either: ``None is None`` must not pass."""
-        scope, stores = await _enlisted(S0)
+        scope, stores = await enlisted_scope((S0,))
         scope.owner_task = None
         looked_up: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
 
@@ -381,8 +390,10 @@ class TestOwnership:
         with pytest.raises(ScopeOwnershipError):
             await looked_up
 
-    async def test_the_ownership_error_is_a_system_error_with_its_code(self) -> None:
-        scope, _ = await _enlisted(S0)
+    async def test_the_ownership_error_is_a_system_error_with_its_code(
+        self, enlisted_scope: EnlistScope
+    ) -> None:
+        scope, _ = await enlisted_scope((S0,))
         scope.owner_task = None
 
         with pytest.raises(ScopeOwnershipError) as raised:
@@ -393,9 +404,9 @@ class TestOwnership:
 
 class TestWritesStayInTheInnermostFrame:
     async def test_a_write_to_a_store_outside_it_is_refused(self) -> None:
-        stores = _stores(Ledger(), S0, S1)
+        stores = make(Ledger).phased_stores(S0, S1)
 
-        async with invocation(_coordinator(*stores.values())) as scope, scope.frame(Frame(S0)):
+        async with invocation(ordered_commits(*stores.values())) as scope, scope.frame(Frame(S0)):
             with pytest.raises(
                 UndeclaredStoreWrite,
                 match=r"a write to store 's1' .* is refused: .* declares only store 's0'; ",
@@ -410,9 +421,9 @@ class TestWritesStayInTheInnermostFrame:
     async def test_an_enlisted_store_of_an_outer_frame_refuses_the_write_and_records_nothing(
         self,
     ) -> None:
-        stores = _stores(Ledger(), S0, S1)
+        stores = make(Ledger).phased_stores(S0, S1)
 
-        async with invocation(_coordinator(*stores.values())) as scope:
+        async with invocation(ordered_commits(*stores.values())) as scope:
             async with scope.frame(Frame(S1)), scope.frame(Frame(S0)):
                 with pytest.raises(UndeclaredStoreWrite):
                     scope.participant_for(S1, stores[S1].owner, write=True)
@@ -421,9 +432,9 @@ class TestWritesStayInTheInnermostFrame:
         assert wrote is False
 
     async def test_a_read_of_an_enlisted_store_of_an_outer_frame_joins_it(self) -> None:
-        stores = _stores(Ledger(), S0, S1)
+        stores = make(Ledger).phased_stores(S0, S1)
 
-        async with invocation(_coordinator(*stores.values())) as scope:
+        async with invocation(ordered_commits(*stores.values())) as scope:
             async with scope.frame(Frame(S1)), scope.frame(Frame(S0)):
                 found = scope.participant_for(S1, stores[S1].owner, write=False)
             enlisted = scope.participants[S1]
@@ -431,9 +442,9 @@ class TestWritesStayInTheInnermostFrame:
         assert found is enlisted
 
     async def test_a_write_to_a_store_of_it_is_recorded(self) -> None:
-        stores = _stores(Ledger(), S0)
+        stores = make(Ledger).phased_stores(S0)
 
-        async with invocation(_coordinator(*stores.values())) as scope, scope.frame(Frame(S0)):
+        async with invocation(ordered_commits(*stores.values())) as scope, scope.frame(Frame(S0)):
             participant = scope.participant_for(S0, stores[S0].owner, write=True)
 
         assert participant is not None
@@ -464,9 +475,9 @@ class TestCurrentHandle:
         assert current_handle(S0, object(), write=False) is None
 
     async def test_it_is_the_session_of_the_published_scope_s_participant(self) -> None:
-        stores = _stores(Ledger(), S0)
+        stores = make(Ledger).phased_stores(S0)
 
-        async with invocation(_coordinator(*stores.values())) as scope:
+        async with invocation(ordered_commits(*stores.values())) as scope:
             enlisted = await scope.coordinator.enlist(scope, S0)
             found = current_handle(S0, stores[S0].owner, write=False)
             held = enlisted.handle
@@ -474,9 +485,9 @@ class TestCurrentHandle:
         assert found is held
 
     async def test_a_participant_s_session_is_not_none(self) -> None:
-        stores = _stores(Ledger(), S0)
+        stores = make(Ledger).phased_stores(S0)
 
-        async with invocation(_coordinator(*stores.values())) as scope:
+        async with invocation(ordered_commits(*stores.values())) as scope:
             await scope.coordinator.enlist(scope, S0)
             found = current_handle(S0, stores[S0].owner, write=False)
 
@@ -488,9 +499,9 @@ class TestCurrentParticipant:
         assert current_participant(S0, object(), write=True) is None
 
     async def test_it_is_the_participant_of_the_published_scope(self) -> None:
-        stores = _stores(Ledger(), S0)
+        stores = make(Ledger).phased_stores(S0)
 
-        async with invocation(_coordinator(*stores.values())) as scope, scope.frame(Frame(S0)):
+        async with invocation(ordered_commits(*stores.values())) as scope, scope.frame(Frame(S0)):
             enlisted = scope.participants[S0]
             found = current_participant(S0, stores[S0].owner, write=True)
 
@@ -498,12 +509,12 @@ class TestCurrentParticipant:
         assert enlisted.wrote is True
 
     async def test_it_goes_through_the_ownership_checkpoint(self) -> None:
-        stores = _stores(Ledger(), S0)
+        stores = make(Ledger).phased_stores(S0)
 
         async def lookup() -> object:
             return current_participant(S0, stores[S0].owner, write=False)
 
-        async with invocation(_coordinator(*stores.values())) as scope:
+        async with invocation(ordered_commits(*stores.values())) as scope:
             await scope.coordinator.enlist(scope, S0)
             child = asyncio.gather(lookup())
             with pytest.raises(ScopeOwnershipError):
@@ -512,14 +523,14 @@ class TestCurrentParticipant:
 
 class TestUnscoped:
     async def test_no_scope_is_published_inside(self) -> None:
-        async with invocation(_coordinator()):
+        async with invocation(ordered_commits()):
             with unscoped():
                 inside = current_scope()
 
         assert inside is None
 
     async def test_the_scope_is_published_again_afterwards(self) -> None:
-        async with invocation(_coordinator()) as scope:
+        async with invocation(ordered_commits()) as scope:
             with unscoped():
                 pass
             after = current_scope()
@@ -527,17 +538,16 @@ class TestUnscoped:
         assert after is scope
 
 
-def _unit_of_work(store: PhasedStore) -> UnitOfWork:
-    assert isinstance(store, UnitOfWork)
-    return store
-
-
 class TestSingleStore:
+    def _unit_of_work(self, store: PhasedStore) -> UnitOfWork:
+        assert isinstance(store, UnitOfWork)
+        return store
+
     async def test_a_clean_block_commits_the_unit_of_work(self) -> None:
         ledger = Ledger()
         store = PhasedStore(S0, ledger)
 
-        async with single_store(S0, _unit_of_work(store)):
+        async with single_store(S0, self._unit_of_work(store)):
             store.write("row")
 
         assert ledger.persisted[S0] == ["row"]
@@ -545,7 +555,7 @@ class TestSingleStore:
     async def test_the_unit_of_work_is_the_participant_of_its_store(self) -> None:
         store = PhasedStore(S0, Ledger())
 
-        async with single_store(S0, _unit_of_work(store)) as scope:
+        async with single_store(S0, self._unit_of_work(store)) as scope:
             handle = scope.participants[S0].handle
 
         assert handle is not None
@@ -555,7 +565,7 @@ class TestSingleStore:
         store = PhasedStore(S0, ledger)
 
         async def fail() -> None:
-            async with single_store(S0, _unit_of_work(store)):
+            async with single_store(S0, self._unit_of_work(store)):
                 store.write("row")
                 raise Boom("body")
 
@@ -568,14 +578,14 @@ class TestSingleStore:
         store = PhasedStore(S0, Ledger(), Fault("commit", Effect.RAISE))
 
         async def commit() -> None:
-            async with single_store(S0, _unit_of_work(store)):
+            async with single_store(S0, self._unit_of_work(store)):
                 pass
 
         with pytest.raises(Boom, match="commit failed"):
             await commit()
 
     async def test_the_scope_is_unpublished_afterwards(self) -> None:
-        async with single_store(S0, _unit_of_work(PhasedStore(S0, Ledger()))):
+        async with single_store(S0, self._unit_of_work(PhasedStore(S0, Ledger()))):
             pass
 
         assert current_scope() is None
@@ -583,21 +593,21 @@ class TestSingleStore:
 
 class TestFramePush:
     async def test_the_frame_is_on_top_while_the_execution_runs(self) -> None:
-        scope = _scope_for(*_stores(Ledger(), S0).values())
+        scope = _scope_for(*make(Ledger).phased_stores(S0).values())
         frame = Frame(S0)
 
         async with scope.frame(frame):
             assert scope.frames == [frame]
 
     async def test_frames_stack_innermost_last(self) -> None:
-        scope = _scope_for(*_stores(Ledger(), S0, S1).values())
+        scope = _scope_for(*make(Ledger).phased_stores(S0, S1).values())
         outer, inner = Frame(S0), Frame(S1)
 
         async with scope.frame(outer), scope.frame(inner):
             assert scope.frames == [outer, inner]
 
     async def test_it_enlists_the_stores_of_the_frame_in_order(self) -> None:
-        scope = _scope_for(*_stores(Ledger(), S0, S1, S2).values())
+        scope = _scope_for(*make(Ledger).phased_stores(S0, S1, S2).values())
 
         async with scope.frame(Frame(S1, frozenset({S0}))):
             pass
@@ -639,7 +649,7 @@ class TestFramePush:
     async def test_a_cancelled_enlistment_pops_the_frame_and_registers_nothing(self) -> None:
         ledger = Ledger()
         store = PhasedStore(S0, ledger, Fault("begin", Effect.CANCEL))
-        scope = InvocationScope(None, _coordinator(store))
+        scope = InvocationScope(None, ordered_commits(store))
 
         async def run() -> None:
             scope.owner_task = asyncio.current_task()
@@ -676,21 +686,21 @@ class TestInvocation:
         assert current_scope() is None
 
     async def test_the_scope_is_published_inside(self) -> None:
-        async with invocation(_coordinator()) as scope:
+        async with invocation(ordered_commits()) as scope:
             assert current_scope() is scope
 
     async def test_the_current_task_owns_it(self) -> None:
-        async with invocation(_coordinator()) as scope:
+        async with invocation(ordered_commits()) as scope:
             assert scope.owner_task is asyncio.current_task()
 
     async def test_the_scope_is_unpublished_after_a_clean_exit(self) -> None:
-        async with invocation(_coordinator()):
+        async with invocation(ordered_commits()):
             pass
 
         assert current_scope() is None
 
     async def test_the_scope_is_unpublished_after_a_failure(self) -> None:
-        coordinator = _coordinator()
+        coordinator = ordered_commits()
 
         with pytest.raises(Boom):
             async with invocation(coordinator):
@@ -699,7 +709,7 @@ class TestInvocation:
         assert current_scope() is None
 
     async def test_a_clean_exit_commits_what_the_caller_did_not_finish(self) -> None:
-        async with invocation(_coordinator(PhasedStore(S0, Ledger()))) as scope:
+        async with invocation(ordered_commits(PhasedStore(S0, Ledger()))) as scope:
             await scope.coordinator.enlist(scope, S0)
 
         assert scope.outcome == make(InvocationOutcome, stores=(make(Committed, key=S0),))
@@ -707,7 +717,7 @@ class TestInvocation:
     async def test_a_failure_rolls_back_what_the_caller_did_not_finish(self) -> None:
         error = Boom()
         scopes: list[InvocationScope] = []
-        coordinator = _coordinator(PhasedStore(S0, Ledger()))
+        coordinator = ordered_commits(PhasedStore(S0, Ledger()))
 
         async def enlist_then_fail() -> None:
             async with invocation(coordinator) as scope:
@@ -725,7 +735,7 @@ class TestInvocation:
     async def test_the_failure_itself_propagates(self) -> None:
         error = Boom()
 
-        coordinator = _coordinator()
+        coordinator = ordered_commits()
 
         with pytest.raises(Boom) as raised:
             async with invocation(coordinator):
@@ -735,14 +745,14 @@ class TestInvocation:
 
     async def test_a_scope_the_caller_finished_is_not_finished_again(self) -> None:
         ledger = Ledger()
-        async with invocation(_coordinator(PhasedStore(S0, ledger))) as scope:
+        async with invocation(ordered_commits(PhasedStore(S0, ledger))) as scope:
             await scope.coordinator.enlist(scope, S0)
             await scope.coordinator.finish(scope, None)
 
         assert ledger.calls_of(S0) == ["begin", "flush", "commit", "close"]
 
     async def test_the_scope_is_closed_on_exit(self) -> None:
-        async with invocation(_coordinator()) as scope:
+        async with invocation(ordered_commits()) as scope:
             pass
 
         assert scope.closed is True
@@ -752,7 +762,7 @@ class TestInvocation:
         scopes: list[InvocationScope] = []
 
         async def run() -> None:
-            async with invocation(_coordinator(PhasedStore(S0, ledger))) as scope:
+            async with invocation(ordered_commits(PhasedStore(S0, ledger))) as scope:
                 scopes.append(scope)
                 await scope.coordinator.enlist(scope, S0)
                 await asyncio.Event().wait()
@@ -768,7 +778,7 @@ class TestInvocation:
 
     async def test_a_scope_opened_in_a_child_task_is_not_seen_by_the_parent(self) -> None:
         async def open_one() -> None:
-            async with invocation(_coordinator()):
+            async with invocation(ordered_commits()):
                 await asyncio.sleep(0)
 
         await asyncio.create_task(open_one())
@@ -777,11 +787,15 @@ class TestInvocation:
 
 
 class TestRefuseInsideOpenScope:
+    def _passes_the_guard(self) -> bool:
+        refuse_inside_open_scope(object())
+        return True
+
     def test_outside_a_scope_nothing_is_refused(self) -> None:
-        assert _passes_the_guard() is True
+        assert self._passes_the_guard() is True
 
     async def test_inside_an_open_scope_the_unit_of_work_is_refused(self) -> None:
-        async with invocation(_coordinator(PhasedStore(S0, Ledger()))):
+        async with invocation(ordered_commits(PhasedStore(S0, Ledger()))):
             with pytest.raises(UnitOfWorkInsideScope, match="`async with object`"):
                 refuse_inside_open_scope(object())
 
@@ -791,18 +805,13 @@ class TestRefuseInsideOpenScope:
 
         async def late() -> bool:
             await go.wait()
-            return _passes_the_guard()
+            return self._passes_the_guard()
 
-        async with invocation(_coordinator(PhasedStore(S0, Ledger()))):
+        async with invocation(ordered_commits(PhasedStore(S0, Ledger()))):
             survivors.append(asyncio.create_task(late()))
         go.set()
 
         assert await survivors[0] is True
-
-
-def _passes_the_guard() -> bool:
-    refuse_inside_open_scope(object())
-    return True
 
 
 class TestInvocationOutcome:
@@ -1037,7 +1046,8 @@ class TestErrors:
         ],
     )
     def test_each_error_crosses_the_celery_json_result_backend(self, error: Exception) -> None:
-        backend = BaseBackend(app=_celery_app(), serializer="json")
+        app = Celery("loom-scope-tests", set_as_current=False)
+        backend = BaseBackend(app=app, serializer="json")
 
         restored = backend.exception_to_python(backend.prepare_exception(error))
 
@@ -1079,9 +1089,3 @@ class TestErrors:
 class _Unpicklable:
     def __reduce__(self) -> Any:
         raise TypeError("cannot pickle a socket")
-
-
-def _celery_app() -> Any:
-    from celery import Celery
-
-    return Celery("loom-scope-tests", set_as_current=False)
