@@ -30,6 +30,7 @@ from loom.core.errors import BoundaryValidationError, InvalidType
 from tests.helpers.loggers import CapturedLog
 
 from ._doubles import (
+    ROW_COUNT,
     AcmeCacheWidget,
     CachedEnv,
     CodecRepository,
@@ -42,33 +43,14 @@ from ._doubles import (
     UnmarkedOverrideRepository,
     WidgetCreate,
     WidgetUpdate,
+    codec_widgets,
 )
-
-ROW_COUNT = 3
 
 Wrapper = CachedRepository[AcmeCacheWidget, WidgetCreate, WidgetUpdate, Any]
 
 
-def _widgets(count: int) -> list[AcmeCacheWidget]:
-    return [AcmeCacheWidget(id=index, name=f"w{index}") for index in range(1, count + 1)]
-
-
 def _expected_stats_list() -> list[Stats]:
     return [Stats(total=index, label=str(index + 1)) for index in range(ROW_COUNT)]
-
-
-@pytest.fixture
-def codec_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-    """A cached repository over a double covering the codec grammar."""
-    return CachedEnv.wrap(CodecRepository(_widgets(ROW_COUNT), AcmeCacheWidget), cache_config)
-
-
-@pytest.fixture
-def codec_repository(codec_env: CachedEnv[AcmeCacheWidget]) -> CodecRepository[AcmeCacheWidget]:
-    """The repository double behind ``codec_env``."""
-    repository = codec_env.repository
-    assert isinstance(repository, CodecRepository)
-    return repository
 
 
 async def _call_twice(method: Callable[..., Awaitable[Any]], *args: Any) -> tuple[Any, Any]:
@@ -211,7 +193,7 @@ class TestUnusableAnnotations:
         self,
         cache_config: CacheConfig,
     ) -> None:
-        repository = OutOfGrammarReadRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
+        repository = OutOfGrammarReadRepository(codec_widgets(), AcmeCacheWidget)
 
         with pytest.raises(InvalidType) as excinfo:
             CachedEnv.wrap(repository, cache_config)
@@ -255,7 +237,7 @@ class TestCodecConstruction:
         self,
         cache_config: CacheConfig,
     ) -> None:
-        repository = ExplodingAttributeRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
+        repository = ExplodingAttributeRepository(codec_widgets(), AcmeCacheWidget)
 
         CachedEnv.wrap(repository, cache_config)
 
@@ -286,10 +268,6 @@ class ExplodingAttributeRepository(CodecRepository[AcmeCacheWidget]):
 
 class TestResultContradictingItsAnnotation:
     """A read that does not survive the round trip fails on the first call."""
-
-    @pytest.fixture
-    def lying_env(self, cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-        return CachedEnv.wrap(LyingRepository(_widgets(ROW_COUNT), AcmeCacheWidget), cache_config)
 
     async def test_a_result_the_declared_struct_rejects_raises(
         self,
@@ -330,10 +308,6 @@ class TestResultContradictingItsAnnotation:
 class TestSubclassOfTheDeclaredType:
     """The declared type is the contract: a subclass is narrowed to it."""
 
-    @pytest.fixture
-    def lying_env(self, cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-        return CachedEnv.wrap(LyingRepository(_widgets(ROW_COUNT), AcmeCacheWidget), cache_config)
-
     async def test_both_calls_return_the_declared_type_not_the_subclass(
         self,
         lying_env: CachedEnv[AcmeCacheWidget],
@@ -356,18 +330,13 @@ class TestSubclassOfTheDeclaredType:
 class TestPayloadWrittenByAnEarlierVersion:
     """A cached payload that no longer fits its type is a miss, not an outage."""
 
-    @pytest.fixture
-    async def warm_env(self, codec_env: CachedEnv[AcmeCacheWidget]) -> CachedEnv[AcmeCacheWidget]:
-        await codec_env.wrapper.stats()
-        return codec_env
-
     def _evolved(
         self,
         warm_env: CachedEnv[AcmeCacheWidget],
         cache_config: CacheConfig,
     ) -> tuple[Wrapper, EvolvedRepository[AcmeCacheWidget]]:
         """The later deployment, in front of the warm cache of the earlier one."""
-        repository = EvolvedRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
+        repository = EvolvedRepository(codec_widgets(), AcmeCacheWidget)
         return warm_env.rewrap(repository, cache_config), repository
 
     async def test_the_later_version_reads_the_key_the_earlier_one_wrote(
@@ -411,17 +380,11 @@ class TestPayloadWrittenByAnEarlierVersion:
 class TestUnmarkedOverride:
     """An override that drops the marker takes the name out of the cache."""
 
-    @pytest.fixture
-    def override_env(self, cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-        repository = UnmarkedOverrideRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
-
-        return CachedEnv.wrap(repository, cache_config)
-
     def test_the_base_annotation_of_an_overridden_read_is_not_refused(
         self,
         cache_config: CacheConfig,
     ) -> None:
-        repository = UnmarkedOverrideRepository(_widgets(ROW_COUNT), AcmeCacheWidget)
+        repository = UnmarkedOverrideRepository(codec_widgets(), AcmeCacheWidget)
 
         env = CachedEnv.wrap(repository, cache_config)
 

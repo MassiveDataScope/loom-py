@@ -26,6 +26,7 @@ from loom.testing import make
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.conftest import SessionManagerFactory
 
+from . import _doubles
 from ._doubles import (
     _KEYS,
     CACHE_CONFIG,
@@ -173,3 +174,60 @@ async def env(
     event.listen(sync_engine, "before_cursor_execute", _capture)
     yield AcmeCompositeCacheEnv(wrapper, backend, resolver, statements)
     event.remove(sync_engine, "before_cursor_execute", _capture)
+
+
+@pytest.fixture
+def codec_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
+    """A cached repository over a double covering the codec grammar."""
+    return CachedEnv.wrap(
+        _doubles.CodecRepository(_doubles.codec_widgets(), AcmeCacheWidget), cache_config
+    )
+
+
+@pytest.fixture
+def codec_repository(
+    codec_env: CachedEnv[AcmeCacheWidget],
+) -> _doubles.CodecRepository[AcmeCacheWidget]:
+    """The repository double behind ``codec_env``."""
+    repository = codec_env.repository
+    assert isinstance(repository, _doubles.CodecRepository)
+    return repository
+
+
+@pytest.fixture
+def lying_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
+    return CachedEnv.wrap(
+        _doubles.LyingRepository(_doubles.codec_widgets(), AcmeCacheWidget), cache_config
+    )
+
+
+@pytest.fixture
+async def warm_env(codec_env: CachedEnv[AcmeCacheWidget]) -> CachedEnv[AcmeCacheWidget]:
+    await codec_env.wrapper.stats()
+    return codec_env
+
+
+@pytest.fixture
+def override_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
+    repository = _doubles.UnmarkedOverrideRepository(_doubles.codec_widgets(), AcmeCacheWidget)
+    return CachedEnv.wrap(repository, cache_config)
+
+
+@pytest.fixture
+def wrapped_repository(
+    cache_config: CacheConfig,
+) -> CachedRepository[_doubles.EntityOut, _doubles.CreateEntity, _doubles.UpdateEntity, int]:
+    cache = _doubles._MemoryCacheStore()
+    resolver = GenerationalDependencyResolver(cache)
+    return CachedRepository(
+        _doubles._FakeRepository(), config=cache_config, cache=cache, dependency_resolver=resolver
+    )
+
+
+@pytest.fixture
+def write_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
+    rows = [
+        make(AcmeCacheWidget, id=ROW_A, name="a"),
+        make(AcmeCacheWidget, id=_doubles.ROW_B, name="b"),
+    ]
+    return CachedEnv.wrap(_doubles.WritableRepository(rows, AcmeCacheWidget), cache_config)
