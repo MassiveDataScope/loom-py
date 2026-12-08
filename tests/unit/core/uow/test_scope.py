@@ -612,6 +612,32 @@ class TestTransaction:
         with pytest.raises(StopAsyncIteration, match="commit"):
             await commit()
 
+    async def test_a_failed_entry_drains_even_when_closing_is_cancelled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ledger = Ledger()
+        first = PhasedStore(S0, ledger)
+        drained: list[bool] = []
+
+        async def cancelled() -> None:
+            raise asyncio.CancelledError
+
+        async def drain_after_failure(channel: PostCommitChannel) -> None:
+            drained.append(True)
+
+        monkeypatch.setattr(first, "close", cancelled)
+        monkeypatch.setattr(PostCommitChannel, "drain_after_failure", drain_after_failure)
+        transaction = InvocationScope.transaction(
+            ordered_commits(first, PhasedStore(S1, ledger, Fault("begin", Effect.RAISE))),
+            make(Frame, primary=S0, joined=frozenset({S1})),
+        )
+
+        with pytest.raises(asyncio.CancelledError):
+            async with transaction:
+                pass
+
+        assert drained == [True]
+
     async def test_the_block_queues_on_a_channel_of_its_own(self) -> None:
         async with self._transaction(PhasedStore(S0, Ledger())) as scope:
             bound = PostCommitChannel.active_channel()

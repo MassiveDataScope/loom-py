@@ -714,9 +714,11 @@ class _Transaction:
         else:
             self._framed = framed
             return scope
-        failure = await self._end(entry_error)
-        if scope.actions_to_run is not None:
-            await scope.actions_to_run.drain_after_failure()
+        try:
+            failure = await self._end(entry_error)
+        finally:
+            if scope.actions_to_run is not None:
+                await scope.actions_to_run.drain_after_failure()
         raise entry_error if failure is None else failure
 
     async def __aexit__(
