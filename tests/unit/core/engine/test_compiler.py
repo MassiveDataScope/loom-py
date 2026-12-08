@@ -385,9 +385,10 @@ def log(caplog: pytest.LogCaptureFixture) -> CapturedLog:
 class TestCompilerLogging:
     """Compiling a use case logs ``loom.compiler.use_case_compiled`` once, with what it found."""
 
-    def test_logs_one_line_naming_the_use_case(self, log: CapturedLog) -> None:
+    def test_logs_one_debug_line_naming_the_use_case(self, log: CapturedLog) -> None:
         UseCaseCompiler().compile(_NoMarkersUseCase)
         assert log.messages == [CompilerEvent.USE_CASE_COMPILED]
+        assert log.levels(CompilerEvent.USE_CASE_COMPILED) == [logging.DEBUG]
         assert log.events[0][1]["loom.use_case.name"] == "_NoMarkersUseCase"
 
     @pytest.mark.parametrize(

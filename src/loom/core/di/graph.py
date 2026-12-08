@@ -453,10 +453,11 @@ class DependencyGraph:
 
         for root in roots:
             visit(root, DependencyPath(root))
+        root_set = frozenset(roots)
         warnings = tuple(
             DependencyUnresolvable(f"{node} -> {reason}")
             for node in reachable
-            if node not in roots
+            if node not in root_set
             for reason in self.unresolvable(node)
         )
         return GraphAnalysis(
