@@ -2,6 +2,10 @@
 
 ## 💥 Breaking
 
+- A task that outlives its use case and dispatches a job inside its own
+  read-only decorated method now raises `UndeclaredStoreWrite`, as during the use case. Outside that
+  method its dispatch still goes out detached.
+- `invocation(coordinator, read_only=...)` is now `InvocationScope.open(coordinator, read_only=...)`.
 - **REST:** Import `RestRoutes` and `InterfaceSelector` from `loom.rest.discovery`.
   HTTP deployment manifests can build their route keys without FastAPI.
   Use `HttpFunction.from_config` to read a Lambda HTTP function's configuration.
@@ -689,6 +693,9 @@
 - **discovery:** a group of `app.entry_points` can be declared optional: each item is a string (required, as before) or `{group: <name>, optional: true}`. An empty optional group gives no `loom.discovery.W001`, so silencing it no longer hides a typo in another group; an empty required group still warns, and an optional group with installed entry points is scanned. The item is decoded once into `EntryPointGroup` (`loom.core.config.entry_points`), which `AppConfig.entry_points`, `PackageScanner(entry_points=...)`, the W001 check and `loom check` share; a key other than `group` and `optional` is a `ConfigError` naming it. `PackageScanner` takes `EntryPointGroup` items instead of strings.
 
 ## Changed
+
+- **REST:** Route compilation resolves pagination, profiles, roles, and query
+  fields in one place. Route keys own the labels used in compiler diagnostics.
 
 - SQLAlchemy orders supported bulk creates with ordered insertmanyvalues.
   Supplied-key conflict skipping correlates returned keys within each VALUES

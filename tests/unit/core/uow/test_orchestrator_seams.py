@@ -25,7 +25,7 @@ from loom.core.stores.uow.coordinator import (
     StoreOutcome,
     Uncertain,
 )
-from loom.core.stores.uow.scope import Frame, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.core.use_case import UseCase
 
 from ._coordinator_fakes import Factory, Ledger, PhasedStore
@@ -67,7 +67,10 @@ class TestExternalCoordinator:
         stores = {key: PhasedStore(key, ledger) for key in (S0, S1)}
         external = _ExternalCoordinator({key: Factory(store) for key, store in stores.items()})
 
-        async with invocation(external) as opened, opened.frame(Frame(S0, frozenset({S1}))):
+        async with (
+            InvocationScope.open(external) as opened,
+            opened.frame(Frame(S0, frozenset({S1}))),
+        ):
             pass
 
         phases = ("begin", "flush", "commit", "close")  # each phase called on its own
@@ -111,7 +114,10 @@ class TestCoordinatorSeams:
         both_open = asyncio.Barrier(2)
 
         async def run() -> tuple[ParticipantScope, Participant]:
-            async with invocation(shared) as invocation_scope, invocation_scope.frame(Frame(S0)):
+            async with (
+                InvocationScope.open(shared) as invocation_scope,
+                invocation_scope.frame(Frame(S0)),
+            ):
                 await both_open.wait()
                 return invocation_scope, invocation_scope.participants[S0]
 

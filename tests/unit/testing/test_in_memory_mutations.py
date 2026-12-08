@@ -6,7 +6,7 @@ import pytest
 
 from loom.core.errors import ScopeOwnershipError, UndeclaredStoreWrite
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import invocation
+from loom.core.stores.uow.scope import InvocationScope
 from loom.testing.in_memory import InMemoryRepository
 
 from .conftest import CodedTicket, CollectMutations, TablelessTicket, TicketCode
@@ -68,7 +68,7 @@ class TestInMemoryMutationCollection:
     async def test_a_read_only_invocation_refuses_writes_before_storage(
         self, tickets: InMemoryRepository[TablelessTicket]
     ) -> None:
-        async with invocation(OrderedCommits({}), read_only=True):
+        async with InvocationScope.open(OrderedCommits({}), read_only=True):
             with pytest.raises(UndeclaredStoreWrite, match="the enclosing execution is read-only"):
                 await tickets.create({"number": 17})
 

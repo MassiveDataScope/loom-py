@@ -39,7 +39,7 @@ from loom.core.stores.elevation import (
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, current_scope, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls import elevate
@@ -330,7 +330,7 @@ async def _flags_after_elevating(stores: Mapping[StoreKey, Store], elevated: Sto
     them only through the sink, never through the session-settings provider.
     """
     async with (
-        invocation(_both(stores)) as scope,
+        InvocationScope.open(_both(stores)) as scope,
         scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
     ):
         for store in stores.values():
@@ -352,7 +352,7 @@ async def _provider_flag_after_elevating(
     flag can only come from the session-settings provider when it begins.
     """
     async with (
-        invocation(_both(stores)) as scope,
+        InvocationScope.open(_both(stores)) as scope,
         scope.frame(Frame(elevated)),
         elevation_scope(owns_transaction=True, sink=stores[elevated].sink),
     ):

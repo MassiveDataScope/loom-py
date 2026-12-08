@@ -24,7 +24,7 @@ from loom.core.errors import (
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec, PageParams
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
-from loom.core.stores.uow.scope import Frame, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.event import SqlalchemyEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
@@ -63,7 +63,7 @@ class TestTransactional:
         service = _AuditService(stores.audit)
 
         async with (
-            invocation(stores.coordinator()) as scope,
+            InvocationScope.open(stores.coordinator()) as scope,
             scope.frame(make(Frame, primary=DEFAULT_STORE)),
         ):
             with pytest.raises(UndeclaredStoreWrite, match="'audit'"):
@@ -76,7 +76,7 @@ class TestTransactional:
     ) -> None:
         service = _AuditService(stores.audit)
 
-        async with invocation(stores.coordinator()):
+        async with InvocationScope.open(stores.coordinator()):
             with pytest.raises(UndeclaredStoreWrite, match="'audit'.*this invocation"):
                 await service.record()
 
@@ -85,7 +85,7 @@ class TestTransactional:
     async def test_without_any_store_enlisted_the_refusal_says_so(self, stores: _Stores) -> None:
         service = _AuditService(stores.audit)
 
-        async with invocation(stores.coordinator()):
+        async with InvocationScope.open(stores.coordinator()):
             with pytest.raises(UndeclaredStoreWrite, match="with no store enlisted"):
                 await service.record()
 
@@ -94,7 +94,7 @@ class TestTransactional:
     ) -> None:
         service = _AuditService(stores.audit)
 
-        async with invocation(stores.coordinator()) as scope:
+        async with InvocationScope.open(stores.coordinator()) as scope:
             await scope.coordinator.enlist(scope, DEFAULT_STORE)
             with pytest.raises(UndeclaredStoreWrite, match="enlisted only store default$"):
                 await service.record()
@@ -106,7 +106,7 @@ class TestTransactional:
         manager = session_manager_at(url, store=AUDIT)
         service = _AuditService(manager)
 
-        async with invocation(stores.coordinator()):
+        async with InvocationScope.open(stores.coordinator()):
             with pytest.raises(UndeclaredStoreWrite) as raised:
                 await service.record()
 
@@ -116,7 +116,7 @@ class TestTransactional:
         service = _AuditService(stores.default)
 
         async with (
-            invocation(stores.coordinator()) as scope,
+            InvocationScope.open(stores.coordinator()) as scope,
             scope.frame(make(Frame, primary=DEFAULT_STORE)),
         ):
             child = asyncio.gather(service.record())
@@ -139,7 +139,7 @@ class TestElevationSink:
         self, stores: _Stores
     ) -> None:
         async with (
-            invocation(stores.coordinator()) as scope,
+            InvocationScope.open(stores.coordinator()) as scope,
             scope.frame(make(Frame, primary=DEFAULT_STORE)),
         ):
             await stores.begin_transaction(DEFAULT_STORE)
@@ -220,7 +220,7 @@ class TestRepositoryWriteIntent:
         )
 
         async with (
-            invocation(coordinator) as scope,
+            InvocationScope.open(coordinator) as scope,
             scope.frame(make(Frame, primary=DEFAULT_STORE)),
         ):
             await _OPERATIONS[operation](rows)
@@ -243,7 +243,7 @@ class TestWithSessionScope:
         self, stores: _Stores, audit_rows: _AuditRows
     ) -> None:
         async with (
-            invocation(stores.coordinator()) as scope,
+            InvocationScope.open(stores.coordinator()) as scope,
             scope.frame(make(Frame, primary=DEFAULT_STORE)),
         ):
             with pytest.raises(UndeclaredStoreWrite, match="'audit'"):
@@ -274,7 +274,7 @@ class TestWithSessionScope:
         await audit_rows.insert_raw("before")
 
         async with (
-            invocation(stores.coordinator()) as scope,
+            InvocationScope.open(stores.coordinator()) as scope,
             scope.frame(make(Frame, primary=DEFAULT_STORE)),
         ):
             counted = await audit_rows.count_raw()

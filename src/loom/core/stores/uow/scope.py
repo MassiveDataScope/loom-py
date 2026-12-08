@@ -19,7 +19,7 @@ error with :meth:`~loom.core.stores.uow.coordinator.InvocationOutcome.exception_
 
 Example::
 
-    async with invocation(OrderedCommits({DEFAULT_STORE: factory})) as scope:
+    async with InvocationScope.open(OrderedCommits({DEFAULT_STORE: factory})) as scope:
         async with scope.frame(Frame(DEFAULT_STORE)):
             ...
         outcome = await scope.coordinator.finish(scope, error=None)
@@ -169,6 +169,47 @@ class InvocationScope:
 
     @classmethod
     @asynccontextmanager
+    async def open(
+        cls, coordinator: Coordinator, *, read_only: bool = False
+    ) -> AsyncGenerator[InvocationScope]:
+        """Open and publish a scope owned by the current task, as its ambient identity.
+
+        On exit the coordinator ends the participants the caller has not ended,
+        with the exception that left the block if any, and the scope is
+        unpublished. Neither re-raises that exception here: it propagates.
+
+        A read-only invocation opened over a scope owned elsewhere still reads
+        through that scope's checkpoint for stores it holds.
+
+        Args:
+            coordinator: Enlists the stores of the invocation and ends them.
+
+        Raises:
+            asyncio.CancelledError: If ending the participants was interrupted.
+        """
+        ambient = current_scope()
+        scope = cls(
+            owner_task=asyncio.current_task(),
+            coordinator=coordinator,
+            identity=current_identity(),
+            read_only=read_only,
+            opened_over=ambient
+            if read_only and ambient is not None and not ambient.is_owned_here()
+            else None,
+        )
+        token = _scope.set(scope)
+        try:
+            try:
+                yield scope
+            except BaseException as exc:
+                await scope.finish_if_open(exc)
+                raise
+            await scope.finish_if_open(None)
+        finally:
+            _scope.reset(token)
+
+    @classmethod
+    @asynccontextmanager
     async def owned_or_read_only(cls) -> AsyncGenerator[InvocationScope]:
         """Yield the open scope this task owns, or open a read-only invocation.
 
@@ -179,7 +220,7 @@ class InvocationScope:
         if scope is not None and scope.is_owned_here():
             yield scope
             return
-        async with invocation(OrderedCommits({}), read_only=True) as own:
+        async with cls.open(OrderedCommits({}), read_only=True) as own:
             yield own
 
     @staticmethod
@@ -435,12 +476,12 @@ class InvocationScope:
         task, that is the channel of the stores
         :meth:`~loom.core.stores.uow.scope.InvocationScope.owners_of` names. Anywhere
         else a job dispatch (``store`` omitted) is queued on
-        :meth:`~loom.core.engine.post_commit.PostCommitChannel.active_channel`. A cache
-        invalidation gets ``None``: its write
-        is already durable, so it runs now. A job dispatch from a task whose
-        execution ended gets ``None`` too: that execution's channel is drained,
-        so the dispatch goes out detached, as at top level, acting as the same
-        caller.
+        :meth:`~loom.core.engine.post_commit.PostCommitChannel.active_channel`.
+        ``None`` means the action runs now, detached:
+
+        - a cache invalidation, whose write is already durable;
+        - a job dispatch from a task whose execution ended, acting as the same
+          caller, unless a read-only scope that task opened itself runs.
 
         Args:
             store: Store the action depends on; ``None`` for a job dispatch of
@@ -453,6 +494,9 @@ class InvocationScope:
 
         if store is None:
             if execution_ended():
+                own = _scope.get()
+                if own is not None and own.is_owned_here():
+                    own.require_writable("a job dispatch")
                 return None
             refuse_write_under_read_only("a job dispatch")
         scope = current_scope()
@@ -599,48 +643,3 @@ def refuse_inside_open_scope(unit_of_work: object) -> None:
     scope = _scope.get()
     if scope is not None and not scope.closed:
         raise UnitOfWorkInsideScope.entering(unit_of_work)
-
-
-@asynccontextmanager
-async def invocation(
-    coordinator: Coordinator, *, read_only: bool = False
-) -> AsyncGenerator[InvocationScope]:
-    """Open an invocation scope owned by the current task, as its ambient identity, and publish it.
-
-    On exit the coordinator ends the participants the caller has not ended,
-    with the exception that left the block if any, and the scope is
-    unpublished. Neither re-raises that exception here: it propagates.
-
-    A read-only invocation opened over a scope owned elsewhere still reads
-    through that scope's checkpoint for stores it holds.
-
-    Args:
-        coordinator: Enlists the stores of the invocation and ends them.
-        read_only: Whether a read-only execution opens it.
-
-    Yields:
-        The open scope.
-
-    Raises:
-        asyncio.CancelledError: If ending the participants was interrupted.
-    """
-    ambient = current_scope()
-    scope = InvocationScope(
-        owner_task=asyncio.current_task(),
-        coordinator=coordinator,
-        identity=current_identity(),
-        read_only=read_only,
-        opened_over=ambient
-        if read_only and ambient is not None and not ambient.is_owned_here()
-        else None,
-    )
-    token = _scope.set(scope)
-    try:
-        try:
-            yield scope
-        except BaseException as exc:
-            await scope.finish_if_open(exc)
-            raise
-        await scope.finish_if_open(None)
-    finally:
-        _scope.reset(token)

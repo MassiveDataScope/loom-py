@@ -25,7 +25,7 @@ from loom.core.identity import (
 from loom.core.job.job import Job
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import invocation
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.invoker import AppInvoker
 from loom.core.use_case.registry import UseCaseRegistry
@@ -265,7 +265,7 @@ class TestNestedIdentity:
         child = Child(_whoami)
         coordinator = OrderedCommits({DEFAULT_STORE: StubUnitOfWorkFactory(Log())})
 
-        async with invocation(coordinator):
+        async with InvocationScope.open(coordinator):
             with pytest.raises(NestedIdentityMismatch, match=REFUSED_JOIN):
                 await executor.execute(child, identity=ANA)
 

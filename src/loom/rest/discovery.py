@@ -11,7 +11,7 @@ from loom.composition import Project
 from loom.core.config.loader import convert_section
 from loom.core.discovery.base import AppComponents
 from loom.core.errors import InvalidUse
-from loom.rest.compiler import RouteKey, RouteSources
+from loom.rest.compiler import RouteSources
 from loom.rest.config import (
     DisableRouteConfig,
     RestInterfaceConfig,
@@ -79,17 +79,15 @@ class RestRoutes:
             unserved=unserved,
         )
 
-        disabled_keys = self.sources.disable_targets
         components = discovered.with_additional_use_cases(
             route.use_case
             for interface in self.sources.python
             for route in interface.routes
-            if RouteKey.from_route(interface, route) not in disabled_keys
+            if self.sources.serves(interface, route)
         ).with_new_use_cases_and_models(
             route.use_case for interface in self.sources.config for route in interface.routes
         )
         self._reject_autocrud_without_model(components, python_interfaces + config_interfaces)
-        self.sources.disabled_keys()
         self.components = components
 
     @staticmethod
