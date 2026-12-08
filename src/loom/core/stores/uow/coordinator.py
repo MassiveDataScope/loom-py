@@ -552,6 +552,11 @@ class OrderedCommits:
         self._factories = dict(factories)
         self._rollback_timeout = rollback_timeout
 
+    @classmethod
+    def from_unit_of_work(cls, store: StoreKey, unit_of_work: UnitOfWork) -> OrderedCommits:
+        """Coordinator whose only store is ``store``, enlisting ``unit_of_work`` already built."""
+        return cls({store: _Built(unit_of_work)})
+
     async def enlist(self, scope: ParticipantScope, key: StoreKey) -> Participant:
         """Create, begin and register the participant of ``key``.
 
@@ -626,8 +631,10 @@ class _Settlement:
         self._enlisted = enlisted
         self._rollback_timeout = rollback_timeout
         self._rollback_deadline: float | None = None
-        self._failure = error or next(
-            (p.poisoned for p in enlisted if p.poisoned is not None), None
+        self._failure = (
+            error
+            if error is not None
+            else next((p.poisoned for p in enlisted if p.poisoned is not None), None)
         )
         self._outcomes: dict[StoreKey, StoreOutcome] = {}
         self._interrupt: BaseException | None = None
@@ -721,6 +728,16 @@ class _Settlement:
             return exc
         except BaseException as exc:  # NOSONAR S5754
             self._interrupt = self._interrupt or exc
-            self._failure = self._failure or exc
+            self._failure = exc if self._failure is None else self._failure
             return exc
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class _Built:
+    """Hands out one unit of work already built."""
+
+    unit_of_work: UnitOfWork
+
+    def create(self) -> UnitOfWork:
+        return self.unit_of_work

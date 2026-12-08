@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import pickle
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any
 
 import pytest
@@ -19,6 +19,7 @@ from celery import Celery
 from celery.backends.base import BaseBackend
 from pymongo import AsyncMongoClient
 
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import (
     ForeignSessionError,
     NestedElevation,
@@ -36,6 +37,7 @@ from loom.core.stores.uow.coordinator import (
     Committed,
     InvocationOutcome,
     NonTransactional,
+    OrderedCommits,
     RolledBack,
     StoreOutcome,
     Uncertain,
@@ -54,6 +56,7 @@ from loom.testing import make
 from ._coordinator_fakes import (
     Boom,
     Effect,
+    FalsyBoom,
     Fault,
     Ledger,
     PhasedStore,
@@ -545,16 +548,16 @@ class TestUnscoped:
         assert after is scope
 
 
-class TestSingleStore:
-    def _unit_of_work(self, store: PhasedStore) -> UnitOfWork:
+class TestTransaction:
+    def _transaction(self, store: PhasedStore) -> AbstractAsyncContextManager[InvocationScope]:
         assert isinstance(store, UnitOfWork)
-        return store
+        return InvocationScope.transaction(OrderedCommits.from_unit_of_work(S0, store), Frame(S0))
 
     async def test_a_clean_block_commits_the_unit_of_work(self) -> None:
         ledger = Ledger()
         store = PhasedStore(S0, ledger)
 
-        async with InvocationScope.single_store(S0, self._unit_of_work(store)):
+        async with self._transaction(store):
             store.write("row")
 
         assert ledger.persisted[S0] == ["row"]
@@ -562,21 +565,22 @@ class TestSingleStore:
     async def test_the_unit_of_work_is_the_participant_of_its_store(self) -> None:
         store = PhasedStore(S0, Ledger())
 
-        async with InvocationScope.single_store(S0, self._unit_of_work(store)) as scope:
+        async with self._transaction(store) as scope:
             handle = scope.participants[S0].handle
 
         assert handle is not None
 
-    async def test_a_failing_block_rolls_back_and_propagates(self) -> None:
+    @pytest.mark.parametrize("error", [Boom, FalsyBoom], ids=["boom", "falsy"])
+    async def test_a_failing_block_rolls_back_and_propagates(self, error: type[Boom]) -> None:
         ledger = Ledger()
         store = PhasedStore(S0, ledger)
 
         async def fail() -> None:
-            async with InvocationScope.single_store(S0, self._unit_of_work(store)):
+            async with self._transaction(store):
                 store.write("row")
-                raise Boom("body")
+                raise error("body")
 
-        with pytest.raises(Boom, match="body"):
+        with pytest.raises(error, match="body"):
             await fail()
 
         assert ledger.calls_of(S0) == ["begin", "rollback", "close"]
@@ -585,14 +589,64 @@ class TestSingleStore:
         store = PhasedStore(S0, Ledger(), Fault("commit", Effect.RAISE))
 
         async def commit() -> None:
-            async with InvocationScope.single_store(S0, self._unit_of_work(store)):
+            async with self._transaction(store):
                 pass
 
         with pytest.raises(Boom, match="commit failed"):
             await commit()
 
+    async def test_a_commit_failure_is_raised_as_itself(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = PhasedStore(S0, Ledger())
+
+        async def exhausted() -> None:
+            raise StopAsyncIteration("commit")
+
+        monkeypatch.setattr(store, "commit", exhausted)
+
+        async def commit() -> None:
+            async with self._transaction(store):
+                pass
+
+        with pytest.raises(StopAsyncIteration, match="commit"):
+            await commit()
+
+    async def test_a_failed_entry_drains_even_when_closing_is_cancelled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ledger = Ledger()
+        first = PhasedStore(S0, ledger)
+        drained: list[bool] = []
+
+        async def cancelled() -> None:
+            raise asyncio.CancelledError
+
+        async def drain_after_failure(channel: PostCommitChannel) -> None:
+            drained.append(True)
+
+        monkeypatch.setattr(first, "close", cancelled)
+        monkeypatch.setattr(PostCommitChannel, "drain_after_failure", drain_after_failure)
+        transaction = InvocationScope.transaction(
+            ordered_commits(first, PhasedStore(S1, ledger, Fault("begin", Effect.RAISE))),
+            make(Frame, primary=S0, joined=frozenset({S1})),
+        )
+
+        with pytest.raises(asyncio.CancelledError):
+            async with transaction:
+                pass
+
+        assert drained == [True]
+
+    async def test_the_block_queues_on_a_channel_of_its_own(self) -> None:
+        async with self._transaction(PhasedStore(S0, Ledger())) as scope:
+            bound = PostCommitChannel.active_channel()
+
+        assert (bound is not None, bound is scope.post_commit) == (True, True)
+        assert PostCommitChannel.active_channel() is None
+
     async def test_the_scope_is_unpublished_afterwards(self) -> None:
-        async with InvocationScope.single_store(S0, self._unit_of_work(PhasedStore(S0, Ledger()))):
+        async with self._transaction(PhasedStore(S0, Ledger())):
             pass
 
         assert current_scope() is None

@@ -29,6 +29,13 @@ class Boom(Exception):
     """A defined failure injected by a :class:`Fault`."""
 
 
+class FalsyBoom(Boom):
+    """A :class:`Boom` that is false in a boolean context."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
 class Effect(enum.Enum):
     """What a fault does when its phase runs."""
 

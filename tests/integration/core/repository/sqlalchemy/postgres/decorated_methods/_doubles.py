@@ -35,7 +35,7 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import InvocationScope, current_scope
+from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
 from loom.stores.sqlalchemy.rls import elevate
 from loom.stores.sqlalchemy.schema import get_compiled
@@ -472,9 +472,12 @@ class Writes:
     async def enter_uow(self) -> None:
         await self.uow_owner(self.main_create)
 
-    async def enter_single_store(self) -> None:
+    async def enter_transaction(self) -> None:
         manager = self.main.session_manager
-        async with InvocationScope.single_store(manager.store, SQLAlchemyUnitOfWork(manager)):
+        async with InvocationScope.transaction(
+            OrderedCommits.from_unit_of_work(manager.store, SQLAlchemyUnitOfWork(manager)),
+            Frame(manager.store),
+        ):
             await self.main_create()
 
 

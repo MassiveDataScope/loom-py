@@ -156,7 +156,7 @@ class TestDecoratedReadRefusal:
             ("use-case", UndeclaredStoreWrite),
             ("dispatch", UndeclaredStoreWrite),
             ("unit-of-work", UnitOfWorkInsideScope),
-            ("single-store", UnitOfWorkInsideScope),
+            ("transaction", UnitOfWorkInsideScope),
         ],
         indirect=["refused_write"],
         ids=[
@@ -168,7 +168,7 @@ class TestDecoratedReadRefusal:
             "use-case",
             "dispatch",
             "unit-of-work",
-            "single-store",
+            "transaction",
         ],
     )
     async def test_refusal_precedes_write_io(

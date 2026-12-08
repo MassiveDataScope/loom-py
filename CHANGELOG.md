@@ -2,8 +2,14 @@
 
 ## 💥 Breaking
 
-- `single_store(key, unit_of_work, ...)` from `loom.core.stores.uow.alone` is now
-  `InvocationScope.single_store(key, unit_of_work, ...)`.
+- `single_store` and `loom.core.stores.uow.alone` are removed. Enter the unit of
+  work by hand (`async with uow:`), or run a block as an invocation with
+  `InvocationScope.transaction(coordinator, frame)`, the same one the executor
+  opens for a top-level writer. It refuses to open inside an open scope, binds a
+  post-commit channel of its own, and leaves the actions the outcome lets run in
+  `scope.actions_to_run` for the caller to drain. SQLAlchemy and Mongo units of
+  work derive from `TransactionalUnitOfWork` and declare `store`;
+  `OrderedCommits.from_unit_of_work(store, uow)` builds the one-store coordinator.
 - A task that outlives its use case and dispatches a job inside its own
   read-only decorated method now raises `UndeclaredStoreWrite`, as during the use case. Outside that
   method its dispatch still goes out detached.
@@ -69,8 +75,8 @@
   it reads a store its parent holds. It can still read other stores independently.
 - A decorated read that opens its own session refuses repository writes and
   post-commit job dispatch. The existing detached dispatch path still applies
-  to tasks whose inherited execution has already ended. Calling `single_store`
-  inside an open invocation raises `UnitOfWorkInsideScope`.
+  to tasks whose inherited execution has already ended. Entering a unit of work
+  by hand inside an open invocation raises `UnitOfWorkInsideScope`.
 - Custom cached queries run inline without cache lookup, storage, or miss
   coalescing while their task holds a session, including inside a decorated
   read. In the two-store PostgreSQL probe, each bypass cost two application
