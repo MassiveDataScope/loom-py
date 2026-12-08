@@ -4,8 +4,10 @@
 
 - SQLAlchemy repository methods decorated with `@with_session_scope` take
   their store's session from the current task. Passing `session=` raises
-  `TypeError` before opening a session. A standalone writer owns a unit of
-  work. An uncertain commit raises `StoresNotCommittedError` and a failed
+  `TypeError` before opening a session or accessing the cache. Introspection
+  shows the method as declared, including the injected session parameter.
+  A standalone writer owns a unit of work. An uncertain commit raises
+  `StoresNotCommittedError` and a failed
   post-commit action raises `PostCommitError`. Writes to another store require
   an execution that declared it,
   and repository calls from a child task, including `asyncio.gather`, cannot

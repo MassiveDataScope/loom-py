@@ -678,29 +678,23 @@ class CachedEnv(NamedTuple, Generic[RowT]):
     resolver: GenerationalDependencyResolver
     wrapper: CachedRepository[RowT, WidgetCreate, WidgetUpdate, Any]
 
+    @classmethod
+    def wrap(cls, repository: CountingRepository[RowT], config: CacheConfig) -> CachedEnv[RowT]:
+        """Wrap the repository over a fresh counting backend."""
+        backend = CountingCacheStore()
+        resolver = GenerationalDependencyResolver(backend)
+        wrapper: CachedRepository[RowT, WidgetCreate, WidgetUpdate, Any] = CachedRepository(
+            repository, config=config, cache=backend, dependency_resolver=resolver
+        )
+        return cls(repository, backend, resolver, wrapper)
 
-def wrap_with_cache(
-    repository: CountingRepository[RowT],
-    config: CacheConfig,
-) -> CachedEnv[RowT]:
-    """Wrap *repository* in a cached repository over a counting backend.
-
-    Args:
-        repository: Inner repository double.
-        config: Cache configuration under test.
-
-    Returns:
-        The wrapper and every double it talks to.
-    """
-    backend = CountingCacheStore()
-    resolver = GenerationalDependencyResolver(backend)
-    wrapper: CachedRepository[RowT, WidgetCreate, WidgetUpdate, Any] = CachedRepository(
-        repository,
-        config=config,
-        cache=backend,
-        dependency_resolver=resolver,
-    )
-    return CachedEnv(repository, backend, resolver, wrapper)
+    def rewrap(
+        self, repository: CountingRepository[RowT], config: CacheConfig
+    ) -> CachedRepository[RowT, WidgetCreate, WidgetUpdate, Any]:
+        """Wrap a second repository over the existing cache and generation counters."""
+        return CachedRepository(
+            repository, config=config, cache=self.backend, dependency_resolver=self.resolver
+        )
 
 
 class Stats(msgspec.Struct):
@@ -877,32 +871,6 @@ class UnmarkedOverrideRepository(OutOfGrammarReadRepository[RowT], Generic[RowT]
         """Return a mapping, uncached, so its annotation is not refused."""
         self.custom_calls["out_of_grammar"] += 1
         return {"total": len(self.storage)}
-
-
-def rewrap_with_cache(
-    env: CachedEnv[RowT],
-    repository: CountingRepository[RowT],
-    config: CacheConfig,
-) -> CachedRepository[RowT, WidgetCreate, WidgetUpdate, Any]:
-    """Wrap *repository* over the backend and resolver of an existing env.
-
-    Sharing the collaborators is what puts two deployments in front of one
-    cache: the entries the first wrapper wrote are the ones the second reads.
-
-    Args:
-        env: Environment whose backend and resolver are reused.
-        repository: Inner repository of the second wrapper.
-        config: Cache configuration under test.
-
-    Returns:
-        The second cached repository.
-    """
-    return CachedRepository(
-        repository,
-        config=config,
-        cache=env.backend,
-        dependency_resolver=env.resolver,
-    )
 
 
 @asynccontextmanager

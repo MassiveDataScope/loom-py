@@ -525,6 +525,7 @@ class ReadCache(CountingCacheStore):
     def __init__(self) -> None:
         super().__init__()
         self.lookups: list[str] = []
+        self.generations = CountingCacheStore()
 
     async def get_value(self, key: str, *, type: type[Any] | None = None) -> Any:
         self.lookups.append(key)

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 
 import pytest
 from msgspec import UNSET, UnsetType
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.authz.elevation import ReadOnlyElevation
 from loom.core.engine.compiler import UseCaseCompiler
@@ -44,15 +46,38 @@ class TestCustomCachedReads:
         call: Callable[[CacheReads], Awaitable[tuple[int, int]]],
     ) -> None:
         result = await call(cache_reads)
+        key = (
+            "decorator_audit:custom:count_with_entries:"
+            "57db4873a7fd365a95cf16276a31da80c62485035931dbf94b955d6845c8c6cd"
+            ":deps=39d456ec24236014:scope="
+        )
 
         assert (
             result,
             cache_reads.budgets(),
             cache_reads.cache.activity(),
+            cache_reads.cache.lookups,
             cache_reads.query_selects,
             len(cache_reads.b.tasks),
             cache_reads.b.tasks[0] is not asyncio.current_task(),
-        ) == ((1, 1), ((1, 1), (1, 1)), (2, 1), [(1, 1), (0, 0)], 1, True)
+        ) == ((1, 1), ((1, 1), (1, 1)), (2, 1), [key, key], [(1, 1), (0, 0)], 1, True)
+
+    @pytest.mark.parametrize("cache_prepared", [False, True], indirect=True, ids=["cold", "warm"])
+    @pytest.mark.parametrize("supplied", [AsyncSession, nullcontext], ids=["session", "none"])
+    async def test_decorated_query_refuses_an_explicit_session_before_io(
+        self,
+        cache_prepared: CacheReads,
+        supplied: Callable[[], AbstractAsyncContextManager[AsyncSession | None]],
+    ) -> None:
+        reads = cache_prepared
+        generations = reads.cache.generations
+        before = reads.budgets(), reads.cache.activity(), generations.tag_multi_get_calls
+
+        async with supplied() as session:
+            with pytest.raises(TypeError, match="^unexpected keyword argument 'session'$"):
+                await reads.cached_b.count_with_entries("query", session=session)
+
+        assert (reads.budgets(), reads.cache.activity(), generations.tag_multi_get_calls) == before
 
     @pytest.mark.parametrize("cache_prepared", [False, True], indirect=True, ids=["cold", "warm"])
     @pytest.mark.parametrize(

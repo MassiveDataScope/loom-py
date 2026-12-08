@@ -116,8 +116,11 @@ Callers ask the capability, never the backend's name.
   a thread or a task that outlives its use case.
 - A repository's own methods declare their write intent too:
   `@with_session_scope(write=...)` injects the store's session into a custom
-  method. The method joins an enlisted participant and the invocation owns
-  settlement. With no participant, a permitted write owns a single-store
+  method. `inspect.signature` shows the declared signature, including the
+  injected parameter. Call the method with its remaining arguments. Passing
+  `session=` raises `TypeError` before any session or cache access. The method
+  joins an enlisted participant and the invocation owns settlement. With no
+  participant, a permitted write owns a single-store
   unit of work. A read holds one session under a read-only frame, then
   unregisters and closes it. Nested calls in the same task find the session
   through the usual checkpoint. A child task that opens a decorated read or

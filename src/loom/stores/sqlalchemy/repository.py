@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import inspect
 import logging
-import sys
 from collections.abc import Awaitable, Callable
-from functools import partial, wraps
-from typing import Any, ClassVar, Concatenate, Generic, ParamSpec, TypeVar, cast
+from functools import wraps
+from typing import Any, ClassVar, Concatenate, Generic, ParamSpec, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +21,7 @@ from loom.core.stores.repository import (
     Updatable,
 )
 from loom.core.stores.repository.mutation import MutationEvent
+from loom.core.stores.repository.session_scope import SESSION_INJECTION_MARKER
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.mixins import (
     SQLAlchemyDeleteMixin,
@@ -31,9 +30,6 @@ from loom.stores.sqlalchemy.mixins import (
 )
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
-
-if sys.version_info >= (3, 14):
-    from annotationlib import Format
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -53,6 +49,9 @@ def with_session_scope(
     invocation permits opening a session, a writer owns a unit of work and
     commits on success. A reader holds one session until the method returns
     and refuses Loom writes during the hold.
+
+    Introspection shows the declared signature, including the injected
+    session parameter. Callers supply only the remaining arguments.
 
     Args:
         write: Whether the method writes, checked against the execution's
@@ -76,16 +75,7 @@ def with_session_scope(
             ) as session:
                 return await method(self, session, *args, **kwargs)
 
-        if sys.version_info >= (3, 14):
-            signature_of = partial(inspect.signature, annotation_format=Format.FORWARDREF)
-        else:
-            signature_of = inspect.signature
-        public = signature_of(partial(cast(Callable[..., Awaitable[R]], method), None, None))
-        receiver = next(iter(signature_of(method).parameters.values()))
-        if receiver.kind != inspect.Parameter.VAR_POSITIONAL:
-            receiver = receiver.replace(kind=inspect.Parameter.POSITIONAL_ONLY)
-            public = public.replace(parameters=(receiver, *public.parameters.values()))
-        cast(Any, wrapper).__signature__ = public
+        setattr(wrapper, SESSION_INJECTION_MARKER, True)
         return wrapper
 
     return decorate

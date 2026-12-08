@@ -46,7 +46,6 @@ from ._doubles import (
     SpyBuilder,
     _Cached,
     _EntryRepository,
-    wrap_with_cache,
 )
 
 
@@ -66,7 +65,7 @@ def scoped_repository() -> ScopedRepository:
 def scoped_cache(
     scoped_repository: ScopedRepository, cache_config: CacheConfig
 ) -> CachedEnv[AcmeCacheWidget]:
-    return wrap_with_cache(scoped_repository, cache_config)
+    return CachedEnv.wrap(scoped_repository, cache_config)
 
 
 @pytest.fixture

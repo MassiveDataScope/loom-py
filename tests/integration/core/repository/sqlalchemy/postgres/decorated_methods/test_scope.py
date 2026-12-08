@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from functools import partial
-from inspect import signature
 from typing import Any
 
 import pytest
@@ -290,24 +289,23 @@ class TestReadCleanup:
             )
 
 
-class TestDecoratedSignature:
+class TestDecoratedArguments:
     @pytest.mark.parametrize(
-        ("name", "arguments", "keywords", "parameters", "result"),
+        ("name", "arguments", "keywords", "result"),
         [
-            ("fixed", (7,), {"flag": True}, ("order_id", "flag"), (7, True)),
-            ("variadic", (7, 8), {"flag": True}, ("ids", "options"), ((7, 8), {"flag": True})),
-            ("positional", (), {"flag": True}, ("options",), {"flag": True}),
-            ("star", (7, 8), {}, ("args",), [7, 8]),
+            ("fixed", (7,), {"flag": True}, (7, True)),
+            ("variadic", (7, 8), {"flag": True}, ((7, 8), {"flag": True})),
+            ("positional", (), {"flag": True}, {"flag": True}),
+            ("star", (7, 8), {}, [7, 8]),
         ],
         ids=["fixed", "variadic", "positional-only", "pure-star"],
     )
-    async def test_public_signature_matches_calls_and_rejects_an_explicit_session(
+    async def test_arguments_reach_the_method_and_an_explicit_session_is_rejected(
         self,
         stores: Stores,
         name: str,
         arguments: tuple[int, ...],
         keywords: dict[str, bool],
-        parameters: tuple[str, ...],
         result: Any,
     ) -> None:
         primary, _ = stores
@@ -316,11 +314,8 @@ class TestDecoratedSignature:
         with pytest.raises(TypeError, match="^unexpected keyword argument 'session'$"):
             await method(*arguments, **keywords, session=None)
 
-        advertised = signature(method)
-        bound = advertised.bind(*arguments, **keywords)
         assert (
             primary.usage(),
-            tuple(advertised.parameters),
-            await method(*bound.args, **bound.kwargs),
+            await method(*arguments, **keywords),
             primary.usage(),
-        ) == (UNUSED, parameters, result, RETURNED)
+        ) == (UNUSED, result, RETURNED)

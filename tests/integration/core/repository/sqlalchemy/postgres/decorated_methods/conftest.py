@@ -167,7 +167,7 @@ async def cache_reads(
             b,
             config=make(CacheConfig, enabled=True, ttl_jitter=0.0),
             cache=cache,
-            dependency_resolver=TracedResolver(CountingCacheStore(), trace),
+            dependency_resolver=TracedResolver(cache.generations, trace),
         )
         reads = CacheReads(
             a, b, cached_b, cache, probe_a, probe_b, UseCaseExecutor(UseCaseCompiler()), trace

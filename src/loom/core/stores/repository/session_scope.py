@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
+SESSION_INJECTION_MARKER = "__loom_injects_repository_session__"
+"""Method attribute for wrappers that inject a session and refuse callers' session keyword."""
+
 
 @runtime_checkable
 class SupportsCallerScopedSession(Protocol):

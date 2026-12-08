@@ -9,10 +9,12 @@ observable the cache-aside path offers.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from operator import methodcaller
+from typing import Any
 
 import pytest
 
-from loom.core.cache import CacheConfig
+from loom.core.cache import CacheConfig, CachedRepository
 from loom.core.stores.repository import PageParams
 from loom.core.stores.repository.query import QuerySpec
 from loom.testing import make
@@ -24,62 +26,50 @@ from ._doubles import (
     WidgetCreate,
     WidgetUpdate,
     WritableRepository,
-    rewrap_with_cache,
-    wrap_with_cache,
 )
 
 ROW_A = 1
 ROW_B = 2
 LIST_TAG_KEY = "tag:widget:list"
+NEW_WIDGET = make(WidgetCreate, name="c")
+UPDATED_WIDGET = make(WidgetUpdate, name="a-updated")
 
-Write = Callable[[CachedEnv[AcmeCacheWidget]], Awaitable[object]]
-
-
-async def _create(env: CachedEnv[AcmeCacheWidget]) -> object:
-    return await env.wrapper.create(WidgetCreate(name="c"))
-
-
-async def _update(env: CachedEnv[AcmeCacheWidget]) -> object:
-    return await env.wrapper.update(ROW_A, WidgetUpdate(name="a-updated"))
-
-
-async def _delete(env: CachedEnv[AcmeCacheWidget]) -> object:
-    return await env.wrapper.delete(ROW_A)
-
+Write = Callable[
+    [CachedRepository[AcmeCacheWidget, WidgetCreate, WidgetUpdate, Any]], Awaitable[object]
+]
 
 every_write = pytest.mark.parametrize(
-    "write", [_create, _update, _delete], ids=["create", "update", "delete"]
+    "write",
+    [
+        pytest.param(methodcaller("create", NEW_WIDGET), id="create"),
+        pytest.param(methodcaller("update", ROW_A, UPDATED_WIDGET), id="update"),
+        pytest.param(methodcaller("delete", ROW_A), id="delete"),
+    ],
 )
 
 
 @pytest.fixture
 def env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-    rows = [AcmeCacheWidget(id=ROW_A, name="a"), AcmeCacheWidget(id=ROW_B, name="b")]
-    return wrap_with_cache(WritableRepository(rows, AcmeCacheWidget), cache_config)
-
-
-def _writable(env: CachedEnv[AcmeCacheWidget]) -> WritableRepository[AcmeCacheWidget]:
-    """Narrow the env's repository to the writable double the fixture built."""
-    assert isinstance(env.repository, WritableRepository)
-    return env.repository
-
-
-async def _warm_both_rows(env: CachedEnv[AcmeCacheWidget]) -> None:
-    await env.wrapper.get_by_id(ROW_A)
-    await env.wrapper.get_by_id(ROW_B)
-    assert env.repository.get_by_id_calls == 2
+    rows = [make(AcmeCacheWidget, id=ROW_A, name="a"), make(AcmeCacheWidget, id=ROW_B, name="b")]
+    return CachedEnv.wrap(WritableRepository(rows, AcmeCacheWidget), cache_config)
 
 
 class TestPerIdInvalidation:
     """AC5: a write to row A leaves the cached read of row B untouched."""
 
+    @staticmethod
+    async def _warm_both_rows(env: CachedEnv[AcmeCacheWidget]) -> None:
+        await env.wrapper.get_by_id(ROW_A)
+        await env.wrapper.get_by_id(ROW_B)
+        assert env.repository.get_by_id_calls == 2
+
     @pytest.mark.asyncio
     async def test_update_evicts_only_the_updated_row(
         self, env: CachedEnv[AcmeCacheWidget]
     ) -> None:
-        await _warm_both_rows(env)
+        await self._warm_both_rows(env)
 
-        await env.wrapper.update(ROW_A, WidgetUpdate(name="a-updated"))
+        await env.wrapper.update(ROW_A, UPDATED_WIDGET)
 
         other = await env.wrapper.get_by_id(ROW_B)
         assert other is not None
@@ -93,7 +83,7 @@ class TestPerIdInvalidation:
     async def test_delete_evicts_only_the_deleted_row(
         self, env: CachedEnv[AcmeCacheWidget]
     ) -> None:
-        await _warm_both_rows(env)
+        await self._warm_both_rows(env)
 
         assert await env.wrapper.delete(ROW_A) is True
 
@@ -111,7 +101,7 @@ class TestPerIdInvalidation:
         assert await env.wrapper.note_count(ROW_B) == 1
         assert env.repository.note_count_calls == 2
 
-        await env.wrapper.update(ROW_B, WidgetUpdate(name="bbb"))
+        await env.wrapper.update(ROW_B, make(WidgetUpdate, name="bbb"))
 
         assert await env.wrapper.note_count(ROW_A) == 1
         assert env.repository.note_count_calls == 2
@@ -133,12 +123,13 @@ class TestListsAndDependentsDie:
             await env.wrapper.list_paginated(page)
             await env.wrapper.list_with_query(query)
             await env.wrapper.all_names()
-        repository = _writable(env)
+        repository = env.repository
+        assert isinstance(repository, WritableRepository)
         assert repository.list_paginated_calls == 1
         assert repository.list_with_query_calls == 1
         assert repository.all_names_calls == 1
 
-        await write(env)
+        await write(env.wrapper)
 
         await env.wrapper.list_paginated(page)
         await env.wrapper.list_with_query(query)
@@ -152,13 +143,13 @@ class TestListsAndDependentsDie:
     async def test_dependent_parent_read_misses_after_a_write(
         self, env: CachedEnv[AcmeCacheWidget], cache_config: CacheConfig, write: Write
     ) -> None:
-        parent = ParentRepository([AcmeCacheWidget(id=7, name="p")], AcmeCacheWidget)
-        parent_wrapper = rewrap_with_cache(env, parent, cache_config)
+        parent = ParentRepository([make(AcmeCacheWidget, id=7, name="p")], AcmeCacheWidget)
+        parent_wrapper = env.rewrap(parent, cache_config)
         await parent_wrapper.get_by_id(7)
         await parent_wrapper.get_by_id(7)
         assert parent.get_by_id_calls == 1
 
-        await write(env)
+        await write(env.wrapper)
 
         await parent_wrapper.get_by_id(7)
         assert parent.get_by_id_calls == 2
@@ -171,7 +162,7 @@ class TestBumpAccounting:
     async def test_create_bumps_the_list_and_id_tags_only(
         self, env: CachedEnv[AcmeCacheWidget]
     ) -> None:
-        created = await env.wrapper.create(WidgetCreate(name="c"))
+        created = await env.wrapper.create(NEW_WIDGET)
 
         assert set(env.backend.incr_keys) == {LIST_TAG_KEY, f"tag:widget:id:{created.id}"}
         assert len(env.backend.incr_keys) == 2
@@ -181,7 +172,7 @@ class TestBumpAccounting:
         self, env: CachedEnv[AcmeCacheWidget]
     ) -> None:
         created = await env.wrapper.create_many(
-            [WidgetCreate(name="c"), WidgetCreate(name="d"), WidgetCreate(name="e")]
+            [NEW_WIDGET, make(WidgetCreate, name="d"), make(WidgetCreate, name="e")]
         )
 
         assert len(created) == 3
@@ -194,7 +185,7 @@ class TestBumpAccounting:
     async def test_update_bumps_the_list_and_id_tags_only(
         self, env: CachedEnv[AcmeCacheWidget]
     ) -> None:
-        await env.wrapper.update(ROW_A, WidgetUpdate(name="a-updated"))
+        await env.wrapper.update(ROW_A, UPDATED_WIDGET)
 
         assert sorted(env.backend.incr_keys) == [f"tag:widget:id:{ROW_A}", LIST_TAG_KEY]
 

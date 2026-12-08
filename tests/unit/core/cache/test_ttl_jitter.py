@@ -15,7 +15,7 @@ from loom.core.cache import CacheConfig
 from loom.core.stores.repository import PageParams
 from loom.testing import make
 
-from ._doubles import AcmeCacheWidget, CachedEnv, CountingRepository, wrap_with_cache
+from ._doubles import AcmeCacheWidget, CachedEnv, CountingRepository
 
 ENTITY_TTL = 100
 LIST_TTL = 50
@@ -36,7 +36,7 @@ def _config(*, jitter: float, entity_ttl: int = ENTITY_TTL) -> CacheConfig:
 
 
 def _env(*, jitter: float, entity_ttl: int = ENTITY_TTL) -> CachedEnv[AcmeCacheWidget]:
-    return wrap_with_cache(
+    return CachedEnv.wrap(
         CountingRepository(_widgets(ROW_COUNT), AcmeCacheWidget),
         _config(jitter=jitter, entity_ttl=entity_ttl),
     )
