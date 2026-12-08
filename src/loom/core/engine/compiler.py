@@ -178,7 +178,7 @@ class UseCaseCompiler:
             + len(compute_steps)
             + len(rule_steps)
         )
-        _log.info(
+        _log.debug(
             CompilerEvent.USE_CASE_COMPILED,
             extra={
                 LogField.USE_CASE: uc_name,
