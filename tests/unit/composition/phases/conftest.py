@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, fields
 
 import pytest
 
-from loom.composition import Application, Project
+from loom.composition import Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
+from loom.core.di.graph import DependencyGraph, GraphAnalysis
 from loom.core.stores.repository import Listable
 from loom.testing.overrides import Override
 from tests.helpers.composition import Serving, composition_project, executors, fixture_project
@@ -22,6 +24,56 @@ Module = Callable[[LoomContainer], None]
 
 class ListingRepository(Listable[AcmeRecord]):
     """A listing port double used only to observe wiring."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class RecordingRecipe(Recipe):
+    analyses: list[GraphAnalysis]
+
+    def analysed(self, graph: DependencyGraph) -> GraphAnalysis:
+        analysis = super().analysed(graph)
+        self.analyses.append(analysis)
+        return analysis
+
+
+class RecordingRuntime:
+    def __init__(self, runtime: Serving, analyses: list[GraphAnalysis]) -> None:
+        self._runtime = runtime
+        self._analyses = analyses
+
+    def recipe(self, project: Project) -> Recipe:
+        recipe = self._runtime.recipe(project)
+        return RecordingRecipe(
+            analyses=self._analyses,
+            **{field.name: getattr(recipe, field.name) for field in fields(recipe)},
+        )
+
+    def mount(self, application: Application) -> Application:
+        return self._runtime.mount(application)
+
+
+@pytest.fixture
+def analyses() -> list[GraphAnalysis]:
+    return []
+
+
+@pytest.fixture
+def recording_runtime(analyses: list[GraphAnalysis]) -> Callable[[Serving], RecordingRuntime]:
+    def observe(runtime: Serving) -> RecordingRuntime:
+        return RecordingRuntime(runtime, analyses)
+
+    return observe
+
+
+@pytest.fixture
+def binds() -> Callable[[type, type], Module]:
+    def binding(key: type, provider: type) -> Module:
+        def install(container: LoomContainer) -> None:
+            container.register(key, provider)
+
+        return install
+
+    return binding
 
 
 @pytest.fixture

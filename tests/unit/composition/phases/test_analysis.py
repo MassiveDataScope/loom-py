@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import pytest
 
-from loom.composition import Project, Recipe
+from loom.composition import Project, Recipe, Runtime
 from loom.core.bootstrap import BootstrapError
 from loom.core.di.container import LoomContainer
 from loom.core.di.errors import DependencyUnresolvable
@@ -85,13 +85,6 @@ class _WithCallbacks(Serving):
         return replace(recipe, discovered=recipe.discovered.with_changes(callbacks=self.callbacks))
 
 
-def _binds(key: type, provider: type) -> Any:
-    def module(container: LoomContainer) -> None:
-        container.register(key, provider)
-
-    return module
-
-
 class AcmeListsRecords(UseCase[AcmeRecord, int, Listable[AcmeRecord]]):
     """Declares its main repository as listable."""
 
@@ -99,34 +92,27 @@ class AcmeListsRecords(UseCase[AcmeRecord, int, Listable[AcmeRecord]]):
         return 0
 
 
-@pytest.fixture
-def analyses(monkeypatch: pytest.MonkeyPatch) -> list[GraphAnalysis]:
-    """Every analysis the composition makes, in order."""
-    made: list[GraphAnalysis] = []
-    analysed = Recipe.analysed
-
-    def recording(recipe: Recipe, graph: Any) -> GraphAnalysis:
-        made.append(analysed(recipe, graph))
-        return made[-1]
-
-    monkeypatch.setattr(Recipe, "analysed", recording)
-    return made
-
-
 class TestRegistrationAnalysis:
     def test_the_roots_are_the_use_cases_jobs_and_callbacks(
-        self, project: Project, analyses: list[GraphAnalysis]
+        self,
+        project: Project,
+        analyses: list[GraphAnalysis],
+        recording_runtime: Callable[[Serving], Runtime[object]],
+        binds: Callable[[type, type], Callable[[LoomContainer], None]],
     ) -> None:
-        application = project.compose(
-            _WithCallbacks(
-                AcmeAuditCallback,
-                overrides=(_binds(AcmeCallbackTrail, AcmeCallbackTrail),),
-            ),
+        adapter = _WithCallbacks(
+            AcmeAuditCallback,
+            overrides=(binds(AcmeCallbackTrail, AcmeCallbackTrail),),
         )
+        application = project.compose(recording_runtime(adapter))
 
         (analysis,) = analyses
-        assert analysis.roots == tuple(map(ClassNode, (AcmePing, AcmeJob, AcmeAuditCallback)))
-        assert KeyNode(AcmeCallbackTrail) in analysis.reachable
+        assert analysis.roots == (
+            ClassNode(AcmePing),
+            ClassNode(AcmeJob),
+            ClassNode(AcmeAuditCallback),
+        )
+        assert make(KeyNode, key=AcmeCallbackTrail) in analysis.reachable
         assert application.kernel.compiler.get_plan(cast(Any, AcmeAuditCallback)) is None
 
     def test_a_callback_is_refused_like_any_root(self, project: Project) -> None:
@@ -191,8 +177,9 @@ class TestRegistrationAnalysis:
     def test_an_unresolvable_parameter_of_a_reached_binding_is_refused(
         self,
         project: Project,
+        binds: Callable[[type, type], Callable[[LoomContainer], None]],
     ) -> None:
-        modules = (_binds(AcmeNamedTrail, AcmeNamedTrail),)
+        modules = (binds(AcmeNamedTrail, AcmeNamedTrail),)
         adapter = _WithCallbacks(AcmeAuditNames, overrides=modules)
 
         with pytest.raises(BootstrapError, match="AcmeNamedTrail: names: tuple") as caught:
@@ -203,8 +190,9 @@ class TestRegistrationAnalysis:
     def test_a_lenient_recipe_only_warns_of_an_unresolvable_parameter_of_a_binding(
         self,
         project: Project,
+        binds: Callable[[type, type], Callable[[LoomContainer], None]],
     ) -> None:
-        modules = (_binds(AcmeNamedTrail, AcmeNamedTrail),)
+        modules = (binds(AcmeNamedTrail, AcmeNamedTrail),)
         adapter = _WithCallbacks(AcmeAuditNames, lenient=True, overrides=modules)
 
         with pytest.warns(DependencyUnresolvable, match="AcmeNamedTrail -> names"):
@@ -235,15 +223,22 @@ class TestMainRepositoryContract:
             project_without_store.compose(adapter)
 
     def test_a_use_case_reaches_its_main_repository_through_one_edge(
-        self, project: Project
+        self,
+        project: Project,
+        analyses: list[GraphAnalysis],
+        recording_runtime: Callable[[Serving], Runtime[object]],
     ) -> None:
         adapter = Serving(AcmeRecord, use_cases=(AcmeListsRecords,))
-        application = project.compose(adapter)
-        graph = application.kernel.factory.graph
-        (root,) = adapter.recipe(project).analysed(graph).roots
+        application = project.compose(recording_runtime(adapter))
+
+        (analysis,) = analyses
         repository = make(KeyNode, key=make(RepositoryToken, model=AcmeRecord))
 
-        assert graph.edges(root) == (make(Edge, target=repository, name="main_repo"),)
+        assert analysis.graph.edges(ClassNode(AcmeListsRecords)) == (
+            make(Edge, target=repository, name="main_repo"),
+        )
+        assert repository in analysis.reachable
+        assert analysis.graph is application.kernel.factory.graph
 
     def test_a_repository_override_serves_the_contract_in_strict_composition(
         self, project: Project, listing_repository: Listable[AcmeRecord]

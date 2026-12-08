@@ -6,25 +6,16 @@ from typing import Any
 
 import pytest
 
-from loom.core.di.compiler import SupplierCompiler
 from loom.core.di.container import LoomContainer
 from loom.core.di.graph import DependencyGraphError
 from loom.core.di.scope import Scope
-from loom.core.model import LoomStruct
 from loom.core.stores.repository import Listable
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.errors import UnservedModelError
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from tests.unit.core.doubles import AcmeClock
-
-
-class AcmeItem(LoomStruct):
-    id: int
-
-
-class AcmeItemRepo:
-    pass
+from tests.unit.core.use_case.doubles import AcmeItem, AcmeItemRepo, RecordingPlanContainer
 
 
 class AcmeTick:
@@ -39,28 +30,21 @@ class AcmeListItems(UseCase[AcmeItem, str, Listable[AcmeItem]]):
 
 class TestConstructionVerify:
     def test_no_build_compiles_after_verify(
-        self, monkeypatch: pytest.MonkeyPatch, mapped_repository: LoomContainer
+        self, mapped_repository: RecordingPlanContainer
     ) -> None:
         mapped_repository.register(AcmeClock, AcmeClock, scope=Scope.APPLICATION)
         mapped_repository.register_alias(Listable[AcmeItem], AcmeItemRepo)
         factory = UseCaseFactory(mapped_repository)
         factory.register(AcmeTick)
         factory.register(AcmeListItems)
-        compiles: list[type[Any]] = []
-        plan = SupplierCompiler.plan
-
-        def counting(compiler: SupplierCompiler, cls: type[Any]) -> Any:
-            compiles.append(cls)
-            return plan(compiler, cls)
-
-        monkeypatch.setattr(SupplierCompiler, "plan", counting)
 
         factory.verify()
+        verified = mapped_repository.plan_cache.lookups.copy()
         for _ in range(3):
             factory.build(AcmeTick)
             factory.build(AcmeListItems)
 
-        assert compiles == [AcmeTick, AcmeListItems]
+        assert verified == [AcmeTick, AcmeListItems] == mapped_repository.plan_cache.lookups
 
     def test_verify_names_the_path_to_a_missing_key(self) -> None:
         factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
