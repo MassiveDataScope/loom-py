@@ -37,18 +37,13 @@ class AcmeListItems(UseCase[AcmeItem, str, Listable[AcmeItem]]):
         return "ok"
 
 
-def _container() -> LoomContainer:
-    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    container.register(AcmeClock, AcmeClock, scope=Scope.APPLICATION)
-    container.register(AcmeItemRepo, AcmeItemRepo, scope=Scope.APPLICATION)
-    container.register_repo(AcmeItem, AcmeItemRepo)
-    container.register(Listable[AcmeItem], AcmeItemRepo, scope=Scope.APPLICATION)
-    return container
-
-
 class TestConstructionVerify:
-    def test_no_build_compiles_after_verify(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        factory = UseCaseFactory(_container())
+    def test_no_build_compiles_after_verify(
+        self, monkeypatch: pytest.MonkeyPatch, mapped_repository: LoomContainer
+    ) -> None:
+        mapped_repository.register(AcmeClock, AcmeClock, scope=Scope.APPLICATION)
+        mapped_repository.register_alias(Listable[AcmeItem], AcmeItemRepo)
+        factory = UseCaseFactory(mapped_repository)
         factory.register(AcmeTick)
         factory.register(AcmeListItems)
         compiles: list[type[Any]] = []
@@ -76,19 +71,18 @@ class TestConstructionVerify:
 
         assert str(caught.value) == "AcmeTick -> clock: AcmeClock: no binding is registered for it"
 
-    def test_verify_names_a_main_repository_lacking_its_capability(self) -> None:
-        container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        container.register(AcmeItemRepo, AcmeItemRepo, scope=Scope.APPLICATION)
-        container.register_repo(AcmeItem, AcmeItemRepo)
-        factory = UseCaseFactory(container)
+    def test_verify_names_a_main_repository_lacking_its_capability(
+        self, mapped_repository: LoomContainer
+    ) -> None:
+        factory = UseCaseFactory(mapped_repository)
         factory.register(AcmeListItems)
 
-        with pytest.raises(DependencyGraphError) as caught:
+        with pytest.raises(
+            DependencyGraphError,
+            match=r"^AcmeListItems: main_repo: Listable\[AcmeItem\] "
+            r"is not served by the repository of AcmeItem$",
+        ):
             factory.verify()
-
-        assert str(caught.value) == (
-            "AcmeListItems -> main_repo: Listable[AcmeItem]: no binding is registered for it"
-        )
 
     def test_verify_refuses_an_unmapped_main_repository_before_compiling(self) -> None:
         factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
@@ -97,11 +91,9 @@ class TestConstructionVerify:
         with pytest.raises(UnservedModelError):
             factory.verify()
 
-    def test_a_main_repository_lacking_its_capability_still_builds_unverified(self) -> None:
-        container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        container.register(AcmeItemRepo, AcmeItemRepo, scope=Scope.APPLICATION)
-        container.register_repo(AcmeItem, AcmeItemRepo)
-
-        built = UseCaseFactory(container).build(AcmeListItems)
+    def test_a_main_repository_lacking_its_capability_still_builds_unverified(
+        self, mapped_repository: LoomContainer
+    ) -> None:
+        built = UseCaseFactory(mapped_repository).build(AcmeListItems)
 
         assert isinstance(built.main_repo, AcmeItemRepo)

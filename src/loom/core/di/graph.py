@@ -243,6 +243,24 @@ def _refuse_ungranted_kind(node: Node, path: DependencyPath, graph: DependencyGr
     return None
 
 
+def _refuse_unserved_contract(
+    node: Node, path: DependencyPath, graph: DependencyGraph
+) -> str | None:
+    """A mapped main repository does not serve the constructor's declared contract."""
+    for name, dependency in graph.constructor(node):
+        match dependency:
+            case RepoDependency(model, contract) if (
+                contract is not None
+                and graph.repository(model) is not None
+                and not graph.repository_serves(model, contract)
+            ):
+                return (
+                    f"{name}: {describe_key(contract)} is not served by "
+                    f"the repository of {model.__qualname__}"
+                )
+    return None
+
+
 _CONSTRUCTION_REFUSALS: tuple[Refusal, ...] = (
     _refuse_cycle,
     _refuse_captive,
@@ -256,13 +274,18 @@ LENIENT_REFUSALS: tuple[Refusal, ...] = (*_CONSTRUCTION_REFUSALS, _refuse_unreso
 UNREACHED_REFUSALS: tuple[Refusal, ...] = (*_CONSTRUCTION_REFUSALS, _refuse_ungranted_kind)
 """Why seal leaves unbuilt a singleton no root reaches: a construction refusal, or a kind."""
 
-BINDING_REFUSALS: tuple[Refusal, ...] = (_refuse_missing_binding, _refuse_cycle)
-"""A key with no binding, a main repository's capability included, or a cycle."""
+BINDING_REFUSALS: tuple[Refusal, ...] = (
+    _refuse_missing_binding,
+    _refuse_cycle,
+    _refuse_unserved_contract,
+)
+"""Missing bindings, construction cycles and unserved main-repository contracts."""
 
 REFUSALS: tuple[Refusal, ...] = (
     _refuse_missing_binding,
     *_CONSTRUCTION_REFUSALS,
     _refuse_unresolvable,
+    _refuse_unserved_contract,
 )
 """The structural refusals, in the order they win; unresolvable parameters on every class."""
 
@@ -363,6 +386,16 @@ class DependencyGraph:
         """The key *model*'s repository is mapped to; ``None`` when no mapping is."""
         return self._repo_bindings.get(model)
 
+    def is_alias_of(self, key: object, target: object) -> bool:
+        """Return whether *key* aliases *target* directly."""
+        binding = self.binding(key)
+        return binding is not None and binding.target == target
+
+    def repository_serves(self, model: type[Any], contract: object) -> bool:
+        """Return whether *contract* aliases the mapped repository of *model*."""
+        repository = self.repository(model)
+        return repository is not None and self.is_alias_of(contract, repository)
+
     def held_by_singleton(self, path: DependencyPath) -> bool:
         """Whether an ``APPLICATION`` binding holds the end of *path*; a call edge stops the search.
 
@@ -435,12 +468,10 @@ class DependencyGraph:
             match dependency:
                 case KeyDependency(key):
                     yield Edge(KeyNode(key), name)
-                case RepoDependency(model, contract):
+                case RepoDependency(model):
                     repository = self.repository(model)
                     if repository is not None:
                         yield Edge(KeyNode(repository), name)
-                    if contract is not None:
-                        yield Edge(KeyNode(contract), name)
                 case ExecutionBinding(kind=kind, annotation=annotation):
                     calls = kind.called_classes(annotation)
                     yield from (Edge(ClassNode(cls), name, True) for cls in calls)

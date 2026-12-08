@@ -409,7 +409,7 @@ class TestUseCaseFactoryMainRepository:
         assert "main_repo" in message
         assert "Listable[AcmeProduct]" in message
 
-    def test_verify_accepts_a_mapped_repository_registered_under_the_declared_capability(
+    def test_verify_rejects_an_independently_bound_main_repository_capability(
         self,
     ) -> None:
         container = _container_mapping_product_to(FakeProductRepo)
@@ -417,7 +417,12 @@ class TestUseCaseFactoryMainRepository:
         factory = UseCaseFactory(container)
         factory.register(ListProductsUseCase)
 
-        factory.verify()
+        with pytest.raises(
+            ResolutionError,
+            match=r"^ListProductsUseCase: main_repo: Listable\[AcmeProduct\] is not served "
+            r"by the repository of AcmeProduct$",
+        ):
+            factory.verify()
 
     def test_build_with_a_capability_contract_still_resolves_through_the_repo_mapping(self) -> None:
         repo = FakeProductRepo()

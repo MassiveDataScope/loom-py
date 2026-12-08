@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, cast
 
@@ -14,7 +15,10 @@ from loom.core.di.errors import DependencyUnresolvable
 from loom.core.di.graph import ClassNode, DependencyGraphError, Edge, GraphAnalysis, KeyNode
 from loom.core.job.callback import JobCallback
 from loom.core.stores.repository import Listable, RepoFor
+from loom.core.stores.repository.registry import RepositoryToken
 from loom.core.use_case import UnservedModelError, UseCase
+from loom.testing import make
+from loom.testing.overrides import Override
 from tests.helpers.composition import Serving
 from tests.unit.composition.phases.components import (
     AcmeJob,
@@ -206,18 +210,47 @@ class TestRegistrationAnalysis:
         with pytest.warns(DependencyUnresolvable, match="AcmeNamedTrail -> names"):
             project.compose(adapter)
 
-    def test_a_use_case_reaches_its_main_repository_and_capability(
-        self, project: Project, analyses: list[GraphAnalysis]
-    ) -> None:
-        application = project.compose(Serving(AcmeRecord, use_cases=(AcmeListsRecords,)))
 
-        (analysis,) = analyses
-        kernel = application.kernel
-        container = kernel.container
-        repository = KeyNode(container._repo_bindings[AcmeRecord])  # noqa: SLF001 - the mapped key
-        assert set(analysis.graph.edges(ClassNode(AcmeListsRecords))) == {
-            Edge(repository, "main_repo"),
-            Edge(KeyNode(Listable[AcmeRecord]), "main_repo"),
-        }
-        assert {repository, KeyNode(Listable[AcmeRecord])} <= analysis.reachable
-        assert analysis.graph is kernel.factory.graph
+class TestMainRepositoryContract:
+    def test_strict_composition_reports_an_unmapped_model_first(
+        self, project_without_store: Project
+    ) -> None:
+        adapter = Serving(AcmeRecord, use_cases=(AcmeListsRecords,))
+
+        with pytest.raises(UnservedModelError, match="AcmeListsRecords injects main_repo"):
+            project_without_store.compose(adapter)
+
+    def test_strict_composition_refuses_an_unserved_main_repository_contract(
+        self,
+        project_without_store: Project,
+        unserved_repository: tuple[Callable[[LoomContainer], None], ...],
+    ) -> None:
+        adapter = Serving(AcmeRecord, use_cases=(AcmeListsRecords,), overrides=unserved_repository)
+
+        with pytest.raises(
+            BootstrapError,
+            match=r"^Bootstrap failed: AcmeListsRecords: main_repo: Listable\[AcmeRecord\] "
+            r"is not served by the repository of AcmeRecord$",
+        ):
+            project_without_store.compose(adapter)
+
+    def test_a_use_case_reaches_its_main_repository_through_one_edge(
+        self, project: Project
+    ) -> None:
+        adapter = Serving(AcmeRecord, use_cases=(AcmeListsRecords,))
+        application = project.compose(adapter)
+        graph = application.kernel.factory.graph
+        (root,) = adapter.recipe(project).analysed(graph).roots
+        repository = make(KeyNode, key=make(RepositoryToken, model=AcmeRecord))
+
+        assert graph.edges(root) == (make(Edge, target=repository, name="main_repo"),)
+
+    def test_a_repository_override_serves_the_contract_in_strict_composition(
+        self, project: Project, listing_repository: Listable[AcmeRecord]
+    ) -> None:
+        override = Override.repository(AcmeRecord, listing_repository)
+        adapter = Serving(AcmeRecord, use_cases=(AcmeListsRecords,), overrides=(override.install,))
+
+        application = project.compose(adapter)
+
+        assert application.kernel.container.resolve(Listable[AcmeRecord]) is listing_repository
