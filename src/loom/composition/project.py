@@ -97,20 +97,12 @@ class Project:
         return cls.from_loaded(loaded, code_path=code_path)
 
     @classmethod
-    def from_loaded(
-        cls,
-        loaded: LoadedConfig,
-        *,
-        code_path: str | None = None,
-        observability: Observability | None = None,
-    ) -> Project:
+    def from_loaded(cls, loaded: LoadedConfig, *, code_path: str | None = None) -> Project:
         """The project start-up composes from *loaded*: placeholders resolve as they are read.
 
         Args:
-            loaded: The loaded configuration.
+            loaded: Configuration, environment and configuration root, as loaded.
             code_path: See :func:`~loom.composition.create_app`.
-            observability: Replaces the observability ``observability`` declares,
-                which is still read and checked.
 
         Raises:
             ConfigError: When the configuration is incomplete or invalid.
@@ -119,13 +111,12 @@ class Project:
             ConfigSection.OBSERVABILITY, ObservabilityConfig, ObservabilityConfig()
         )
         app_cfg = AppConfig.from_config(loaded.config)
-        if observability is None:
-            observability = Observability.from_config(
-                observability_config,
-                environment=loaded.environment,
-                service_name=app_cfg.name,
-                service_version=app_cfg.version,
-            )
+        observability = Observability.from_config(
+            observability_config,
+            environment=loaded.environment,
+            service_name=app_cfg.name,
+            service_version=app_cfg.version,
+        )
         return cls(
             config=loaded.config,
             environment=loaded.environment,

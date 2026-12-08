@@ -131,7 +131,7 @@ class CheckedProject:
         )
 
     def startup_project(self) -> Project:
-        """The :class:`Project` start-up composes from this configuration, with nothing observed.
+        """The :class:`Project` start-up composes from this configuration, observability included.
 
         Placeholders resolve as they are read, so composing it needs the
         deployment's credentials.
@@ -142,7 +142,7 @@ class CheckedProject:
         loaded = LoadedConfig(
             config=self.config, environment=self.environment, config_root=self.config_root
         )
-        return Project.from_loaded(loaded, observability=Observability.noop())
+        return Project.from_loaded(loaded)
 
     @property
     def discovered(self) -> AppComponents:

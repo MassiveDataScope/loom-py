@@ -56,10 +56,11 @@ def verify(
 ) -> None:
     """Compose each function of lambda.functions as at start-up, and serve nothing.
 
-    Loads the project as a function loads it, with nothing observed, resolving
+    Loads the project as a function loads it, observability included, resolving
     the placeholders the functions read, so it needs the credentials of the
-    deployment. Exits 1 on the first function that does not compose, naming
-    it. An unknown *function* is refused before anything resolves.
+    deployment; the application's log records go where its logging sends them.
+    Exits 1 on the first function that does not compose, naming it. An unknown
+    *function* is refused before anything resolves.
     """
     try:
         checked = _passing_deploy_checks(config, env, skip)
