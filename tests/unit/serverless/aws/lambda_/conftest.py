@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -19,6 +20,8 @@ from loom.core.stores.uow.coordinator import InvocationOutcome, Uncertain
 from loom.core.stores.uow.scope import invocation_error
 from loom.core.tracing import get_trace_id
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
+from loom.serverless.aws.lambda_.functions import EventTrigger
+from loom.serverless.aws.lambda_.handler import _EventReader
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
 from tests.helpers.loops import event_loops
@@ -132,3 +135,17 @@ def handler(built: tuple[LambdaRuntime, Application, list[str]]) -> Iterator[Lam
 @pytest.fixture
 def record(probe: tuple[type[Job[None]], Probe]) -> RecordFactory:
     return partial(make_record, job_name=probe[0].__qualname__)
+
+
+@pytest.fixture
+def event_attributes() -> Callable[[EventTrigger, dict[str, Any]], dict[str, str]]:
+    """Read the identity attributes of a single event envelope."""
+
+    def read(trigger: EventTrigger, event: dict[str, Any]) -> dict[str, str]:
+        read = _EventReader("importer", trigger)
+        ((envelope, _),) = read(event)
+        assert envelope.identity is not None
+        assert envelope.identity["subject"] == "svc:importer"
+        return dict(envelope.identity.get("attributes") or {})
+
+    return read

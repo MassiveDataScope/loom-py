@@ -38,7 +38,7 @@ from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi.auto import create_app
-from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
@@ -379,12 +379,8 @@ def _lookup_client() -> TestClient:
     factory.register(_LookupByName)
     app = FastAPI()
     register_error_handlers(app)
-    mount_interfaces(
-        app,
-        RestInterfaceCompiler(compiler, defaults=RestApiDefaults()).compile(_LookupInterface),
-        factory,
-        UseCaseExecutor(compiler),
-        observability=Observability.noop(),
+    FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
+        RestInterfaceCompiler(compiler, defaults=RestApiDefaults()).compile(_LookupInterface)
     )
     return TestClient(app, raise_server_exceptions=False)
 

@@ -8,7 +8,7 @@ It is intentionally kept thin — route validation happens during
 :class:`~loom.rest.compiler.RestInterfaceCompiler` compilation, the cursor-key
 check in :meth:`CompiledApi.from_kernel` (both fail-fast at startup; a route that merely lets
 callers choose cursor pages is refused per request without a key), and all request
-handling is delegated to :func:`~loom.rest.fastapi.router.mount_interfaces`.
+handling is delegated to :meth:`~loom.rest.fastapi.router.FastAPIRouter.mount`.
 
 An application normally gets it through :func:`~loom.composition.create_app`,
 which composes the kernel from configuration. Directly::
@@ -50,7 +50,7 @@ from loom.rest.compiler import (
     RouteSources,
 )
 from loom.rest.fastapi._errors import register_error_handlers
-from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestApiDefaults
 
 _MiddlewareClass = Any
@@ -126,12 +126,8 @@ class CompiledApi:
         for mw_class in middleware:
             app.add_middleware(mw_class)
 
-        component_registry = mount_interfaces(
-            app,
-            self.routes,
-            self.factory,
-            self.executor,
-            observability=runtime,
+        component_registry = FastAPIRouter(app, self.factory, self.executor, runtime).mount(
+            self.routes
         )
         if component_registry:
             self._register_openapi_components(app, component_registry)

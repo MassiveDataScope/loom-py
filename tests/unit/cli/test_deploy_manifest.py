@@ -534,11 +534,11 @@ class TestDefaultConfigDirectory:
         monkeypatch.chdir(tmp_path)
         roots: list[Path] = []
 
-        def build(project: Any, function: Any = None) -> dict[str, Any]:
+        def build(cls: type, project: Any, function: Any = None) -> dict[str, Any]:
             roots.append(project.config_root)
             return {}
 
-        monkeypatch.setattr("loom.cli.deploy.build_manifest", build)
+        monkeypatch.setattr("loom.cli.deploy.DeployManifest.from_project", classmethod(build))
 
         result = runner.invoke(app, ["deploy", "manifest", "--skip", "app.rest"])
 

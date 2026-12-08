@@ -6,6 +6,7 @@ keeping runtime execution transport-agnostic.
 
 from __future__ import annotations
 
+import inspect
 from http import HTTPStatus
 from typing import Any, get_type_hints
 
@@ -16,7 +17,7 @@ from loom.core.engine.plan import ExecutionPlan
 from loom.core.model import pydantic_type
 from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF
 from loom.core.model.inference import Annotation
-from loom.core.stores.repository.query import PaginationMode, QuerySpec
+from loom.core.stores.repository.query import QuerySpec
 from loom.rest.compiler import CompiledRoute, QueryField
 from loom.rest.constants import LOCATION_HEADER, QueryParam
 
@@ -51,288 +52,256 @@ _DISCRIMINATOR = "discriminator"
 _MAPPING = "mapping"
 
 
-def build_request_body_schema(
-    compiled_route: CompiledRoute,
-    component_registry: dict[str, JsonSchema] | None = None,
-) -> JsonSchema | None:
-    """Return OpenAPI ``requestBody`` schema for the route, if it has Input().
+class RouteOpenAPI:
+    """Bind one compiled route to OpenAPI, sharing components across routes."""
 
-    Args:
-        compiled_route: Fully resolved route from ``RestInterfaceCompiler``.
-        component_registry: Optional mutable dict that accumulates shared
-            component schemas. When provided, nested ``$defs`` are extracted
-            as ``#/components/schemas/`` entries.
+    def __init__(
+        self, route: CompiledRoute, components: dict[str, JsonSchema] | None = None
+    ) -> None:
+        self._route = route
+        self._schemas = _SchemaComponents(components)
 
-    Returns:
-        OpenAPI ``requestBody`` fragment, or ``None`` when the route has no
-        ``Input()`` binding.
-    """
-    plan = _get_execution_plan(compiled_route)
-    if plan is None or plan.input_binding is None:
-        return None
+    def summary_and_description(self) -> tuple[str | None, str | None]:
+        """Resolve OpenAPI summary/description from route metadata or UseCase docs."""
+        summary = self._route.route.summary.strip()
+        description = self._route.route.description.strip()
+        if summary or description:
+            return summary or None, description or None
 
-    request_schema = _command_request_schema(plan.input_binding.command_type, component_registry)
-    if request_schema is None:
-        return None
+        uc_doc = inspect.getdoc(self._route.route.use_case) or ""
+        cleaned_lines = tuple(line.strip() for line in uc_doc.splitlines() if line.strip())
+        if not cleaned_lines:
+            return None, None
 
-    return {
-        "required": True,
-        "content": {
-            "application/json": {
-                "schema": request_schema,
+        auto_summary, *rest = cleaned_lines
+        auto_description = "\n".join(rest) if rest else None
+        return auto_summary, auto_description
+
+    def request_body(self) -> JsonSchema | None:
+        """Return the input body schema when the use case has a resolvable Input() binding."""
+        plan = getattr(self._route.route.use_case, "__execution_plan__", None)
+        if not isinstance(plan, ExecutionPlan) or plan.input_binding is None:
+            return None
+
+        request_schema = self._schemas.command_request(plan.input_binding.command_type)
+        if request_schema is None:
+            return None
+
+        return {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": request_schema,
+                }
+            },
+        }
+
+    def success_responses(self) -> dict[int | str, JsonSchema]:
+        """Return schemas by status, including 201 when the use case may return Created."""
+        responses: dict[int | str, JsonSchema] = {}
+        success = self._response_entry(self._route.result_type)
+        if success is not None:
+            responses[self._route.route.status_code] = success
+        if self._route.created_type is not None:
+            created = self._response_entry(self._route.created_type)
+            if created is not None:
+                responses[HTTPStatus.CREATED.value] = {
+                    **created,
+                    "headers": _LOCATION_HEADER_SCHEMA,
+                }
+        return responses
+
+    def query_parameters(self) -> list[JsonSchema]:
+        """Return QuerySpec or declared Query() parameters, plus profile when exposed."""
+        use_case_type = self._route.route.use_case
+        hints = get_type_hints(use_case_type.execute)
+        params: list[JsonSchema] = []
+
+        if any(Annotation(annotation).admits(QuerySpec) for annotation in hints.values()):
+            params.extend(self._query_spec_parameters())
+
+        params.extend(self._declared_query_parameter(field) for field in self._route.query_fields)
+
+        if has_profile_parameter(hints) and self._route.effective_expose_profile:
+            profile_param: JsonSchema = {
+                _PARAM_NAME: QueryParam.PROFILE,
+                _PARAM_IN: _PARAM_IN_QUERY,
+                _PARAM_REQUIRED: False,
+                _PARAM_SCHEMA: {"type": "string"},
+                _PARAM_DESCRIPTION: "Projection profile used by repository mappings.",
             }
-        },
-    }
+            allowed = self._route.effective_allowed_profiles
+            if allowed:
+                profile_param[_PARAM_SCHEMA]["enum"] = list(allowed)
+            params.append(profile_param)
+
+        return params
+
+    def _declared_query_parameter(self, field: QueryField) -> JsonSchema:
+        schema = {key: value for key, value in field.schema.items() if key != "title"}
+        description = schema.pop(_PARAM_DESCRIPTION, None)
+        parameter: JsonSchema = {
+            _PARAM_NAME: field.name,
+            _PARAM_IN: _PARAM_IN_QUERY,
+            _PARAM_REQUIRED: field.required,
+            _PARAM_SCHEMA: self._schemas.register(schema),
+        }
+        if description is not None:
+            parameter[_PARAM_DESCRIPTION] = description
+        return parameter
+
+    def _query_spec_parameters(self) -> list[JsonSchema]:
+        mode_values = [mode.value for mode in self._route.accepted_pagination_modes]
+        return [
+            {
+                _PARAM_NAME: QueryParam.PAGE,
+                _PARAM_IN: _PARAM_IN_QUERY,
+                _PARAM_REQUIRED: False,
+                _PARAM_SCHEMA: {"type": "integer", "minimum": 1, "default": 1},
+                _PARAM_DESCRIPTION: "Offset page number.",
+            },
+            {
+                _PARAM_NAME: QueryParam.LIMIT,
+                _PARAM_IN: _PARAM_IN_QUERY,
+                _PARAM_REQUIRED: False,
+                _PARAM_SCHEMA: {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": self._route.effective_max_limit,
+                    "default": self._route.default_limit,
+                },
+                _PARAM_DESCRIPTION: "Maximum rows per page.",
+            },
+            {
+                _PARAM_NAME: QueryParam.PAGINATION,
+                _PARAM_IN: _PARAM_IN_QUERY,
+                _PARAM_REQUIRED: False,
+                _PARAM_SCHEMA: {
+                    "type": "string",
+                    "enum": mode_values,
+                    "default": self._route.effective_pagination_mode.value,
+                },
+                _PARAM_DESCRIPTION: "Pagination strategy.",
+            },
+            {
+                _PARAM_NAME: QueryParam.AFTER,
+                _PARAM_IN: _PARAM_IN_QUERY,
+                _PARAM_REQUIRED: False,
+                _PARAM_SCHEMA: {"type": "string"},
+                _PARAM_DESCRIPTION: "Cursor token for cursor pagination.",
+            },
+            {
+                _PARAM_NAME: QueryParam.CURSOR,
+                _PARAM_IN: _PARAM_IN_QUERY,
+                _PARAM_REQUIRED: False,
+                _PARAM_SCHEMA: {"type": "string"},
+                _PARAM_DESCRIPTION: "Alias for 'after'.",
+            },
+            {
+                _PARAM_NAME: QueryParam.SORT,
+                _PARAM_IN: _PARAM_IN_QUERY,
+                _PARAM_REQUIRED: False,
+                _PARAM_SCHEMA: {"type": "string"},
+                _PARAM_DESCRIPTION: "Field used for ordering.",
+            },
+            {
+                _PARAM_NAME: QueryParam.DIRECTION,
+                _PARAM_IN: _PARAM_IN_QUERY,
+                _PARAM_REQUIRED: False,
+                _PARAM_SCHEMA: {"type": "string", "enum": ["ASC", "DESC"], "default": "ASC"},
+                _PARAM_DESCRIPTION: "Sort direction.",
+            },
+        ]
+
+    def _response_entry(self, result_type: Any) -> JsonSchema | None:
+        if result_type is Any:
+            return None
+        response_schema = self._schemas.schema_for(result_type)
+        if response_schema is None:
+            return None
+        return {"content": {"application/json": {"schema": response_schema}}}
 
 
-def build_success_response_schema(
-    compiled_route: CompiledRoute,
-    component_registry: dict[str, JsonSchema] | None = None,
-) -> JsonSchema | None:
-    """Return OpenAPI response entry for the route success status, if resolvable.
+class _SchemaComponents:
+    """Render schema fragments and collect component definitions they reference."""
 
-    Args:
-        compiled_route: Fully resolved route from ``RestInterfaceCompiler``.
-        component_registry: Optional mutable dict that accumulates shared
-            component schemas. When provided, nested ``$defs`` are extracted
-            as ``#/components/schemas/`` entries.
+    def __init__(self, components: dict[str, JsonSchema] | None) -> None:
+        self._components = components
 
-    Returns:
-        OpenAPI response schema fragment, or ``None`` when the return type
-        cannot be resolved to a JSON Schema.
-    """
-    return _response_entry(compiled_route.result_type, component_registry)
+    def command_request(self, command_type: type[Any]) -> JsonSchema | None:
+        """Project the command fields accepted in a REST request body."""
+        if not isinstance(command_type, type):
+            return None
+        if issubclass(command_type, msgspec.Struct):
+            public_struct = self._public_command_struct(command_type)
+            return self.schema_for(public_struct)
 
+        return self.schema_for(command_type)
 
-def build_success_responses(
-    compiled_route: CompiledRoute,
-    component_registry: dict[str, JsonSchema] | None = None,
-) -> dict[int | str, JsonSchema]:
-    """Return the OpenAPI success responses of the route, keyed by status.
+    @staticmethod
+    def _public_command_struct(command_type: type[Any]) -> type[Any]:
+        struct_fields = {field.name: field for field in msgspec.structs.fields(command_type)}
+        fields = CommandFields.of(command_type)
+        excluded = fields.internal.keys() | fields.calculated.keys()
+        patch_fields = fields.patch
 
-    Args:
-        compiled_route: Fully resolved route from ``RestInterfaceCompiler``.
-        component_registry: Optional mutable dict that accumulates shared
-            component schemas.
+        definitions: list[tuple[Any, ...]] = []
+        for name, sf in struct_fields.items():
+            if name in excluded:
+                continue
 
-    Returns:
-        The route's ``status_code`` entry, plus a ``201`` entry when the use
-        case may return ``Created``; a status whose type has no JSON Schema
-        is left out.
-    """
-    responses: dict[int | str, JsonSchema] = {}
-    success = build_success_response_schema(compiled_route, component_registry)
-    if success is not None:
-        responses[compiled_route.route.status_code] = success
-    if compiled_route.created_type is not None:
-        created = _response_entry(compiled_route.created_type, component_registry)
-        if created is not None:
-            responses[HTTPStatus.CREATED.value] = {**created, "headers": _LOCATION_HEADER_SCHEMA}
-    return responses
+            annotation = Annotation(sf.type).without(msgspec.UnsetType)
+            if name in patch_fields:
+                definitions.append((name, annotation | None, None))
+                continue
 
+            if sf.default is msgspec.NODEFAULT:
+                definitions.append((name, annotation))
+                continue
 
-def build_query_parameters_schema(
-    compiled_route: CompiledRoute,
-    component_registry: dict[str, JsonSchema] | None = None,
-) -> list[JsonSchema]:
-    """Return OpenAPI query parameters inferred from the use-case contract.
+            definitions.append((name, annotation, sf.default))
 
-    Args:
-        compiled_route: Fully resolved route from ``RestInterfaceCompiler``.
-        component_registry: Optional mutable dict that accumulates shared
-            component schemas, such as the enums of a declared query.
-
-    Returns:
-        The ``QuerySpec`` parameters or the declared ``Query()`` fields,
-        followed by ``profile`` when the route exposes it and ``execute``
-        takes a ``profile`` parameter.
-    """
-    use_case_type = compiled_route.route.use_case
-    hints = get_type_hints(use_case_type.execute)
-    params: list[JsonSchema] = []
-
-    if _has_query_spec_parameter(hints):
-        params.extend(
-            _query_spec_openapi_parameters(
-                compiled_route.effective_pagination_mode,
-                compiled_route.accepted_pagination_modes,
-                compiled_route.effective_max_limit,
-                compiled_route.default_limit,
-            )
+        use_camel = any(field.encode_name != field.name for field in struct_fields.values())
+        return msgspec.defstruct(
+            f"{command_type.__name__}Request",
+            definitions,
+            kw_only=True,
+            rename="camel" if use_camel else None,
         )
 
-    params.extend(
-        _declared_query_parameter(field, component_registry)
-        for field in compiled_route.query_fields
-    )
+    def schema_for(self, annotation: Any) -> JsonSchema | None:
+        """Render a type as JSON Schema and register its component definitions."""
+        union = Annotation(annotation).members
+        if union is not None:
+            schemas = [self.schema_for(member) for member in union]
+            if any(schema is None for schema in schemas):
+                return None
+            members = [schema for schema in schemas if schema is not None]
+            if len(members) == 1:
+                return members[0]
+            return {"anyOf": members}
 
-    if has_profile_parameter(hints) and compiled_route.effective_expose_profile:
-        profile_param: JsonSchema = {
-            _PARAM_NAME: QueryParam.PROFILE,
-            _PARAM_IN: _PARAM_IN_QUERY,
-            _PARAM_REQUIRED: False,
-            _PARAM_SCHEMA: {"type": "string"},
-            _PARAM_DESCRIPTION: "Projection profile used by repository mappings.",
-        }
-        allowed = compiled_route.effective_allowed_profiles
-        if allowed:
-            profile_param[_PARAM_SCHEMA]["enum"] = list(allowed)
-        params.append(profile_param)
+        raw = _safe_msgspec_schema(annotation) or _safe_pydantic_schema(annotation)
+        if raw is None:
+            return None
+        return self.register(raw)
 
-    return params
+    def register(self, raw: JsonSchema) -> JsonSchema:
+        """Extract local definitions and rewrite their references when collecting components."""
+        if self._components is None:
+            return raw
 
-
-def _declared_query_parameter(
-    field: QueryField, component_registry: dict[str, JsonSchema] | None
-) -> JsonSchema:
-    schema = {key: value for key, value in field.schema.items() if key != "title"}
-    description = schema.pop(_PARAM_DESCRIPTION, None)
-    parameter: JsonSchema = {
-        _PARAM_NAME: field.name,
-        _PARAM_IN: _PARAM_IN_QUERY,
-        _PARAM_REQUIRED: field.required,
-        _PARAM_SCHEMA: _with_component_refs(schema, component_registry),
-    }
-    if description is not None:
-        parameter[_PARAM_DESCRIPTION] = description
-    return parameter
-
-
-def _get_execution_plan(compiled_route: CompiledRoute) -> ExecutionPlan | None:
-    plan = getattr(compiled_route.route.use_case, "__execution_plan__", None)
-    if isinstance(plan, ExecutionPlan):
-        return plan
-    return None
+        defs = raw.get(DEFS)
+        if isinstance(defs, dict):
+            for name, def_schema in defs.items():
+                self._components[name] = _rewrite_to_component_refs(def_schema)
+        rewritten: JsonSchema = _rewrite_to_component_refs(raw)
+        return rewritten
 
 
 def has_profile_parameter(type_hints: dict[str, Any]) -> bool:
     """Whether ``execute`` declares an annotated ``profile`` parameter."""
     return "profile" in type_hints
-
-
-def _has_query_spec_parameter(type_hints: dict[str, Any]) -> bool:
-    return any(Annotation(annotation).admits(QuerySpec) for annotation in type_hints.values())
-
-
-def _query_spec_openapi_parameters(
-    default_mode: PaginationMode,
-    accepted_modes: tuple[PaginationMode, ...],
-    max_limit: int,
-    default_limit: int,
-) -> list[JsonSchema]:
-    mode_values = [mode.value for mode in accepted_modes]
-    return [
-        {
-            _PARAM_NAME: QueryParam.PAGE,
-            _PARAM_IN: _PARAM_IN_QUERY,
-            _PARAM_REQUIRED: False,
-            _PARAM_SCHEMA: {"type": "integer", "minimum": 1, "default": 1},
-            _PARAM_DESCRIPTION: "Offset page number.",
-        },
-        {
-            _PARAM_NAME: QueryParam.LIMIT,
-            _PARAM_IN: _PARAM_IN_QUERY,
-            _PARAM_REQUIRED: False,
-            _PARAM_SCHEMA: {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": max_limit,
-                "default": default_limit,
-            },
-            _PARAM_DESCRIPTION: "Maximum rows per page.",
-        },
-        {
-            _PARAM_NAME: QueryParam.PAGINATION,
-            _PARAM_IN: _PARAM_IN_QUERY,
-            _PARAM_REQUIRED: False,
-            _PARAM_SCHEMA: {"type": "string", "enum": mode_values, "default": default_mode.value},
-            _PARAM_DESCRIPTION: "Pagination strategy.",
-        },
-        {
-            _PARAM_NAME: QueryParam.AFTER,
-            _PARAM_IN: _PARAM_IN_QUERY,
-            _PARAM_REQUIRED: False,
-            _PARAM_SCHEMA: {"type": "string"},
-            _PARAM_DESCRIPTION: "Cursor token for cursor pagination.",
-        },
-        {
-            _PARAM_NAME: QueryParam.CURSOR,
-            _PARAM_IN: _PARAM_IN_QUERY,
-            _PARAM_REQUIRED: False,
-            _PARAM_SCHEMA: {"type": "string"},
-            _PARAM_DESCRIPTION: "Alias for 'after'.",
-        },
-        {
-            _PARAM_NAME: QueryParam.SORT,
-            _PARAM_IN: _PARAM_IN_QUERY,
-            _PARAM_REQUIRED: False,
-            _PARAM_SCHEMA: {"type": "string"},
-            _PARAM_DESCRIPTION: "Field used for ordering.",
-        },
-        {
-            _PARAM_NAME: QueryParam.DIRECTION,
-            _PARAM_IN: _PARAM_IN_QUERY,
-            _PARAM_REQUIRED: False,
-            _PARAM_SCHEMA: {"type": "string", "enum": ["ASC", "DESC"], "default": "ASC"},
-            _PARAM_DESCRIPTION: "Sort direction.",
-        },
-    ]
-
-
-def _response_entry(
-    result_type: Any,
-    component_registry: dict[str, JsonSchema] | None,
-) -> JsonSchema | None:
-    if result_type is Any:
-        return None
-    response_schema = _safe_schema(result_type, component_registry)
-    if response_schema is None:
-        return None
-    return {"content": {"application/json": {"schema": response_schema}}}
-
-
-def _command_request_schema(
-    command_type: type[Any],
-    component_registry: dict[str, JsonSchema] | None = None,
-) -> JsonSchema | None:
-    if not isinstance(command_type, type):
-        return None
-    if issubclass(command_type, msgspec.Struct):
-        public_struct = _build_public_command_struct(command_type)
-        return _safe_schema(public_struct, component_registry)
-
-    return _safe_schema(command_type, component_registry)
-
-
-def _build_public_command_struct(command_type: type[Any]) -> type[Any]:
-    struct_fields = {field.name: field for field in msgspec.structs.fields(command_type)}
-    fields = CommandFields.of(command_type)
-    excluded = fields.internal.keys() | fields.calculated.keys()
-    patch_fields = fields.patch
-
-    definitions: list[tuple[Any, ...]] = []
-    for name, sf in struct_fields.items():
-        if name in excluded:
-            continue
-
-        annotation = Annotation(sf.type).without(msgspec.UnsetType)
-        if name in patch_fields:
-            definitions.append((name, annotation | None, None))
-            continue
-
-        if sf.default is msgspec.NODEFAULT:
-            definitions.append((name, annotation))
-            continue
-
-        definitions.append((name, annotation, sf.default))
-
-    use_camel = any(field.encode_name != field.name for field in struct_fields.values())
-    return msgspec.defstruct(
-        f"{command_type.__name__}Request",
-        definitions,
-        kw_only=True,
-        rename="camel" if use_camel else None,
-    )
 
 
 def _safe_msgspec_schema(annotation: Any) -> JsonSchema | None:
@@ -389,37 +358,3 @@ def _to_component_ref(ref: str) -> str:
     if ref.startswith(DEFS_PREFIX):
         return _COMPONENT_REF_PREFIX + ref.removeprefix(DEFS_PREFIX)
     return ref
-
-
-def _safe_schema(
-    annotation: Any,
-    component_registry: dict[str, JsonSchema] | None = None,
-) -> JsonSchema | None:
-    union = Annotation(annotation).members
-    if union is not None:
-        schemas = [_safe_schema(member, component_registry) for member in union]
-        if any(schema is None for schema in schemas):
-            return None
-        members = [schema for schema in schemas if schema is not None]
-        if len(members) == 1:
-            return members[0]
-        return {"anyOf": members}
-
-    raw = _safe_msgspec_schema(annotation) or _safe_pydantic_schema(annotation)
-    if raw is None:
-        return None
-    return _with_component_refs(raw, component_registry)
-
-
-def _with_component_refs(
-    raw: JsonSchema, component_registry: dict[str, JsonSchema] | None
-) -> JsonSchema:
-    if component_registry is None:
-        return raw
-
-    defs = raw.get(DEFS)
-    if isinstance(defs, dict):
-        for name, def_schema in defs.items():
-            component_registry[name] = _rewrite_to_component_refs(def_schema)
-    rewritten: JsonSchema = _rewrite_to_component_refs(raw)
-    return rewritten

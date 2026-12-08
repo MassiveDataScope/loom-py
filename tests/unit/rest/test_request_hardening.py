@@ -39,7 +39,7 @@ from loom.http.asgi import (
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi._exclusions import verify_exclusion_paths
-from loom.rest.fastapi.router import mount_interfaces
+from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.middleware import TraceIdMiddleware, _accepted_trace_id
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
@@ -135,14 +135,10 @@ def _items_client(max_limit: int = 1000) -> TestClient:
     factory.register(ListItemsUseCase)
     app = FastAPI()
     register_error_handlers(app)
-    mount_interfaces(
-        app,
+    FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
         RestInterfaceCompiler(compiler, defaults=RestApiDefaults(max_limit=max_limit)).compile(
             ItemsInterface
-        ),
-        factory,
-        UseCaseExecutor(compiler),
-        observability=Observability.noop(),
+        )
     )
     return TestClient(app, raise_server_exceptions=False)
 

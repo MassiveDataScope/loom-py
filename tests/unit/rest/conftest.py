@@ -8,19 +8,29 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Unpack, cast
 
 import pytest
+from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
+from httpx2 import Response as ClientResponse
+from starlette.middleware.base import RequestResponseEndpoint
 
 from loom.composition import Project
+from loom.core.di.container import LoomContainer
 from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.executor import UseCaseExecutor
 from loom.core.environment import Environment
+from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.model import BaseModel
 from loom.core.observability.observability import Observability
 from loom.core.stores import StorePlugin
+from loom.core.stores.repository.registration import classify_key
+from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from loom.rest.auth import Authenticator
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
+from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.auto import create_app
+from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.composition import (
@@ -33,17 +43,21 @@ from tests.helpers.served_error import ServedError
 from tests.unit.rest._composition import store_context
 from tests.unit.rest._fixture_app import write_project
 from tests.unit.rest.doubles import (
+    BUILDS,
     Book,
     CompileBooks,
     CompileColumns,
     CompileRoute,
     CorsClient,
     CreateUserUseCase,
+    GetReport,
     GetUserUseCase,
     ListingProject,
     ListingProjectFactory,
     ListUsersUseCase,
+    MountedApp,
     PrepareRoute,
+    ReportUseCase,
     RestInterfaceFactory,
     RestInterfaceOptions,
 )
@@ -233,3 +247,68 @@ def recording_store(tmp_path: Path) -> type[_RecordingBackend]:
     path = write_project(tmp_path, store={"backend": "recording"})
     assert create_app(path, environment="test") is not None
     return _RecordingBackend
+
+
+@pytest.fixture
+def mounted_app(compile_columns: CompileColumns) -> MountedApp:
+    """Mount an interface with an optional fixed caller identity."""
+
+    def build(interface: type[RestInterface[Any]], *, identity: Identity | None = None) -> FastAPI:
+        routes = compile_columns(interface)
+        compiler = UseCaseCompiler()
+        container = LoomContainer(classify_key=classify_key, implicit=main_repository)
+        factory = UseCaseFactory(container)
+        use_cases = [route.route.use_case for route in routes]
+        for use_case in use_cases:
+            compiler.compile(use_case)
+        for use_case in use_cases:
+            factory.register(use_case)
+        app = FastAPI()
+        components = FastAPIRouter(
+            app, factory, UseCaseExecutor(compiler), Observability.noop()
+        ).mount(routes)
+        if components:
+            CompiledApi._register_openapi_components(app, components)
+        if identity is not None:
+
+            @app.middleware("http")
+            async def acting_as(request: Request, call_next: RequestResponseEndpoint) -> Response:
+                token = set_identity(identity)
+                try:
+                    return await call_next(request)
+                finally:
+                    reset_identity(token)
+
+        return app
+
+    return build
+
+
+@pytest.fixture
+def get_report(mounted_app: MountedApp) -> GetReport:
+    """Request a report with independently declared route and interface roles."""
+
+    def get(
+        identity: Identity | None,
+        *,
+        route_roles: tuple[str, ...] = (),
+        interface_roles: tuple[str, ...] = (),
+    ) -> ClientResponse:
+        class ReportInterface(RestInterface[str]):
+            prefix = "/reports"
+            requires_roles = interface_roles
+            routes = (
+                make(
+                    RestRoute,
+                    use_case=ReportUseCase,
+                    method="GET",
+                    path="/",
+                    requires_roles=route_roles,
+                ),
+            )
+
+        BUILDS.clear()
+        app = mounted_app(ReportInterface, identity=identity)
+        return TestClient(app, raise_server_exceptions=False).get("/reports/")
+
+    return get

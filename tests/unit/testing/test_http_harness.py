@@ -290,7 +290,7 @@ class TestFastAPIKwargs:
 
 
 class ConfigStyleTagInterface(RestInterface[Tag]):
-    """Stands in for an interface built by ``build_interfaces_from_config``.
+    """Stands in for an interface built by ``RestInterfaceConfig.build_interface``.
 
     The harness treats a config-declared interface no differently from a
     Python one at this point in the pipeline — both are plain

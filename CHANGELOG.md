@@ -2,6 +2,13 @@
 
 ## 💥 Breaking
 
+- **REST and Lambda ownership:** Use `RestInterfaceConfig.build_interface(name)` on each decoded entry,
+  `FastAPIRouter(app, factory, executor, observability).mount(routes)`, and
+  `DeployManifest.from_project` in place of `build_interfaces_from_config`,
+  `mount_interfaces`, and `build_manifest`. OpenAPI fragments come from
+  `RouteOpenAPI` via `request_body`, `success_responses`, and
+  `query_parameters`. The standalone `build_success_response_schema` entry
+  point was removed.
 - **REST:** construct `RestApiDefaults` with keywords. It is a frozen Loom
   struct that rejects unknown fields on decode. Decoded `max_limit` must be
   positive. Direct construction skips field validation.

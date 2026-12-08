@@ -285,7 +285,7 @@ class HttpTestHarness:
                 routes should be exposed.
             config_interfaces: ``RestInterface`` subclasses built from
                 ``app.rest.interfaces`` (see
-                :func:`~loom.rest.config.build_interfaces_from_config`),
+                :meth:`~loom.rest.config.RestInterfaceConfig.build_interface`),
                 exercised the same way a Python-declared interface is.
             disable_routes: ``(method, full_path)`` pairs to drop from the
                 routes declared by *interfaces* — forwarded to
