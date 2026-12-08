@@ -151,6 +151,19 @@ class LambdaConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
     handler: str | None = None
     functions: dict[str, LambdaFunction] = msgspec.field(default_factory=dict)
 
+    def deployed_names(self, function: str | None = None) -> list[str]:
+        """The names of the functions a deployment takes: every one, sorted, or *function* alone.
+
+        Raises:
+            ConfigError: When no function is declared, or none is called *function*.
+        """
+        if not self.functions:
+            raise ConfigError(f"{_SECTION} declares no function to deploy")
+        if function is None:
+            return sorted(self.functions)
+        named_function(self.functions, function)
+        return [function]
+
 
 def source_of(trigger: msgspec.Struct) -> str:
     """The ``source`` *trigger* declares: its tag in the union."""

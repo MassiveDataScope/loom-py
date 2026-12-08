@@ -1,4 +1,4 @@
-"""``loom deploy manifest``: what each Lambda of ``lambda.functions`` needs deployed, as JSON."""
+"""``loom deploy``: what each function of ``lambda.functions`` needs deployed, and if it starts."""
 
 from __future__ import annotations
 
@@ -544,3 +544,87 @@ class TestDefaultConfigDirectory:
 
         assert result.exit_code == 0, result.output
         assert roots == [directory.resolve()]
+
+
+_CATALOG_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+from loom.rest.model import RestInterface
+
+
+class Item(BaseModel):
+    __tablename__ = "verify_items"
+    id: int = ColumnField(primary_key=True)
+
+
+class ItemInterface(RestInterface[Item]):
+    prefix = "/items"
+    auto = True
+"""
+
+
+_SIGNED = _set("app.rest.auth.jwt.algorithms", ["HS256"])
+
+
+def _verify(config: Path, *options: str) -> Any:
+    return runner.invoke(app, ["deploy", "verify", "--env", "production", *options, str(config)])
+
+
+@pytest.fixture
+def resolvable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The deployment's secrets and parameters, served locally; the JWT keys are files."""
+    key_file = tmp_path / "jwt.key"
+    key_file.write_text("a-signing-key-of-at-least-thirty-two-bytes", encoding="utf-8")
+    placeholders = {
+        "/shop/db-url": "sqlite+aiosqlite:///:memory:",
+        "/shop/jwt.path": str(key_file),
+        "/shop/admin-key": str(key_file),
+        "/shop/admin-audience": "shop-admin",
+    }
+
+    def resolve(_resolver: object, key: str, _root_: object = None) -> str:
+        return placeholders[key]
+
+    monkeypatch.setattr(SecretsManagerResolver, "resolve", resolve)
+    monkeypatch.setattr(SsmResolver, "resolve", resolve)
+
+
+@pytest.mark.usefixtures("clear_builtin_resolvers")
+class TestDeployVerify:
+    def test_every_function_starts_with_its_placeholders_resolved(
+        self, project: Project, resolvable: None
+    ) -> None:
+        result = _verify(project(_SIGNED))
+
+        assert result.exit_code == 0, result.stderr
+        assert result.stdout.splitlines() == [
+            f"lambda.functions.{name} starts"
+            for name in ("admin", "alerts", "invoices_in", "public", "worker")
+        ]
+
+    def test_an_unresolvable_placeholder_names_the_function_and_the_key(
+        self, project: Project
+    ) -> None:
+        result = _verify(project(_SIGNED))
+
+        assert result.exit_code == 1
+        assert "lambda.functions.admin cannot start" in result.stderr
+        assert _JWT_SECRET in result.stderr
+
+    def test_a_function_whose_store_cannot_serve_its_routes_cannot_start(
+        self, project: Project, resolvable: None, tmp_path: Path, package: str
+    ) -> None:
+        (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
+        dynamodb = {"backend": "dynamodb", "region": "eu-west-1", "table": "shop"}
+        catalog = _trigger("http", interfaces=["ItemInterface"])
+        config = project(
+            lambda written: _set("lambda.functions.catalog", catalog)(
+                _set("stores.default", dynamodb)(_SIGNED(written))
+            )
+        )
+
+        result = _verify(config, "--function", "catalog")
+
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert "lambda.functions.catalog cannot start" in result.stderr
+        assert "Listable[Item] is not served by the repository of Item" in result.stderr

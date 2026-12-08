@@ -675,6 +675,9 @@
 
 ## ✨ Features
 
+- `loom deploy verify [--function NAME]` composes each function of
+  `lambda.functions` as it starts, resolving the placeholders it reads, and serves
+  nothing; it exits 1 naming the first function that cannot start.
 - **REST:** `app.rest.middleware` declares ordered ASGI middleware classes
   for FastAPI and Lambda HTTP. The first entry wraps the others, inside
   authentication. Invalid references fail at composition.
