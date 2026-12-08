@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import types
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Unpack, cast
+from typing import TYPE_CHECKING, Any, Protocol, Unpack, cast
 
 import pydantic
 import pytest
@@ -16,7 +17,7 @@ from httpx2 import Response as ClientResponse
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.routing import Route
 
-from loom.composition import Project
+from loom.composition import Application, Project
 from loom.core.di.container import LoomContainer
 from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
@@ -38,6 +39,7 @@ from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.router import FastAPIRouter
+from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
@@ -214,6 +216,47 @@ def cors_client(fixture_project: ProjectFactory) -> CorsClient:
         return TestClient(create_app(path, authenticator=authenticator, environment="test"))
 
     return client
+
+
+_CAPABILITY_SCAN = "rest_capability_scan"
+
+
+class InstallCapabilityDiscovery(Protocol):
+    def __call__(self, *interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> None: ...
+
+
+@pytest.fixture
+def discover(monkeypatch: pytest.MonkeyPatch) -> InstallCapabilityDiscovery:
+    """Provide the capability tests with an explicit discovery result."""
+    from tests.unit.rest.test_autocrud_capabilities import CapabilityRecord
+
+    def install(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> None:
+        module = types.ModuleType(CapabilityRecord.__module__)
+        module.__dict__.update(
+            {cls.__name__: cls for cls in (*interfaces, *(models or (CapabilityRecord,)))}
+        )
+        monkeypatch.setitem(sys.modules, _CAPABILITY_SCAN, module)
+
+    return install
+
+
+@pytest.fixture
+def capability_scan_config(tmp_path: Path) -> str:
+    """Select the capability test module in a second application config file."""
+    path = tmp_path / "capability-scan.yaml"
+    path.write_text(f"app:\n  packages: [{_CAPABILITY_SCAN}]\n", encoding="utf-8")
+    return str(path)
+
+
+@pytest.fixture
+def compose_rest() -> Callable[[Mapping[str, object]], Application]:
+    """Compose the capability test app with the selected default store."""
+
+    def compose(store: Mapping[str, object]) -> Application:
+        config = store_context(store, app={"name": "demo", "packages": [_CAPABILITY_SCAN]})
+        return composition_project(config).compose(FastAPIRuntime())
+
+    return compose
 
 
 @pytest.fixture

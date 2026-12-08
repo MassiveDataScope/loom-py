@@ -44,7 +44,7 @@ from loom.rest.fastapi.router import (
 )
 from loom.rest.fastapi.runtime import RestDeclaration
 from loom.serverless.aws.lambda_._refusals import COMPONENT, LambdaUnservedConfigError
-from loom.serverless.aws.lambda_.interfaces import http_function
+from loom.serverless.aws.lambda_.interfaces import HttpFunction
 
 _PATH_LOCATION = "path"
 
@@ -155,7 +155,7 @@ class LambdaHTTPHandler:
                 f"{COMPONENT} does not mount SQL endpoints. Disable the endpoint "
                 "(sql_endpoint.enabled: false) or serve it with FastAPIRuntime.",
             )
-        served = http_function(project.config, function)
+        served = HttpFunction.from_config(project.config, function)
         recipe, declared = RestDeclaration.compose(
             project,
             authenticator=authenticator,

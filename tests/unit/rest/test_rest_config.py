@@ -21,7 +21,7 @@ from loom.rest.config import (
     validate_disable_routes_config,
     validate_interfaces_config,
 )
-from loom.rest.fastapi.runtime import RestRoutes
+from loom.rest.discovery import RestRoutes
 from loom.rest.model import ALL, RestInterface, RestRoute
 from tests.helpers.composition import composition_project
 from tests.unit.core._doubles import RecordEvent

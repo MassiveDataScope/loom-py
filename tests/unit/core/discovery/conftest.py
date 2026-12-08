@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from loom.composition import Project
 from tests.helpers.package_writer import DistributionWriter, PackageWriter
 
 
@@ -52,3 +53,36 @@ def install_distribution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dis
         return dist_info
 
     return install
+
+
+@pytest.fixture
+def rest_scan_project(
+    request: pytest.FixtureRequest, write_package: PackageWriter, tmp_path: Path
+) -> Project:
+    """Scan a package with a use case and, by default, a REST interface."""
+    source = """
+from loom.core.use_case.use_case import UseCase
+
+
+class Ping(UseCase[object, str]):
+    async def execute(self) -> str:
+        return "pong"
+"""
+    if getattr(request, "param", True):
+        source += """
+from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
+from tests.unit.core.discovery.test_rest_components import RouteOnly
+
+
+class PingInterface(RestInterface[str]):
+    prefix = "/ping"
+    routes = (
+        make(RestRoute, use_case=RouteOnly, method="GET", path="/"),
+        make(RestRoute, use_case=RouteOnly, method="POST", path="/"),
+    )
+"""
+    write_package("rest_scan", {"routes.py": source})
+    config = tmp_path / "app.yaml"
+    config.write_text("app:\n  name: rest-scan\n  packages: [rest_scan]\n", encoding="utf-8")
+    return Project.load(str(config), environment="test")

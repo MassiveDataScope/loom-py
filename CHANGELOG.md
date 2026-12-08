@@ -2,6 +2,10 @@
 
 ## 💥 Breaking
 
+- **REST:** Import `RestRoutes` and `InterfaceSelector` from `loom.rest.discovery`.
+  HTTP deployment manifests can build their route keys without FastAPI.
+  Use `HttpFunction.from_config` to read a Lambda HTTP function's configuration.
+
 - **REST:** Build FastAPI applications from configuration with `create_app`.
   The `create_fastapi_app` factory and export are removed. Tests can pass explicit
   interfaces to `HttpTestHarness`. The invalid route-source diagnostic is now

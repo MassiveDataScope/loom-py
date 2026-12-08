@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
 
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
@@ -93,6 +98,26 @@ celery:
   result_backend: "cache+memory://"
 """
 
+_MANIFEST_SCRIPT = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+
+class BlockFastAPI:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "fastapi" or fullname.startswith("fastapi."):
+            raise AssertionError(f"Forbidden import: {fullname}")
+
+sys.meta_path.insert(0, BlockFastAPI())
+
+from loom.composition import Project
+from loom.serverless.aws.lambda_.manifest import DeployManifest
+
+project = Project.load(sys.argv[2], environment="test")
+manifest = DeployManifest.from_project(project)
+assert manifest.functions["public"].event["routes"] == [{"method": "GET", "path": "/ping/"}]
+"""
+
 
 class TestCompositionBoundary:
     def test_importing_the_composition_loads_no_transport(self) -> None:
@@ -122,3 +147,60 @@ class TestCompositionBoundary:
 
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout.splitlines()[-1]) == []
+
+
+class TestRestDiscoveryBoundary:
+    def test_builds_an_http_manifest_with_fastapi_blocked(self, boundary_http_config: Path) -> None:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", _MANIFEST_SCRIPT, str(_SRC), str(boundary_http_config)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+            cwd=boundary_http_config.parent,
+        )
+
+        assert result.returncode == 0, result.stderr
+
+    @pytest.mark.parametrize(
+        "name",
+        ("RestRoutes", "InterfaceSelector", "_INTERFACES_KEY", "_DISABLE_ROUTES_KEY"),
+        ids=("routes", "selector", "interfaces-key", "disable-routes-key"),
+    )
+    def test_the_fastapi_module_does_not_export_discovery_names(self, name: str) -> None:
+        from loom.rest.fastapi import runtime
+
+        assert not hasattr(runtime, name)
+
+    @pytest.mark.parametrize(
+        ("rest", "message"),
+        [
+            pytest.param(
+                {"interfaces": {"ping": "oops"}},
+                "app.rest.interfaces.ping must be a mapping, got str: 'oops'.",
+                id="interface-entry",
+            ),
+            pytest.param(
+                {"disable_routes": ["oops"]},
+                "app.rest.disable_routes must be a mapping, got str: 'oops'.",
+                id="disable-entry",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("entry_point", ("fastapi", "manifest"))
+    def test_malformed_route_entries_keep_their_diagnostic(
+        self, boundary_http_config: Path, entry_point: str, rest: dict[str, Any], message: str
+    ) -> None:
+        from loom.composition import Project
+        from loom.rest.config import RestInterfaceConfigError
+        from loom.rest.fastapi.runtime import RestDeclaration
+        from loom.serverless.aws.lambda_.manifest import DeployManifest
+
+        config = yaml.safe_load(boundary_http_config.read_text(encoding="utf-8"))
+        config["app"]["rest"] = rest
+        boundary_http_config.write_text(yaml.safe_dump(config), encoding="utf-8")
+        project = Project.load(str(boundary_http_config), environment="test")
+        compose = {"fastapi": RestDeclaration.compose, "manifest": DeployManifest.from_project}
+
+        with pytest.raises(RestInterfaceConfigError, match=f"^{re.escape(message)}$"):
+            compose[entry_point](project)

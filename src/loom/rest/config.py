@@ -367,7 +367,7 @@ def validate_interfaces_config(raw: Mapping[str, Any]) -> None:
 
     Each entry is read as ``Any``, not ``Mapping[str, Any]``: the caller
     decodes the section that way on purpose (see
-    :meth:`~loom.rest.fastapi.runtime.RestRoutes._route_config`) so a malformed
+    :meth:`~loom.rest.discovery.RestRoutes._route_config`) so a malformed
     entry — a string where a mapping belongs — reaches the type guard below
     instead of failing earlier inside ``msgspec`` with a diagnostic that
     does not name the interface.

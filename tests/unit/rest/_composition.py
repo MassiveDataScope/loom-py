@@ -3,17 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
 
-from loom.core.bootstrap import Kernel
 from loom.core.config import ConfigContext
-from loom.core.discovery.base import AppComponents
-from loom.core.environment import Environment
-from loom.core.stores.uow.abc import UnitOfWorkFactory
-from loom.rest.discovery import interfaces_in
-from loom.rest.fastapi.runtime import FastAPIRuntime
-from loom.rest.model import RestInterface
-from tests.helpers.composition import composition_project, uow_factory
 
 SQLITE_STORE: dict[str, object] = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}
 """An in-memory SQLite default store."""
@@ -41,23 +32,3 @@ def store_context(store: Mapping[str, object] | None = None, **sections: object)
             **sections,
         }
     )
-
-
-def build_bootstrap(
-    _app_cfg: object, ctx: ConfigContext, *, environment: Environment = Environment.TEST
-) -> tuple[
-    Kernel,
-    UnitOfWorkFactory | None,
-    AppComponents,
-    tuple[type[RestInterface[Any]], ...],
-]:
-    """Compose as ``create_app`` does; return the kernel, unit-of-work factory and discovery.
-
-    The factory is the default store's; the last item is the discovered interfaces.
-
-    The application config comes from *ctx*'s ``app`` section, as it does in
-    ``create_app``; the first argument is accepted for the callers' sake.
-    """
-    application = composition_project(ctx, environment=environment).compose(FastAPIRuntime())
-    discovered = application.discovered
-    return application.kernel, uow_factory(application), discovered, interfaces_in(discovered)

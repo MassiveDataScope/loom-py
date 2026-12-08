@@ -4,13 +4,32 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 
+import pytest
 import pytest_asyncio
 
-from tests.helpers.composition import application_openings, fixture_project
+from tests.helpers.composition import ProjectFactory, application_openings, fixture_project
 from tests.helpers.loops import event_loops
 
 __all__ = ["application_openings", "event_loops", "fixture_project"]
+
+
+@pytest.fixture
+def boundary_http_config(fixture_project: ProjectFactory) -> Path:
+    """Write a discoverable HTTP interface served by one Lambda function."""
+    config = Path(fixture_project())
+    with config.open("a", encoding="utf-8") as file:
+        file.write(
+            "\nlambda:\n"
+            "  handler: entry.handler\n"
+            "  functions:\n"
+            "    public:\n"
+            "      trigger:\n"
+            "        source: http\n"
+            "        interfaces: [ConfigPingInterface]\n"
+        )
+    return config
 
 
 @pytest_asyncio.fixture
