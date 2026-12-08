@@ -44,7 +44,6 @@ from loom.core.stores.uow.coordinator import Coordinator, OrderedCommits
 from loom.core.stores.uow.scope import (
     Frame,
     InvocationScope,
-    invocation,
     unscoped,
 )
 
@@ -72,7 +71,7 @@ class OpensScope:
         plan = execution.plan
         result: Any = None
         error: BaseException | None = None
-        async with invocation(self.coordinator) as scope:
+        async with InvocationScope.open(self.coordinator) as scope:
             scope.post_commit = PostCommitChannel.active_channel()
             try:
                 async with scope.frame(plan.frame):
@@ -146,7 +145,10 @@ class ReadsOnItsOwn:
 
     async def run(self, execution: _Run) -> Any:
         """Run the work under a read-only frame of an invocation of its own."""
-        async with invocation(self.coordinator, read_only=True) as own, own.frame(_READ_ONLY):
+        async with (
+            InvocationScope.open(self.coordinator, read_only=True) as own,
+            own.frame(_READ_ONLY),
+        ):
             return await execution.work()
 
 

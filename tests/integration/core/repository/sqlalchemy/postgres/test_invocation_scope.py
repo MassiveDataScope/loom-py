@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from loom.core.errors import Conflict, ScopeOwnershipError
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import Uncertain
-from loom.core.stores.uow.scope import Frame, current_scope, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
 from loom.testing import make
 from tests.integration.support.scope_doubles import BusinessError, Run
 
@@ -97,7 +97,7 @@ class TestInvocationScope:
         self, invocation_table: InvocationTable
     ) -> None:
         coordinator = invocation_table.coordinator()
-        async with invocation(coordinator) as scope:
+        async with InvocationScope.open(coordinator) as scope:
             async with scope.frame(make(Frame, primary=DEFAULT_STORE)):
                 await invocation_table.insert(1)
                 await invocation_table.terminate_own_backend()

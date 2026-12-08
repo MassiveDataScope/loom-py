@@ -9,7 +9,7 @@ from botocore.exceptions import ClientError
 
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits, RolledBack, Uncertain
-from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.testing import make
 from tests.helpers.dynamodb import MotoTable
@@ -106,7 +106,7 @@ class TestDynamoDBCancelledWrite:
 
         with pytest.raises(ValueError, match=str(business_error)):
             async with (
-                invocation(coordinator) as scope,
+                InvocationScope.open(coordinator) as scope,
                 scope.frame(make(Frame, primary=AUDIT, joined=frozenset({DEFAULT_STORE}))),
             ):
                 scope.participant_for(AUDIT, peer.owner, write=True)

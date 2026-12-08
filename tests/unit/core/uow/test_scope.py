@@ -47,7 +47,6 @@ from loom.core.stores.uow.scope import (
     current_handle,
     current_participant,
     current_scope,
-    invocation,
     refuse_inside_open_scope,
     unscoped,
 )
@@ -407,7 +406,7 @@ class TestWritesStayInTheInnermostFrame:
         stores = make(Ledger).phased_stores(S0, S1)
 
         async with (
-            invocation(ordered_commits(*stores.values())) as scope,
+            InvocationScope.open(ordered_commits(*stores.values())) as scope,
             scope.frame(make(Frame, primary=S0)),
         ):
             with pytest.raises(
@@ -426,7 +425,7 @@ class TestWritesStayInTheInnermostFrame:
     ) -> None:
         stores = make(Ledger).phased_stores(S0, S1)
 
-        async with invocation(ordered_commits(*stores.values())) as scope:
+        async with InvocationScope.open(ordered_commits(*stores.values())) as scope:
             async with scope.frame(make(Frame, primary=S1)), scope.frame(make(Frame, primary=S0)):
                 with pytest.raises(UndeclaredStoreWrite):
                     scope.participant_for(S1, stores[S1].owner, write=True)
@@ -437,7 +436,7 @@ class TestWritesStayInTheInnermostFrame:
     async def test_a_read_of_an_enlisted_store_of_an_outer_frame_joins_it(self) -> None:
         stores = make(Ledger).phased_stores(S0, S1)
 
-        async with invocation(ordered_commits(*stores.values())) as scope:
+        async with InvocationScope.open(ordered_commits(*stores.values())) as scope:
             async with scope.frame(make(Frame, primary=S1)), scope.frame(make(Frame, primary=S0)):
                 found = scope.participant_for(S1, stores[S1].owner, write=False)
             enlisted = scope.participants[S1]
@@ -448,7 +447,7 @@ class TestWritesStayInTheInnermostFrame:
         stores = make(Ledger).phased_stores(S0)
 
         async with (
-            invocation(ordered_commits(*stores.values())) as scope,
+            InvocationScope.open(ordered_commits(*stores.values())) as scope,
             scope.frame(make(Frame, primary=S0)),
         ):
             participant = scope.participant_for(S0, stores[S0].owner, write=True)
@@ -483,7 +482,7 @@ class TestCurrentHandle:
     async def test_it_is_the_session_of_the_published_scope_s_participant(self) -> None:
         stores = make(Ledger).phased_stores(S0)
 
-        async with invocation(ordered_commits(*stores.values())) as scope:
+        async with InvocationScope.open(ordered_commits(*stores.values())) as scope:
             enlisted = await scope.coordinator.enlist(scope, S0)
             found = current_handle(S0, stores[S0].owner, write=False)
             held = enlisted.handle
@@ -493,7 +492,7 @@ class TestCurrentHandle:
     async def test_a_participant_s_session_is_not_none(self) -> None:
         stores = make(Ledger).phased_stores(S0)
 
-        async with invocation(ordered_commits(*stores.values())) as scope:
+        async with InvocationScope.open(ordered_commits(*stores.values())) as scope:
             await scope.coordinator.enlist(scope, S0)
             found = current_handle(S0, stores[S0].owner, write=False)
 
@@ -508,7 +507,7 @@ class TestCurrentParticipant:
         stores = make(Ledger).phased_stores(S0)
 
         async with (
-            invocation(ordered_commits(*stores.values())) as scope,
+            InvocationScope.open(ordered_commits(*stores.values())) as scope,
             scope.frame(make(Frame, primary=S0)),
         ):
             enlisted = scope.participants[S0]
@@ -523,7 +522,7 @@ class TestCurrentParticipant:
         async def lookup() -> object:
             return current_participant(S0, stores[S0].owner, write=False)
 
-        async with invocation(ordered_commits(*stores.values())) as scope:
+        async with InvocationScope.open(ordered_commits(*stores.values())) as scope:
             await scope.coordinator.enlist(scope, S0)
             child = asyncio.gather(lookup())
             with pytest.raises(ScopeOwnershipError):
@@ -532,14 +531,14 @@ class TestCurrentParticipant:
 
 class TestUnscoped:
     async def test_no_scope_is_published_inside(self) -> None:
-        async with invocation(ordered_commits()):
+        async with InvocationScope.open(ordered_commits()):
             with unscoped():
                 inside = current_scope()
 
         assert inside is None
 
     async def test_the_scope_is_published_again_afterwards(self) -> None:
-        async with invocation(ordered_commits()) as scope:
+        async with InvocationScope.open(ordered_commits()) as scope:
             with unscoped():
                 pass
             after = current_scope()
@@ -695,15 +694,15 @@ class TestInvocation:
         assert current_scope() is None
 
     async def test_the_scope_is_published_inside(self) -> None:
-        async with invocation(ordered_commits()) as scope:
+        async with InvocationScope.open(ordered_commits()) as scope:
             assert current_scope() is scope
 
     async def test_the_current_task_owns_it(self) -> None:
-        async with invocation(ordered_commits()) as scope:
+        async with InvocationScope.open(ordered_commits()) as scope:
             assert scope.owner_task is asyncio.current_task()
 
     async def test_the_scope_is_unpublished_after_a_clean_exit(self) -> None:
-        async with invocation(ordered_commits()):
+        async with InvocationScope.open(ordered_commits()):
             pass
 
         assert current_scope() is None
@@ -712,13 +711,13 @@ class TestInvocation:
         coordinator = ordered_commits()
 
         with pytest.raises(Boom):
-            async with invocation(coordinator):
+            async with InvocationScope.open(coordinator):
                 raise Boom
 
         assert current_scope() is None
 
     async def test_a_clean_exit_commits_what_the_caller_did_not_finish(self) -> None:
-        async with invocation(ordered_commits(PhasedStore(S0, Ledger()))) as scope:
+        async with InvocationScope.open(ordered_commits(PhasedStore(S0, Ledger()))) as scope:
             await scope.coordinator.enlist(scope, S0)
 
         assert scope.outcome == make(InvocationOutcome, stores=(make(Committed, key=S0),))
@@ -729,7 +728,7 @@ class TestInvocation:
         coordinator = ordered_commits(PhasedStore(S0, Ledger()))
 
         async def enlist_then_fail() -> None:
-            async with invocation(coordinator) as scope:
+            async with InvocationScope.open(coordinator) as scope:
                 scopes.append(scope)
                 await scope.coordinator.enlist(scope, S0)
                 raise error
@@ -747,21 +746,21 @@ class TestInvocation:
         coordinator = ordered_commits()
 
         with pytest.raises(Boom) as raised:
-            async with invocation(coordinator):
+            async with InvocationScope.open(coordinator):
                 raise error
 
         assert raised.value is error
 
     async def test_a_scope_the_caller_finished_is_not_finished_again(self) -> None:
         ledger = Ledger()
-        async with invocation(ordered_commits(PhasedStore(S0, ledger))) as scope:
+        async with InvocationScope.open(ordered_commits(PhasedStore(S0, ledger))) as scope:
             await scope.coordinator.enlist(scope, S0)
             await scope.coordinator.finish(scope, None)
 
         assert ledger.calls_of(S0) == ["begin", "flush", "commit", "close"]
 
     async def test_the_scope_is_closed_on_exit(self) -> None:
-        async with invocation(ordered_commits()) as scope:
+        async with InvocationScope.open(ordered_commits()) as scope:
             pass
 
         assert scope.closed is True
@@ -771,7 +770,7 @@ class TestInvocation:
         scopes: list[InvocationScope] = []
 
         async def run() -> None:
-            async with invocation(ordered_commits(PhasedStore(S0, ledger))) as scope:
+            async with InvocationScope.open(ordered_commits(PhasedStore(S0, ledger))) as scope:
                 scopes.append(scope)
                 await scope.coordinator.enlist(scope, S0)
                 await asyncio.Event().wait()
@@ -787,7 +786,7 @@ class TestInvocation:
 
     async def test_a_scope_opened_in_a_child_task_is_not_seen_by_the_parent(self) -> None:
         async def open_one() -> None:
-            async with invocation(ordered_commits()):
+            async with InvocationScope.open(ordered_commits()):
                 await asyncio.sleep(0)
 
         await asyncio.create_task(open_one())
@@ -804,7 +803,7 @@ class TestRefuseInsideOpenScope:
         assert self._passes_the_guard() is True
 
     async def test_inside_an_open_scope_the_unit_of_work_is_refused(self) -> None:
-        async with invocation(ordered_commits(PhasedStore(S0, Ledger()))):
+        async with InvocationScope.open(ordered_commits(PhasedStore(S0, Ledger()))):
             with pytest.raises(UnitOfWorkInsideScope, match="`async with object`"):
                 refuse_inside_open_scope(object())
 
@@ -816,7 +815,7 @@ class TestRefuseInsideOpenScope:
             await go.wait()
             return self._passes_the_guard()
 
-        async with invocation(ordered_commits(PhasedStore(S0, Ledger()))):
+        async with InvocationScope.open(ordered_commits(PhasedStore(S0, Ledger()))):
             survivors.append(asyncio.create_task(late()))
         go.set()
 

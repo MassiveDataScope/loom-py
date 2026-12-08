@@ -50,7 +50,7 @@ from loom.core.stores.repository.query import (
     QuerySpec,
 )
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.query_compiler import UnsafeFilterError
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -1116,7 +1116,7 @@ async def enlisted_write(
     channel = PostCommitChannel()
     store = store_type(DEFAULT_STORE, Ledger(), None)
     coordinator = OrderedCommits({DEFAULT_STORE: Factory(store)})
-    async with invocation(coordinator) as scope:
+    async with InvocationScope.open(coordinator) as scope:
         scope.post_commit = PostCommitChannel()
         async with scope.frame(Frame(DEFAULT_STORE)):
             yield channel

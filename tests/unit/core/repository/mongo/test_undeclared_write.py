@@ -18,7 +18,7 @@ from loom.core.errors import UndeclaredStoreWrite
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.mongo.repository import MongoCollection, MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 from loom.testing import make
@@ -111,7 +111,10 @@ class TestMongoUndeclaredWrite:
     async def test_an_undeclared_write_is_refused_before_the_driver(
         self, stores: AcmeUndeclaredWriteStores, operation: str
     ) -> None:
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            InvocationScope.open(stores.coordinator()) as scope,
+            scope.frame(Frame(DEFAULT_STORE)),
+        ):
             with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
                 await _WRITES[operation](stores.articles)
 
@@ -123,7 +126,7 @@ class TestMongoUndeclaredWrite:
     ) -> None:
         joined = Frame(DEFAULT_STORE, frozenset({AUDIT}))
 
-        async with invocation(stores.coordinator()) as scope, scope.frame(joined):
+        async with InvocationScope.open(stores.coordinator()) as scope, scope.frame(joined):
             await _WRITES[operation](stores.articles)
 
         assert stores.collection.calls != []
@@ -138,7 +141,10 @@ class TestMongoUndeclaredWrite:
     async def test_a_read_of_an_undeclared_store_is_not_refused(
         self, stores: AcmeUndeclaredWriteStores, read: ArticleWrite
     ) -> None:
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            InvocationScope.open(stores.coordinator()) as scope,
+            scope.frame(Frame(DEFAULT_STORE)),
+        ):
             found = await read(stores.articles)
 
         assert found is not None
@@ -149,7 +155,7 @@ class TestMongoUndeclaredWrite:
         stores: AcmeUndeclaredWriteStores,
     ) -> None:
         coordinator = stores.coordinator()
-        async with invocation(coordinator) as scope:
+        async with InvocationScope.open(coordinator) as scope:
             async with scope.frame(make(Frame, primary=DEFAULT_STORE, joined=frozenset({AUDIT}))):
                 await stores.articles.update("a", {"views": 9})
                 scope.mutations = []

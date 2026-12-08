@@ -14,7 +14,7 @@ from loom.core.job.context import clear_pending_dispatches, flush_pending_dispat
 from loom.core.job.policy import Countdown
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.core.tracing import reset_trace_id, set_trace_id
 from tests.contract.jobs.conftest import DelayedJob, NotifyJob, ReportJob, Wire
 from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
@@ -170,7 +170,7 @@ class TestParallel:
 @asynccontextmanager
 async def read_only_invocation() -> AsyncIterator[InvocationScope]:
     async with (
-        invocation(OrderedCommits({}), read_only=True) as scope,
+        InvocationScope.open(OrderedCommits({}), read_only=True) as scope,
         scope.frame(Frame(None)),
     ):
         yield scope
@@ -180,7 +180,7 @@ async def read_only_invocation() -> AsyncIterator[InvocationScope]:
 async def read_only_frame_in_a_writer() -> AsyncIterator[InvocationScope]:
     store = PhasedStore(DEFAULT_STORE, Ledger())
     async with (
-        invocation(OrderedCommits({DEFAULT_STORE: Factory(store)})) as scope,
+        InvocationScope.open(OrderedCommits({DEFAULT_STORE: Factory(store)})) as scope,
         scope.frame(Frame(DEFAULT_STORE)),
         scope.frame(Frame(None)),
     ):

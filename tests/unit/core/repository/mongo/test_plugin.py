@@ -22,7 +22,7 @@ from loom.core.stores.catalog import StoreKey
 from loom.core.stores.profile import SERVER_PROFILE, WORKER_PROFILE, RuntimeProfile
 from loom.core.stores.repository import Creatable
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.plugin import MongoStorePlugin
 from loom.stores.mongo.repository import MongoRepository
@@ -357,7 +357,7 @@ class TestMongoStoreUnitOfWork:
         assert wiring.uow_factory is not None
         coordinator = OrderedCommits({_AUDIT: wiring.uow_factory})
 
-        async with invocation(coordinator) as scope, scope.frame(Frame(_AUDIT)):
+        async with InvocationScope.open(coordinator) as scope, scope.frame(Frame(_AUDIT)):
             await container.resolve(Creatable[Article]).create(ArticleCreate(slug="a", title="A"))
             active = container.resolve((MongoSessions, _AUDIT)).active_session
 

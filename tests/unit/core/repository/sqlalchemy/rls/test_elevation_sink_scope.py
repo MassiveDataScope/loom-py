@@ -20,7 +20,7 @@ from loom.core.authz.elevation import elevate_scope, elevation_scope
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits, PhysicalStore
-from loom.core.stores.uow.scope import Frame, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import SessionManagerAt
@@ -127,7 +127,7 @@ async def _nested_elevation(
     coordinator = OrderedCommits({DEFAULT_STORE: _Given(unit_of_work)})
     async with (
         elevation_scope(owns_transaction=True, sink=sink),
-        invocation(coordinator) as scope,
+        InvocationScope.open(coordinator) as scope,
         scope.frame(Frame(DEFAULT_STORE)),
         elevation_scope(owns_transaction=False, sink=sink),
     ):

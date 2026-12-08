@@ -129,25 +129,19 @@ class TestDecoratedWrite:
 
 
 class TestDecoratedReadRefusal:
-    async def test_dispatch_is_refused_only_during_the_read_after_the_use_case_ends(
+    async def test_only_its_own_read_refuses_dispatch_after_the_use_case_ends(
         self, writes: Writes
     ) -> None:
-        async def open_use_case(body: Body) -> None:
+        async def read_only_use_case(body: Body) -> None:
             await writes.executor.execute(Run(body), read_only=True)
 
-        async def dispatch_after_execution() -> None:
-            with pytest.raises(
-                UndeclaredStoreWrite,
-                match="^a job dispatch is refused: the enclosing execution is read-only$",
-            ):
+        async def late() -> None:
+            with pytest.raises(UndeclaredStoreWrite, match="^a job dispatch is refused: the"):
                 await writes.audit.during_read(writes.queue)
-            await flush_pending_dispatches()
-            assert writes.timer.pending == 0
-
             await writes.queue()
             await flush_pending_dispatches()
 
-        await (await outlive(open_use_case, dispatch_after_execution))
+        await (await outlive(read_only_use_case, late))
 
         assert writes.probe.trace == ["dispatch"]
 

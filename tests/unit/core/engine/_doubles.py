@@ -12,7 +12,7 @@ from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.uow.coordinator import InvocationOutcome, OrderedCommits
-from loom.core.stores.uow.scope import invocation
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case import UseCase
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -66,7 +66,7 @@ class _Stores:
 
     async def run(self, use_case: UseCase[Any, Any]) -> InvocationOutcome:
         """Execute ``use_case`` in an invocation of both stores and end it."""
-        async with invocation(self.coordinator()) as scope:
+        async with InvocationScope.open(self.coordinator()) as scope:
             await UseCaseExecutor(UseCaseCompiler()).execute(use_case)
             return await scope.coordinator.finish(scope, None)
 

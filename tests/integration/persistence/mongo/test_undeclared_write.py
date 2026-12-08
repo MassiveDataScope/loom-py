@@ -21,7 +21,7 @@ from loom.core.stores.uow.coordinator import (
     RolledBack,
     StoreOutcome,
 )
-from loom.core.stores.uow.scope import Frame, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 from loom.testing import make
 from tests.unit.core.repository.contract._doubles import CreateOrder, OrderStatus
@@ -57,7 +57,7 @@ class TestUndeclaredWrite:
     ) -> None:
         order = _order()
         async with (
-            invocation(_coordinator(mongo_client, audit)) as scope,
+            InvocationScope.open(_coordinator(mongo_client, audit)) as scope,
             scope.frame(Frame(DEFAULT_STORE)),
         ):
             with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
@@ -69,7 +69,7 @@ class TestUndeclaredWrite:
         self, mongo_client: AsyncMongoClient[Any], audit: _Audit
     ) -> None:
         async with (
-            invocation(_coordinator(mongo_client, audit)) as scope,
+            InvocationScope.open(_coordinator(mongo_client, audit)) as scope,
             scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
         ):
             await audit.orders.create(_order())
@@ -81,7 +81,7 @@ class TestUndeclaredWrite:
         self, mongo_client: AsyncMongoClient[Any], audit: _Audit
     ) -> None:
         async with (
-            invocation(_coordinator(mongo_client, audit)) as scope,
+            InvocationScope.open(_coordinator(mongo_client, audit)) as scope,
             scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
         ):
             default = MongoSessions(mongo_client, store=DEFAULT_STORE).active_session
@@ -97,7 +97,7 @@ class TestUndeclaredWrite:
     async def test_a_commit_the_server_refuses_sends_no_abort(
         self, mongo_client: AsyncMongoClient[Any], audit: _Audit, caplog: pytest.LogCaptureFixture
     ) -> None:
-        async with invocation(_audit_only(audit)) as scope:
+        async with InvocationScope.open(_audit_only(audit)) as scope:
             async with scope.frame(Frame(AUDIT)):
                 await audit.orders.create(_order())
                 await mongo_client.admin.command({"killSessions": [_lsid(audit)]})
