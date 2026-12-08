@@ -2,6 +2,9 @@
 
 ## 💥 Breaking
 
+- **REST:** Import `RestRoutes` and `InterfaceSelector` from `loom.rest.discovery`.
+  HTTP deployment manifests can build their route keys without FastAPI.
+  Use `HttpFunction.from_config` to read a Lambda HTTP function's configuration.
 - **Dependency injection:** A standard main-repository contract must be an alias
   of the model's mapped repository. Strict startup and `UseCaseFactory.verify()`
   refuse missing or independently bound capabilities with

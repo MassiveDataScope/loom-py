@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
 # Not even the Celery job service: it is loaded only when ``celery`` is configured.
@@ -93,6 +95,26 @@ celery:
   result_backend: "cache+memory://"
 """
 
+_MANIFEST_SCRIPT = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+
+class BlockFastAPI:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "fastapi" or fullname.startswith("fastapi."):
+            raise AssertionError(f"Forbidden import: {fullname}")
+
+sys.meta_path.insert(0, BlockFastAPI())
+
+from loom.composition import Project
+from loom.serverless.aws.lambda_.manifest import DeployManifest
+
+project = Project.load(sys.argv[2], environment="test")
+manifest = DeployManifest.from_project(project)
+assert manifest.functions["public"].event["routes"] == [{"method": "GET", "path": "/ping/"}]
+"""
+
 
 class TestCompositionBoundary:
     def test_importing_the_composition_loads_no_transport(self) -> None:
@@ -122,3 +144,27 @@ class TestCompositionBoundary:
 
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout.splitlines()[-1]) == []
+
+
+class TestRestDiscoveryBoundary:
+    def test_builds_an_http_manifest_with_fastapi_blocked(self, boundary_http_config: Path) -> None:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", _MANIFEST_SCRIPT, str(_SRC), str(boundary_http_config)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+            cwd=boundary_http_config.parent,
+        )
+
+        assert result.returncode == 0, result.stderr
+
+    @pytest.mark.parametrize(
+        "name",
+        ("RestRoutes", "InterfaceSelector", "_INTERFACES_KEY", "_DISABLE_ROUTES_KEY"),
+        ids=("routes", "selector", "interfaces-key", "disable-routes-key"),
+    )
+    def test_the_fastapi_module_does_not_export_discovery_names(self, name: str) -> None:
+        from loom.rest.fastapi import runtime
+
+        assert not hasattr(runtime, name)

@@ -1,48 +1,41 @@
-"""A package scan hands its classes over; the REST side recognises its interfaces among them."""
+"""A package scan hands its classes over for REST to discover routes."""
 
 from __future__ import annotations
 
-from loom.core.discovery.scanner import PackageScanner
-from loom.rest.discovery import interfaces_in, route_use_cases
-from tests.helpers.package_writer import PackageWriter
+import pytest
 
-_ROUTES = """\
+from loom.composition import Project
 from loom.core.use_case.use_case import UseCase
-from loom.rest.model import RestInterface, RestRoute
+from loom.rest.discovery import RestRoutes
 
 
-class AcmePing(UseCase[object, str]):
+class RouteOnly(UseCase[object, str]):
     async def execute(self) -> str:
         return "pong"
 
 
-class AcmePingInterface(RestInterface[str]):
-    prefix = "/ping"
-    routes = (RestRoute(use_case=AcmePing, method="GET", path="/"),)
-"""
-
-
 class TestRestComponentsOfAScan:
-    def test_the_scan_finds_the_interfaces_but_does_not_collect_their_use_cases(
-        self, write_package: PackageWriter
+    @pytest.mark.parametrize(
+        ("rest_scan_project", "expected"),
+        [
+            pytest.param(True, ["PingInterface"], id="interface"),
+            pytest.param(False, [], id="use-case-only"),
+        ],
+        indirect=["rest_scan_project"],
+    )
+    def test_discovers_the_interfaces_in_scanned_classes(
+        self, rest_scan_project: Project, expected: list[str]
     ) -> None:
-        write_package("acme_rest_scan", {"routes.py": _ROUTES})
+        routes = RestRoutes(rest_scan_project)
 
-        discovered = PackageScanner(["acme_rest_scan"]).discover()
+        assert [cls.__name__ for cls in routes.sources.python] == expected
 
-        assert [cls.__name__ for cls in interfaces_in(discovered)] == ["AcmePingInterface"]
-        assert [cls.__name__ for cls in discovered.use_cases] == ["AcmePing"]
-
-    def test_route_use_cases_lists_each_use_case_once_in_route_order(
-        self, write_package: PackageWriter
+    def test_the_scan_does_not_collect_route_only_use_cases(
+        self, rest_scan_project: Project
     ) -> None:
-        write_package("acme_rest_routes", {"routes.py": _ROUTES})
-        discovered = PackageScanner(["acme_rest_routes"]).discover()
-        (interface,) = interfaces_in(discovered)
+        assert [cls.__name__ for cls in rest_scan_project.discovered.use_cases] == ["Ping"]
 
-        assert route_use_cases([interface, interface]) == (interface.routes[0].use_case,)
+    def test_adds_each_route_only_use_case_once(self, rest_scan_project: Project) -> None:
+        routes = RestRoutes(rest_scan_project)
 
-    def test_a_scan_of_no_interface_gives_none(self, write_package: PackageWriter) -> None:
-        write_package("acme_no_rest", {"plain.py": "class Plain:\n    pass\n"})
-
-        assert interfaces_in(PackageScanner(["acme_no_rest"]).discover()) == ()
+        assert [cls.__name__ for cls in routes.components.use_cases] == ["Ping", "RouteOnly"]

@@ -31,7 +31,7 @@ from loom.serverless.aws.lambda_.functions import (
     named_function,
     source_of,
 )
-from loom.serverless.aws.lambda_.interfaces import http_function
+from loom.serverless.aws.lambda_.interfaces import HttpFunction
 from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
 
 MANIFEST_VERSION: Final = 3
@@ -193,9 +193,9 @@ class _ManifestBuilder:
     def _http_event(self, name: str) -> dict[str, Any]:
         """Publish the routes and authentication the HTTP function serves."""
         from loom.rest.compiler import InterfaceCompilationError
-        from loom.rest.fastapi.runtime import RestRoutes
+        from loom.rest.discovery import RestRoutes
 
-        served = http_function(self._project.config, name, self._functions)
+        served = HttpFunction.from_config(self._project.config, name, self._functions)
         try:
             published = RestRoutes(self._project, served.select).sources.published_keys()
         except (InterfaceCompilationError, RuntimeError) as exc:
