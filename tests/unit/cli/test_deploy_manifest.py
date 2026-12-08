@@ -577,11 +577,6 @@ def _verify(config: Path, *options: str) -> Any:
     return runner.invoke(app, ["deploy", "verify", "--env", "production", *options, str(config)])
 
 
-def _verdicts(result: Any) -> list[str]:
-    """The lines verify prints about functions, among the application's own log records."""
-    return [line for line in result.stdout.splitlines() if line.startswith("lambda.functions.")]
-
-
 @pytest.fixture
 def resolvable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The deployment's secrets and parameters, served locally; the JWT keys are files."""
@@ -619,7 +614,10 @@ class TestDeployVerify:
         result = _verify(project(), *options)
 
         assert result.exit_code == 0, result.stderr
-        assert _verdicts(result) == [f"lambda.functions.{name} composes" for name in composed]
+        assert result.stdout.splitlines() == [
+            f"lambda.functions.{name} composes" for name in composed
+        ]
+        assert "loom.composition.phase_ms" in result.stderr
 
     def test_an_unknown_function_is_refused_before_anything_resolves(
         self, project: Project
@@ -638,14 +636,14 @@ class TestDeployVerify:
         result = _verify(project(otel))
 
         assert result.exit_code == 1
-        assert _verdicts(result) == []
+        assert result.stdout.splitlines() == []
         assert "observability.otel.export_logs requires" in result.stderr
 
     def test_an_unresolvable_placeholder_is_named_by_its_key(self, project: Project) -> None:
         result = _verify(project())
 
         assert result.exit_code == 1
-        assert _verdicts(result) == []
+        assert result.stdout.splitlines() == []
         assert _JWT_SECRET in result.stderr
 
     @pytest.mark.parametrize(
@@ -694,6 +692,8 @@ class TestDeployVerify:
         result = _verify(config, *options)
 
         assert result.exit_code == 1
-        assert _verdicts(result) == [f"lambda.functions.{name} composes" for name in composed]
+        assert result.stdout.splitlines() == [
+            f"lambda.functions.{name} composes" for name in composed
+        ]
         assert f"lambda.functions.{failing} does not compose" in result.stderr
         assert refusal in result.stderr

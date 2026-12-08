@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Sequence
-from typing import Final, assert_never
+from typing import Final, TextIO, assert_never
 
 from loom.core.environment import lambda_writes_json_logs
 from loom.core.logger.formats import JsonFormatter, LambdaFormatter, TextFormatter
@@ -82,6 +82,18 @@ def configure_logging(
             assert_never(unreachable)
     for name, level in settings.logger_levels().items():
         logging.getLogger(name).setLevel(level)
+
+
+def write_logs_to(stream: TextIO) -> None:
+    """Write the records of loom's ``loom`` handler to *stream* from now on.
+
+    For a command whose stdout carries its result: the records it causes go to
+    *stream*, such as stderr, in the same format. Nothing changes when loom
+    installed no such handler.
+    """
+    for handler in logging.getLogger().handlers:
+        if handler.get_name() == HANDLER_NAME and isinstance(handler, logging.StreamHandler):
+            handler.setStream(stream)
 
 
 def _stdout_handler(root: logging.Logger, formatter: logging.Formatter) -> None:
