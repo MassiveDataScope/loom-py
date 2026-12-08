@@ -42,19 +42,29 @@ class TestRestMiddleware:
             [],
         )
 
+    @pytest.mark.parametrize("entry", ["fastapi", "lambda"], ids=["fastapi", "lambda"])
     @pytest.mark.parametrize(
         "reference",
         [
             "malformed",
+            ".relative_module:Middleware",
             "missing_middleware_module:Middleware",
             f"{MiddlewareA.__module__}:MissingMiddleware",
             f"{bearer.__module__}:{bearer.__name__}",
             MiddlewareWithOption.reference(),
         ],
-        ids=["malformed", "missing-module", "missing-symbol", "not-a-class", "required-option"],
+        ids=[
+            "malformed",
+            "relative-module",
+            "missing-module",
+            "missing-symbol",
+            "not-a-class",
+            "required-option",
+        ],
     )
     def test_invalid_reference_fails_before_construction(
         self,
+        entry: str,
         reference: str,
         middleware_config: Callable[[Sequence[str]], str],
         open_http: Callable[[str, str], Client],
@@ -63,7 +73,7 @@ class TestRestMiddleware:
         config = middleware_config((MiddlewareA.reference(), reference))
 
         with pytest.raises(ConfigError, match=re.escape(f"app.rest.middleware[1] {reference!r}")):
-            open_http("fastapi", config)
+            open_http(entry, config)
         assert middleware_recording.constructed == []
 
     @pytest.mark.parametrize("entry", ["fastapi", "lambda"], ids=["fastapi", "lambda"])

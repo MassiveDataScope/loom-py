@@ -40,10 +40,11 @@ def import_symbol(ref: str) -> object:
     Raises:
         ImportError: If the module does not import.
         AttributeError: If the module lacks the symbol.
-        InvalidValue: If the reference is not in ``module:symbol`` form.
+        InvalidValue: If the reference is not in ``module:symbol`` form
+            with an absolute module name.
     """
     module_name, _, symbol_name = ref.partition(":")
-    if not module_name or not symbol_name:
-        raise InvalidValue("a reference is not in module:symbol form")
+    if not module_name or not symbol_name or module_name.startswith("."):
+        raise InvalidValue("a reference is not in module:symbol form with an absolute module")
     module = import_module(module_name)
     return getattr(module, symbol_name)
