@@ -4,6 +4,9 @@
 
 - **REST:** Explicit middleware passed to `create_fastapi_app` now runs
   first-outermost. Reverse lists that relied on the previous order.
+- Every `module:symbol` reference (REST middleware, job transports, execution
+  observers) refuses a relative module name such as `.audit:Layer` as an
+  invalid reference instead of failing inside `importlib` with `TypeError`.
 
 - SQLAlchemy repository methods decorated with `@with_session_scope` take
   their store's session from the current task. Passing `session=` raises

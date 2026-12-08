@@ -45,6 +45,6 @@ def import_symbol(ref: str) -> object:
     """
     module_name, _, symbol_name = ref.partition(":")
     if not module_name or not symbol_name or module_name.startswith("."):
-        raise InvalidValue("a reference is not in module:symbol form with an absolute module")
+        raise InvalidValue("a reference is not in module:symbol form")
     module = import_module(module_name)
     return getattr(module, symbol_name)
