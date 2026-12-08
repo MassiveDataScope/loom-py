@@ -46,7 +46,6 @@ from loom.core.stores.uow.scope import (
     current_participant,
     current_scope,
     invocation,
-    invocation_error,
     refuse_inside_open_scope,
     unscoped,
 )
@@ -303,7 +302,7 @@ class TestParticipantForASinglePhaseStore:
 
         outcome = await scope.coordinator.finish(scope, error)
 
-        assert isinstance(invocation_error(outcome, error), StoresNotCommittedError)
+        assert isinstance(outcome.exception_to_raise(error), StoresNotCommittedError)
 
 
 async def _with_autocommit() -> InvocationScope:
@@ -806,25 +805,25 @@ def _outcome(*stores: Any) -> InvocationOutcome:
     return InvocationOutcome(tuple(stores))
 
 
-class TestInvocationError:
+class TestInvocationOutcome:
     def test_a_clean_invocation_raises_nothing(self) -> None:
-        assert invocation_error(_outcome(Committed(S0), Committed(S1)), None) is None
+        assert _outcome(Committed(S0), Committed(S1)).exception_to_raise(None) is None
 
     def test_a_non_transactional_write_beside_a_commit_raises_nothing(self) -> None:
         outcome = _outcome(Committed(S0), NonTransactional(S1, wrote=True))
 
-        assert invocation_error(outcome, None) is None
+        assert outcome.exception_to_raise(None) is None
 
     def test_one_store_re_raises_its_commit_failure(self) -> None:
         cause = Boom("commit")
 
-        assert invocation_error(_outcome(RolledBack(S0, cause)), None) is cause
+        assert _outcome(RolledBack(S0, cause)).exception_to_raise(None) is cause
 
     def test_one_uncertain_store_raises_a_non_retryable_error_caused_by_the_driver(self) -> None:
         """T101: a retry of a commit whose result is unknown may apply it twice."""
         cause = ConnectionError("ack lost")
 
-        error = invocation_error(_outcome(Uncertain(S0, cause)), None)
+        error = _outcome(Uncertain(S0, cause)).exception_to_raise(None)
 
         assert isinstance(error, StoresNotCommittedError)
         assert (error.is_retryable, error.__cause__) == (False, cause)
@@ -832,18 +831,18 @@ class TestInvocationError:
     def test_one_store_re_raises_the_business_error(self) -> None:
         error = Boom("business")
 
-        assert invocation_error(_outcome(RolledBack(S0, error)), error) is error
+        assert _outcome(RolledBack(S0, error)).exception_to_raise(error) is error
 
     def test_a_business_error_beside_a_non_transactional_store_is_re_raised(self) -> None:
         error = Boom("business")
         outcome = _outcome(NonTransactional(S0, wrote=True))
 
-        assert invocation_error(outcome, error) is error
+        assert outcome.exception_to_raise(error) is error
 
     def test_two_stores_that_both_rolled_back_re_raise_the_first_failure(self) -> None:
         first, second = Boom("first"), Boom("second")
 
-        assert invocation_error(_outcome(RolledBack(S0, first), RolledBack(S1, second)), None) is (
+        assert _outcome(RolledBack(S0, first), RolledBack(S1, second)).exception_to_raise(None) is (
             first
         )
 
@@ -851,7 +850,7 @@ class TestInvocationError:
         cause = Boom("commit")
         outcome = _outcome(RolledBack(S0, cause), NonTransactional(S1, wrote=False))
 
-        assert invocation_error(outcome, None) is cause
+        assert outcome.exception_to_raise(None) is cause
 
     @pytest.mark.parametrize(
         "stores",
@@ -864,12 +863,12 @@ class TestInvocationError:
         ids=["committed-and-rolled-back", "wrote-and-rolled-back", "uncertain", "uncertain-only"],
     )
     def test_stores_that_ended_apart_raise_stores_not_committed(self, stores: Any) -> None:
-        assert isinstance(invocation_error(_outcome(*stores), None), StoresNotCommittedError)
+        assert isinstance(_outcome(*stores).exception_to_raise(None), StoresNotCommittedError)
 
     def test_stores_not_committed_carries_the_outcome(self) -> None:
         outcome = _outcome(Committed(S0), RolledBack(S1, Boom("commit")))
 
-        error = invocation_error(outcome, None)
+        error = outcome.exception_to_raise(None)
 
         assert isinstance(error, StoresNotCommittedError)
         assert error.outcome is outcome
@@ -877,7 +876,7 @@ class TestInvocationError:
     def test_stores_not_committed_is_caused_by_the_first_failure(self) -> None:
         cause = Boom("commit")
 
-        error = invocation_error(_outcome(Committed(S0), RolledBack(S1, cause)), None)
+        error = _outcome(Committed(S0), RolledBack(S1, cause)).exception_to_raise(None)
 
         assert error is not None
         assert error.__cause__ is cause
@@ -888,7 +887,7 @@ class TestInvocationError:
         error = Boom("business")
         outcome = _outcome(NonTransactional(S0, wrote=True), RolledBack(S1, error))
 
-        translated = invocation_error(outcome, error)
+        translated = outcome.exception_to_raise(error)
 
         assert translated is not None
         assert translated.__cause__ is error
@@ -897,7 +896,7 @@ class TestInvocationError:
         cancelled = asyncio.CancelledError()
         outcome = _outcome(NonTransactional(S0, wrote=True), RolledBack(S1, cancelled))
 
-        assert invocation_error(outcome, cancelled) is cancelled
+        assert outcome.exception_to_raise(cancelled) is cancelled
 
 
 _ERRORS = [

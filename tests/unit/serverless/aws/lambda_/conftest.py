@@ -17,7 +17,6 @@ from loom.core.job.job import Job
 from loom.core.resources import Resource, ResourceKind
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import InvocationOutcome, Uncertain
-from loom.core.stores.uow.scope import invocation_error
 from loom.core.tracing import get_trace_id
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
 from loom.serverless.aws.lambda_.functions import EventTrigger
@@ -69,7 +68,7 @@ def probe() -> tuple[type[Job[None]], Probe]:
                 raise StoresNotCommittedError("partially committed")
             if marker == "uncertain":
                 outcome = InvocationOutcome((Uncertain(DEFAULT_STORE, OSError("ack lost")),))
-                raise invocation_error(outcome, None) or AssertionError(outcome)
+                raise outcome.exception_to_raise(None) or AssertionError(outcome)
 
     return ProbeJob, state
 

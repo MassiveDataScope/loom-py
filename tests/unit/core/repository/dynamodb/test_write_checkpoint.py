@@ -19,7 +19,7 @@ from loom.core.model import BaseModel, Field, Integer, String
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import OnConflict
 from loom.core.stores.uow.coordinator import NonTransactional, OrderedCommits
-from loom.core.stores.uow.scope import Frame, invocation, invocation_error
+from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from tests.helpers.dynamodb import MotoTable
@@ -165,7 +165,7 @@ class TestDynamoDBFailedWriteCheckpoint:
                     await products.create(again)
             outcome = await coordinator.finish(scope, failed.value)
 
-        assert isinstance(invocation_error(outcome, failed.value), raised)
+        assert isinstance(outcome.exception_to_raise(failed.value), raised)
         assert NonTransactional(DEFAULT_STORE, wrote=wrote) in outcome.stores
 
     async def test_a_cancelled_bulk_transaction_beside_a_transactional_store_is_a_conflict(
@@ -187,5 +187,5 @@ class TestDynamoDBFailedWriteCheckpoint:
                     await products.create_many([ProductCreate(id=2), ProductCreate(id=1)])
             outcome = await coordinator.finish(scope, failed.value)
 
-        assert isinstance(invocation_error(outcome, failed.value), Conflict)
+        assert isinstance(outcome.exception_to_raise(failed.value), Conflict)
         assert NonTransactional(DEFAULT_STORE, wrote=False) in outcome.stores
