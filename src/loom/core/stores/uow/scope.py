@@ -46,6 +46,7 @@ from loom.core.errors import (
 from loom.core.execution import execution_ended
 from loom.core.identity import ANONYMOUS, Identity, current_identity
 from loom.core.stores.catalog import StoreKey
+from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import (
     Coordinator,
     InvocationOutcome,
@@ -207,6 +208,66 @@ class InvocationScope:
             await scope.finish_if_open(None)
         finally:
             _scope.reset(token)
+
+    @classmethod
+    @asynccontextmanager
+    async def single_store(
+        cls,
+        key: StoreKey,
+        unit_of_work: UnitOfWork,
+        *,
+        post_commit: PostCommitChannel | None = None,
+    ) -> AsyncGenerator[InvocationScope]:
+        """Run ``unit_of_work`` as the only participant of an invocation of its own.
+
+        What ``async with uow:`` and ``@transactional`` do outside a scope: the
+        repositories of ``key`` join the unit of work through the scope, and on
+        exit the coordinator commits it, or rolls it back if the block raised.
+        The post-commit actions queued in the block, a nested use case's
+        included, run once the store has ended, by its outcome
+        (:meth:`settle_post_commit`).
+
+        Args:
+            key: Store the unit of work belongs to.
+            unit_of_work: Not yet begun; it is begun on entry.
+            post_commit: The channel bound in the block, whose actions run only
+                if the invocation succeeded; a new one when omitted.
+
+        Raises:
+            UnitOfWorkInsideScope: When an invocation scope is already open.
+            StoresNotCommittedError: When the commit's result is unknown.
+            PostCommitError: When a post-commit action failed after the commit.
+            Exception: What the commit failed with, when the block did not raise.
+        """
+        from loom.core.engine.post_commit import PostCommitChannel
+
+        refuse_inside_open_scope(unit_of_work)
+        coordinator = OrderedCommits({key: _Given(unit_of_work)})
+        unowned, settled = post_commit or PostCommitChannel(), PostCommitChannel()
+        error: BaseException | None = None
+        token = PostCommitChannel.bind_channel(unowned)
+        try:
+            async with cls.open(coordinator) as scope:
+                scope.post_commit = unowned
+                async with scope.frame(Frame(key)):
+                    try:
+                        yield scope
+                    except BaseException as exc:  # NOSONAR S5754
+                        error = exc
+                try:
+                    outcome = await coordinator.finish(scope, error)
+                finally:
+                    scope.settle_post_commit(settled, error)
+            failure = outcome.exception_to_raise(error or scope.poisoned)
+        except BaseException as exc:  # NOSONAR S5754
+            failure = exc
+        finally:
+            PostCommitChannel.reset_channel(token)
+        if failure is None:
+            await settled.drain(committed=True)
+            return
+        await settled.drain_after_failure()
+        raise failure
 
     @classmethod
     @asynccontextmanager
@@ -643,3 +704,13 @@ def refuse_inside_open_scope(unit_of_work: object) -> None:
     scope = _scope.get()
     if scope is not None and not scope.closed:
         raise UnitOfWorkInsideScope.entering(unit_of_work)
+
+
+@dataclass(frozen=True, slots=True)
+class _Given:
+    """A factory that hands out one unit of work already built."""
+
+    unit_of_work: UnitOfWork
+
+    def create(self) -> UnitOfWork:
+        return self.unit_of_work

@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from loom.core.errors import Conflict, InvalidValue, ScopeOwnershipError
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import OnConflict
-from loom.core.stores.uow.alone import single_store
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -50,7 +50,9 @@ class TestPostgresWriteResults:
         self, bulk_manager: SessionManager, tags: SQLAlchemyRepository[AcmeBulkTag, int]
     ) -> None:
         value = json.loads("[" * 600 + "0" + "]" * 600)
-        async with single_store(DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)) as scope:
+        async with InvocationScope.single_store(
+            DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)
+        ) as scope:
             scope.mutations = []
             await tags.create({"label": "deep", "attributes": {"nested": value}})
 
@@ -317,7 +319,9 @@ class TestPostgresWriteSessions:
         session_probe: SessionProbe,
         statements: list[str],
     ) -> None:
-        async with single_store(DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)) as scope:
+        async with InvocationScope.single_store(
+            DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)
+        ) as scope:
             await skus.create({"id": 1, "code": "uncommitted"})
             scope.mutations = []
             statements.clear()
@@ -367,7 +371,9 @@ class TestPostgresWriteSessions:
         barrier = asyncio.Barrier(4)
 
         async def write(key: int) -> tuple[object, ...]:
-            async with single_store(DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)) as scope:
+            async with InvocationScope.single_store(
+                DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)
+            ) as scope:
                 scope.mutations = []
                 await barrier.wait()
                 await skus.create({"id": key, "code": f"sku-{key}"})
@@ -386,7 +392,9 @@ class TestPostgresWriteSessions:
         session_probe: SessionProbe,
         statements: list[str],
     ) -> None:
-        async with single_store(DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)) as scope:
+        async with InvocationScope.single_store(
+            DEFAULT_STORE, SQLAlchemyUnitOfWork(bulk_manager)
+        ) as scope:
             scope.mutations = []
 
             with pytest.raises(ScopeOwnershipError, match="task other than the one that owns it"):

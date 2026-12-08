@@ -12,8 +12,7 @@ import pytest
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import ForeignSessionError, ScopeOwnershipError, UndeclaredStoreWrite
-from loom.core.stores.uow.alone import single_store
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope, current_scope
 from tests.integration.support.scope_doubles import BusinessError, Run
 
 from ._doubles import HELD, RETURNED, UNUSED, UNUSED_CONNECTION, ObservedStore, SinglePhase
@@ -146,7 +145,7 @@ class TestDecoratedScope:
         store = secondary.session_manager.store
         existing = SinglePhase()
 
-        async with single_store(store, existing) as scope:
+        async with InvocationScope.single_store(store, existing) as scope:
             participant = scope.participants[store]
             with pytest.raises(ForeignSessionError, match="secondary"):
                 await secondary.repository.read_session()

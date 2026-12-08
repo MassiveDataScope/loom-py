@@ -32,7 +32,6 @@ from loom.core.errors import (
 from loom.core.errors.codes import ErrorCode
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.abc import UnitOfWork
-from loom.core.stores.uow.alone import single_store
 from loom.core.stores.uow.coordinator import (
     Committed,
     InvocationOutcome,
@@ -555,7 +554,7 @@ class TestSingleStore:
         ledger = Ledger()
         store = PhasedStore(S0, ledger)
 
-        async with single_store(S0, self._unit_of_work(store)):
+        async with InvocationScope.single_store(S0, self._unit_of_work(store)):
             store.write("row")
 
         assert ledger.persisted[S0] == ["row"]
@@ -563,7 +562,7 @@ class TestSingleStore:
     async def test_the_unit_of_work_is_the_participant_of_its_store(self) -> None:
         store = PhasedStore(S0, Ledger())
 
-        async with single_store(S0, self._unit_of_work(store)) as scope:
+        async with InvocationScope.single_store(S0, self._unit_of_work(store)) as scope:
             handle = scope.participants[S0].handle
 
         assert handle is not None
@@ -573,7 +572,7 @@ class TestSingleStore:
         store = PhasedStore(S0, ledger)
 
         async def fail() -> None:
-            async with single_store(S0, self._unit_of_work(store)):
+            async with InvocationScope.single_store(S0, self._unit_of_work(store)):
                 store.write("row")
                 raise Boom("body")
 
@@ -586,14 +585,14 @@ class TestSingleStore:
         store = PhasedStore(S0, Ledger(), Fault("commit", Effect.RAISE))
 
         async def commit() -> None:
-            async with single_store(S0, self._unit_of_work(store)):
+            async with InvocationScope.single_store(S0, self._unit_of_work(store)):
                 pass
 
         with pytest.raises(Boom, match="commit failed"):
             await commit()
 
     async def test_the_scope_is_unpublished_afterwards(self) -> None:
-        async with single_store(S0, self._unit_of_work(PhasedStore(S0, Ledger()))):
+        async with InvocationScope.single_store(S0, self._unit_of_work(PhasedStore(S0, Ledger()))):
             pass
 
         assert current_scope() is None
