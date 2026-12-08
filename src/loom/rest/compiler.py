@@ -84,6 +84,11 @@ class RouteKey(NamedTuple):
         path = f"{prefix}{route.path}" if route.path else prefix or "/"
         return cls(method, path)
 
+    @property
+    def label(self) -> str:
+        """Render the method and quoted path for compilation diagnostics."""
+        return f"({self.method}, {self.full_path!r})"
+
 
 class _RouteOrigin(Enum):
     """Which pillar declared a route — the label a collision error names.
@@ -110,10 +115,7 @@ class _SeenRoute(NamedTuple):
 
     def collision_message(self, key: RouteKey, duplicate: _SeenRoute) -> str:
         """Describe a route collision and the resolution for its origins."""
-        header = (
-            f"route ({key.method}, {key.full_path!r}) is declared twice: "
-            f"{self.label} and {duplicate.label}."
-        )
+        header = f"route {key.label} is declared twice: {self.label} and {duplicate.label}."
         if self.origin == duplicate.origin:
             advice = (
                 " A route may be declared by only one origin; remove the duplicate declaration."
@@ -202,7 +204,7 @@ class RouteSources:
         }
         unmatched = targets - declared
         if unmatched:
-            rendered = ", ".join(f"({method}, {path!r})" for method, path in sorted(unmatched))
+            rendered = ", ".join(key.label for key in sorted(unmatched))
             raise InterfaceCompilationError(
                 f"app.rest.disable_routes names {rendered}, which "
                 "matches no route declared by a Python interface. This only "
@@ -224,7 +226,7 @@ class RouteSources:
         if not candidates:
             return "no Python-declared route is eligible for disablement."
         shown = candidates[:_MAX_LISTED_CANDIDATES]
-        rendered = ", ".join(f"({method}, {path!r})" for method, path in shown)
+        rendered = ", ".join(key.label for key in shown)
         omitted = len(candidates) - len(shown)
         suffix = f", and {omitted} more" if omitted else ""
         return f"eligible routes are: {rendered}{suffix}."
@@ -635,6 +637,85 @@ class _ColumnPolicy:
         return shown
 
 
+class _RouteSettings:
+    """Resolve the settings of one route from its declaration, interface and API defaults.
+
+    Empty profile names and collections inherit, as does disabled profile
+    exposure. Pagination override inherits only when it is unset.
+    """
+
+    def __init__(
+        self,
+        route: RestRoute,
+        interface: type[RestInterface[Any]],
+        defaults: RestApiDefaults,
+        plan: ExecutionPlan,
+        where: str,
+    ) -> None:
+        self._route = route
+        self._plan = plan
+        self._where = where
+        self.takes_query_spec = any(
+            Annotation(pb.annotation).admits(QuerySpec) for pb in plan.param_bindings
+        )
+        self.pagination_mode = (
+            route.pagination_mode or interface.pagination_mode or defaults.pagination_mode
+        )
+        override = route.allow_pagination_override
+        if override is None:
+            override = interface.allow_pagination_override
+        self.allow_pagination_override = (
+            defaults.allow_pagination_override if override is None else override
+        )
+        self.profile_default = (
+            route.profile_default or interface.profile_default or defaults.profile_default
+        )
+        self.allowed_profiles = (
+            route.allowed_profiles or interface.allowed_profiles or defaults.allowed_profiles
+        )
+        self.expose_profile = True if route.expose_profile else interface.expose_profile
+        self.requires_roles = route.requires_roles or interface.requires_roles
+        self.max_limit = defaults.max_limit
+
+    def query_fields(self) -> tuple[QueryField, ...]:
+        """Resolve the declared query fields, or return an empty tuple without a binding.
+
+        Raises:
+            InterfaceCompilationError: A field cannot be carried by a query
+                parameter, conflicts with another parameter, or accompanies QuerySpec.
+        """
+        binding = self._plan.query_binding
+        if binding is None:
+            return ()
+        if self.takes_query_spec:
+            raise InterfaceCompilationError(
+                f"{self._where}: Query() cannot be combined with a QuerySpec parameter."
+            )
+        try:
+            fields = QueryField.declared_by(binding.query_type)
+        except ValueError as exc:
+            raise InterfaceCompilationError(f"{self._where}: {exc}") from exc
+        clashes = [
+            f.name
+            for f in fields
+            if f.name == QueryParam.PROFILE or f"{{{f.name}}}" in self._route.path
+        ]
+        if clashes:
+            raise InterfaceCompilationError(
+                f"{self._where}: query field {clashes[0]!r} has the name of a path parameter "
+                "or of 'profile'."
+            )
+        return fields
+
+    def validate_profile_exposure(self) -> None:
+        """Require at least one allowed profile whenever profile exposure is enabled."""
+        if self.expose_profile and not self.allowed_profiles:
+            raise InterfaceCompilationError(
+                f"{self._where} has profile exposure enabled but no allowed profiles. "
+                "Declare at least one allowed profile."
+            )
+
+
 class RestInterfaceCompiler:
     """Compiles RestInterface declarations into CompiledRoute records.
 
@@ -752,35 +833,33 @@ class RestInterfaceCompiler:
 
         self._validate_interface(interface)
 
-        seen: dict[tuple[str, str], RestRoute] = {}
+        seen: dict[RouteKey, RestRoute] = {}
         compiled: list[CompiledRoute] = []
 
         for route in interface.routes:
             plan, result_type, created_type = self._validate_route(iface_name, route)
 
-            key = (route.method.upper(), route.path)
+            key = RouteKey(route.method.upper(), route.path)
             if key in seen:
                 raise InterfaceCompilationError(
-                    f"{iface_name}: duplicate route "
-                    f"({route.method.upper()}, {route.path!r}).  "
+                    f"{iface_name}: duplicate route {key.label}.  "
                     "Each (method, path) pair must be unique within a RestInterface."
                 )
             seen[key] = route
 
             mounted = RouteKey.from_route(interface, route)
-            where = f"{iface_name}: route ({mounted.method}, {route.path!r})"
-            takes_query_spec = any(
-                Annotation(pb.annotation).admits(QuerySpec) for pb in plan.param_bindings
-            )
-            pagination = self._resolve_pagination(route, interface)
-            pagination_override = self._resolve_allow_pagination_override(route, interface)
+            where = f"{iface_name}: route {key.label}"
+            settings = _RouteSettings(route, interface, self._defaults, plan, where)
             columns = _ColumnPolicy(
                 where=where,
                 path=mounted.full_path,
                 model=route.use_case.main_repo_model(),
-                takes_query_spec=takes_query_spec,
+                takes_query_spec=settings.takes_query_spec,
                 response=result_type,
-                cursor_pages=pagination is PaginationMode.CURSOR or pagination_override,
+                cursor_pages=(
+                    settings.pagination_mode is PaginationMode.CURSOR
+                    or settings.allow_pagination_override
+                ),
             )
 
             compiled.append(
@@ -788,17 +867,17 @@ class RestInterfaceCompiler:
                     interface_name=iface_name,
                     route=route,
                     full_path=mounted.full_path,
-                    effective_pagination_mode=pagination,
-                    effective_profile_default=self._resolve_profile_default(route, interface),
-                    effective_allowed_profiles=self._resolve_allowed_profiles(route, interface),
-                    effective_expose_profile=self._resolve_expose_profile(route, interface),
-                    effective_allow_pagination_override=pagination_override,
+                    effective_pagination_mode=settings.pagination_mode,
+                    effective_profile_default=settings.profile_default,
+                    effective_allowed_profiles=settings.allowed_profiles,
+                    effective_expose_profile=settings.expose_profile,
+                    effective_allow_pagination_override=settings.allow_pagination_override,
                     read_only=mounted.method == "GET",
                     interface_tags=interface.tags,
                     execute_param_types=_ExecuteSignature(route.use_case).param_types(),
-                    effective_requires_roles=self._resolve_requires_roles(route, interface),
-                    effective_max_limit=self._defaults.max_limit,
-                    query_fields=self._resolve_query_fields(where, takes_query_spec, route, plan),
+                    effective_requires_roles=settings.requires_roles,
+                    effective_max_limit=settings.max_limit,
+                    query_fields=settings.query_fields(),
                     filter_fields=columns.filter_fields(route.filterable, interface.filterable),
                     sort_fields=columns.sort_fields(route.sortable, interface.sortable),
                     result_type=result_type,
@@ -806,13 +885,7 @@ class RestInterfaceCompiler:
                 )
             )
 
-            effective = compiled[-1]
-            if effective.effective_expose_profile and not effective.effective_allowed_profiles:
-                raise InterfaceCompilationError(
-                    f"{iface_name}: route ({route.method.upper()}, {route.path!r}) "
-                    "has profile exposure enabled but no allowed profiles. "
-                    "Declare at least one allowed profile."
-                )
+            settings.validate_profile_exposure()
 
         return compiled
 
@@ -841,82 +914,15 @@ class RestInterfaceCompiler:
         plan = self._uc_compiler.get_plan(route.use_case)
         if plan is None:
             raise InterfaceCompilationError(
-                f"{iface_name}: route ({route.method.upper()}, {route.path!r}) "
+                f"{iface_name}: route {RouteKey(route.method.upper(), route.path).label} "
                 f"references {route.use_case.__qualname__!r} which has not been "
                 "compiled.  Pass it to create_kernel(use_cases=[...]) first."
             )
         result_type, created_type = _ExecuteSignature(route.use_case).result_types()
         if created_type is not None and route.status_code == HTTPStatus.CREATED:
             raise InterfaceCompilationError(
-                f"{iface_name}: route ({route.method.upper()}, {route.path!r}) has "
+                f"{iface_name}: route {RouteKey(route.method.upper(), route.path).label} has "
                 "status_code 201 and its use case returns Created, which answers 201 "
                 "itself; declare the status of the other result instead."
             )
         return plan, result_type, created_type
-
-    @staticmethod
-    def _resolve_query_fields(
-        where: str, takes_query_spec: bool, route: RestRoute, plan: ExecutionPlan
-    ) -> tuple[QueryField, ...]:
-        binding = plan.query_binding
-        if binding is None:
-            return ()
-        if takes_query_spec:
-            raise InterfaceCompilationError(
-                f"{where}: Query() cannot be combined with a QuerySpec parameter."
-            )
-        try:
-            fields = QueryField.declared_by(binding.query_type)
-        except ValueError as exc:
-            raise InterfaceCompilationError(f"{where}: {exc}") from exc
-        clashes = [
-            f.name for f in fields if f.name == QueryParam.PROFILE or f"{{{f.name}}}" in route.path
-        ]
-        if clashes:
-            raise InterfaceCompilationError(
-                f"{where}: query field {clashes[0]!r} has the name of a path parameter "
-                "or of 'profile'."
-            )
-        return fields
-
-    def _resolve_pagination(
-        self, route: RestRoute, interface: type[RestInterface[Any]]
-    ) -> PaginationMode:
-        return route.pagination_mode or interface.pagination_mode or self._defaults.pagination_mode
-
-    def _resolve_profile_default(
-        self, route: RestRoute, interface: type[RestInterface[Any]]
-    ) -> str:
-        return route.profile_default or interface.profile_default or self._defaults.profile_default
-
-    def _resolve_allowed_profiles(
-        self, route: RestRoute, interface: type[RestInterface[Any]]
-    ) -> tuple[str, ...]:
-        if route.allowed_profiles:
-            return route.allowed_profiles
-        if interface.allowed_profiles:
-            return interface.allowed_profiles
-        return self._defaults.allowed_profiles
-
-    def _resolve_requires_roles(
-        self, route: RestRoute, interface: type[RestInterface[Any]]
-    ) -> tuple[str, ...]:
-        if route.requires_roles:
-            return route.requires_roles
-        return interface.requires_roles
-
-    def _resolve_expose_profile(
-        self, route: RestRoute, interface: type[RestInterface[Any]]
-    ) -> bool:
-        if route.expose_profile:
-            return True
-        return interface.expose_profile
-
-    def _resolve_allow_pagination_override(
-        self, route: RestRoute, interface: type[RestInterface[Any]]
-    ) -> bool:
-        if route.allow_pagination_override is not None:
-            return route.allow_pagination_override
-        if interface.allow_pagination_override is not None:
-            return interface.allow_pagination_override
-        return self._defaults.allow_pagination_override

@@ -671,6 +671,9 @@
 
 ## Changed
 
+- **REST:** Route compilation resolves pagination, profiles, roles, and query
+  fields in one place. Route keys own the labels used in compiler diagnostics.
+
 - SQLAlchemy orders supported bulk creates with ordered insertmanyvalues.
   Supplied-key conflict skipping correlates returned keys within each VALUES
   chunk. SQLite is intended for development and tests. SQLAlchemy may issue
