@@ -130,6 +130,20 @@ class CheckedProject:
             observability_config=ObservabilityConfig(),
         )
 
+    def startup_project(self) -> Project:
+        """The :class:`Project` start-up composes from this configuration, with nothing observed.
+
+        Placeholders resolve as they are read, so composing it needs the
+        deployment's credentials.
+
+        Raises:
+            ConfigError: When the configuration is incomplete or invalid.
+        """
+        loaded = LoadedConfig(
+            config=self.config, environment=self.environment, config_root=self.config_root
+        )
+        return Project.from_loaded(loaded, observability=Observability.noop())
+
     @property
     def discovered(self) -> AppComponents:
         """What the scan of ``app.packages``, as written, found; the project scans once.

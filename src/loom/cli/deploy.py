@@ -15,11 +15,10 @@ from typing import Annotated
 import msgspec
 import typer
 
-from loom.cli.check import ConfigArgument, check_config, print_report
+from loom.cli.check import ConfigArgument, EnvOption, SkipOption, check_config, print_report
 from loom.composition.checked import CheckedProject
-from loom.composition.project import Project
 from loom.core.config.errors import ConfigError
-from loom.serverless.aws.lambda_.functions import declared_lambda, named_function
+from loom.serverless.aws.lambda_.functions import declared_lambda
 from loom.serverless.aws.lambda_.handler import LambdaRuntime
 from loom.serverless.aws.lambda_.manifest import DeployManifest
 
@@ -27,16 +26,6 @@ deploy_app = typer.Typer(no_args_is_help=True, help="Describe what a deployment 
 
 FunctionOption = Annotated[
     str | None, typer.Option("--function", help="Only this function of lambda.functions.")
-]
-EnvOption = Annotated[
-    str | None,
-    typer.Option("--env", help="Environment picking the overlay; defaults to LOOM_ENV."),
-]
-SkipOption = Annotated[
-    list[str] | None,
-    typer.Option(
-        "--skip", help="A configuration path whose checks to leave out, e.g. app.rest; repeatable."
-    ),
 ]
 
 
@@ -67,22 +56,15 @@ def verify(
 ) -> None:
     """Compose each function of lambda.functions as at start-up, and serve nothing.
 
-    Loads the project as a function loads it, resolving the placeholders the
-    functions read, so it needs the credentials of the deployment. Exits 1 on
-    the first function that does not compose, naming it. An unknown
-    *function* is refused before anything resolves.
+    Loads the project as a function loads it, with nothing observed, resolving
+    the placeholders the functions read, so it needs the credentials of the
+    deployment. Exits 1 on the first function that does not compose, naming
+    it. An unknown *function* is refused before anything resolves.
     """
     try:
         checked = _passing_deploy_checks(config, env, skip)
-        declared = declared_lambda(checked.config)
-        names = declared.deployed_names(function)
-        if function is not None:
-            named_function(declared.functions, function)
-        project = Project.load(
-            *(str(path) for path in config or []),
-            environment=env,
-            caller="loom deploy verify",
-        )
+        names = list(declared_lambda(checked.config).deployed_functions(function))
+        project = checked.startup_project()
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
