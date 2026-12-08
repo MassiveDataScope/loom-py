@@ -6,6 +6,7 @@ import dataclasses
 import logging
 from collections.abc import Callable
 from operator import attrgetter
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -95,7 +96,7 @@ class TestWorkerBootstrapResult:
 class TestBootstrapWorkerTaskRegistration:
     def _run(
         self,
-        tmp_path: Any,
+        tmp_path: Path,
         extra_cfg: dict[str, Any] | None = None,
         *,
         jobs: tuple[type[Job[Any]], ...] | None = (_SyncJob,),
@@ -145,18 +146,18 @@ class TestBootstrapWorkerTaskRegistration:
             kwargs["jobs"] = list(jobs)
         return bootstrap_worker(str(config_path), **kwargs)
 
-    def test_task_registered_with_correct_name(self, tmp_path: Any) -> None:
+    def test_task_registered_with_correct_name(self, tmp_path: Path) -> None:
         result = self._run(tmp_path)
         expected = JobEnvelope.wire_name_for(_SyncJob)
         assert expected in result.celery_app.tasks
 
-    def test_celery_app_is_configured(self, tmp_path: Any) -> None:
+    def test_celery_app_is_configured(self, tmp_path: Path) -> None:
         result = self._run(tmp_path)
         assert result.celery_app.conf.task_always_eager is True
 
     def test_builds_process_bridge_from_yaml(
         self,
-        tmp_path: Any,
+        tmp_path: Path,
         bridge_runtime: tuple[type[adapter.CeleryRuntime], list[CeleryRuntimeConfig]],
     ) -> None:
         import yaml
@@ -190,11 +191,11 @@ class TestBootstrapWorkerTaskRegistration:
         assert runtime.use_uvloop is True
         assert runtime.shutdown_timeout_ms == 77
 
-    def test_returns_valid_result_type(self, tmp_path: Any) -> None:
+    def test_returns_valid_result_type(self, tmp_path: Path) -> None:
         result = self._run(tmp_path)
         assert isinstance(result, WorkerBootstrapResult)
 
-    def test_registers_each_task_with_the_applications_job_config(self, tmp_path: Any) -> None:
+    def test_registers_each_task_with_the_applications_job_config(self, tmp_path: Path) -> None:
         """The task's time limit comes from ``jobs:``; the ClassVars stay as declared."""
         result = self._run(tmp_path, extra_cfg={"jobs": {"_SyncJob": {"timeout": 9}}})
 
@@ -202,7 +203,7 @@ class TestBootstrapWorkerTaskRegistration:
         assert task.soft_time_limit == 9
         assert _SyncJob.__timeout__ is None
 
-    def test_pure_job_bootstrap_without_database_section(self, tmp_path: Any) -> None:
+    def test_pure_job_bootstrap_without_database_section(self, tmp_path: Path) -> None:
         """Database config is optional for jobs that do not access repositories."""
         import yaml
 
@@ -223,14 +224,14 @@ class TestBootstrapWorkerTaskRegistration:
         assert isinstance(result, WorkerBootstrapResult)
         mock_signals.assert_called_once()
 
-    def test_discovers_jobs_from_modules_when_jobs_not_passed(self, tmp_path: Any) -> None:
+    def test_discovers_jobs_from_modules_when_jobs_not_passed(self, tmp_path: Path) -> None:
         cfg = {"app": {"packages": ["acme_worker_fixture"]}}
         result = self._run(tmp_path, extra_cfg=cfg, jobs=None)
         expected = JobEnvelope.wire_name_for(_SyncJob)
         assert expected in result.celery_app.tasks
 
     def test_warns_and_starts_when_no_job_is_discovered(
-        self, tmp_path: Any, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A worker whose first job is still to come starts, with a warning."""
         with caplog.at_level(logging.WARNING, logger="loom.core.discovery.worker"):
@@ -239,7 +240,7 @@ class TestBootstrapWorkerTaskRegistration:
         assert result.celery_app is not None
         assert DiscoveryEvent.NO_JOBS_DISCOVERED in caplog.text
 
-    def test_discovers_jobs_from_package_when_jobs_not_passed(self, tmp_path: Any) -> None:
+    def test_discovers_jobs_from_package_when_jobs_not_passed(self, tmp_path: Path) -> None:
         result = self._run(
             tmp_path, extra_cfg={"app": {"packages": ["acme_worker_fixture"]}}, jobs=None
         )
@@ -248,7 +249,7 @@ class TestBootstrapWorkerTaskRegistration:
         assert expected in result.celery_app.tasks
 
     def test_registers_the_discovered_callbacks_without_a_callbacks_argument(
-        self, tmp_path: Any
+        self, tmp_path: Path
     ) -> None:
         result = self._run(
             tmp_path, extra_cfg={"app": {"packages": ["acme_worker_fixture"]}}, jobs=None
@@ -259,7 +260,7 @@ class TestBootstrapWorkerTaskRegistration:
         assert f"{TASK_CALLBACK_PREFIX}._FixtureCallback" in tasks
         assert f"{TASK_CALLBACK_ERROR_PREFIX}._FixtureCallback" in tasks
 
-    def test_compiles_models_under_the_configured_naming_convention(self, tmp_path: Any) -> None:
+    def test_compiles_models_under_the_configured_naming_convention(self, tmp_path: Path) -> None:
         """The worker names constraints as the REST runtime and the migrations do."""
         from loom.stores.sqlalchemy.schema import reset_registry
         from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -283,14 +284,14 @@ class TestBootstrapWorkerTaskRegistration:
         finally:
             reset_registry(naming_convention=None)
 
-    def test_registers_repo_mapping_for_discovered_models(self, tmp_path: Any) -> None:
+    def test_registers_repo_mapping_for_discovered_models(self, tmp_path: Path) -> None:
         cfg = {"app": {"packages": ["acme_worker_fixture"]}}
         result = self._run(tmp_path, extra_cfg=cfg, jobs=None)
         mapped_names = {model.__name__ for model in result.container._repo_bindings}
         assert "_DiscoveredModel" in mapped_names
 
     def test_starts_without_jobs_or_discovery_with_a_warning(
-        self, tmp_path: Any, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.WARNING, logger="loom.core.discovery.worker"):
             result = self._run(tmp_path, jobs=None)

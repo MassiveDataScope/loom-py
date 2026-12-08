@@ -14,8 +14,10 @@
   `include`, disable a Python HTTP route, or provide a repository that serves
   the contract. This also applies to routes written with `GeneratedCrud.routes()`.
   HTTP route use cases enter composition through served routes or package discovery.
-  Route discovery validates disable targets before store composition. Compilation
-  checks plan-dependent route options wherever the use case has a kernel plan.
+  `RouteSources` refuses a disable target that names no declared Python route
+  when it is built, before store composition. A disabled route is still checked
+  as a declaration (method, duplicate, status 201 with `Created`) but is not
+  compiled, so its plan-dependent options are no longer checked.
   The Lambda deploy manifest lists declared routes without checking repository
   capabilities. Compose the selected function to verify that its store serves them.
   `GeneratedCrud.use_cases()` returns a read-only mapping. Use the use-case key

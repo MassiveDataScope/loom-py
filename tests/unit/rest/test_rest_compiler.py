@@ -84,7 +84,8 @@ class TestRouteSources:
     def test_published_keys_refuse_a_route_without_method(
         self, rest_interface: RestInterfaceFactory
     ) -> None:
-        sources = RouteSources(python=[rest_interface(dataclasses.replace(_GET_ROOT, method=None))])
+        route = dataclasses.replace(_GET_ROOT, method=None)
+        sources = make(RouteSources, python=[rest_interface(route)])
 
         with pytest.raises(InterfaceCompilationError, match=r"is missing 'method'\.$"):
             sources.published_keys()

@@ -193,12 +193,12 @@ class RouteSources:
 
     def published_keys(self) -> list[RouteKey]:
         """List the keys that compile_sources mounts, in order, without compiling."""
-        published = [
+        declared = (
             RouteKey.from_route(interface, route)
             for interface in self.python
             for route in interface.routes
-            if self.serves(interface, route)
-        ]
+        )
+        published = [key for key in declared if key not in self.disabled_keys]
         published.extend(
             RouteKey.from_route(interface, route)
             for interface in self.config
@@ -799,8 +799,7 @@ class RestInterfaceCompiler:
             followed by the config-declared ones.
 
         Raises:
-            InterfaceCompilationError: On a same- or cross-origin collision,
-                or a ``disabled`` entry matching no Python-declared route.
+            InterfaceCompilationError: On a same- or cross-origin collision.
         """
         seen: dict[RouteKey, _SeenRoute] = {}
 
@@ -869,20 +868,21 @@ class RestInterfaceCompiler:
             seen[key] = route
 
             where = f"{iface_name}: route {key.label}"
+            served = sources is None or sources.serves(interface, route)
+            plan = self._uc_compiler.get_plan(route.use_case) if served else None
+            if served and plan is None:
+                raise InterfaceCompilationError(
+                    f"{where} references {route.use_case.__qualname__!r} which has not been "
+                    "compiled.  Pass it to create_kernel(use_cases=[...]) first."
+                )
             result_type, created_type = _ExecuteSignature(route.use_case).result_types()
             if created_type is not None and route.status_code == HTTPStatus.CREATED:
                 raise InterfaceCompilationError(
                     f"{where} has status_code 201 and its use case returns Created, which "
                     "answers 201 itself; declare the status of the other result instead."
                 )
-            if sources is not None and not sources.serves(interface, route):
-                continue
-            plan = self._uc_compiler.get_plan(route.use_case)
             if plan is None:
-                raise InterfaceCompilationError(
-                    f"{where} references {route.use_case.__qualname__!r} which has not been "
-                    "compiled.  Pass it to create_kernel(use_cases=[...]) first."
-                )
+                continue
             settings = _RouteSettings(route, interface, self._defaults, plan, where)
             columns = _ColumnPolicy(
                 where=where,
