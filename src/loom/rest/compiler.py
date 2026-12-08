@@ -71,7 +71,11 @@ _logger = logging.getLogger(__name__)
 
 
 class RouteKey(NamedTuple):
-    """The uppercase HTTP method and absolute path of a published route."""
+    """The uppercase HTTP method and path of a route.
+
+    :meth:`from_route` builds the mounted form, with the interface prefix; a
+    declaration diagnostic carries the path as declared.
+    """
 
     method: str
     full_path: str

@@ -57,6 +57,7 @@ class RestInterfaceOptions(PaginationOptions, total=False):
     filterable: DeclaredFields
     include: tuple[str, ...]
     profile_default: str
+    requires_roles: tuple[str, ...]
     sortable: DeclaredFields
 
 

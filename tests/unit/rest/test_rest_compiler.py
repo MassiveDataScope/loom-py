@@ -199,9 +199,15 @@ class TestPaginationPolicy:
         assert compiled.effective_pagination_mode == PaginationMode.CURSOR
 
     @pytest.mark.parametrize(
-        ("on_route", "on_interface", "global_override"),
-        [(_LOCKED, _OPEN, True), ({}, _LOCKED, True), ({}, {}, False)],
-        ids=["route", "interface", "global"],
+        ("on_route", "on_interface", "global_override", "expected"),
+        [
+            (_LOCKED, _OPEN, True, False),
+            (_OPEN, _LOCKED, False, True),
+            ({}, _LOCKED, True, False),
+            ({}, _OPEN, False, True),
+            ({}, {}, False, False),
+        ],
+        ids=["route-locks", "route-opens", "interface-locks", "interface-opens", "global"],
     )
     def test_pagination_override(
         self,
@@ -210,12 +216,13 @@ class TestPaginationPolicy:
         on_route: PaginationOptions,
         on_interface: PaginationOptions,
         global_override: bool,
+        expected: bool,
     ) -> None:
         route = dataclasses.replace(_LIST, **on_route)
         iface = rest_interface(route, prefix="/items", **on_interface)
         defaults = make(RestApiDefaults, allow_pagination_override=global_override)
         (compiled,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile(iface)
-        assert compiled.effective_allow_pagination_override is False
+        assert compiled.effective_allow_pagination_override is expected
 
 
 class TestProfilePolicy:
@@ -235,26 +242,21 @@ class TestProfilePolicy:
     def test_collection_and_exposure_precedence(
         self,
         use_case_compiler: UseCaseCompiler,
+        rest_interface: RestInterfaceFactory,
         on_route: tuple[tuple[str, ...], tuple[str, ...]],
         on_interface: tuple[tuple[str, ...], tuple[str, ...], bool],
         expected: tuple[tuple[str, ...], tuple[str, ...], bool],
     ) -> None:
-        class Policy(RestInterface[str]):
-            prefix = "/items"
-            routes = (
-                make(
-                    RestRoute,
-                    use_case=GetUserUseCase,
-                    method="GET",
-                    path="/{id}",
-                    allowed_profiles=on_route[0],
-                    requires_roles=on_route[1],
-                ),
-            )
-            allowed_profiles, requires_roles, expose_profile = on_interface
-
+        profiles, roles, exposed = on_interface
+        iface = rest_interface(
+            dataclasses.replace(_GET_ID, allowed_profiles=on_route[0], requires_roles=on_route[1]),
+            prefix="/items",
+            allowed_profiles=profiles,
+            requires_roles=roles,
+            expose_profile=exposed,
+        )
         defaults = make(RestApiDefaults, allowed_profiles=("compact",))
-        (route,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile(Policy)
+        (route,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile(iface)
 
         assert (
             route.effective_allowed_profiles,
