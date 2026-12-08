@@ -631,8 +631,10 @@ class _Settlement:
         self._enlisted = enlisted
         self._rollback_timeout = rollback_timeout
         self._rollback_deadline: float | None = None
-        self._failure = error or next(
-            (p.poisoned for p in enlisted if p.poisoned is not None), None
+        self._failure = (
+            error
+            if error is not None
+            else next((p.poisoned for p in enlisted if p.poisoned is not None), None)
         )
         self._outcomes: dict[StoreKey, StoreOutcome] = {}
         self._interrupt: BaseException | None = None
@@ -726,7 +728,7 @@ class _Settlement:
             return exc
         except BaseException as exc:  # NOSONAR S5754
             self._interrupt = self._interrupt or exc
-            self._failure = self._failure or exc
+            self._failure = exc if self._failure is None else self._failure
             return exc
         return None
 

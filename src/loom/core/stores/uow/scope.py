@@ -225,6 +225,10 @@ class InvocationScope:
         bound. Once the stores have ended, :attr:`actions_to_run` holds the
         actions their outcomes let run, for the caller to drain.
 
+        If enlisting a store of ``frame`` fails, the block never runs: the
+        stores already enlisted end, and the actions they let run are drained
+        before the failure is raised.
+
         Args:
             coordinator: Enlists the stores of the invocation and ends them.
             frame: The stores the block uses.
@@ -706,10 +710,14 @@ class _Transaction:
         try:
             await framed.__aenter__()
         except BaseException as exc:  # NOSONAR S5754
-            failure = await self._end(exc)
-            raise exc if failure is None else failure from None
-        self._framed = framed
-        return scope
+            entry_error = exc
+        else:
+            self._framed = framed
+            return scope
+        failure = await self._end(entry_error)
+        if scope.actions_to_run is not None:
+            await scope.actions_to_run.drain_after_failure()
+        raise entry_error if failure is None else failure
 
     async def __aexit__(
         self,

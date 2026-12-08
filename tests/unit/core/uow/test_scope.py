@@ -56,6 +56,7 @@ from loom.testing import make
 from ._coordinator_fakes import (
     Boom,
     Effect,
+    FalsyBoom,
     Fault,
     Ledger,
     PhasedStore,
@@ -569,16 +570,17 @@ class TestTransaction:
 
         assert handle is not None
 
-    async def test_a_failing_block_rolls_back_and_propagates(self) -> None:
+    @pytest.mark.parametrize("error", [Boom, FalsyBoom], ids=["boom", "falsy"])
+    async def test_a_failing_block_rolls_back_and_propagates(self, error: type[Boom]) -> None:
         ledger = Ledger()
         store = PhasedStore(S0, ledger)
 
         async def fail() -> None:
             async with self._transaction(store):
                 store.write("row")
-                raise Boom("body")
+                raise error("body")
 
-        with pytest.raises(Boom, match="body"):
+        with pytest.raises(error, match="body"):
             await fail()
 
         assert ledger.calls_of(S0) == ["begin", "rollback", "close"]

@@ -190,7 +190,7 @@ class Boundaries:
             plan,
             started,
             work,
-            opens=boundary.owns_transaction or PostCommitChannel.active_channel() is None,
+            opens=not boundary.owns_transaction and PostCommitChannel.active_channel() is None,
         )
         try:
             elevated = elevated_scopes()
@@ -233,8 +233,9 @@ def outside_departed_execution() -> Generator[None]:
 class _Run:
     """One execution of *plan* running *work* in its boundary, observed by *started*.
 
-    It holds the post-commit channel the execution opened, when *opens*, and
-    the invocation scope of the transaction it opened, if any: once the
+    It holds the post-commit channel it opened, when *opens* (it opens no
+    transaction and finds no channel bound), and the invocation scope of the
+    transaction it opened, if any: once the
     coordinator has ended it, its :attr:`~InvocationScope.actions_to_run` are
     drained, even on failure. Without them the opened channel is discarded.
     """
