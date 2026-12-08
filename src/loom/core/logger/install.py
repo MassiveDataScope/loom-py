@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Sequence
-from typing import Final, assert_never
+from typing import Final, TextIO, assert_never
 
 from loom.core.environment import lambda_writes_json_logs
 from loom.core.logger.formats import JsonFormatter, LambdaFormatter, TextFormatter
@@ -30,13 +30,14 @@ def configure_logging(
     identity: LogIdentity,
     *,
     extra_handlers: Sequence[logging.Handler] = (),
+    stream: TextIO | None = None,
 ) -> None:
     """Write records in the format *settings* choose, with *identity* on every one.
 
-    ``json`` and ``text`` write to stdout through a handler named ``loom``. It and an
-    export handler named ``loom.export`` replace, and close, the ones a previous call
-    installed. ``lambda`` gives the runtime's
-    handlers loom's JSON line, or writes JSON to stdout when there is none. The
+    ``json`` and ``text`` write to *stream*, stdout by default, through a handler
+    named ``loom``. It and an export handler named ``loom.export`` replace, and
+    close, the ones a previous call installed. ``lambda`` gives the runtime's
+    handlers loom's JSON line, or writes JSON to *stream* when there is none. The
     root level is always the settings'. Each named logger of
     :meth:`~loom.core.logger.settings.LogSettings.logger_levels`, the quiet libraries
     included, gets its level set, whatever it was before. Each format derives the
@@ -50,6 +51,8 @@ def configure_logging(
             names the runtime once it is known.
         extra_handlers: Handlers loom owns beside the format's, such as the OTEL log
             export, named :data:`EXPORT_HANDLER_NAME`; they render with *identity* themselves.
+        stream: Where loom's handler writes; stdout when omitted. A command whose
+            stdout carries its result passes stderr.
     """
     root = logging.getLogger()
     stale_handlers = [
@@ -66,9 +69,9 @@ def configure_logging(
     root.setLevel(settings.level)
     match settings.format_for(identity.environment):
         case LogFormatName.TEXT:
-            _stdout_handler(root, TextFormatter(identity=identity))
+            _stream_handler(root, TextFormatter(identity=identity), stream)
         case LogFormatName.JSON:
-            _stdout_handler(root, JsonFormatter(identity=identity))
+            _stream_handler(root, JsonFormatter(identity=identity), stream)
         case LogFormatName.LAMBDA:
             runtime = [
                 h for h in root.handlers if type(h).__name__.startswith(_LAMBDA_RUNTIME_HANDLER)
@@ -77,16 +80,18 @@ def configure_logging(
             for handler in runtime:
                 handler.setFormatter(formatter)
             if not runtime:
-                _stdout_handler(root, JsonFormatter(identity=identity))
+                _stream_handler(root, JsonFormatter(identity=identity), stream)
         case _ as unreachable:
             assert_never(unreachable)
     for name, level in settings.logger_levels().items():
         logging.getLogger(name).setLevel(level)
 
 
-def _stdout_handler(root: logging.Logger, formatter: logging.Formatter) -> None:
-    """Put loom's stdout handler with *formatter* on *root*."""
-    handler = logging.StreamHandler(sys.stdout)
+def _stream_handler(
+    root: logging.Logger, formatter: logging.Formatter, stream: TextIO | None
+) -> None:
+    """Put loom's handler with *formatter* on *root*, writing to *stream* or stdout."""
+    handler = logging.StreamHandler(sys.stdout if stream is None else stream)
     handler.setFormatter(formatter)
     handler.set_name(HANDLER_NAME)
     root.addHandler(handler)

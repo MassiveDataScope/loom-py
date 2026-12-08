@@ -8,7 +8,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TextIO, TypeVar
 
 from loom.composition import phases
 from loom.composition.application import Application
@@ -97,12 +97,19 @@ class Project:
         return cls.from_loaded(loaded, code_path=code_path)
 
     @classmethod
-    def from_loaded(cls, loaded: LoadedConfig, *, code_path: str | None = None) -> Project:
+    def from_loaded(
+        cls,
+        loaded: LoadedConfig,
+        *,
+        code_path: str | None = None,
+        log_stream: TextIO | None = None,
+    ) -> Project:
         """The project start-up composes from *loaded*: placeholders resolve as they are read.
 
         Args:
             loaded: Configuration, environment and configuration root, as loaded.
             code_path: See :func:`~loom.composition.create_app`.
+            log_stream: Where loom's log handler writes; stdout when omitted.
 
         Raises:
             ConfigError: When the configuration is incomplete or invalid.
@@ -116,6 +123,7 @@ class Project:
             environment=loaded.environment,
             service_name=app_cfg.name,
             service_version=app_cfg.version,
+            log_stream=log_stream,
         )
         return cls(
             config=loaded.config,

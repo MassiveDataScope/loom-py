@@ -9,6 +9,7 @@ the placeholders it reads; it serves nothing. Both first run the deploy checks
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -58,14 +59,15 @@ def verify(
 
     Loads the project as a function loads it, observability included, resolving
     the placeholders the functions read, so it needs the credentials of the
-    deployment; the application's log records go where its logging sends them.
+    deployment. The application's log records go to stderr in its format, so
+    stdout carries only one verdict per function.
     Exits 1 on the first function that does not compose, naming it. An unknown
     *function* is refused before anything resolves.
     """
     try:
         checked = _passing_deploy_checks(config, env, skip)
         names = list(declared_lambda(checked.config).deployed_functions(function))
-        project = checked.startup_project()
+        project = checked.startup_project(log_stream=sys.stderr)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc

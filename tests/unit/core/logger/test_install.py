@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import sys
+from typing import TextIO
 
 import pytest
 
@@ -13,33 +15,49 @@ from loom.testing import make
 from tests.helpers.loggers import CapturingHandler, LambdaLoggerHandler, configured
 
 
+def _stream(name: str | None) -> TextIO | None:
+    """The ``sys`` stream called *name* as the test runs, after capture replaced it."""
+    return None if name is None else getattr(sys, name)
+
+
 def _installed(root: logging.Logger) -> list[logging.Handler]:
     return [h for h in root.handlers if h.get_name() == HANDLER_NAME]
 
 
-class TestStdoutFormats:
+class TestHandlerStream:
     @pytest.mark.parametrize(
         ("log_format", "formatter"),
         [(LogFormatName.JSON, JsonFormatter), (LogFormatName.TEXT, TextFormatter)],
         ids=["json", "text"],
     )
-    def test_loom_handler_writes_to_stdout_with_the_format_formatter(
+    @pytest.mark.parametrize(
+        ("stream_name", "written", "silent"),
+        [(None, "out", "err"), ("stderr", "err", "out")],
+        ids=["stdout", "stderr"],
+    )
+    def test_loom_handler_writes_to_its_stream_with_the_format_formatter(
         self,
         pristine_root_logger: logging.Logger,
         capsys: pytest.CaptureFixture[str],
         log_format: LogFormatName,
         formatter: type[logging.Formatter],
+        stream_name: str | None,
+        written: str,
+        silent: str,
     ) -> None:
         configured(
             make(LogSettings, format=log_format, level=LogLevel.INFO),
             environment=Environment.PRODUCTION,
+            stream=_stream(stream_name),
         )
 
         logging.getLogger("tests.stdout").warning("billing.invoice_issued")
 
         (handler,) = _installed(pristine_root_logger)
         assert type(handler.formatter) is formatter
-        assert "billing.invoice_issued" in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert "billing.invoice_issued" in getattr(captured, written)
+        assert "billing.invoice_issued" not in getattr(captured, silent)
 
 
 class TestJsonInstallation:
@@ -95,15 +113,24 @@ class TestLambdaInstallation:
 
         assert handler.formatter is None
 
-    def test_without_a_runtime_handler_loom_writes_json_to_stdout(
-        self, pristine_root_logger: logging.Logger, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("stream_name", [None, "stderr"], ids=["stdout", "stderr"])
+    def test_without_a_runtime_handler_loom_writes_json_to_its_stream(
+        self,
+        pristine_root_logger: logging.Logger,
+        monkeypatch: pytest.MonkeyPatch,
+        stream_name: str | None,
     ) -> None:
+        stream = _stream(stream_name)
         monkeypatch.setenv(LAMBDA_FUNCTION_VARIABLE, "billing-handler")
 
-        configured(make(LogSettings, format=None), environment=Environment.PRODUCTION)
+        configured(
+            make(LogSettings, format=None), environment=Environment.PRODUCTION, stream=stream
+        )
 
         (installed,) = [h for h in pristine_root_logger.handlers if h.get_name() == HANDLER_NAME]
+        assert isinstance(installed, logging.StreamHandler)
         assert isinstance(installed.formatter, JsonFormatter)
+        assert installed.stream is (sys.stdout if stream is None else stream)
 
     def test_loom_installs_no_handler_of_its_own(
         self, runtime_handler: LambdaLoggerHandler, pristine_root_logger: logging.Logger
