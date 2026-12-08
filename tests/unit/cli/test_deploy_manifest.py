@@ -21,6 +21,7 @@ from loom.core.discovery.scanner import PackageScanner
 
 pytestmark = [
     pytest.mark.timeout(30),
+    pytest.mark.usefixtures("clear_builtin_resolvers"),
     pytest.mark.filterwarnings("ignore:Discovery mode 'interfaces' is convenient"),
 ]
 
@@ -563,10 +564,16 @@ class ItemInterface(RestInterface[Item]):
 
 
 _SIGNED = _set("app.rest.auth.jwt.algorithms", ["HS256"])
+_DYNAMODB = {"backend": "dynamodb", "region": "eu-west-1", "table": "shop"}
 
 
 def _verify(config: Path, *options: str) -> Any:
     return runner.invoke(app, ["deploy", "verify", "--env", "production", *options, str(config)])
+
+
+def _verdicts(result: Any) -> list[str]:
+    """The lines verify prints about functions, among the application's own log records."""
+    return [line for line in result.stdout.splitlines() if line.startswith("lambda.functions.")]
 
 
 @pytest.fixture
@@ -588,43 +595,52 @@ def resolvable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(SsmResolver, "resolve", resolve)
 
 
-@pytest.mark.usefixtures("clear_builtin_resolvers")
 class TestDeployVerify:
-    def test_every_function_starts_with_its_placeholders_resolved(
+    def test_every_function_composes_with_its_placeholders_resolved(
         self, project: Project, resolvable: None
     ) -> None:
         result = _verify(project(_SIGNED))
 
         assert result.exit_code == 0, result.stderr
-        assert result.stdout.splitlines() == [
-            f"lambda.functions.{name} starts"
+        assert _verdicts(result) == [
+            f"lambda.functions.{name} composes"
             for name in ("admin", "alerts", "invoices_in", "public", "worker")
         ]
 
-    def test_an_unresolvable_placeholder_names_the_function_and_the_key(
-        self, project: Project
-    ) -> None:
+    def test_an_unresolvable_placeholder_is_named_by_its_key(self, project: Project) -> None:
         result = _verify(project(_SIGNED))
 
         assert result.exit_code == 1
-        assert "lambda.functions.admin cannot start" in result.stderr
+        assert _verdicts(result) == []
         assert _JWT_SECRET in result.stderr
 
-    def test_a_function_whose_store_cannot_serve_its_routes_cannot_start(
-        self, project: Project, resolvable: None, tmp_path: Path, package: str
+    @pytest.mark.parametrize(
+        ("edit", "refusal"),
+        [
+            (
+                _set("stores.default", _DYNAMODB),
+                "Listable[Item] is not served by the repository of Item",
+            ),
+            (_set("observability.prometheus.enabled", True), "observability.prometheus.enabled"),
+        ],
+        ids=("unserved-contract", "setting-lambda-refuses"),
+    )
+    def test_a_function_that_does_not_start_is_named_with_its_refusal(
+        self,
+        project: Project,
+        resolvable: None,
+        tmp_path: Path,
+        package: str,
+        edit: Edit,
+        refusal: str,
     ) -> None:
         (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
-        dynamodb = {"backend": "dynamodb", "region": "eu-west-1", "table": "shop"}
-        catalog = _trigger("http", interfaces=["ItemInterface"])
-        config = project(
-            lambda written: _set("lambda.functions.catalog", catalog)(
-                _set("stores.default", dynamodb)(_SIGNED(written))
-            )
-        )
+        catalog = _set("lambda.functions.catalog", _trigger("http", interfaces=["ItemInterface"]))
+        config = project(lambda written: catalog(edit(_SIGNED(written))))
 
         result = _verify(config, "--function", "catalog")
 
         assert result.exit_code == 1
-        assert result.stdout == ""
-        assert "lambda.functions.catalog cannot start" in result.stderr
-        assert "Listable[Item] is not served by the repository of Item" in result.stderr
+        assert _verdicts(result) == []
+        assert "lambda.functions.catalog does not compose" in result.stderr
+        assert refusal in result.stderr

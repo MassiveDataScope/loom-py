@@ -154,15 +154,14 @@ class LambdaConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
     def deployed_names(self, function: str | None = None) -> list[str]:
         """The names of the functions a deployment takes: every one, sorted, or *function* alone.
 
+        *function* is not looked up here: describing or composing it names it.
+
         Raises:
-            ConfigError: When no function is declared, or none is called *function*.
+            ConfigError: When no function is declared.
         """
         if not self.functions:
             raise ConfigError(f"{_SECTION} declares no function to deploy")
-        if function is None:
-            return sorted(self.functions)
-        named_function(self.functions, function)
-        return [function]
+        return sorted(self.functions) if function is None else [function]
 
 
 def source_of(trigger: msgspec.Struct) -> str:
