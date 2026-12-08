@@ -35,6 +35,7 @@ from loom.core.use_case.use_case import UseCase
 from loom.http.asgi import BodySizeLimitMiddleware
 from loom.rest.auth import Authenticator
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
+from loom.rest.config import RestRouteConfig
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.auto import create_app
@@ -78,6 +79,15 @@ if TYPE_CHECKING:
 
 
 __all__ = ["application_openings", "fixture_project", "served_error"]
+
+
+@pytest.fixture
+def ping_route_config() -> RestRouteConfig:
+    """Declare the GET route used by the REST config tests."""
+    from tests.unit.rest.test_rest_config import PingUseCase
+
+    reference = f"{PingUseCase.__module__}:{PingUseCase.__name__}"
+    return make(RestRouteConfig, use_case=reference, method="GET", path="/")
 
 
 @pytest.fixture

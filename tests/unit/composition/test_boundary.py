@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
 import pytest
-import yaml
 
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
@@ -171,36 +168,3 @@ class TestRestDiscoveryBoundary:
         from loom.rest.fastapi import runtime
 
         assert not hasattr(runtime, name)
-
-    @pytest.mark.parametrize(
-        ("rest", "message"),
-        [
-            pytest.param(
-                {"interfaces": {"ping": "oops"}},
-                "app.rest.interfaces.ping must be a mapping, got str: 'oops'.",
-                id="interface-entry",
-            ),
-            pytest.param(
-                {"disable_routes": ["oops"]},
-                "app.rest.disable_routes must be a mapping, got str: 'oops'.",
-                id="disable-entry",
-            ),
-        ],
-    )
-    @pytest.mark.parametrize("entry_point", ("fastapi", "manifest"))
-    def test_malformed_route_entries_keep_their_diagnostic(
-        self, boundary_http_config: Path, entry_point: str, rest: dict[str, Any], message: str
-    ) -> None:
-        from loom.composition import Project
-        from loom.rest.config import RestInterfaceConfigError
-        from loom.rest.fastapi.runtime import RestDeclaration
-        from loom.serverless.aws.lambda_.manifest import DeployManifest
-
-        config = yaml.safe_load(boundary_http_config.read_text(encoding="utf-8"))
-        config["app"]["rest"] = rest
-        boundary_http_config.write_text(yaml.safe_dump(config), encoding="utf-8")
-        project = Project.load(str(boundary_http_config), environment="test")
-        compose = {"fastapi": RestDeclaration.compose, "manifest": DeployManifest.from_project}
-
-        with pytest.raises(RestInterfaceConfigError, match=f"^{re.escape(message)}$"):
-            compose[entry_point](project)

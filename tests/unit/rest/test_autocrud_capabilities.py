@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import msgspec
 import pytest
@@ -45,6 +45,9 @@ from loom.testing import make
 from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
 from tests.unit.rest._fixture_app import write_project
 from tests.unit.rest.doubles import ListingProjectFactory
+
+if TYPE_CHECKING:
+    from tests.unit.rest.conftest import InstallCapabilityDiscovery
 
 _DYNAMODB_STORE = dynamodb_store("capability_records")
 ComposeRest = Callable[[Mapping[str, object]], Application]
@@ -121,7 +124,7 @@ class TestDefaultInclude:
         return {GeneratedCrud.crud_op_of(route.use_case) for route in interface.routes}
 
     def test_dynamodb_mounts_only_the_key_operations(
-        self, discover: Any, compose_rest: ComposeRest
+        self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
         class RecordsOnDynamo(RestInterface[CapabilityRecord]):
             prefix = "/records"
@@ -134,7 +137,7 @@ class TestDefaultInclude:
         assert self._operations(RecordsOnDynamo) == _KEY_OPS
 
     def test_booting_again_on_sqlalchemy_restores_the_list_route(
-        self, discover: Any, compose_rest: ComposeRest
+        self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
         class RecordsOnBoth(RestInterface[CapabilityRecord]):
             prefix = "/records"
@@ -149,7 +152,7 @@ class TestDefaultInclude:
         assert self._operations(RecordsOnBoth) == _KEY_OPS | {CrudOp.LIST}
 
     def test_a_pruned_use_case_mounted_elsewhere_survives(
-        self, discover: Any, compose_rest: ComposeRest
+        self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
         """Only a use case no interface mounts any more leaves the application components."""
         shared_list = next(
@@ -191,7 +194,7 @@ class TestDefaultInclude:
         assert f"{model_entity_key(OtherRecord)}{KEY_SEPARATOR}get" in keys
 
     def test_no_supported_operation_is_a_compilation_error(
-        self, discover: Any, compose_rest: ComposeRest
+        self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
         class BulkOnly(RestInterface[BulkOnlyRecord]):
             prefix = "/bulk-only"
@@ -209,7 +212,7 @@ class TestDefaultInclude:
         assert "'get'" in message
 
     def test_backend_none_is_a_compilation_error(
-        self, discover: Any, compose_rest: ComposeRest
+        self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
         class RecordsOnNothing(RestInterface[CapabilityRecord]):
             prefix = "/records"
@@ -248,7 +251,7 @@ class TestExplicitInclude:
             FastAPIRuntime().recipe(project)
 
     def test_absent_operation_names_model_op_and_backend(
-        self, discover: Any, compose_rest: ComposeRest
+        self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
         class RecordListing(RestInterface[CapabilityRecord]):
             prefix = "/records"
@@ -266,7 +269,7 @@ class TestExplicitInclude:
         assert "'dynamodb'" in message
 
     def test_supported_operations_are_kept_as_declared(
-        self, discover: Any, compose_rest: ComposeRest
+        self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
         class RecordReads(RestInterface[CapabilityRecord]):
             prefix = "/records"
@@ -318,7 +321,7 @@ class _CountInterface(RestInterface[int]):
 
 class TestHandWrittenCapabilityDependency:
     def test_fails_at_create_app_on_a_backend_without_it(
-        self, tmp_path: Path, discover: Any, capability_scan_config: str
+        self, tmp_path: Path, discover: InstallCapabilityDiscovery, capability_scan_config: str
     ) -> None:
         discover(_CountInterface)
         config_path = write_project(tmp_path, store=_DYNAMODB_STORE)
@@ -330,7 +333,7 @@ class TestHandWrittenCapabilityDependency:
         assert "records: Listable[CapabilityRecord]" in str(exc_info.value)
 
     def test_boots_on_a_backend_that_binds_it(
-        self, tmp_path: Path, discover: Any, capability_scan_config: str
+        self, tmp_path: Path, discover: InstallCapabilityDiscovery, capability_scan_config: str
     ) -> None:
         discover(_CountInterface)
         config_path = write_project(tmp_path, store=SQLITE_STORE)
@@ -366,7 +369,7 @@ class _LookupInterface(RestInterface[str]):
 
 class TestModelBoundUseCaseWithoutARepository:
     def test_model_bound_use_case_on_backend_none_fails_at_create_app(
-        self, tmp_path: Path, discover: Any, capability_scan_config: str
+        self, tmp_path: Path, discover: InstallCapabilityDiscovery, capability_scan_config: str
     ) -> None:
         """The implicit ``main_repo`` has no provider on ``none``; refuse at boot, not per
         request."""
