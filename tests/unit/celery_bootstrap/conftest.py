@@ -9,6 +9,7 @@ from typing import Any, NamedTuple, Protocol
 
 import pytest
 
+import loom.celery.runtime as celery_runtime
 from loom.celery.config import CeleryRuntimeConfig
 from loom.celery.runner import _CeleryProcessBridge
 from loom.celery.runtime import CeleryRuntime
@@ -117,3 +118,13 @@ def worker_interfaces(mocked_aws: None, monkeypatch: pytest.MonkeyPatch) -> Work
     return WorkerInterfaces(
         project, register_repository, Record, Label, Records, RecordReads, RecordLabels
     )
+
+
+@pytest.fixture
+def start_methods(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """Record the start methods the lifecycle sets instead of changing billiard's."""
+    chosen: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        celery_runtime, "set_start_method", lambda method, force: chosen.append((method, force))
+    )
+    return chosen

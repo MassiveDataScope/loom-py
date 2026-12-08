@@ -81,6 +81,14 @@ class TestRouteSources:
         sources = RouteSources(python=[iface], disabled=[("GET", "/a")])
         assert isinstance(sources.disabled, tuple)
 
+    def test_published_keys_refuse_a_route_without_method(
+        self, rest_interface: RestInterfaceFactory
+    ) -> None:
+        sources = RouteSources(python=[rest_interface(dataclasses.replace(_GET_ROOT, method=None))])
+
+        with pytest.raises(InterfaceCompilationError, match=r"is missing 'method'\.$"):
+            sources.published_keys()
+
     def test_published_keys_match_mounted_keys_in_order(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
     ) -> None:
@@ -529,7 +537,6 @@ class TestCompileSources:
     )
     def test_unmatched_disabled_message(
         self,
-        rest_compiler: RestInterfaceCompiler,
         rest_interface: RestInterfaceFactory,
         origin: str,
         routes: tuple[RestRoute, ...],
@@ -539,10 +546,8 @@ class TestCompileSources:
         candidates: str,
     ) -> None:
         orders = rest_interface(*routes, prefix="/orders", name="Orders")
-        sources = make(RouteSources, disabled=missing, **{origin: [orders] * copies})
-
         with pytest.raises(InterfaceCompilationError) as error:
-            rest_compiler.compile_sources(sources)
+            make(RouteSources, disabled=missing, **{origin: [orders] * copies})
 
         assert str(error.value) == (
             f"app.rest.disable_routes names {named}, "
@@ -553,18 +558,6 @@ class TestCompileSources:
             "prefix included, of a Python-declared route that would otherwise be published — "
             f"check for a typo or a route already removed. {candidates}"
         )
-
-    def test_a_python_compile_error_precedes_an_unmatched_disable(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
-    ) -> None:
-        sources = make(
-            RouteSources,
-            python=[rest_interface(_UNCOMPILED, prefix="/orders")],
-            disabled=[("GET", "/missing")],
-        )
-
-        with pytest.raises(InterfaceCompilationError, match="which has not been compiled"):
-            rest_compiler.compile_sources(sources)
 
     def test_python_interfaces_compile_before_config_ones(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
@@ -590,52 +583,17 @@ class TestCompileSources:
         )
         assert [r.full_path for r in result] == ["/users/"]
 
-    def test_disabling_a_config_route_names_no_eligible_candidates(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
-    ) -> None:
-        """H2: no Python routes exist to name when only config declares any."""
-        sources = make(
-            RouteSources,
-            config=[rest_interface(_GET)],
-            disabled=[("GET", "/users/{user_id}")],
-        )
-        with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile_sources(sources)
-        assert "no Python-declared route is eligible for disablement" in str(excinfo.value)
-
-    def test_disabling_a_python_route_lets_config_redeclare_it(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
-    ) -> None:
-        """H1: disable the Python route, redeclare the same path in config — no collision."""
-
-        original = rest_interface(dataclasses.replace(_GET, use_case=CreateUserUseCase))
-        replacement = rest_interface(dataclasses.replace(_GET, status_code=299), name="ConfigIFace")
-        result = rest_compiler.compile_sources(
-            make(
-                RouteSources,
-                python=[original],
-                config=[replacement],
-                disabled=[("GET", "/users/{user_id}")],
-            )
-        )
-
-        assert len(result) == 1
-        assert result[0].interface_name.endswith("ConfigIFace")
-        assert result[0].route.status_code == 299
-
     def test_disabling_a_config_route_is_refused(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self, rest_interface: RestInterfaceFactory
     ) -> None:
-        """disable_routes only targets Python-declared routes, never config ones."""
-        sources = make(
-            RouteSources,
-            config=[rest_interface(_GET)],
-            disabled=[("GET", "/users/{user_id}")],
-        )
         with pytest.raises(
-            InterfaceCompilationError, match="matches no route declared by a Python interface"
+            InterfaceCompilationError,
+            match="matches no route declared by a Python interface.*"
+            "no Python-declared route is eligible for disablement",
         ):
-            rest_compiler.compile_sources(sources)
+            make(
+                RouteSources, config=[rest_interface(_GET)], disabled=[("GET", "/users/{user_id}")]
+            )
 
 
 class TestCreatedResult:
@@ -668,6 +626,18 @@ class TestCreatedResult:
 
         with pytest.raises(InterfaceCompilationError, match="201"):
             compiler.compile(interface)
+
+    def test_a_disabled_route_whose_status_is_201_is_still_refused(
+        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+    ) -> None:
+        route = make(
+            RestRoute, use_case=self.CreatesOrReturns, method="POST", path="/", status_code=201
+        )
+        orders = rest_interface(route, prefix="/orders")
+        sources = make(RouteSources, python=[orders], disabled=[("POST", "/orders/")])
+
+        with pytest.raises(InterfaceCompilationError, match="has status_code 201"):
+            rest_compiler.compile_sources(sources)
 
     @pytest.mark.parametrize(
         "use_case",
