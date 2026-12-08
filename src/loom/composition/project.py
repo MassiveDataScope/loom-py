@@ -94,6 +94,19 @@ class Project:
             environment=environment,
             resolvers=with_built_in_resolvers(resolvers),
         )
+        return cls.from_loaded(loaded, code_path=code_path)
+
+    @classmethod
+    def from_loaded(cls, loaded: LoadedConfig, *, code_path: str | None = None) -> Project:
+        """The project start-up composes from *loaded*: placeholders resolve as they are read.
+
+        Args:
+            loaded: Configuration, environment and configuration root, as loaded.
+            code_path: See :func:`~loom.composition.create_app`.
+
+        Raises:
+            ConfigError: When the configuration is incomplete or invalid.
+        """
         observability_config = loaded.config.section_or_default(
             ConfigSection.OBSERVABILITY, ObservabilityConfig, ObservabilityConfig()
         )

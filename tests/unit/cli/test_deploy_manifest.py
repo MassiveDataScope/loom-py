@@ -104,6 +104,7 @@ def _config(package: str) -> dict[str, Any]:
                         "secret_path": "${secrets:/shop/jwt.path}",
                         "audience": "shop-api",
                         "issuer": "shop-idp",
+                        "algorithms": ["HS256"],
                     }
                 },
                 "disable_routes": [{"method": "DELETE", "path": "/orders"}],
@@ -154,6 +155,7 @@ _JOB_SECRETS = {"secrets": ["/shop/jwt"], "ssm_parameters": ["/shop/db-url"]}
 def _expected() -> dict[str, Any]:
     app_auth = {
         "jwt": {
+            "algorithms": ["HS256"],
             "secret_path": "${secrets:/shop/jwt.path}",
             "audience": "shop-api",
             "issuer": "shop-idp",
@@ -276,6 +278,12 @@ def project(tmp_path: Path, package: str) -> Project:
     return write
 
 
+def _serve_placeholders(monkeypatch: pytest.MonkeyPatch, resolve: Callable[..., str]) -> None:
+    """Serve every ``secrets`` and ``ssm`` placeholder through *resolve*."""
+    monkeypatch.setattr(SecretsManagerResolver, "resolve", resolve)
+    monkeypatch.setattr(SsmResolver, "resolve", resolve)
+
+
 def _manifest(config: Path, *options: str) -> Any:
     return runner.invoke(app, ["deploy", "manifest", "--env", "production", *options, str(config)])
 
@@ -342,8 +350,7 @@ class TestDeployManifest:
             resolved.append(key)
             return _SENTINEL
 
-        monkeypatch.setattr(SecretsManagerResolver, "resolve", record)
-        monkeypatch.setattr(SsmResolver, "resolve", record)
+        _serve_placeholders(monkeypatch, record)
 
         result = _manifest(project())
 
@@ -563,7 +570,6 @@ class ItemInterface(RestInterface[Item]):
 """
 
 
-_SIGNED = _set("app.rest.auth.jwt.algorithms", ["HS256"])
 _DYNAMODB = {"backend": "dynamodb", "region": "eu-west-1", "table": "shop"}
 
 
@@ -591,8 +597,7 @@ def resolvable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     def resolve(_resolver: object, key: str, _root_: object = None) -> str:
         return placeholders[key]
 
-    monkeypatch.setattr(SecretsManagerResolver, "resolve", resolve)
-    monkeypatch.setattr(SsmResolver, "resolve", resolve)
+    _serve_placeholders(monkeypatch, resolve)
 
 
 class TestDeployVerify:
@@ -611,7 +616,7 @@ class TestDeployVerify:
         options: tuple[str, ...],
         composed: tuple[str, ...],
     ) -> None:
-        result = _verify(project(_SIGNED), *options)
+        result = _verify(project(), *options)
 
         assert result.exit_code == 0, result.stderr
         assert _verdicts(result) == [f"lambda.functions.{name} composes" for name in composed]
@@ -619,14 +624,25 @@ class TestDeployVerify:
     def test_an_unknown_function_is_refused_before_anything_resolves(
         self, project: Project
     ) -> None:
-        result = _verify(project(_SIGNED), "--function", "billing")
+        result = _verify(project(), "--function", "billing")
 
         assert result.exit_code == 1
         assert "declares no function 'billing'" in result.stderr
         assert _JWT_SECRET not in result.stderr
 
+    def test_an_observability_section_start_up_refuses_is_refused(
+        self, project: Project, resolvable: None
+    ) -> None:
+        otel = _set("observability.otel", {"enabled": True, "export_logs": True})
+
+        result = _verify(project(otel))
+
+        assert result.exit_code == 1
+        assert _verdicts(result) == []
+        assert "observability.otel.export_logs requires" in result.stderr
+
     def test_an_unresolvable_placeholder_is_named_by_its_key(self, project: Project) -> None:
-        result = _verify(project(_SIGNED))
+        result = _verify(project())
 
         assert result.exit_code == 1
         assert _verdicts(result) == []
@@ -673,7 +689,7 @@ class TestDeployVerify:
     ) -> None:
         (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
         catalog = _set("lambda.functions.catalog", _trigger("http", interfaces=["ItemInterface"]))
-        config = project(lambda written: catalog(edit(_SIGNED(written))))
+        config = project(lambda written: catalog(edit(written)))
 
         result = _verify(config, *options)
 

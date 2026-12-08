@@ -28,7 +28,6 @@ from loom.serverless.aws.lambda_.functions import (
     LambdaFunction,
     SnsTrigger,
     declared_lambda,
-    named_function,
     source_of,
 )
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
@@ -88,7 +87,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         handler = _literal("lambda.handler", declared.handler)
         if not _HANDLER.fullmatch(handler):
             raise ConfigError(f"lambda.handler {handler!r} must be 'module.attribute'")
-        names = declared.deployed_names(function)
+        deployed = declared.deployed_functions(function)
         written = ctx.raw("sqs.queues", {})
         QueueConfig.check_written_shape(written, "sqs.queues")
         queues = convert_section(written, "sqs.queues", dict[str, QueueConfig])
@@ -102,7 +101,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
             handler=handler,
             code_path=project.app.code_path,
             queues=queues,
-            functions={name: builder.function(name) for name in names},
+            functions={name: builder.function(name, found) for name, found in deployed.items()},
         )
 
 
@@ -120,9 +119,8 @@ class _ManifestBuilder:
         self._document = project.config.document()
         self._queues = queues
 
-    def function(self, name: str) -> FunctionManifest:
-        """Describe one named function and the resources its trigger uses."""
-        function = named_function(self._functions, name)
+    def function(self, name: str, function: LambdaFunction) -> FunctionManifest:
+        """Describe the function *name* and the resources its trigger uses."""
         if not _FUNCTION.fullmatch(name):
             raise ConfigError(f"lambda.functions.{name} must be named by a Python identifier")
         trigger = function.trigger

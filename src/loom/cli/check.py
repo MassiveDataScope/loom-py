@@ -36,22 +36,23 @@ ConfigArgument = Annotated[
         "right; defaults to LOOM_CONFIG_DIR, else ./config."
     ),
 ]
+EnvOption = Annotated[
+    str | None,
+    typer.Option("--env", help="Environment picking the overlay; defaults to LOOM_ENV."),
+]
+SkipOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--skip", help="A configuration path whose checks to leave out, e.g. app.rest; repeatable."
+    ),
+]
 
 
 def check(
     config: ConfigArgument = None,
     deploy: Annotated[bool, typer.Option("--deploy", help="Run the deploy checks.")] = False,
-    env: Annotated[
-        str | None,
-        typer.Option("--env", help="Environment picking the overlay; defaults to LOOM_ENV."),
-    ] = None,
-    skip: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--skip",
-            help="A configuration path whose checks to leave out, e.g. app.rest; repeatable.",
-        ),
-    ] = None,
+    env: EnvOption = None,
+    skip: SkipOption = None,
 ) -> None:
     """Run the deploy checks against the configuration, for CI."""
     if not deploy:
