@@ -31,10 +31,10 @@ from loom.core.job.outcome import JobAbandonment, JobPostponement
 from loom.core.job.policy import Backoff
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import InvocationOutcome, Uncertain
-from loom.core.stores.uow.scope import invocation_error
 from loom.core.tracing import get_trace_id
 from loom.core.use_case import Delivery
 from loom.core.use_case.markers import Caller
+from loom.testing import make
 from tests.helpers.jobs import CeleryWorker
 from tests.helpers.spans import build_recorder, hex_trace
 
@@ -95,9 +95,9 @@ ERRORS: dict[str, Callable[[], Exception]] = {
     "stores-not-committed": lambda: StoresNotCommittedError("audit=Committed, default=RolledBack"),
     "scope-ownership": lambda: ScopeOwnershipError("the invocation scope is already closed"),
     "uow-inside-scope": lambda: UnitOfWorkInsideScope.entering(object()),
-    "one-store-uncertain": lambda: invocation_error(
-        InvocationOutcome((Uncertain(DEFAULT_STORE, OSError("ack")),)), None
-    ),
+    "one-store-uncertain": lambda: make(
+        InvocationOutcome, stores=(make(Uncertain, key=DEFAULT_STORE, cause=OSError("ack")),)
+    ).exception_to_raise(None),
 }
 """Each error a job can raise, by the name a test gives the job to raise it."""
 

@@ -15,7 +15,7 @@ Every access to a participant goes through one checkpoint,
 :meth:`InvocationScope.participant_for`. The scope never commits: the
 :class:`~loom.core.stores.uow.coordinator.Coordinator` does, and the caller turns its
 :class:`~loom.core.stores.uow.coordinator.InvocationOutcome` into the invocation's
-error with :func:`invocation_error`.
+error with :meth:`~loom.core.stores.uow.coordinator.InvocationOutcome.exception_to_raise`.
 
 Example::
 
@@ -40,7 +40,6 @@ from loom.core.errors import (
     ForeignSessionError,
     NestedIdentityMismatch,
     ScopeOwnershipError,
-    StoresNotCommittedError,
     UndeclaredStoreWrite,
     UnitOfWorkInsideScope,
 )
@@ -48,10 +47,8 @@ from loom.core.execution import execution_ended
 from loom.core.identity import ANONYMOUS, Identity, current_identity
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.coordinator import (
-    Committed,
     Coordinator,
     InvocationOutcome,
-    NonTransactional,
     Participant,
     RolledBack,
     StoreOutcome,
@@ -320,13 +317,22 @@ class InvocationScope:
         failed = error is not None or self.poisoned is not None
         if not failed and outcome.has_succeeded:
             into.adopt(unowned)
-        lanes = {store.key: _lanes(store, failed=failed) for store in outcome.stores}
+        lanes = {store.key: self._lanes(store, failed=failed) for store in outcome.stores}
         for owners, channel in self.store_channels.items():
             allowed = min(lanes.get(key, _NO_LANE) for key in owners)
             if allowed != _NO_LANE:
                 into.adopt(channel, priority_only=allowed == _PRIORITY_LANE)
             elif error is None:
                 channel.discard_dispatches(log=True)
+
+    @staticmethod
+    def _lanes(store: StoreOutcome, *, failed: bool) -> int:
+        """Return which lanes of actions depending on this store may run."""
+        if isinstance(store, RolledBack):
+            return _NO_LANE
+        if failed or isinstance(store, Uncertain):
+            return _PRIORITY_LANE
+        return _EVERY_LANE
 
     def owners_of(self, store: StoreKey | None) -> frozenset[StoreKey] | None:
         """Return the stores an action that depends on ``store`` waits for, while this task settles.
@@ -421,15 +427,6 @@ class InvocationScope:
 
 
 _NO_LANE, _PRIORITY_LANE, _EVERY_LANE = 0, 1, 2
-
-
-def _lanes(store: StoreOutcome, *, failed: bool) -> int:
-    """Which lanes of the actions depending on ``store`` may run, given its outcome."""
-    if isinstance(store, RolledBack):
-        return _NO_LANE
-    if failed or isinstance(store, Uncertain):
-        return _PRIORITY_LANE
-    return _EVERY_LANE
 
 
 def _described(owner: object) -> str:
@@ -576,47 +573,3 @@ async def invocation(
         await scope.finish_if_open(None)
     finally:
         _scope.reset(token)
-
-
-def invocation_error(
-    outcome: InvocationOutcome, error: BaseException | None
-) -> BaseException | None:
-    """Return what an invocation that ended with ``outcome`` raises, if anything.
-
-    The business ``error`` wins over the stores' own failures. The
-    invocation raises :class:`StoresNotCommittedError` instead, which no retry
-    repeats, when a store is ``Uncertain`` (one store alone too), or when one
-    committed or wrote without a transaction while another failed. An
-    interruption (``asyncio.CancelledError`` and the like) is never
-    translated.
-
-    Args:
-        outcome: The outcome of every store, in commit order.
-        error: The exception the invocation's body raised, or ``None``.
-
-    Returns:
-        The exception to raise, or ``None`` when the invocation succeeded.
-    """
-    failure = error if error is not None else _first_failure(outcome.stores)
-    if not isinstance(failure, Exception) or not _split(outcome.stores):
-        return failure
-    stores_error = StoresNotCommittedError.from_outcome(outcome)
-    stores_error.__cause__ = failure
-    return stores_error
-
-
-def _first_failure(stores: tuple[StoreOutcome, ...]) -> BaseException | None:
-    return next(
-        (store.cause for store in stores if isinstance(store, RolledBack | Uncertain)), None
-    )
-
-
-def _split(stores: tuple[StoreOutcome, ...]) -> bool:
-    """Whether a store may have committed while the invocation failed."""
-    failed = any(isinstance(store, RolledBack | Uncertain) for store in stores)
-    durable = any(_is_durable(store) for store in stores)
-    return any(isinstance(store, Uncertain) for store in stores) or (failed and durable)
-
-
-def _is_durable(store: StoreOutcome) -> bool:
-    return isinstance(store, Committed) or (isinstance(store, NonTransactional) and store.wrote)

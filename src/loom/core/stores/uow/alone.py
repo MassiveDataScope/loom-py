@@ -18,7 +18,6 @@ from loom.core.stores.uow.scope import (
     Frame,
     InvocationScope,
     invocation,
-    invocation_error,
     refuse_inside_open_scope,
 )
 
@@ -66,7 +65,7 @@ async def single_store(
                 outcome = await coordinator.finish(scope, error)
             finally:
                 scope.settle_post_commit(settled, error)
-        failure = invocation_error(outcome, error or scope.poisoned)
+        failure = outcome.exception_to_raise(error or scope.poisoned)
     except BaseException as exc:  # NOSONAR S5754
         failure = exc
     finally:

@@ -26,8 +26,8 @@ Interruptions (``asyncio.CancelledError``, ``KeyboardInterrupt``,
 failure, every participant still ends, and ``finish`` raises it once the
 outcome is recorded on the scope and logged.
 
-Nothing here is atomic across stores, and the coordinator raises no
-invocation error: the caller reads :class:`InvocationOutcome` and decides.
+Nothing here is atomic across stores. The caller asks the
+:class:`InvocationOutcome` what exception to raise.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from typing import ClassVar, Protocol, TypeGuard
 
 from loom.core.concurrency import run_to_completion
-from loom.core.errors import UncomposedStore
+from loom.core.errors import StoresNotCommittedError, UncomposedStore
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.event import StoresKey
 from loom.core.stores.uow.abc import UnitOfWork, UnitOfWorkFactory, UowEvent
@@ -125,6 +125,40 @@ class InvocationOutcome:
     def has_succeeded(self) -> bool:
         """Whether every store committed or is non-transactional."""
         return all(self._is_success(store) for store in self.stores)
+
+    def exception_to_raise(self, error: BaseException | None) -> BaseException | None:
+        """Return the exception to raise for this outcome, or None on success.
+
+        The body's error takes precedence over the first store failure.
+        A commit with an unknown result, or durable writes beside a failed
+        store, wrap that failure in a non-retryable StoresNotCommittedError.
+        Interruptions such as asyncio.CancelledError propagate unchanged.
+
+        Args:
+            error: The exception raised by the invocation's body, if any.
+        """
+        failure = error if error is not None else self._first_failure()
+        if not isinstance(failure, Exception) or not self._needs_reconciliation():
+            return failure
+        stores_error = StoresNotCommittedError.from_outcome(self)
+        stores_error.__cause__ = failure
+        return stores_error
+
+    def _first_failure(self) -> BaseException | None:
+        return next(
+            (store.cause for store in self.stores if isinstance(store, RolledBack | Uncertain)),
+            None,
+        )
+
+    def _needs_reconciliation(self) -> bool:
+        """Whether a store may have committed while the invocation failed."""
+        failed = any(isinstance(store, RolledBack | Uncertain) for store in self.stores)
+        durable = any(self._is_durable(store) for store in self.stores)
+        return any(isinstance(store, Uncertain) for store in self.stores) or (failed and durable)
+
+    @staticmethod
+    def _is_durable(store: StoreOutcome) -> bool:
+        return isinstance(store, Committed) or (isinstance(store, NonTransactional) and store.wrote)
 
     @staticmethod
     def _is_success(outcome: StoreOutcome | None) -> bool:

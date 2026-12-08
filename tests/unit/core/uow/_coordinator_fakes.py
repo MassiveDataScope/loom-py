@@ -66,6 +66,9 @@ class Ledger:
     def calls_of(self, key: StoreKey) -> list[str]:
         return [call for store, call in self.calls if store == key]
 
+    def phased_stores(self, *keys: StoreKey) -> dict[StoreKey, PhasedStore]:
+        return {key: PhasedStore(key, self) for key in keys}
+
     def terminal_calls(self) -> list[tuple[StoreKey, str]]:
         """Calls that end a store: ``close`` or a third-party ``__aexit__``."""
         return [(key, call) for key, call in self.calls if call in TERMINAL_CALLS]
