@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import re
 from typing import Any
 from uuid import UUID
 
@@ -52,6 +53,10 @@ _CURSOR: PaginationOptions = {"pagination_mode": PaginationMode.CURSOR}
 _OFFSET: PaginationOptions = {"pagination_mode": PaginationMode.OFFSET}
 _LOCKED: PaginationOptions = {"allow_pagination_override": False}
 _OPEN: PaginationOptions = {"allow_pagination_override": True}
+_PROFILE_EXPOSURE_ERROR = (
+    r"\AIFace: route \(GET, '/\{id\}'\) has profile exposure enabled but no allowed profiles\. "
+    r"Declare at least one allowed profile\.\Z"
+)
 _NUMBERED_GETS = tuple(
     make(RestRoute, use_case=GetUserUseCase, method="get", path=f"/{number:02}")
     for number in reversed(range(25))
@@ -194,9 +199,15 @@ class TestPaginationPolicy:
         assert compiled.effective_pagination_mode == PaginationMode.CURSOR
 
     @pytest.mark.parametrize(
-        ("on_route", "on_interface", "global_override"),
-        [(_LOCKED, _OPEN, True), ({}, _LOCKED, True), ({}, {}, False)],
-        ids=["route", "interface", "global"],
+        ("on_route", "on_interface", "global_override", "expected"),
+        [
+            (_LOCKED, _OPEN, True, False),
+            (_OPEN, _LOCKED, False, True),
+            ({}, _LOCKED, True, False),
+            ({}, _OPEN, False, True),
+            ({}, {}, False, False),
+        ],
+        ids=["route-locks", "route-opens", "interface-locks", "interface-opens", "global"],
     )
     def test_pagination_override(
         self,
@@ -205,15 +216,54 @@ class TestPaginationPolicy:
         on_route: PaginationOptions,
         on_interface: PaginationOptions,
         global_override: bool,
+        expected: bool,
     ) -> None:
         route = dataclasses.replace(_LIST, **on_route)
         iface = rest_interface(route, prefix="/items", **on_interface)
         defaults = make(RestApiDefaults, allow_pagination_override=global_override)
         (compiled,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile(iface)
-        assert compiled.effective_allow_pagination_override is False
+        assert compiled.effective_allow_pagination_override is expected
 
 
 class TestProfilePolicy:
+    @pytest.mark.parametrize(
+        ("on_route", "on_interface", "expected"),
+        [
+            (
+                (("detail",), ("editor",)),
+                (("summary",), ("reader",), True),
+                (("detail",), ("editor",), True),
+            ),
+            (((), ()), (("summary",), ("reader",), True), (("summary",), ("reader",), True)),
+            (((), ()), ((), (), False), (("compact",), (), False)),
+        ],
+        ids=["route", "interface", "defaults"],
+    )
+    def test_collection_and_exposure_precedence(
+        self,
+        use_case_compiler: UseCaseCompiler,
+        rest_interface: RestInterfaceFactory,
+        on_route: tuple[tuple[str, ...], tuple[str, ...]],
+        on_interface: tuple[tuple[str, ...], tuple[str, ...], bool],
+        expected: tuple[tuple[str, ...], tuple[str, ...], bool],
+    ) -> None:
+        profiles, roles, exposed = on_interface
+        iface = rest_interface(
+            dataclasses.replace(_GET_ID, allowed_profiles=on_route[0], requires_roles=on_route[1]),
+            prefix="/items",
+            allowed_profiles=profiles,
+            requires_roles=roles,
+            expose_profile=exposed,
+        )
+        defaults = make(RestApiDefaults, allowed_profiles=("compact",))
+        (route,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile(iface)
+
+        assert (
+            route.effective_allowed_profiles,
+            route.effective_requires_roles,
+            route.effective_expose_profile,
+        ) == expected
+
     def test_profile_default_route_level(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
     ) -> None:
@@ -304,7 +354,7 @@ class TestErrors:
     ) -> None:
         route = dataclasses.replace(_GET_ID, expose_profile=True, allowed_profiles=())
 
-        with pytest.raises(InterfaceCompilationError, match="profile exposure"):
+        with pytest.raises(InterfaceCompilationError, match=_PROFILE_EXPOSURE_ERROR):
             rest_compiler.compile(rest_interface(route))
 
     def test_compile_expose_profile_with_allowed_profiles_ok(
@@ -325,7 +375,7 @@ class TestErrors:
     def test_compile_expose_profile_from_interface_without_allowed_profiles_raises(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
     ) -> None:
-        with pytest.raises(InterfaceCompilationError, match="profile exposure"):
+        with pytest.raises(InterfaceCompilationError, match=_PROFILE_EXPOSURE_ERROR):
             rest_compiler.compile(rest_interface(_GET_ID, expose_profile=True, allowed_profiles=()))
 
 
@@ -664,6 +714,13 @@ class UnionQuery(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 class TestDeclaredQuery:
     """A ``Query()`` route accepts only scalar fields that no other parameter claims."""
 
+    _QUERY_SPEC_ERROR = "Query() cannot be combined with a QuerySpec parameter."
+    _CLASH = "has the name of a path parameter or of 'profile'."
+    _SCALAR = (
+        "must be a string (UUID, date-time and other string formats included), integer, "
+        "number, boolean, enum or Literal, optionally None."
+    )
+
     class ListItems(UseCase[Any, str]):
         async def execute(self, item_id: str, query: ItemQuery = Query()) -> str:
             return "ok"
@@ -696,6 +753,13 @@ class TestDeclaredQuery:
         async def execute(self, query: UnionQuery = Query()) -> str:
             return "ok"
 
+    def test_a_route_without_a_query_binding_has_no_fields(
+        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+    ) -> None:
+        (route,) = rest_compiler.compile(rest_interface(_GET))
+
+        assert route.query_fields == ()
+
     def test_the_route_holds_the_declared_fields(self, prepare_route: PrepareRoute) -> None:
         compiler, interface = prepare_route(self.ListItems)
 
@@ -709,13 +773,13 @@ class TestDeclaredQuery:
     @pytest.mark.parametrize(
         ("use_case", "reason"),
         [
-            (WithQuerySpec, "QuerySpec"),
-            (WithOptionalQuerySpec, "QuerySpec"),
-            (ProfileField, "'profile'"),
-            (PathField, "'item_id'"),
-            (ListField, "'tags'"),
-            (ObjectField, "'owner'"),
-            (UnionField, "'key'"),
+            (WithQuerySpec, _QUERY_SPEC_ERROR),
+            (WithOptionalQuerySpec, _QUERY_SPEC_ERROR),
+            (ProfileField, f"query field 'profile' {_CLASH}"),
+            (PathField, f"query field 'item_id' {_CLASH}"),
+            (ListField, f"query field 'tags' {_SCALAR}"),
+            (ObjectField, f"query field 'owner' {_SCALAR}"),
+            (UnionField, f"query field 'key' {_SCALAR}"),
         ],
         ids=["query-spec", "optional-query-spec", "profile", "path", "list", "object", "union"],
     )
@@ -724,7 +788,8 @@ class TestDeclaredQuery:
     ) -> None:
         compiler, interface = prepare_route(use_case)
 
-        with pytest.raises(InterfaceCompilationError, match=reason):
+        message = f"IFace: route (GET, '/{{item_id}}/children'): {reason}"
+        with pytest.raises(InterfaceCompilationError, match=rf"\A{re.escape(message)}\Z"):
             compiler.compile(interface)
 
 
