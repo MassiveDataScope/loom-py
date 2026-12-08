@@ -683,6 +683,9 @@
 
 ## 🐛 Fixes
 
+- A task that outlives its use case and dispatches a job inside its own
+  read-only decorated method is refused, as during the use case. Outside that
+  method its dispatch still goes out detached.
 - **REST testing:** Building an app with `HttpTestHarness` preserves the log
   runtime on the supplied `Observability` instance.
 

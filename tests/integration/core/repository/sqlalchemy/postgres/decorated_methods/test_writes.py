@@ -12,7 +12,8 @@ from sqlalchemy.exc import PendingRollbackError
 from loom.core.errors import StoresNotCommittedError, UndeclaredStoreWrite, UnitOfWorkInsideScope
 from loom.core.job.context import flush_pending_dispatches
 from loom.core.stores.uow.coordinator import Uncertain
-from tests.integration.support.scope_doubles import BusinessError
+from tests.helpers.outliving import outlive
+from tests.integration.support.scope_doubles import BusinessError, Run
 
 from ._doubles import LATE_LABEL, NEW_PARCEL, REJECTED, RETURNED, UNUSED, Body, Budget, Writes
 
@@ -128,6 +129,28 @@ class TestDecoratedWrite:
 
 
 class TestDecoratedReadRefusal:
+    async def test_dispatch_is_refused_only_during_the_read_after_the_use_case_ends(
+        self, writes: Writes
+    ) -> None:
+        async def open_use_case(body: Body) -> None:
+            await writes.executor.execute(Run(body), read_only=True)
+
+        async def dispatch_after_execution() -> None:
+            with pytest.raises(
+                UndeclaredStoreWrite,
+                match="^a job dispatch is refused: the enclosing execution is read-only$",
+            ):
+                await writes.audit.during_read(writes.queue)
+            await flush_pending_dispatches()
+            assert writes.timer.pending == 0
+
+            await writes.queue()
+            await flush_pending_dispatches()
+
+        await (await outlive(open_use_case, dispatch_after_execution))
+
+        assert writes.probe.trace == ["dispatch"]
+
     @pytest.mark.parametrize(
         ("refused_write", "error"),
         [

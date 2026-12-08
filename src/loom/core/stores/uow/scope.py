@@ -440,7 +440,7 @@ class InvocationScope:
         is already durable, so it runs now. A job dispatch from a task whose
         execution ended gets ``None`` too: that execution's channel is drained,
         so the dispatch goes out detached, as at top level, acting as the same
-        caller.
+        caller. Only a read-only scope that task opened itself still refuses it.
 
         Args:
             store: Store the action depends on; ``None`` for a job dispatch of
@@ -453,6 +453,9 @@ class InvocationScope:
 
         if store is None:
             if execution_ended():
+                own = _scope.get()
+                if own is not None and own.is_owned_here():
+                    own.require_writable("a job dispatch")
                 return None
             refuse_write_under_read_only("a job dispatch")
         scope = current_scope()
