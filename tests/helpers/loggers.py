@@ -7,7 +7,7 @@ import logging
 import traceback
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any, TypeVar
+from typing import Any, TextIO, TypeVar
 
 import pytest
 
@@ -80,6 +80,7 @@ def configured(
     extra_handlers: Sequence[logging.Handler] = (),
     service_name: str | None = None,
     service_version: str | None = None,
+    stream: TextIO | None = None,
 ) -> LogIdentity:
     """Configure logging as a process of *environment* and give back the identity it shares."""
     identity = make(
@@ -88,7 +89,7 @@ def configured(
         service_name=service_name,
         service_version=service_version,
     )
-    configure_logging(settings, identity, extra_handlers=extra_handlers)
+    configure_logging(settings, identity, extra_handlers=extra_handlers, stream=stream)
     return identity
 
 

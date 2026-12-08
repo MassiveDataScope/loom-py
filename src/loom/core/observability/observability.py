@@ -19,7 +19,7 @@ from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
 from time import perf_counter
-from typing import Self
+from typing import Self, TextIO
 
 from opentelemetry.trace import Link, NoOpTracer, Span, Tracer
 from prometheus_client import start_http_server
@@ -318,6 +318,7 @@ class Observability:
         environment: Environment | str | None = None,
         service_name: str | None = None,
         service_version: str | None = None,
+        log_stream: TextIO | None = None,
     ) -> Self:
         """Build an ``Observability`` from an ``ObservabilityConfig``.
 
@@ -343,6 +344,7 @@ class Observability:
             service_name: ``app.name``, written on every log record and the OTEL Resource's
                 ``service.name`` unless the OTEL configuration names one.
             service_version: ``app.version``, written on every log record.
+            log_stream: Where loom's log handler writes; stdout when omitted.
 
         Returns:
             Configured ``Observability`` ready for use.
@@ -380,7 +382,7 @@ class Observability:
                     identity
                 )
                 handlers.append(handler)
-            configure_logging(config.log, identity, extra_handlers=handlers)
+            configure_logging(config.log, identity, extra_handlers=handlers, stream=log_stream)
         SubjectHasher(config.log.subject_key).install()
         observers: list[LifecycleObserver] = []
         if config.log.enabled:

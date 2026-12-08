@@ -6,7 +6,7 @@ import base64
 import dataclasses
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import pytest
 import yaml  # type: ignore[import-untyped]
@@ -175,6 +175,7 @@ class TestBootstrapWorkerResult:
             environment: Environment,
             service_name: str | None = None,
             service_version: str | None = None,
+            log_stream: TextIO | None = None,
         ) -> Observability:
             captured["config"] = config
             captured["environment"] = environment

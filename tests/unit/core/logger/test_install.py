@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 
 import pytest
 
@@ -23,23 +24,31 @@ class TestStdoutFormats:
         [(LogFormatName.JSON, JsonFormatter), (LogFormatName.TEXT, TextFormatter)],
         ids=["json", "text"],
     )
-    def test_loom_handler_writes_to_stdout_with_the_format_formatter(
+    @pytest.mark.parametrize("to_stderr", [False, True], ids=["stdout", "stderr"])
+    def test_loom_handler_writes_to_its_stream_with_the_format_formatter(
         self,
         pristine_root_logger: logging.Logger,
         capsys: pytest.CaptureFixture[str],
         log_format: LogFormatName,
         formatter: type[logging.Formatter],
+        to_stderr: bool,
     ) -> None:
         configured(
             make(LogSettings, format=log_format, level=LogLevel.INFO),
             environment=Environment.PRODUCTION,
+            stream=sys.stderr if to_stderr else None,
         )
 
         logging.getLogger("tests.stdout").warning("billing.invoice_issued")
 
         (handler,) = _installed(pristine_root_logger)
         assert type(handler.formatter) is formatter
-        assert "billing.invoice_issued" in capsys.readouterr().out
+        captured = capsys.readouterr()
+        written, silent = (
+            (captured.err, captured.out) if to_stderr else (captured.out, captured.err)
+        )
+        assert "billing.invoice_issued" in written
+        assert "billing.invoice_issued" not in silent
 
 
 class TestJsonInstallation:

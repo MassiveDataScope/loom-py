@@ -19,7 +19,6 @@ import typer
 from loom.cli.check import ConfigArgument, EnvOption, SkipOption, check_config, print_report
 from loom.composition.checked import CheckedProject
 from loom.core.config.errors import ConfigError
-from loom.core.logger.install import write_logs_to
 from loom.serverless.aws.lambda_.functions import declared_lambda
 from loom.serverless.aws.lambda_.handler import LambdaRuntime
 from loom.serverless.aws.lambda_.manifest import DeployManifest
@@ -68,8 +67,7 @@ def verify(
     try:
         checked = _passing_deploy_checks(config, env, skip)
         names = list(declared_lambda(checked.config).deployed_functions(function))
-        project = checked.startup_project()
-        write_logs_to(sys.stderr)
+        project = checked.startup_project(log_stream=sys.stderr)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc

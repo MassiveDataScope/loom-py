@@ -6,6 +6,7 @@ import functools
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 from loom.composition import phases
 from loom.composition.project import Project
@@ -130,11 +131,14 @@ class CheckedProject:
             observability_config=ObservabilityConfig(),
         )
 
-    def startup_project(self) -> Project:
+    def startup_project(self, *, log_stream: TextIO | None = None) -> Project:
         """The :class:`Project` start-up composes from this configuration, observability included.
 
         Placeholders resolve as they are read, so composing it needs the
         deployment's credentials.
+
+        Args:
+            log_stream: Where loom's log handler writes; stdout when omitted.
 
         Raises:
             ConfigError: When the configuration is incomplete or invalid.
@@ -142,7 +146,7 @@ class CheckedProject:
         loaded = LoadedConfig(
             config=self.config, environment=self.environment, config_root=self.config_root
         )
-        return Project.from_loaded(loaded)
+        return Project.from_loaded(loaded, log_stream=log_stream)
 
     @property
     def discovered(self) -> AppComponents:
