@@ -123,7 +123,7 @@ class CompiledApi:
         app = FastAPI(**fastapi_kwargs)
         register_error_handlers(app)
 
-        for mw_class in middleware:
+        for mw_class in reversed(middleware):
             app.add_middleware(mw_class)
 
         component_registry = FastAPIRouter(app, self.factory, self.executor, runtime).mount(
@@ -188,19 +188,8 @@ def create_fastapi_app(
         observability: Shared runtime used to emit lifecycle events
             around each request.
         middleware: ASGI middleware classes to register on the application.
-            Added in declaration order (first = outermost wrapper).
+            The first class is the outermost wrapper.
             Accepts any class compatible with ``FastAPI.add_middleware``.
-            Example::
-
-                from loom.rest.middleware import TraceIdMiddleware
-                from loom.prometheus import PrometheusMiddleware
-
-                app = create_fastapi_app(
-                    kernel,
-                    RouteSources(python=[...]),
-                    observability=Observability.noop(),
-                    middleware=[TraceIdMiddleware, PrometheusMiddleware],
-                )
         defaults: Global REST API defaults (pagination mode, profile policy).
             Falls back to :class:`~loom.rest.model.RestApiDefaults` when not
             provided.
@@ -222,6 +211,7 @@ def create_fastapi_app(
             RouteSources(python=[UserRestInterface, OrderRestInterface]),
             defaults=RestApiDefaults(pagination_mode=PaginationMode.CURSOR),
             observability=Observability.noop(),
+            middleware=[AuditMiddleware, TimingMiddleware],
             title="My API",
             version="2.0.0",
         )

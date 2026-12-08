@@ -7,7 +7,8 @@ import logging
 import warnings
 from collections.abc import AsyncGenerator, Callable, Collection, Mapping
 from contextlib import asynccontextmanager
-from typing import Any
+from inspect import signature
+from typing import Any, cast
 
 import msgspec
 import prometheus_client
@@ -16,6 +17,7 @@ from prometheus_client import CollectorRegistry
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import Response
+from starlette.types import ASGIApp
 
 from loom.composition import (
     AiWiring,
@@ -29,6 +31,7 @@ from loom.core.bootstrap.kernel import Kernel
 from loom.core.checks import CheckScope
 from loom.core.config import (
     ConfigContext,
+    ConfigError,
     ConfigSection,
 )
 from loom.core.config.loader import convert_section
@@ -48,6 +51,7 @@ from loom.core.stores import (
 )
 from loom.core.stores.catalog import SQLALCHEMY_BACKEND, store_of
 from loom.core.stores.repository.registry import RepositoryRegistration
+from loom.core.symbols import import_symbol
 from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
 from loom.prometheus import PrometheusExecutionObserver
 from loom.prometheus.db_pool import PrometheusPoolMetrics
@@ -112,6 +116,7 @@ class _RestConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     auth: _RestAuthConfig = msgspec.field(default_factory=_RestAuthConfig)
     cors: CorsConfig | None = None
+    middleware: tuple[str, ...] = ()
     defaults: RestApiDefaults = msgspec.field(default_factory=RestApiDefaults)
     interfaces: dict[str, Any] = msgspec.field(default_factory=dict)
     disable_routes: tuple[Any, ...] = ()
@@ -127,6 +132,32 @@ class _RestConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
             ConfigError: If the section does not decode.
         """
         return ctx.section_or_default(_REST_SECTION, cls, cls())
+
+    def resolve_middleware(self) -> tuple[Callable[[ASGIApp], ASGIApp], ...]:
+        """Resolve the configured ASGI classes in order without constructing them.
+
+        Raises:
+            ConfigError: If a reference does not resolve to a class that
+                accepts the wrapped ASGI application as its sole argument.
+        """
+        classes: list[Callable[[ASGIApp], ASGIApp]] = []
+        app_sentinel = object()
+        for index, reference in enumerate(self.middleware):
+            entry = f"{_REST_SECTION}.middleware[{index}] {reference!r}"
+            try:
+                middleware = import_symbol(reference)
+            except (InvalidValue, ImportError, AttributeError) as exc:
+                raise ConfigError(f"{entry}: {exc}") from exc
+            if not isinstance(middleware, type):
+                raise ConfigError(f"{entry}: expected an ASGI middleware class")
+            try:
+                signature(middleware).bind(app_sentinel)
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(
+                    f"{entry}: constructor must accept one positional ASGI app: {exc}"
+                ) from exc
+            classes.append(cast(Callable[[ASGIApp], ASGIApp], middleware))
+        return tuple(classes)
 
     def documentation_paths(self, metrics: _RestMetrics) -> tuple[str, ...]:
         """Return the effective docs, schema, metrics and health paths of the application."""
@@ -420,6 +451,7 @@ class RestDeclaration:
     auth: _AuthWiring
     metrics: _RestMetrics
     routes: RouteSources
+    middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
 
     def compile(self, kernel: Kernel) -> CompiledApi:
         """Compile the served routes with this application's defaults."""
@@ -456,7 +488,8 @@ class RestDeclaration:
         """Mount the request middlewares every HTTP transport serves, in their one order.
 
         Each call wraps the previous one: from the outside in, CORS, metrics,
-        request tracing, the body cap and authentication. The body cap sits
+        request tracing, the body cap, authentication, and configured
+        middleware in declaration order. The body cap sits
         outside authentication, so an oversized body is refused before any token
         is verified; tracing wraps the cap, so its ``413`` and every ``401`` carry
         a trace id; CORS goes outermost, so a preflight ``OPTIONS`` is answered
@@ -467,6 +500,8 @@ class RestDeclaration:
             app: Application to mutate.
             scrape_app: The FastAPI application serving the Prometheus endpoint.
         """
+        for middleware in reversed(self.middleware):
+            app.add_middleware(middleware)
         _mount_authentication(app, self.auth)
         app.add_middleware(BodySizeLimitMiddleware, max_bytes=self.rest.max_body_bytes)
         app.add_middleware(TraceIdMiddleware)
@@ -539,6 +574,7 @@ class RestDeclaration:
         """
         ctx = project.config
         rest_cfg = _RestConfig.from_context(ctx)
+        middleware = rest_cfg.resolve_middleware()
         metrics = _RestMetrics(project.observability_config.prometheus, metrics_registry)
         auth_cfg = (
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, _RestAuthConfig)
@@ -552,7 +588,12 @@ class RestDeclaration:
         _check_sql_section(ctx, auth)
         served = RestRoutes(project, select_interfaces)
         declared = cls(
-            name=project.app.name, rest=rest_cfg, auth=auth, metrics=metrics, routes=served.sources
+            name=project.app.name,
+            rest=rest_cfg,
+            auth=auth,
+            metrics=metrics,
+            routes=served.sources,
+            middleware=middleware,
         )
         recipe = Recipe(
             profile=SERVER_PROFILE,

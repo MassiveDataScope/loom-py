@@ -8,10 +8,11 @@ from pathlib import Path
 from typing import Any, Protocol, Self, TypedDict, Unpack
 
 import yaml
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from loom.composition import Runtime
 from loom.core.config import ConfigResolver
-from loom.core.identity import Identity
+from loom.core.identity import Identity, current_identity
 from loom.rest.auth import RequestCredentials
 from loom.testing import make
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
@@ -110,6 +111,41 @@ class HeaderAuthenticator:
         if credentials.headers.get("x-test") != "ok":
             return None
         return make(Identity, subject="tester", mechanism=self.name)
+
+
+class RecordingMiddleware:
+    events: list[tuple[str, str]] = []
+    constructed: list[str] = []
+    label: str
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+        self.constructed.append(self.label)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            self.events.append((f"{self.label} in", current_identity().subject))
+        await self._app(scope, receive, send)
+        if scope["type"] == "http":
+            self.events.append((f"{self.label} out", current_identity().subject))
+
+    @classmethod
+    def reference(cls) -> str:
+        return f"{cls.__module__}:{cls.__name__}"
+
+
+class MiddlewareA(RecordingMiddleware):
+    label = "A"
+
+
+class MiddlewareB(RecordingMiddleware):
+    label = "B"
+
+
+class MiddlewareWithOption(MiddlewareA):
+    def __init__(self, app: ASGIApp, option: str) -> None:
+        self.label = option
+        super().__init__(app)
 
 
 class FunctionSecrets:

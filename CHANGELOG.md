@@ -2,6 +2,9 @@
 
 ## 💥 Breaking
 
+- **REST:** Explicit middleware passed to `create_fastapi_app` now runs
+  first-outermost. Reverse lists that relied on the previous order.
+
 - SQLAlchemy repository methods decorated with `@with_session_scope` take
   their store's session from the current task. Passing `session=` raises
   `TypeError` before opening a session or accessing the cache. Introspection
@@ -616,6 +619,10 @@
 - **core (model):** the repr of every Loom struct masks secret-named entries of mapping fields as `***`. `LoomStruct`, `LoomFrozenStruct` and `StrictStruct` share one display, used by `repr` and by rich's `__rich_repr__`: each field goes through `mask_structure`, so a plain `dict` field such as a job payload no longer prints a password, token or API key, at any depth of mappings, lists, tuples and nested Loom structs; a struct outside the Loom family shows its own repr. A container that holds itself shows the cycle as builtins do (`{...}`, `[...]`, `(...)`), and a struct met again inside its own fields as `...`, as msgspec does. A struct with nothing to mask shows exactly as msgspec shows it, and a `Secret`, `Dsn` or `RedactedMap` field as before. What changes for a test that pins a repr: a `Secret` or `Dsn` inside a mapping, list or tuple field shows as the quoted string `'***'` or the quoted masked address. `mask_structure` keeps keys as written and returns a value with nothing to mask as it is, so `repr`, `str` and `format` of a `RedactedMap` and `dump_config` keep a non-string key such as `{1: 'http'}`, where they showed `{'1': 'http'}`.
 
 ## ✨ Features
+
+- **REST:** `app.rest.middleware` declares ordered ASGI middleware classes
+  for FastAPI and Lambda HTTP. The first entry wraps the others, inside
+  authentication. Invalid references fail at composition.
 
 - **REST:** FastAPI and Lambda read `app.rest.defaults` for pagination mode,
   pagination override, default profile, allowed profiles and maximum page size.
