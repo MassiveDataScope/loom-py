@@ -19,7 +19,7 @@ from loom.core.model import BaseModel, Field, Integer, String
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import OnConflict
 from loom.core.stores.uow.coordinator import NonTransactional, OrderedCommits
-from loom.core.stores.uow.scope import Frame, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.testing import make
@@ -63,7 +63,7 @@ class TestDynamoDBUndeclaredStoreWrite:
             refusing_client, "products", AuditEntry
         )
 
-        async with invocation(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with InvocationScope.open(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
             with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
                 await write(audit)
 
@@ -72,7 +72,7 @@ class TestDynamoDBUndeclaredStoreWrite:
     ) -> None:
         audit = DynamoDBRepository(products_table.client, "products", AuditEntry)
 
-        async with invocation(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with InvocationScope.open(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
             assert await audit.update(19, {}) is None
 
 
@@ -84,7 +84,7 @@ class TestDynamoDBDeclaredWrite:
             products_table.client, "products", Product
         )
 
-        async with invocation(coordinator) as scope:
+        async with InvocationScope.open(coordinator) as scope:
             async with scope.frame(Frame(DEFAULT_STORE)):
                 await products.create(ProductCreate(id=1))
             outcome = await coordinator.finish(scope, None)
@@ -105,7 +105,7 @@ class TestDynamoDBDeclaredWrite:
             products_table.client, "products", Product
         )
 
-        async with invocation(coordinator) as scope:
+        async with InvocationScope.open(coordinator) as scope:
             async with scope.frame(Frame(DEFAULT_STORE)):
                 await write(products)
             outcome = await coordinator.finish(scope, None)
@@ -119,7 +119,7 @@ class TestDynamoDBDeclaredWrite:
             products_table.client, "products", Product
         )
 
-        async with invocation(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with InvocationScope.open(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
             child = asyncio.ensure_future(products.create(ProductCreate(id=1)))
             with pytest.raises(ScopeOwnershipError):
                 await child
@@ -159,7 +159,7 @@ class TestDynamoDBFailedWriteCheckpoint:
             monkeypatch.setattr(products_table.client, "put_item", _unavailable)
         again = ProductCreate(id=1)
 
-        async with invocation(coordinator) as scope:
+        async with InvocationScope.open(coordinator) as scope:
             async with scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))):
                 scope.participant_for(AUDIT, audit.owner, write=True)
                 with pytest.raises((Conflict, ClientError)) as failed:
@@ -181,7 +181,7 @@ class TestDynamoDBFailedWriteCheckpoint:
         )
         await products.create(ProductCreate(id=1))
 
-        async with invocation(coordinator) as scope:
+        async with InvocationScope.open(coordinator) as scope:
             async with scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))):
                 scope.participant_for(AUDIT, audit.owner, write=True)
                 with pytest.raises(Conflict) as failed:

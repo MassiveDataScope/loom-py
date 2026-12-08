@@ -2,6 +2,10 @@
 
 ## 💥 Breaking
 
+- A task that outlives its use case and dispatches a job inside its own
+  read-only decorated method now raises `UndeclaredStoreWrite`, as during the use case. Outside that
+  method its dispatch still goes out detached.
+- `invocation(coordinator, read_only=...)` is now `InvocationScope.open(coordinator, read_only=...)`.
 - **REST:** Import `RestRoutes` and `InterfaceSelector` from `loom.rest.discovery`.
   HTTP deployment manifests can build their route keys without FastAPI.
   Use `HttpFunction.from_config` to read a Lambda HTTP function's configuration.

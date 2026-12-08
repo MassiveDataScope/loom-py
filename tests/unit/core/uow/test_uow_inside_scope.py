@@ -24,7 +24,7 @@ from loom.core.errors import UnitOfWorkInsideScope
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import invocation
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.use_case import UseCase
 from loom.stores.mongo.uow import MongoUnitOfWork, NoOpMongoUnitOfWork
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
@@ -95,7 +95,7 @@ class TestInsideAScope:
     ) -> None:
         case = make_case()
 
-        async with invocation(_scope_coordinator()):
+        async with InvocationScope.open(_scope_coordinator()):
             with pytest.raises(UnitOfWorkInsideScope, match=case.name):
                 await _enter(case.uow)
 
@@ -105,7 +105,7 @@ class TestInsideAScope:
     ) -> None:
         case = make_case()
 
-        async with invocation(_scope_coordinator()):
+        async with InvocationScope.open(_scope_coordinator()):
             with pytest.raises(UnitOfWorkInsideScope):
                 await _enter(case.uow)
 
@@ -113,7 +113,7 @@ class TestInsideAScope:
 
     async def test_a_no_op_mongo_unit_of_work_opens_nothing_and_is_allowed(self) -> None:
         """It has no transaction to commit on its own; the coordinator enters it too."""
-        async with invocation(_scope_coordinator()) as scope, NoOpMongoUnitOfWork():
+        async with InvocationScope.open(_scope_coordinator()) as scope, NoOpMongoUnitOfWork():
             opened = dict(scope.participants)
 
         assert opened == {}
@@ -178,7 +178,7 @@ async def _enter_after_the_scope_closed(uow: UnitOfWork) -> None:
         await go.wait()
         await _enter(uow)
 
-    async with invocation(_scope_coordinator()):
+    async with InvocationScope.open(_scope_coordinator()):
         survivors.append(asyncio.create_task(late()))
     go.set()
     await survivors[0]

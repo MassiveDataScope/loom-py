@@ -1,6 +1,6 @@
 """A teardown failure after a commit must not discard the queued invalidations.
 
-``invocation()`` resets the invocation scope's contextvar token in its
+``InvocationScope.open()`` resets the invocation scope's contextvar token in its
 ``finally``, after every store has already committed.  If that reset raises —
 a token created in a different context, in principle — the exception used
 to propagate straight into ``_run_lifecycle``'s ``except BaseException``,
@@ -36,7 +36,7 @@ class _FailingResetScopeVar:
     """Stands in for the invocation scope's ContextVar, whose first ``reset`` fails.
 
     A real ``contextvars.Token`` cannot be monkeypatched (it is a built-in
-    type), so the ContextVar-shaped object ``invocation()`` talks to is
+    type), so the ContextVar-shaped object ``InvocationScope.open()`` talks to is
     replaced instead; ``set``/``get`` still delegate to the real one so the
     rest of the executor's bookkeeping (nested-execution detection) is
     unaffected. The real token is reset before the failure is raised, and

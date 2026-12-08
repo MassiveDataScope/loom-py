@@ -17,7 +17,6 @@ from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import (
     Frame,
     InvocationScope,
-    invocation,
     refuse_inside_open_scope,
 )
 
@@ -56,7 +55,7 @@ async def single_store(
     error: BaseException | None = None
     token = PostCommitChannel.bind_channel(unowned)
     try:
-        async with invocation(coordinator) as scope:
+        async with InvocationScope.open(coordinator) as scope:
             scope.post_commit = unowned
             async with scope.frame(Frame(key)):
                 try:

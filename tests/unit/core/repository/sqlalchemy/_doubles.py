@@ -32,7 +32,7 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
-from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -131,7 +131,10 @@ class _Stores:
 
     @asynccontextmanager
     async def read_only_execution(self) -> AsyncIterator[InvocationScope]:
-        async with invocation(self.coordinator(), read_only=True) as scope, scope.frame(READ_ONLY):
+        async with (
+            InvocationScope.open(self.coordinator(), read_only=True) as scope,
+            scope.frame(READ_ONLY),
+        ):
             yield scope
 
     @asynccontextmanager
@@ -139,7 +142,7 @@ class _Stores:
         self, rollback_timeout: float = ROLLBACK_TIMEOUT_S
     ) -> AsyncIterator[InvocationScope]:
         async with (
-            invocation(self.coordinator(rollback_timeout)) as scope,
+            InvocationScope.open(self.coordinator(rollback_timeout)) as scope,
             scope.frame(JOINED_AUDIT),
         ):
             yield scope

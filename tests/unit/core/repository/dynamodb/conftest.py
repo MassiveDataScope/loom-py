@@ -12,7 +12,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.dynamodb.registry import build_dynamodb_repository_registration_module
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
@@ -148,7 +148,10 @@ async def interrupted_write(
     executor, repository = gated_write
     prefix, write = request.param
     executor.acknowledged_prefix = prefix
-    async with invocation(coordinator) as scope, scope.frame(make(Frame, primary=DEFAULT_STORE)):
+    async with (
+        InvocationScope.open(coordinator) as scope,
+        scope.frame(make(Frame, primary=DEFAULT_STORE)),
+    ):
         with pytest.raises(asyncio.CancelledError) as cancelled:
             await write(repository)
     return scope, cancelled.value
