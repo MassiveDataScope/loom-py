@@ -22,7 +22,7 @@ from loom.rest.config import (
     validate_disable_routes_config,
     validate_interfaces_config,
 )
-from loom.rest.fastapi.runtime import served_routes
+from loom.rest.fastapi.runtime import RestRoutes
 from loom.rest.model import ALL, RestInterface, RestRoute
 from tests.helpers.composition import composition_project
 from tests.unit.core._doubles import RecordEvent
@@ -109,7 +109,9 @@ class TestModelsOfConfigInterfaces:
             "rest": {"interfaces": interfaces},
         }
 
-        components, _ = served_routes(composition_project(ConfigContext.from_dict({"app": app})))
+        components = RestRoutes(
+            composition_project(ConfigContext.from_dict({"app": app}))
+        ).components
 
         assert (components.models, components.use_cases) == (models, tuple(use_cases))
 

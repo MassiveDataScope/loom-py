@@ -47,7 +47,7 @@ from loom.rest.compiler import (
     RestInterfaceCompiler,
     RouteSources,
 )
-from loom.rest.fastapi.app import _register_openapi_components, create_fastapi_app
+from loom.rest.fastapi.app import CompiledApi, create_fastapi_app
 from loom.rest.fastapi.router import mount_interfaces, path_param_annotation
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
@@ -361,7 +361,7 @@ def _make_app(
         observability=observability or Observability.noop(),
     )
     if component_registry:
-        _register_openapi_components(app, component_registry)
+        CompiledApi._register_openapi_components(app, component_registry)
     return app
 
 

@@ -23,9 +23,10 @@ from loom.core.job.policy import Redelivery
 from loom.core.observability.observability import Observability
 from loom.core.use_case.factory import UseCaseFactory
 from loom.rest.compiler import RestInterfaceCompiler
+from loom.rest.fastapi.app import CompiledApi
 from loom.serverless.aws.lambda_._jobs import JobConsumer, job_runner
 from loom.serverless.aws.lambda_.triggers.http import (
-    _route,  # pyright: ignore[reportPrivateUsage]
+    _RouteEndpoint,  # pyright: ignore[reportPrivateUsage]
 )
 from loom.testing import make
 
@@ -41,10 +42,11 @@ class TestLambdaHttpRoute:
         caller: Identity | None,
         subject: str,
     ) -> None:
-        api = SimpleNamespace(factory=factory, executor=UseCaseExecutor(compiler))
-        noop = Observability.noop()
         [compiled] = RestInterfaceCompiler(compiler).compile(AcmeRoutes)
-        app = Starlette(routes=[_route(compiled, cast(Any, api), noop)])
+        api = make(
+            CompiledApi, routes=(compiled,), factory=factory, executor=UseCaseExecutor(compiler)
+        )
+        app = Starlette(routes=[_RouteEndpoint(compiled, api, Observability.noop()).as_route()])
 
         response = TestClient(as_caller(app, caller)).get("/acme/")  # type: ignore[arg-type]
 

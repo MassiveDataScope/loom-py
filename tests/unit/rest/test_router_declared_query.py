@@ -24,7 +24,7 @@ from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
-from loom.rest.fastapi.app import _register_openapi_components
+from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.router import mount_interfaces
 from loom.rest.model import RestInterface, RestRoute
 
@@ -151,7 +151,7 @@ def client(factory: _RecordingFactory) -> TestClient:
         UseCaseExecutor(compiler),
         Observability.noop(),
     )
-    _register_openapi_components(app, registry)
+    CompiledApi._register_openapi_components(app, registry)
     return TestClient(app)
 
 

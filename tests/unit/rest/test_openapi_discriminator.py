@@ -25,7 +25,7 @@ from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.fastapi.app import _register_openapi_components
+from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.openapi import _command_request_schema
 from loom.rest.fastapi.router import mount_interfaces
 from loom.rest.model import RestInterface, RestRoute
@@ -152,7 +152,7 @@ def _openapi() -> dict[str, Any]:
         UseCaseExecutor(compiler),
         Observability.noop(),
     )
-    _register_openapi_components(app, registry)
+    CompiledApi._register_openapi_components(app, registry)
     document: dict[str, Any] = TestClient(app).get("/openapi.json").json()
     return document
 
