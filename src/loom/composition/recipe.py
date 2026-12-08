@@ -54,8 +54,8 @@ class Recipe:
             HTTP endpoints too, so it builds every declared agent. Without
             them, agents are reached only through ``Agent()`` and ``Mcp()``
             markers.
-        log_runtime: The kind of process the log records are written as
-            coming from.
+        log_runtime: The process identity to apply during composition. ``None``
+            preserves the identity already held by the project's observability.
         execution_observer: Use-case and job execution observer, or ``None``.
         pool_metrics: Connection-pool metrics, only for an entry point that
             serves a scrape.
@@ -86,7 +86,7 @@ class Recipe:
     check_scope: CheckScope = UNSCOPED
     agents: bool = False
     agent_endpoints: bool = True
-    log_runtime: LogRuntime = LogRuntime.CLI
+    log_runtime: LogRuntime | None = LogRuntime.CLI
     execution_observer: ExecutionObserver | None = None
     pool_metrics: PoolMetricsSink | None = None
     connection_only: bool = False

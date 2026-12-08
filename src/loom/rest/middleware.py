@@ -63,7 +63,7 @@ class TraceIdMiddleware:
             await self._app(scope, receive, send)
             return
 
-        tid = _accepted_trace_id(_extract_header(scope.get("headers", []), self._header_bytes))
+        tid = self._accepted_trace_id(scope.get("headers", []))
 
         header_injected = False
 
@@ -82,20 +82,12 @@ class TraceIdMiddleware:
         finally:
             reset_trace_id(token)
 
-
-def _accepted_trace_id(candidate: str | None) -> str:
-    """Return the caller's trace id when it is safe to echo, else a fresh one.
-
-    Args:
-        candidate: Raw header value, or ``None`` when absent.
-
-    Returns:
-        The candidate when it matches the accepted charset, otherwise a newly
-        generated identifier.
-    """
-    if candidate and _TRACE_ID_RE.match(candidate):
-        return candidate
-    return generate_trace_id()
+    def _accepted_trace_id(self, headers: list[tuple[bytes, bytes]]) -> str:
+        """Return the caller's trace id when it is safe to echo, else a fresh one."""
+        candidate = _extract_header(headers, self._header_bytes)
+        if candidate and _TRACE_ID_RE.match(candidate):
+            return candidate
+        return generate_trace_id()
 
 
 def _extract_header(

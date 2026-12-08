@@ -165,10 +165,8 @@ class TestOrderRoutes:
     def _place_order(client: TestClient) -> Any:
         return client.post("/v1/orders", json={"customerId": str(_CUSTOMER), "channel": "web"})
 
-    def test_the_openapi_document_matches_the_golden(
-        self, order_client: TestClient, assert_output_snapshot: Any
-    ) -> None:
-        document = order_client.get("/openapi.json").json()
+    @staticmethod
+    def _snapshot_projection(document: dict[str, Any]) -> dict[str, Any]:
         operations = {
             f"{method.upper()} {path}": {
                 "parameters": operation.get("parameters", []),
@@ -187,10 +185,14 @@ class TestOrderRoutes:
             for name, schema in document["components"]["schemas"].items()
             if name not in _FASTAPI_SCHEMAS
         }
+        return {"operations": operations, "schemas": schemas}
 
-        assert_output_snapshot(
-            {"operations": operations, "schemas": schemas}, "rest_order_routes_openapi"
-        )
+    def test_the_openapi_document_matches_the_golden(
+        self, order_client: TestClient, assert_output_snapshot: Any
+    ) -> None:
+        document = order_client.get("/openapi.json").json()
+
+        assert_output_snapshot(self._snapshot_projection(document), "rest_order_routes_openapi")
 
     def test_a_new_order_answers_201_and_a_repeated_one_200(self, order_client: TestClient) -> None:
         created = self._place_order(order_client)

@@ -669,6 +669,9 @@
 
 ## 🐛 Fixes
 
+- **REST testing:** Building an app with `HttpTestHarness` preserves the log
+  runtime on the supplied `Observability` instance.
+
 - **FastAPI:** The OpenAPI `pagination` query parameter lists only the
   effective mode when a route disallows pagination overrides.
 

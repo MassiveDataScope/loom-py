@@ -112,12 +112,15 @@ class TestAutoInterfaceCRUD:
         assert resp.status_code == 200
         assert resp.json() is True
 
-    async def test_get_missing_returns_404(self, auto_product_client: AsyncClient) -> None:
-        resp = await auto_product_client.get("/auto-products/999")
-        assert resp.status_code == 404
-
-    async def test_patch_missing_returns_404(self, auto_product_client: AsyncClient) -> None:
-        resp = await auto_product_client.patch("/auto-products/999", json={"name": "ghost"})
+    @pytest.mark.parametrize(
+        ("method", "body"),
+        [("GET", None), ("PATCH", {"name": "ghost"})],
+        ids=["get", "patch"],
+    )
+    async def test_missing_product_returns_404(
+        self, auto_product_client: AsyncClient, method: str, body: dict[str, str] | None
+    ) -> None:
+        resp = await auto_product_client.request(method, "/auto-products/999", json=body)
         assert resp.status_code == 404
 
     async def test_manual_interface_can_resolve_non_base_model_main_repo(

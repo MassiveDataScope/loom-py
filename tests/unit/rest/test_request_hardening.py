@@ -40,7 +40,7 @@ from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi._exclusions import verify_exclusion_paths
 from loom.rest.fastapi.router import FastAPIRouter
-from loom.rest.middleware import TraceIdMiddleware, _accepted_trace_id
+from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
 
@@ -440,11 +440,17 @@ class TestClientTraceId:
         response = _trace_client().get("/trace", headers={_TRACE_HEADER: candidate})
         assert response.json()["trace_id"] != candidate
 
-    def test_a_non_ascii_trace_id_is_replaced(
-        self,
-    ) -> None:
-        """HTTP clients refuse to send these, but an ASGI server may still deliver them."""
-        assert _accepted_trace_id("unicóde") != "unicóde"
+    async def test_a_non_ascii_trace_id_is_replaced(self) -> None:
+        seen: list[str | None] = []
+
+        async def app(scope: _Scope, receive: _Receive, send: _Send) -> None:
+            seen.append(get_trace_id())
+
+        middleware = TraceIdMiddleware(app)
+        scope = {"type": "http", "headers": [(_TRACE_HEADER.encode(), "unicóde".encode())]}
+        await middleware(scope, _unused_receive, _unused_send)
+
+        assert seen[0] not in (None, "unicóde")
 
     def test_a_rejected_trace_id_is_not_echoed_in_the_response_header(
         self,

@@ -21,7 +21,9 @@ from pydantic.alias_generators import to_camel
 
 from loom.core.bootstrap import Kernel, create_kernel
 from loom.core.command import Command, Internal
+from loom.core.environment import Environment
 from loom.core.errors import InvalidType
+from loom.core.logger import LogIdentity, LogRuntime
 from loom.core.model import BaseModel, ColumnField, LoomStruct, String
 from loom.core.observability.event import EventKind as ObservabilityEventKind
 from loom.core.observability.event import LifecycleEvent as ObservabilityLifecycleEvent
@@ -348,11 +350,7 @@ class TestMountInterfacesRouting:
         self,
         mounted_app: MountedApp,
     ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        client = TestClient(mounted_app(IFace))
+        client = TestClient(mounted_app(_PingInterface))
         response = client.get("/ping/")
         assert response.status_code == 200
         assert response.json() == "pong"
@@ -361,11 +359,7 @@ class TestMountInterfacesRouting:
         self,
         mounted_app: MountedApp,
     ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        client = TestClient(mounted_app(IFace))
+        client = TestClient(mounted_app(_PingInterface))
         response = client.get("/ping/")
         assert "application/json" in response.headers["content-type"]
 
@@ -390,7 +384,7 @@ class TestMountInterfacesRouting:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
-            routes = (RestRoute(use_case=ItemUseCase, method="GET", path="/{item_id}"),)
+            routes = (make(RestRoute, use_case=ItemUseCase, method="GET", path="/{item_id}"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/items/42")
@@ -411,7 +405,7 @@ class TestMountInterfacesRouting:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/typed-items"
-            routes = (RestRoute(use_case=use_case, method="GET", path="/{item_id}"),)
+            routes = (make(RestRoute, use_case=use_case, method="GET", path="/{item_id}"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/typed-items/42")
@@ -432,7 +426,7 @@ class TestMountInterfacesRouting:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/typed-items"
-            routes = (RestRoute(use_case=use_case, method="GET", path="/{item_id}"),)
+            routes = (make(RestRoute, use_case=use_case, method="GET", path="/{item_id}"),)
 
         client = TestClient(mounted_app(IFace))
         assert client.get("/typed-items/not-an-int").status_code == 422
@@ -444,7 +438,7 @@ class TestMountInterfacesRouting:
         class IFace(RestInterface[str]):
             prefix = "/things"
             routes = (
-                RestRoute(use_case=AcmePingUseCase, method="POST", path="/", status_code=201),
+                make(RestRoute, use_case=AcmePingUseCase, method="POST", path="/", status_code=201),
             )
 
         client = TestClient(mounted_app(IFace))
@@ -458,8 +452,8 @@ class TestMountInterfacesRouting:
         class IFace(RestInterface[Any]):
             prefix = "/v1"
             routes = (
-                RestRoute(use_case=AcmePingUseCase, method="GET", path="/ping"),
-                RestRoute(use_case=ItemUseCase, method="GET", path="/items/{item_id}"),
+                make(RestRoute, use_case=AcmePingUseCase, method="GET", path="/ping"),
+                make(RestRoute, use_case=ItemUseCase, method="GET", path="/items/{item_id}"),
             )
 
         client = TestClient(mounted_app(IFace))
@@ -474,7 +468,7 @@ class TestMountInterfacesRequestBody:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/echo"
-            routes = (RestRoute(use_case=EchoUseCase, method="POST", path="/"),)
+            routes = (make(RestRoute, use_case=EchoUseCase, method="POST", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.post("/echo/", json={"name": "loom"})
@@ -485,11 +479,7 @@ class TestMountInterfacesRequestBody:
         self,
         mounted_app: MountedApp,
     ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        client = TestClient(mounted_app(IFace))
+        client = TestClient(mounted_app(_PingInterface))
         response = client.get("/ping/")
         assert response.status_code == 200
 
@@ -499,11 +489,7 @@ class TestMountInterfacesProfile:
         self,
         mounted_app: MountedApp,
     ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        client = TestClient(mounted_app(IFace))
+        client = TestClient(mounted_app(_PingInterface))
         response = client.get("/ping/?profile=detail")
         assert response.status_code == 400
         assert "not allowed" in response.json()["detail"]
@@ -515,7 +501,7 @@ class TestMountInterfacesProfile:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             profile_default = "summary"
-            routes = (RestRoute(use_case=ProfileAwareUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=ProfileAwareUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/items/")
@@ -531,7 +517,7 @@ class TestMountInterfacesProfile:
             expose_profile = True
             allowed_profiles = ("summary", "detail")
             profile_default = "summary"
-            routes = (RestRoute(use_case=ProfileAwareUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=ProfileAwareUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/items/?profile=detail")
@@ -546,7 +532,7 @@ class TestMountInterfacesProfile:
             prefix = "/items"
             expose_profile = True
             allowed_profiles = ("summary",)
-            routes = (RestRoute(use_case=ProfileAwareUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=ProfileAwareUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/items/?profile=detail")
@@ -561,7 +547,7 @@ class TestMountInterfacesPagination:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
-            routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=QueryAwareUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/items/?page=2&limit=10")
@@ -584,7 +570,7 @@ class TestMountInterfacesPagination:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
-            routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=QueryAwareUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/items/?after=abc123&limit=1")
@@ -607,7 +593,7 @@ class TestMountInterfacesPagination:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
-            routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=QueryAwareUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace), raise_server_exceptions=False)
 
@@ -625,7 +611,7 @@ class TestMountInterfacesPagination:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             pagination_mode = PaginationMode.CURSOR
-            routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=QueryAwareUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/items/?limit=1")
@@ -640,7 +626,7 @@ class TestMountInterfacesPagination:
             prefix = "/items"
             pagination_mode = PaginationMode.OFFSET
             allow_pagination_override = False
-            routes = (RestRoute(use_case=QueryAwareUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=QueryAwareUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/items/?pagination=cursor")
@@ -669,7 +655,8 @@ class TestMountInterfacesFilters:
                 "nickname",
             )
             routes = (
-                RestRoute(
+                make(
+                    RestRoute,
                     use_case=use_case,
                     method="GET",
                     path="/",
@@ -711,7 +698,7 @@ class TestMountInterfacesFilters:
             prefix = "/rows"
             filterable = ALL
             allow_pagination_override = False
-            routes = (RestRoute(use_case=IdOnlyFilterUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=IdOnlyFilterUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace), raise_server_exceptions=False)
 
@@ -877,10 +864,8 @@ class TestMountInterfacesOpenApi:
         self,
         mounted_app: MountedApp,
     ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
+        class IFace(_PingInterface):
             tags = ("Pings",)
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
@@ -888,20 +873,12 @@ class TestMountInterfacesOpenApi:
         assert "Pings" in operation.get("tags", [])
 
     def test_the_operation_is_named_after_the_use_case(self, mounted_app: MountedApp) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        schema = TestClient(mounted_app(IFace)).get("/openapi.json").json()
+        schema = TestClient(mounted_app(_PingInterface)).get("/openapi.json").json()
 
         assert schema["paths"]["/ping/"]["get"]["operationId"] == "handle_AcmePingUseCase_ping__get"
 
     def test_every_route_endpoint_is_a_coroutine_function(self, mounted_app: MountedApp) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        app = mounted_app(IFace)
+        app = mounted_app(_PingInterface)
         endpoints = [r.endpoint for r in app.routes if getattr(r, "path", "") == "/ping/"]
 
         assert endpoints
@@ -913,7 +890,7 @@ class TestMountInterfacesOpenApi:
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/docs"
-            routes = (RestRoute(use_case=DocUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=DocUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
@@ -925,11 +902,7 @@ class TestMountInterfacesOpenApi:
         self,
         mounted_app: MountedApp,
     ) -> None:
-        class IFace(RestInterface[str]):
-            prefix = "/ping"
-            routes = (RestRoute(use_case=AcmePingUseCase, method="GET", path="/"),)
-
-        client = TestClient(mounted_app(IFace))
+        client = TestClient(mounted_app(_PingInterface))
         schema = client.get("/openapi.json").json()
         response_schema = schema["paths"]["/ping/"]["get"]["responses"]["200"]["content"][
             "application/json"
@@ -942,7 +915,7 @@ class TestMountInterfacesOpenApi:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
-            routes = (RestRoute(use_case=CreateItemUseCase, method="POST", path="/"),)
+            routes = (make(RestRoute, use_case=CreateItemUseCase, method="POST", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
@@ -960,7 +933,7 @@ class TestMountInterfacesOpenApi:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/plain"
-            routes = (RestRoute(use_case=PlainCreateUseCase, method="POST", path="/"),)
+            routes = (make(RestRoute, use_case=PlainCreateUseCase, method="POST", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
@@ -979,7 +952,7 @@ class TestMountInterfacesBoundaryValidation:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
-            routes = (RestRoute(use_case=CreateItemUseCase, method="POST", path="/"),)
+            routes = (make(RestRoute, use_case=CreateItemUseCase, method="POST", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.post("/items/", json={"fullName": 12})
@@ -996,7 +969,7 @@ class TestMountInterfacesBoundaryValidation:
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
-            routes = (RestRoute(use_case=CreateItemUseCase, method="POST", path="/"),)
+            routes = (make(RestRoute, use_case=CreateItemUseCase, method="POST", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.post("/items/", json={})
@@ -1011,7 +984,7 @@ class TestMountInterfacesBaseModelResult:
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/model"
-            routes = (RestRoute(use_case=ModelResultUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=ModelResultUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         response = client.get("/model/")
@@ -1026,7 +999,7 @@ class TestOpenApiPydanticSchemas:
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/model"
-            routes = (RestRoute(use_case=ModelResultUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=ModelResultUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
@@ -1043,7 +1016,7 @@ class TestOpenApiPydanticSchemas:
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/models"
-            routes = (RestRoute(use_case=ModelListResultUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=ModelListResultUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
@@ -1060,7 +1033,7 @@ class TestOpenApiPydanticSchemas:
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/root"
-            routes = (RestRoute(use_case=RootModelResultUseCase, method="GET", path="/"),)
+            routes = (make(RestRoute, use_case=RootModelResultUseCase, method="GET", path="/"),)
 
         client = TestClient(mounted_app(IFace))
         schema = client.get("/openapi.json").json()
@@ -1175,6 +1148,14 @@ class TestHttpApp:
     def test_routes_work(self) -> None:
         client = HttpTestHarness().build_app(interfaces=[_PingInterface])
         assert client.get("/ping/").json() == "pong"
+
+    def test_build_preserves_the_supplied_log_identity(self) -> None:
+        identity = make(LogIdentity, environment=Environment.TEST, runtime=LogRuntime.FASTAPI)
+        observability = Observability([], _log_identity=identity)
+
+        HttpTestHarness().build_app(interfaces=[_PingInterface], observability=observability)
+
+        assert identity.fields()["loom.runtime"] == "fastapi"
 
     def test_build_accepts_fastapi_kwargs(self) -> None:
         client = HttpTestHarness().build_app(

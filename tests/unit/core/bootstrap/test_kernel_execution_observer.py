@@ -2,22 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
-from loom.composition.application import Application
 from loom.core.bootstrap import create_kernel
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.execution_observer import ExecutionObserver
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.model import LoomStruct
 from loom.core.use_case.use_case import UseCase
-from loom.rest.model import RestInterface, RestRoute
-from loom.testing import HttpTestHarness, make
 
-
-class _Model(LoomStruct):
-    id: int
+if TYPE_CHECKING:
+    from loom.rest.compiler import RouteSources
 
 
 class _SimpleUseCase(UseCase[Any, None]):
@@ -40,13 +35,10 @@ class TestKernelCarriesExecutionObserver:
         assert result.execution_observer is adapter
 
 
-class _Interface(RestInterface[_Model]):
-    prefix = "/test"
-    routes = (make(RestRoute, use_case=_SimpleUseCase, method="GET", path="/"),)
-
-
 class TestHttpRuntimeWiresExecutionObserver:
-    async def test_executor_receives_execution_observer(self) -> None:
+    def test_executor_receives_execution_observer(self, observer_routes: RouteSources) -> None:
+        from loom.testing.http_harness import HttpTestHarness
+
         class Observer:
             def __init__(self) -> None:
                 self.kinds: list[EventKind] = []
@@ -55,19 +47,22 @@ class TestHttpRuntimeWiresExecutionObserver:
                 self.kinds.append(event.kind)
 
         observer = Observer()
-        harness = HttpTestHarness()
-        client = harness.build_app(interfaces=[_Interface], execution_observer=observer)
-        kernel = cast(Application, harness.application).kernel
+        client = HttpTestHarness().build_app(
+            interfaces=observer_routes.python, execution_observer=observer
+        )
 
-        executor = kernel.container.resolve(UseCaseExecutor)
-        await executor.execute(_SimpleUseCase())
+        response = client.get("/test/")
+
+        assert response.status_code == 200
         assert observer.kinds[-2:] == [EventKind.EXEC_START, EventKind.EXEC_DONE]
-        assert client.app is not None
 
-    def test_reuses_registered_executor_when_present(self) -> None:
-        harness = HttpTestHarness()
-        client = harness.build_app(interfaces=[_Interface])
-        kernel = cast(Application, harness.application).kernel
+    def test_reuses_registered_executor_when_present(self, observer_routes: RouteSources) -> None:
+        from loom.rest.fastapi.app import CompiledApi
 
-        assert client.app is not None
-        assert kernel.container.resolve(UseCaseExecutor) is kernel.executor
+        kernel = create_kernel(config=object(), use_cases=[_SimpleUseCase])
+        shared_executor = kernel.container.resolve(UseCaseExecutor)
+
+        app = CompiledApi.from_kernel(kernel, observer_routes).mount_fastapi()
+
+        assert app is not None
+        assert kernel.container.resolve(UseCaseExecutor) is shared_executor
