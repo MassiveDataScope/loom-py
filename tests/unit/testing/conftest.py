@@ -8,10 +8,10 @@ import pytest
 
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.uow.scope import InvocationScope
+from loom.core.stores.uow.coordinator import OrderedCommits
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
 from loom.testing.in_memory import InMemoryRepository
-from tests.helpers.transaction import OneUnitOfWork
 
 CollectMutations = Callable[[], AbstractAsyncContextManager[InvocationScope]]
 
@@ -42,7 +42,10 @@ def coded_tickets() -> InMemoryRepository[CodedTicket]:
 def collect_memory_mutations() -> CollectMutations:
     @asynccontextmanager
     async def collect() -> AsyncIterator[InvocationScope]:
-        async with OneUnitOfWork(DEFAULT_STORE, DynamoDBUnitOfWork()).transaction() as scope:
+        async with InvocationScope.transaction(
+            OrderedCommits.from_unit_of_work(DEFAULT_STORE, DynamoDBUnitOfWork()),
+            Frame(DEFAULT_STORE),
+        ) as scope:
             scope.mutations = []
             yield scope
 

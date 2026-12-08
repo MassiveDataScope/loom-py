@@ -29,7 +29,6 @@ from loom.core.stores.repository import (
     Repository,
 )
 from loom.core.stores.repository.capabilities import BulkCreatable, Creatable, Readable, Updatable
-from loom.core.stores.uow.scope import InvocationScope, current_scope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -200,22 +199,6 @@ async def invocation_table(
     finally:
         async with invocation_observer.begin() as conn:
             await conn.execute(text(f"DROP TABLE IF EXISTS {name}"))
-
-
-@pytest.fixture
-def bulk_transaction(
-    bulk_manager: SessionManager,
-) -> Callable[[], AbstractAsyncContextManager[InvocationScope]]:
-    """Enter a unit of work on the bulk store by hand and yield the scope it opened."""
-
-    @asynccontextmanager
-    async def entered() -> AsyncIterator[InvocationScope]:
-        async with SQLAlchemyUnitOfWork(bulk_manager):
-            scope = current_scope()
-            assert scope is not None
-            yield scope
-
-    return entered
 
 
 @pytest.fixture

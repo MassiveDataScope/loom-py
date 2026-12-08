@@ -1121,7 +1121,9 @@ async def enlisted_write(
         async with scope.frame(Frame(DEFAULT_STORE)):
             yield channel
         await coordinator.finish(scope, None)
-        scope.settle_post_commit(channel, None)
+        scope.settle_post_commit(None)
+        assert scope.actions_to_run is not None
+        channel.adopt(scope.actions_to_run)
 
 
 class PlainCodeWidgetRepository(

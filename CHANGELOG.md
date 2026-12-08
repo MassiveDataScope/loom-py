@@ -4,10 +4,12 @@
 
 - `single_store` and `loom.core.stores.uow.alone` are removed. Enter the unit of
   work by hand (`async with uow:`), or run a block as an invocation with
-  `InvocationScope.transaction(coordinator, frame, settled=...)`, the same one the
-  executor opens for a top-level writer. SQLAlchemy and Mongo units of work derive
-  from `TransactionalUnitOfWork`, declare `store`, and are built into a coordinator
-  with `OrderedCommits.from_unit_of_work(uow)`.
+  `InvocationScope.transaction(coordinator, frame)`, the same one the executor
+  opens for a top-level writer. It refuses to open inside an open scope, binds a
+  post-commit channel of its own, and leaves the actions the outcome lets run in
+  `scope.actions_to_run` for the caller to drain. SQLAlchemy and Mongo units of
+  work derive from `TransactionalUnitOfWork` and declare `store`;
+  `OrderedCommits.from_unit_of_work(store, uow)` builds the one-store coordinator.
 - A task that outlives its use case and dispatches a job inside its own
   read-only decorated method now raises `UndeclaredStoreWrite`, as during the use case. Outside that
   method its dispatch still goes out detached.

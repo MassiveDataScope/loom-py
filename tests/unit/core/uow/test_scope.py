@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import pickle
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any
 
 import pytest
@@ -19,6 +19,7 @@ from celery import Celery
 from celery.backends.base import BaseBackend
 from pymongo import AsyncMongoClient
 
+from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import (
     ForeignSessionError,
     NestedElevation,
@@ -36,6 +37,7 @@ from loom.core.stores.uow.coordinator import (
     Committed,
     InvocationOutcome,
     NonTransactional,
+    OrderedCommits,
     RolledBack,
     StoreOutcome,
     Uncertain,
@@ -50,7 +52,6 @@ from loom.core.stores.uow.scope import (
     unscoped,
 )
 from loom.testing import make
-from tests.helpers.transaction import OneUnitOfWork
 
 from ._coordinator_fakes import (
     Boom,
@@ -547,15 +548,15 @@ class TestUnscoped:
 
 
 class TestTransaction:
-    def _unit_of_work(self, store: PhasedStore) -> UnitOfWork:
+    def _transaction(self, store: PhasedStore) -> AbstractAsyncContextManager[InvocationScope]:
         assert isinstance(store, UnitOfWork)
-        return store
+        return InvocationScope.transaction(OrderedCommits.from_unit_of_work(S0, store), Frame(S0))
 
     async def test_a_clean_block_commits_the_unit_of_work(self) -> None:
         ledger = Ledger()
         store = PhasedStore(S0, ledger)
 
-        async with OneUnitOfWork(S0, self._unit_of_work(store)).transaction():
+        async with self._transaction(store):
             store.write("row")
 
         assert ledger.persisted[S0] == ["row"]
@@ -563,7 +564,7 @@ class TestTransaction:
     async def test_the_unit_of_work_is_the_participant_of_its_store(self) -> None:
         store = PhasedStore(S0, Ledger())
 
-        async with OneUnitOfWork(S0, self._unit_of_work(store)).transaction() as scope:
+        async with self._transaction(store) as scope:
             handle = scope.participants[S0].handle
 
         assert handle is not None
@@ -573,7 +574,7 @@ class TestTransaction:
         store = PhasedStore(S0, ledger)
 
         async def fail() -> None:
-            async with OneUnitOfWork(S0, self._unit_of_work(store)).transaction():
+            async with self._transaction(store):
                 store.write("row")
                 raise Boom("body")
 
@@ -586,14 +587,38 @@ class TestTransaction:
         store = PhasedStore(S0, Ledger(), Fault("commit", Effect.RAISE))
 
         async def commit() -> None:
-            async with OneUnitOfWork(S0, self._unit_of_work(store)).transaction():
+            async with self._transaction(store):
                 pass
 
         with pytest.raises(Boom, match="commit failed"):
             await commit()
 
+    async def test_a_commit_failure_is_raised_as_itself(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = PhasedStore(S0, Ledger())
+
+        async def exhausted() -> None:
+            raise StopAsyncIteration("commit")
+
+        monkeypatch.setattr(store, "commit", exhausted)
+
+        async def commit() -> None:
+            async with self._transaction(store):
+                pass
+
+        with pytest.raises(StopAsyncIteration, match="commit"):
+            await commit()
+
+    async def test_the_block_queues_on_a_channel_of_its_own(self) -> None:
+        async with self._transaction(PhasedStore(S0, Ledger())) as scope:
+            bound = PostCommitChannel.active_channel()
+
+        assert (bound is not None, bound is scope.post_commit) == (True, True)
+        assert PostCommitChannel.active_channel() is None
+
     async def test_the_scope_is_unpublished_afterwards(self) -> None:
-        async with OneUnitOfWork(S0, self._unit_of_work(PhasedStore(S0, Ledger()))).transaction():
+        async with self._transaction(PhasedStore(S0, Ledger())):
             pass
 
         assert current_scope() is None

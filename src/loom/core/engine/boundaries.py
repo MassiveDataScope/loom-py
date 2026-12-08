@@ -69,13 +69,10 @@ class OpensScope:
             JoinedAutocommitStore: When a joined store cannot roll back.
         """
         plan = execution.plan
-        execution.settled = PostCommitChannel()
         async with InvocationScope.transaction(
-            self.coordinator,
-            plan.frame,
-            settled=execution.settled,
-            finish=execution.started.committing,
+            self.coordinator, plan.frame, finish=execution.started.committing
         ) as scope:
+            execution.scope = scope
             if plan.joined:
                 plan.refuse_autocommit_joined(scope.participants)
             return await execution.work()
@@ -237,13 +234,12 @@ class _Run:
     """One execution of *plan* running *work* in its boundary, observed by *started*.
 
     It holds the post-commit channel the execution opened, when *opens*, and
-    the one its outcome settled. ``settled`` is set when the execution opens a
-    transaction of its own and receives, once the coordinator has ended it, the
-    actions its stores' outcomes let run, drained even on failure. Without it
-    the opened channel is discarded.
+    the invocation scope of the transaction it opened, if any: once the
+    coordinator has ended it, its :attr:`~InvocationScope.actions_to_run` are
+    drained, even on failure. Without them the opened channel is discarded.
     """
 
-    __slots__ = ("_token", "opened", "plan", "settled", "started", "work")
+    __slots__ = ("_token", "opened", "plan", "scope", "started", "work")
 
     def __init__(
         self, plan: ExecutionPlan, started: StartedExecution, work: Work, *, opens: bool
@@ -253,7 +249,7 @@ class _Run:
         self.work = work
         self.opened = PostCommitChannel() if opens else None
         self._token = None if self.opened is None else PostCommitChannel.bind_channel(self.opened)
-        self.settled: PostCommitChannel | None = None
+        self.scope: InvocationScope | None = None
 
     def unbind(self) -> None:
         if self._token is not None:
@@ -262,12 +258,19 @@ class _Run:
 
     async def after_failure(self) -> None:
         self.unbind()
-        if self.settled is not None:
-            await self.settled.drain_after_failure()
+        actions = self._actions_to_run
+        if actions is not None:
+            await actions.drain_after_failure()
         elif self.opened is not None:
             self.opened.discard()
 
     async def after_success(self, *, committed: bool) -> None:
-        settled = self.settled if self.settled is not None else self.opened
-        if settled is not None:
-            await settled.drain(committed=committed)
+        actions = self._actions_to_run
+        if actions is None:
+            actions = self.opened
+        if actions is not None:
+            await actions.drain(committed=committed)
+
+    @property
+    def _actions_to_run(self) -> PostCommitChannel | None:
+        return None if self.scope is None else self.scope.actions_to_run

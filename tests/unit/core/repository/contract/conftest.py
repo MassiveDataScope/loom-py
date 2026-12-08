@@ -33,7 +33,8 @@ from loom.core.stores.repository import (
     OnConflict,
     SortSpec,
 )
-from loom.core.stores.uow.scope import InvocationScope
+from loom.core.stores.uow.coordinator import OrderedCommits
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
 from loom.stores.mongo.repository import MongoRepository
@@ -46,7 +47,6 @@ from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.aws import moto_client
 from tests.helpers.dynamodb import MotoTable
 from tests.helpers.persistence import open_session_manager_at
-from tests.helpers.transaction import OneUnitOfWork
 
 from ..mongo._fake import FakeMongoClient
 from ._doubles import SEED, STANDARD_CAPABILITIES, AcmeContractOrder, BackendCase
@@ -301,7 +301,9 @@ def collecting_scope(
     @asynccontextmanager
     async def open_scope(repository: Any) -> AsyncIterator[InvocationScope]:
         uow = case.unit_of_work(repository) if case.unit_of_work else DynamoDBUnitOfWork()
-        async with OneUnitOfWork(DEFAULT_STORE, uow).transaction() as scope:
+        async with InvocationScope.transaction(
+            OrderedCommits.from_unit_of_work(DEFAULT_STORE, uow), Frame(DEFAULT_STORE)
+        ) as scope:
             scope.mutations = []
             yield scope
 
