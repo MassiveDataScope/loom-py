@@ -3,16 +3,32 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
+from loom.composition import create_app
+from loom.core.di.container import LoomContainer
+from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.execution import current_execution
 from loom.core.identity import ANONYMOUS, Identity, current_identity, reset_identity, set_identity
 from loom.core.use_case.factory import UseCaseFactory
+from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
+from loom.testing import LambdaTestClient
+from tests.helpers.composition import WithOverrides
+from tests.unit.rest._fixture_app import write_project
 
-from .doubles import ALICE, AcmeRouted, CallbackLog, probe_factory
+from .doubles import (
+    ALICE,
+    AcmeAuthenticator,
+    AcmeRouted,
+    AcmeSession,
+    CallbackLog,
+    probe_factory,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -65,3 +81,27 @@ def compiler() -> UseCaseCompiler:
 @pytest.fixture
 def executor(compiler: UseCaseCompiler) -> UseCaseExecutor:
     return UseCaseExecutor(compiler)
+
+
+@pytest.fixture
+def lambda_route_client(tmp_path: Path, caller: Identity | None) -> Iterator[LambdaTestClient]:
+    auth = AcmeAuthenticator(caller) if caller is not None else None
+    route = {"use_case": f"{AcmeRouted.__module__}:AcmeRouted", "method": "GET", "path": "/"}
+    config = write_project(
+        tmp_path,
+        rest={
+            "auth": {"custom": auth is not None},
+            "interfaces": {"routes": {"prefix": "/acme", "routes": [route]}},
+        },
+    )
+
+    def register(container: LoomContainer) -> None:
+        container.register(AcmeSession, AcmeSession, scope=Scope.REQUEST)
+
+    runtime = WithOverrides(LambdaRuntime(authenticator=auth), register)
+    handler = create_app(config, runtime=runtime, environment="test")
+    assert isinstance(handler, LambdaHTTPHandler)
+    try:
+        yield LambdaTestClient(handler)
+    finally:
+        handler.close()

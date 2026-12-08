@@ -413,9 +413,13 @@ app:
   with no end takes the worker down. The cap is enforced by a middleware — it covers
   routes the application mounted by hand too — and endpoints with a stricter budget,
   such as the SQL one, apply theirs on top.
-- **Pagination.** `?limit=` is clamped to `RestApiDefaults.max_limit` (1000 by
-  default) and `?page=` must be a positive integer; anything else answers `400`
-  instead of reaching the database as a full scan.
+- **Pagination.** Both adapters clamp the requested limit, or the default of 50
+  when `?limit=` is omitted, to `app.rest.defaults.max_limit` (1000 by default).
+  FastAPI advertises the same maximum and effective default in OpenAPI.
+  Nonpositive `limit` or `page` values return `400`. A route that resolves to
+  `cursor` needs a codec configured under `stores.settings.cursors` before the
+  application can start. Explicit `pagination_mode: offset` on a route takes
+  precedence over an inherited cursor mode.
 - **CORS** is only mounted when the section exists. `allow_origins: ["*"]` together
   with `allow_credentials: true` fails at config parse: Starlette does not reject that
   pair, it starts reflecting the caller's `Origin` and allowing credentials, which

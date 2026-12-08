@@ -27,10 +27,12 @@ Usage::
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, ClassVar, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
 
+from loom.core.model.struct import StrictStruct
+from loom.core.model.types import PositiveInt
 from loom.core.stores.repository.query import PaginationMode
 from loom.core.use_case.field_ref import FieldRef
 from loom.core.use_case.use_case import UseCase
@@ -239,9 +241,12 @@ class RestInterface(Generic[T]):
         return None
 
 
-@dataclass(frozen=True)
-class RestApiDefaults:
+class RestApiDefaults(StrictStruct):
     """Global REST API defaults applied when interface or route level is unset.
+
+    Configuration decoding validates the fields and requires a positive
+    ``max_limit``. Direct construction requires keywords and does not
+    validate field values.
 
     Args:
         pagination_mode: Default pagination strategy.  Defaults to
@@ -267,5 +272,5 @@ class RestApiDefaults:
     pagination_mode: PaginationMode = PaginationMode.OFFSET
     allow_pagination_override: bool = True
     profile_default: str = "default"
-    allowed_profiles: tuple[str, ...] = field(default_factory=tuple)
-    max_limit: int = 1000
+    allowed_profiles: tuple[str, ...] = ()
+    max_limit: PositiveInt = 1000

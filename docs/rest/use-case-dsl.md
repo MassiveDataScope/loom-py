@@ -822,6 +822,30 @@ The route answers `429` with code `rate_limited`, the standard error body and
 
 ---
 
+## Global REST defaults (`app.rest.defaults`)
+
+FastAPI and Lambda read the same defaults from the application configuration.
+This example shows all five built-in values:
+
+```yaml
+app:
+  rest:
+    defaults:
+      pagination_mode: offset
+      allow_pagination_override: true
+      profile_default: default
+      allowed_profiles: []
+      max_limit: 1000
+```
+
+A route declaration takes precedence over its interface, which takes precedence
+over these defaults. Empty profile names and profile lists inherit.
+A route that exposes `profile` requires a nonempty effective allowlist declared
+on the route, its interface, or in the global defaults. Startup fails if all
+three lists are empty. Configuration decoding rejects unknown fields and a
+`max_limit` below 1. In Python, supply fields to `RestApiDefaults` by keyword.
+Direct Python construction skips value validation.
+
 ## Declaring routes in configuration (`app.rest.interfaces`)
 
 Every key above has a YAML twin under `app.rest.interfaces.<name>`, named and

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, Self, TypedDict, Unpack
 
@@ -15,6 +16,62 @@ from loom.rest.auth import RequestCredentials
 from loom.testing import make
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
 from tests.unit.serverless.aws.lambda_.http._clients import LambdaProject
+from tests.unit.serverless.aws.lambda_.http._contract_app import ListItems
+
+
+@dataclass(frozen=True, slots=True)
+class DefaultsCase:
+    """Input settings and declared interfaces of an application defaults case."""
+
+    defaults: Mapping[str, object]
+    has_cursor_codec: bool = True
+    interfaces: tuple[str, ...] = ("items",)
+
+    def write(self, directory: Path) -> str:
+        """Write the chosen interfaces and defaults as a deployment config."""
+        module = ListItems.__module__
+        route = {"use_case": f"{module}:ListItems", "method": "GET", "expose_profile": True}
+        interfaces = {
+            "items": {"prefix": "/items", "routes": [{**route, "path": "/"}]},
+            "local": {
+                "prefix": "/local",
+                "pagination_mode": "offset",
+                "allow_pagination_override": True,
+                "profile_default": "interface",
+                "allowed_profiles": ["interface"],
+                "routes": [
+                    {**route, "path": "/"},
+                    {
+                        **route,
+                        "path": "/special",
+                        "pagination_mode": "cursor",
+                        "allow_pagination_override": False,
+                        "profile_default": "route",
+                        "allowed_profiles": ["route"],
+                    },
+                ],
+            },
+            "offset": {
+                "prefix": "/offset",
+                "routes": [{**route, "path": "/", "pagination_mode": "offset"}],
+            },
+        }
+        stores = {
+            "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
+            "settings": {"cursors": {"signing": "ephemeral"}} if self.has_cursor_codec else {},
+        }
+        app = {
+            "name": "defaults",
+            "packages": [module],
+            "job_service": "inline",
+            "rest": {
+                "defaults": dict(self.defaults),
+                "interfaces": {name: interfaces[name] for name in self.interfaces},
+            },
+        }
+        path = directory / "app.yaml"
+        path.write_text(yaml.safe_dump({"app": app, "stores": stores}), encoding="utf-8")
+        return str(path)
 
 
 class ContractOptions(TypedDict, total=False):
@@ -152,3 +209,12 @@ PUBLIC_AND_ADMIN = {
 }
 ITEM_ONLY = {"public_api": ITEM_HTTP}
 OK_HEADERS = {"x-test": "ok"}
+
+
+REST_DEFAULTS = {
+    "pagination_mode": "cursor",
+    "allow_pagination_override": False,
+    "profile_default": "global",
+    "allowed_profiles": ["global"],
+    "max_limit": 7,
+}

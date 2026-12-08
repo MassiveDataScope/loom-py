@@ -64,11 +64,13 @@ class CompiledApi:
         routes: Fully resolved routes, in mounting order.
         factory: Builds the use case of each request.
         executor: Drives the use-case pipeline.
+        defaults: Policy used to resolve the compiled routes.
     """
 
     routes: tuple[CompiledRoute, ...]
     factory: UseCaseFactory
     executor: UseCaseExecutor
+    defaults: RestApiDefaults
 
     @classmethod
     def from_kernel(
@@ -88,10 +90,11 @@ class CompiledApi:
         """
         if not isinstance(routes, RouteSources):
             raise InvalidType(
-                "create_fastapi_app()'s 'routes' must be a RouteSources, "
+                "REST compilation requires routes as RouteSources, "
                 f"got {type(routes).__name__}. Pass RouteSources(python=[...])."
             )
-        compiled = RestInterfaceCompiler(kernel.compiler, defaults=defaults).compile_sources(routes)
+        policy = defaults if defaults is not None else RestApiDefaults()
+        compiled = RestInterfaceCompiler(kernel.compiler, defaults=policy).compile_sources(routes)
         codec = kernel.container.resolve_or_none(CursorCodec) or CursorCodec.disabled()
         if not codec.is_enabled:
             for route in compiled:
@@ -101,7 +104,12 @@ class CompiledApi:
                         f"{route.route.path!r}) declares pagination: cursor, but no cursor key is "
                         f"configured: set keys under {CURSORS_SECTION}"
                     )
-        return cls(routes=tuple(compiled), factory=kernel.factory, executor=kernel.executor)
+        return cls(
+            routes=tuple(compiled),
+            factory=kernel.factory,
+            executor=kernel.executor,
+            defaults=policy,
+        )
 
     def mount_fastapi(
         self,

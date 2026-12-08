@@ -18,7 +18,7 @@ from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF
 from loom.core.model.inference import Annotation
 from loom.core.stores.repository.query import PaginationMode, QuerySpec
 from loom.rest.compiler import CompiledRoute, QueryField
-from loom.rest.constants import LIMIT_DEFAULT, LOCATION_HEADER, QueryParam
+from loom.rest.constants import LOCATION_HEADER, QueryParam
 
 JsonSchema = dict[str, Any]
 
@@ -154,7 +154,10 @@ def build_query_parameters_schema(
     if _has_query_spec_parameter(hints):
         params.extend(
             _query_spec_openapi_parameters(
-                compiled_route.effective_pagination_mode, compiled_route.effective_max_limit
+                compiled_route.effective_pagination_mode,
+                compiled_route.accepted_pagination_modes,
+                compiled_route.effective_max_limit,
+                compiled_route.default_limit,
             )
         )
 
@@ -212,9 +215,12 @@ def _has_query_spec_parameter(type_hints: dict[str, Any]) -> bool:
 
 
 def _query_spec_openapi_parameters(
-    default_mode: PaginationMode, max_limit: int
+    default_mode: PaginationMode,
+    accepted_modes: tuple[PaginationMode, ...],
+    max_limit: int,
+    default_limit: int,
 ) -> list[JsonSchema]:
-    mode_values = [item.value for item in PaginationMode]
+    mode_values = [mode.value for mode in accepted_modes]
     return [
         {
             _PARAM_NAME: QueryParam.PAGE,
@@ -231,7 +237,7 @@ def _query_spec_openapi_parameters(
                 "type": "integer",
                 "minimum": 1,
                 "maximum": max_limit,
-                "default": min(LIMIT_DEFAULT, max_limit),
+                "default": default_limit,
             },
             _PARAM_DESCRIPTION: "Maximum rows per page.",
         },

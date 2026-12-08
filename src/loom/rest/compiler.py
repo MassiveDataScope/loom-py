@@ -56,7 +56,7 @@ from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpe
 from loom.core.use_case.field_ref import FieldRef
 from loom.core.use_case.outcome import Created
 from loom.core.use_case.use_case import UseCase
-from loom.rest.constants import QueryParam
+from loom.rest.constants import LIMIT_DEFAULT, QueryParam
 from loom.rest.event import RestEvent
 from loom.rest.model import (
     ALL,
@@ -406,16 +406,32 @@ class CompiledRoute:
     effective_allowed_profiles: tuple[str, ...]
     effective_expose_profile: bool
     effective_allow_pagination_override: bool
+    effective_max_limit: int
     read_only: bool = False
     interface_tags: tuple[str, ...] = ()
     execute_param_types: tuple[tuple[str, Any], ...] = ()
     effective_requires_roles: tuple[str, ...] = ()
-    effective_max_limit: int = 1000
     query_fields: tuple[QueryField, ...] = ()
     filter_fields: tuple[tuple[str, Any], ...] = ()
     sort_fields: tuple[str, ...] = ()
     result_type: Any = Any
     created_type: Any = None
+
+    @property
+    def accepted_pagination_modes(self) -> tuple[PaginationMode, ...]:
+        """Return the query pagination modes allowed by the resolved route policy."""
+        if self.effective_allow_pagination_override:
+            return tuple(PaginationMode)
+        return (self.effective_pagination_mode,)
+
+    @property
+    def default_limit(self) -> int:
+        """Return the effective page size when no limit is requested."""
+        return self.clamp_limit(LIMIT_DEFAULT)
+
+    def clamp_limit(self, requested: int) -> int:
+        """Cap a validated page size at the route's limit."""
+        return min(requested, self.effective_max_limit)
 
     @property
     def key(self) -> RouteKey:

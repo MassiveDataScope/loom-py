@@ -25,6 +25,7 @@ from loom.composition import (
     Project,
     Recipe,
 )
+from loom.core.bootstrap.kernel import Kernel
 from loom.core.checks import CheckScope
 from loom.core.config import (
     ConfigContext,
@@ -76,13 +77,13 @@ from loom.rest.fastapi._auto_auth import (
 )
 from loom.rest.fastapi._auto_sql import _check_sql_section, _warn_sql_endpoints
 from loom.rest.fastapi._exclusions import verify_exclusion_paths
-from loom.rest.fastapi.app import create_fastapi_app
+from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.health import HEALTH_PATH, mount_health, reject_health_collision
 from loom.rest.fastapi.sql import (
     mount_sql_endpoints,
 )
 from loom.rest.middleware import TraceIdMiddleware
-from loom.rest.model import RestInterface
+from loom.rest.model import RestApiDefaults, RestInterface
 
 _logger = logging.getLogger(__name__)
 
@@ -112,6 +113,7 @@ class _RestConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     auth: _RestAuthConfig = msgspec.field(default_factory=_RestAuthConfig)
     cors: CorsConfig | None = None
+    defaults: RestApiDefaults = msgspec.field(default_factory=RestApiDefaults)
     interfaces: dict[str, Any] = msgspec.field(default_factory=dict)
     disable_routes: tuple[Any, ...] = ()
 
@@ -422,6 +424,10 @@ class RestDeclaration:
     metrics: _RestMetrics
     routes: RouteSources
 
+    def compile(self, kernel: Kernel) -> CompiledApi:
+        """Compile the served routes with this application's defaults."""
+        return CompiledApi.from_kernel(kernel, self.routes, defaults=self.rest.defaults)
+
     def build_introspection(self, ai: AiWiring) -> AppIntrospection:
         """Build the self-description of the application under construction.
 
@@ -629,9 +635,7 @@ class FastAPIRuntime:
             async with application.running():
                 yield
 
-        app = create_fastapi_app(
-            application.kernel,
-            declared.routes,
+        app = declared.compile(application.kernel).mount_fastapi(
             observability=application.observability,
             title=rest_cfg.title,
             version=rest_cfg.version,
