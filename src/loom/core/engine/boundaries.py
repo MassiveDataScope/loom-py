@@ -29,7 +29,7 @@ the execution it starts.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Generator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, ClassVar, TypeAlias
 
@@ -136,23 +136,18 @@ class WithoutUnitOfWork:
 class ReadsOnItsOwn:
     """An execution writing to no store, outside a scope this task owns.
 
-    It opens a read-only invocation over ``coordinator``, enlisting no store,
-    hiding the scope of another task when ``hides_scope``.
+    It opens a read-only invocation over ``coordinator``, enlisting no store.
+    The invocation retains the checkpoint for stores held by another task.
     """
 
     coordinator: Coordinator
-    hides_scope: bool
     owns_transaction: ClassVar[bool] = False
     read_only: ClassVar[bool] = True
 
     async def run(self, execution: _Run) -> Any:
         """Run the work under a read-only frame of an invocation of its own."""
-        with unscoped() if self.hides_scope else nullcontext():
-            async with (
-                invocation(self.coordinator, read_only=True) as own,
-                own.frame(_READ_ONLY),
-            ):
-                return await execution.work()
+        async with invocation(self.coordinator, read_only=True) as own, own.frame(_READ_ONLY):
+            return await execution.work()
 
 
 Boundary: TypeAlias = OpensScope | JoinsScope | WithoutUnitOfWork | ReadsOnItsOwn
@@ -168,15 +163,14 @@ class Boundaries:
             transaction grants.
     """
 
-    __slots__ = ("_hiding_reads", "_reads", "_sink", "_top_level")
+    __slots__ = ("_reads", "_sink", "_top_level")
 
     def __init__(self, coordinator: Coordinator | None, elevation_sink: ElevationSink | None):
         self._top_level: OpensScope | WithoutUnitOfWork = (
             WithoutUnitOfWork() if coordinator is None else OpensScope(coordinator)
         )
         reads_over = OrderedCommits({}) if coordinator is None else coordinator
-        self._reads = ReadsOnItsOwn(reads_over, hides_scope=False)
-        self._hiding_reads = ReadsOnItsOwn(reads_over, hides_scope=True)
+        self._reads = ReadsOnItsOwn(reads_over)
         self._sink = elevation_sink
 
     def boundary_for(
@@ -189,7 +183,7 @@ class Boundaries:
             return JoinsScope(scope, plan.frame, False)
         if scope.is_owned_here():
             return JoinsScope(scope, _READ_ONLY, True)
-        return self._hiding_reads
+        return self._reads
 
     async def run(
         self, boundary: Boundary, plan: ExecutionPlan, started: StartedExecution, work: Work

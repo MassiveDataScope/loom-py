@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from abc import abstractmethod
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from itertools import groupby
@@ -249,14 +248,9 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         """Build output from a cached dict payload."""
         return msgspec.convert(dict(payload), type=self.model)
 
-    @abstractmethod
-    def _session_scope(
-        self, session: AsyncSession | None = None, *, write: bool
-    ) -> AbstractAsyncContextManager[AsyncSession]:
-        """Open the session the operation runs in, reusing *session* when given.
-
-        ``write`` is the operation's intent, which the invocation scope checks.
-        """
+    def _session_scope(self, *, write: bool) -> AbstractAsyncContextManager[AsyncSession]:
+        """Open the store session for one built-in operation."""
+        return self.session_manager.operation_session(write=write)
 
 
 class SQLAlchemyWriteMixin(

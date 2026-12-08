@@ -26,7 +26,9 @@ Usage::
 from __future__ import annotations
 
 import logging
-from typing import Any, ClassVar
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from typing import Any, ClassVar, Self
 
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,7 +36,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from loom.core.errors import InvalidUse
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.alone import EntersAlone
-from loom.core.stores.uow.coordinator import CommitUncertain, PhysicalStore
+from loom.core.stores.uow.coordinator import CommitUncertain, Participant, PhysicalStore
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.session_manager import SessionManager, bare_url
 
@@ -70,6 +73,56 @@ class SQLAlchemyUnitOfWork(EntersAlone):
         self._store = session_manager.store
         self._session: AsyncSession | None = None
         self._session_cm: Any = None
+
+    @classmethod
+    def from_open_session(cls, manager: SessionManager, session: AsyncSession) -> Self:
+        """Wrap the open session a read block lends to its store's repositories.
+
+        The caller opened the session and closes it. This unit of work is
+        registered only for the read block and its phases do not run.
+        """
+        unit = cls(manager)
+        unit._session = session
+        return unit
+
+    @classmethod
+    @asynccontextmanager
+    async def session_scope(
+        cls, manager: SessionManager, *, write: bool
+    ) -> AsyncGenerator[AsyncSession]:
+        """Yield the store's session with the store enlisted for this task.
+
+        Join an existing participant without taking ownership of its session.
+        If the checkpoint permits a new session, a writing block owns a unit
+        of work and commits on success or rolls back on error. A reading block
+        lends one session under a read-only frame and closes it without
+        flushing or committing. A joined block adds no rollback boundary.
+
+        Raises:
+            ScopeOwnershipError: When another task owns the session.
+            ForeignSessionError: When the store's participant cannot be joined.
+            UndeclaredStoreWrite: When the execution did not declare the write.
+            Conflict: For a constraint violation translated from SQLAlchemy.
+            SystemError: For other integrity violations.
+            StoresNotCommittedError: When settling an owned transaction
+                produces an unconfirmed outcome.
+            PostCommitError: When work queued after an owned commit fails.
+            TimeoutError: When read cleanup exceeds its bound and the block
+                succeeded.
+        """
+        joined = manager.joined_session(write=write)
+        if joined is not None:
+            async with translate_integrity_errors():
+                yield joined
+        elif write:
+            async with cls(manager) as unit, translate_integrity_errors():
+                assert unit.session is not None
+                yield unit.session
+        else:
+            async with InvocationScope.owned_or_read_only() as scope, manager.session() as session:
+                participant = Participant(manager.store, cls.from_open_session(manager, session))
+                async with scope.holding(participant), translate_integrity_errors():
+                    yield session
 
     async def begin(self) -> None:
         """Open a new ``AsyncSession``.

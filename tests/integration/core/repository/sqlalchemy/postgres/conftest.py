@@ -7,11 +7,12 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcon
 from datetime import timedelta
 from functools import partial
 from typing import Any, cast
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import MetaData, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.cache import (
@@ -49,6 +50,7 @@ from ._doubles import (
     CreateReading,
     CreateTag,
     GeneratedRow,
+    InvocationTable,
     Measurement,
     Note,
     NoteRepository,
@@ -157,6 +159,46 @@ def pg_app_uri(pg_admin_uri: str, pg_schema: None) -> str:
 @pytest.fixture(scope="session")
 def pg_platform_uri(pg_admin_uri: str, pg_schema: None) -> str:
     return _as_role(pg_admin_uri, PLATFORM_ROLE, PLATFORM_PASSWORD)
+
+
+@pytest.fixture
+async def invocation_manager(pg_admin_uri: str) -> AsyncIterator[SessionManager]:
+    manager = open_session_manager_at(
+        pg_admin_uri, pool=make(PoolConfig, size=2, max_overflow=0, timeout=5)
+    )
+    try:
+        yield manager
+    finally:
+        await manager.close()
+
+
+@pytest.fixture
+async def invocation_observer(pg_admin_uri: str) -> AsyncIterator[AsyncEngine]:
+    """Observe committed rows through a separate engine."""
+    engine = create_async_engine(pg_admin_uri, poolclass=NullPool)
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def invocation_table(
+    invocation_manager: SessionManager, invocation_observer: AsyncEngine
+) -> AsyncIterator[InvocationTable]:
+    name = f"loom_it_scope_{uuid4().hex[:12]}"
+    async with invocation_observer.begin() as conn:
+        await conn.execute(
+            text(
+                f"CREATE TABLE {name}"
+                " (id int PRIMARY KEY DEFERRABLE INITIALLY DEFERRED, payload text)"
+            )
+        )
+    try:
+        yield InvocationTable(name, invocation_manager, invocation_observer)
+    finally:
+        async with invocation_observer.begin() as conn:
+            await conn.execute(text(f"DROP TABLE IF EXISTS {name}"))
 
 
 @pytest.fixture

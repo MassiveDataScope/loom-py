@@ -58,6 +58,7 @@ from loom.core.stores.repository.query import (
     QuerySpec,
 )
 from loom.core.stores.repository.session_scope import (
+    SESSION_INJECTION_MARKER,
     SupportsCacheScope,
     SupportsCallerScopedSession,
 )
@@ -852,10 +853,16 @@ class CachedRepository(
                 "of the class."
             )
         signature = inspect.signature(method, follow_wrapped=False)
+        injects_session = getattr(method, SESSION_INJECTION_MARKER, False)
 
         @wraps(method)
         async def wrapped(*args: Any, **kwargs: Any) -> Any:
-            if _passes_a_session(signature, args, kwargs) or self.has_caller_scoped_session():
+            if (
+                (injects_session and "session" in kwargs)
+                or _passes_a_session(signature, args, kwargs)
+                or self.has_caller_scoped_session()
+                or InvocationScope.holds_a_session()
+            ):
                 return await method(*args, **kwargs)
             scope = self.cache_scope()
             key, ttl = await self._custom_cache_entry(method_name, metadata, args, kwargs, scope)

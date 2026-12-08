@@ -115,9 +115,21 @@ Callers ask the capability, never the backend's name.
   `request.user`, and it raises `ScopeOwnershipError` from a `gather` child,
   a thread or a task that outlives its use case.
 - A repository's own methods declare their write intent too:
-  `@with_session_scope(write=...)` and `_session_scope(write=...)` require
-  it, so a custom write is refused or recorded exactly as a built-in one, and
-  a custom read of a store that is not enlisted still uses a session per call.
+  `@with_session_scope(write=...)` injects the store's session into a custom
+  method. `inspect.signature` shows the declared signature, including the
+  injected parameter. Call the method with its remaining arguments. Passing
+  `session=` raises `TypeError` before any session or cache access. The method
+  joins an enlisted participant and the invocation owns settlement. With no
+  participant, a permitted write owns a single-store
+  unit of work. A read holds one session under a read-only frame, then
+  unregisters and closes it. Nested calls in the same task find the session
+  through the usual checkpoint. A child task that opens a decorated read or
+  runs a read-only use case still goes through its parent's checkpoint for
+  stores the parent holds. Reads of those stores raise `ScopeOwnershipError`
+  before checkout. Reads of other stores use independent sessions.
+- Built-in operations use `_session_scope(write=...)` for one operation.
+  Custom cached queries run inline while their task holds a session so they
+  can reuse that session and see its transaction's state.
 - No facade reads the session of every backend: it would return `object` and
   lose the typing. A cache invalidation asks the scope instead whether its
   store is enlisted and can still roll back (`InvocationScope.owners_of`);

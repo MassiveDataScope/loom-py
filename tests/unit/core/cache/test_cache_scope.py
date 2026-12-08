@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
 
-from loom.core.cache import CacheConfig, CachedRepository, GenerationalDependencyResolver
+from loom.core.cache import CachedRepository
 from loom.core.cache.decorators import cache_query
 from loom.core.cache.keys import (
     custom_query_key,
@@ -20,36 +19,23 @@ from loom.core.cache.keys import (
 from loom.core.errors import InvalidType
 from loom.core.stores.repository import PageParams
 from loom.core.stores.repository.query import QuerySpec
-from loom.stores.sqlalchemy.repository import with_session_scope
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
 
 from ._doubles import (
+    ROW_A,
+    SCOPE_A,
+    SCOPE_B,
     AcmeCacheWidget,
     CachedEnv,
     CountingCacheStore,
     CountingRepository,
+    ScopedRepository,
+    SessionScopedWidgetRepository,
     WidgetUpdate,
-    WritableRepository,
-    wrap_with_cache,
 )
 
-ROW_A = 1
 PAGE = make(PageParams, page=1, limit=10)
-SCOPE_A = '[["loom.scope.tenant","a"]]'
-SCOPE_B = '[["loom.scope.tenant","b"]]'
-
-
-class ScopedRepository(WritableRepository[AcmeCacheWidget]):
-    """Writable double that reports the scope a test sets on it, counting the reads."""
-
-    def __init__(self, rows: Sequence[AcmeCacheWidget]) -> None:
-        super().__init__(rows, AcmeCacheWidget)
-        self.scope = SCOPE_A
-        self.reads = 0
-
-    def cache_scope(self) -> str:
-        self.reads += 1
-        return self.scope
 
 
 class TransactionRepository(ScopedRepository):
@@ -68,28 +54,6 @@ class TransactionRepository(ScopedRepository):
         """Custom read that accepts a session passed by hand."""
         _ = session
         self.names_in_calls += 1
-        return [row.name for row in self.storage.values() if row.name.startswith(prefix)]
-
-
-class SessionScopedRepository(TransactionRepository):
-    """Double whose custom read takes its session as ``with_session_scope`` injects it."""
-
-    def __init__(self, rows: Sequence[AcmeCacheWidget]) -> None:
-        super().__init__(rows)
-        self.sessions_seen: list[object] = []
-
-    @asynccontextmanager
-    async def _session_scope(
-        self, session: object | None = None, *, write: bool
-    ) -> AsyncIterator[object]:
-        del write
-        yield "own-session" if session is None else session
-
-    @cache_query(scope="list")
-    @with_session_scope(write=False)
-    async def names_with(self, session: object, prefix: str) -> list[str]:
-        """Custom read whose session ``with_session_scope`` supplies."""
-        self.sessions_seen.append(session)
         return [row.name for row in self.storage.values() if row.name.startswith(prefix)]
 
 
@@ -119,32 +83,8 @@ class SettingsRepository(CountingRepository[AcmeCacheWidget]):
     """Double whose sessions may carry settings, but which reports no scope."""
 
     def __init__(self, has_session_settings: bool) -> None:
-        super().__init__([AcmeCacheWidget(id=ROW_A, name="a")], AcmeCacheWidget)
+        super().__init__([make(AcmeCacheWidget, id=ROW_A, name="a")], AcmeCacheWidget)
         self.session_manager = _SessionManager(has_session_settings)
-
-
-def _entity_entries(backend: CountingCacheStore) -> list[str]:
-    return [key for key in backend.data if key.startswith("widget:") and ":list:" not in key]
-
-
-def _wrap(repository: Any, backend: CountingCacheStore) -> CachedRepository[Any, Any, Any, Any]:
-    return CachedRepository(
-        repository,
-        config=CacheConfig(enabled=True, default_ttl=100, default_list_ttl=50),
-        cache=backend,
-        dependency_resolver=GenerationalDependencyResolver(backend),
-    )
-
-
-@pytest.fixture
-def env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
-    rows = [AcmeCacheWidget(id=ROW_A, name="a"), AcmeCacheWidget(id=2, name="b")]
-    return wrap_with_cache(ScopedRepository(rows), cache_config)
-
-
-def _scoped(env: CachedEnv[AcmeCacheWidget]) -> ScopedRepository:
-    assert isinstance(env.repository, ScopedRepository)
-    return env.repository
 
 
 class TestKeys:
@@ -193,127 +133,128 @@ class TestKeys:
 class TestReadsStayInTheirScope:
     @pytest.mark.asyncio
     async def test_a_row_cached_for_one_scope_is_read_again_for_another(
-        self, env: CachedEnv[AcmeCacheWidget]
+        self, scoped_cache: CachedEnv[AcmeCacheWidget], scoped_repository: ScopedRepository
     ) -> None:
-        await env.wrapper.get_by_id(ROW_A)
-        await env.wrapper.get_by_id(ROW_A)
-        _scoped(env).scope = SCOPE_B
-        await env.wrapper.get_by_id(ROW_A)
+        await scoped_cache.wrapper.get_by_id(ROW_A)
+        await scoped_cache.wrapper.get_by_id(ROW_A)
+        scoped_repository.scope = SCOPE_B
+        await scoped_cache.wrapper.get_by_id(ROW_A)
 
-        assert env.repository.get_by_id_calls == 2
+        assert scoped_cache.repository.get_by_id_calls == 2
 
     @pytest.mark.asyncio
     async def test_a_page_cached_for_one_scope_is_read_again_for_another(
-        self, env: CachedEnv[AcmeCacheWidget]
+        self, scoped_cache: CachedEnv[AcmeCacheWidget], scoped_repository: ScopedRepository
     ) -> None:
-        await env.wrapper.list_paginated(PAGE)
-        await env.wrapper.list_paginated(PAGE)
-        _scoped(env).scope = SCOPE_B
-        await env.wrapper.list_paginated(PAGE)
+        await scoped_cache.wrapper.list_paginated(PAGE)
+        await scoped_cache.wrapper.list_paginated(PAGE)
+        scoped_repository.scope = SCOPE_B
+        await scoped_cache.wrapper.list_paginated(PAGE)
 
-        assert env.repository.list_paginated_calls == 2
+        assert scoped_cache.repository.list_paginated_calls == 2
 
     @pytest.mark.asyncio
     async def test_a_custom_list_read_cached_for_one_scope_runs_again_for_another(
-        self, env: CachedEnv[AcmeCacheWidget]
+        self, scoped_cache: CachedEnv[AcmeCacheWidget], scoped_repository: ScopedRepository
     ) -> None:
-        await env.wrapper.all_names()
-        await env.wrapper.all_names()
-        _scoped(env).scope = SCOPE_B
-        await env.wrapper.all_names()
+        await scoped_cache.wrapper.all_names()
+        await scoped_cache.wrapper.all_names()
+        scoped_repository.scope = SCOPE_B
+        await scoped_cache.wrapper.all_names()
 
-        assert _scoped(env).all_names_calls == 2
+        assert scoped_repository.all_names_calls == 2
 
     @pytest.mark.asyncio
     async def test_a_custom_entity_read_cached_for_one_scope_runs_again_for_another(
-        self, env: CachedEnv[AcmeCacheWidget]
+        self, scoped_cache: CachedEnv[AcmeCacheWidget], scoped_repository: ScopedRepository
     ) -> None:
-        await env.wrapper.note_count(ROW_A)
-        await env.wrapper.note_count(ROW_A)
-        _scoped(env).scope = SCOPE_B
-        await env.wrapper.note_count(ROW_A)
+        await scoped_cache.wrapper.note_count(ROW_A)
+        await scoped_cache.wrapper.note_count(ROW_A)
+        scoped_repository.scope = SCOPE_B
+        await scoped_cache.wrapper.note_count(ROW_A)
 
-        assert env.repository.note_count_calls == 2
+        assert scoped_cache.repository.note_count_calls == 2
 
 
 class TestAWriteReachesEveryScope:
     @pytest.mark.asyncio
     async def test_an_update_evicts_the_row_in_every_scope(
-        self, env: CachedEnv[AcmeCacheWidget]
+        self, scoped_cache: CachedEnv[AcmeCacheWidget], scoped_repository: ScopedRepository
     ) -> None:
-        repository = _scoped(env)
+        repository = scoped_repository
         for scope in (SCOPE_A, SCOPE_B, SCOPE_A, SCOPE_B):
             repository.scope = scope
-            await env.wrapper.get_by_id(ROW_A)
+            await scoped_cache.wrapper.get_by_id(ROW_A)
         assert repository.get_by_id_calls == 2
 
         repository.scope = SCOPE_A
-        await env.wrapper.update(ROW_A, WidgetUpdate(name="a-updated"))
+        await scoped_cache.wrapper.update(ROW_A, make(WidgetUpdate, name="a-updated"))
 
         for scope in (SCOPE_A, SCOPE_B):
             repository.scope = scope
-            row = await env.wrapper.get_by_id(ROW_A)
+            row = await scoped_cache.wrapper.get_by_id(ROW_A)
             assert row is not None
             assert row.name == "a-updated"
         assert repository.get_by_id_calls == 4
 
     @pytest.mark.asyncio
     async def test_an_update_evicts_the_page_in_every_scope(
-        self, env: CachedEnv[AcmeCacheWidget]
+        self, scoped_cache: CachedEnv[AcmeCacheWidget], scoped_repository: ScopedRepository
     ) -> None:
-        repository = _scoped(env)
+        repository = scoped_repository
         for scope in (SCOPE_A, SCOPE_B, SCOPE_A, SCOPE_B):
             repository.scope = scope
-            await env.wrapper.list_paginated(PAGE)
+            await scoped_cache.wrapper.list_paginated(PAGE)
         assert repository.list_paginated_calls == 2
 
         repository.scope = SCOPE_B
-        await env.wrapper.update(ROW_A, WidgetUpdate(name="a-updated"))
+        await scoped_cache.wrapper.update(ROW_A, make(WidgetUpdate, name="a-updated"))
 
         for scope in (SCOPE_A, SCOPE_B):
             repository.scope = scope
-            await env.wrapper.list_paginated(PAGE)
+            await scoped_cache.wrapper.list_paginated(PAGE)
         assert repository.list_paginated_calls == 4
 
     @pytest.mark.asyncio
     async def test_an_update_evicts_the_custom_reads_in_every_scope(
-        self, env: CachedEnv[AcmeCacheWidget]
+        self, scoped_cache: CachedEnv[AcmeCacheWidget], scoped_repository: ScopedRepository
     ) -> None:
-        repository = _scoped(env)
+        repository = scoped_repository
         for scope in (SCOPE_A, SCOPE_B, SCOPE_A, SCOPE_B):
             repository.scope = scope
-            await env.wrapper.all_names()
-            await env.wrapper.note_count(ROW_A)
+            await scoped_cache.wrapper.all_names()
+            await scoped_cache.wrapper.note_count(ROW_A)
         assert (repository.all_names_calls, repository.note_count_calls) == (2, 2)
 
         repository.scope = SCOPE_A
-        await env.wrapper.update(ROW_A, WidgetUpdate(name="a-updated"))
+        await scoped_cache.wrapper.update(ROW_A, make(WidgetUpdate, name="a-updated"))
 
         for scope in (SCOPE_A, SCOPE_B):
             repository.scope = scope
-            assert await env.wrapper.all_names() == ["a-updated", "b"]
-            assert await env.wrapper.note_count(ROW_A) == len("a-updated")
+            assert await scoped_cache.wrapper.all_names() == ["a-updated", "b"]
+            assert await scoped_cache.wrapper.note_count(ROW_A) == len("a-updated")
         assert (repository.all_names_calls, repository.note_count_calls) == (4, 4)
 
 
 class TestTheScopeIsNeverLost:
-    def test_the_wrapper_forwards_the_wrapped_scope(self, env: CachedEnv[AcmeCacheWidget]) -> None:
-        _scoped(env).scope = SCOPE_B
+    def test_the_wrapper_forwards_the_wrapped_scope(
+        self, scoped_cache: CachedEnv[AcmeCacheWidget], scoped_repository: ScopedRepository
+    ) -> None:
+        scoped_repository.scope = SCOPE_B
 
-        assert env.wrapper.cache_scope() == SCOPE_B
+        assert scoped_cache.wrapper.cache_scope() == SCOPE_B
 
     def test_an_unscoped_repository_reports_the_empty_scope(self) -> None:
-        wrapper = _wrap(
-            CountingRepository([AcmeCacheWidget(id=ROW_A, name="a")], AcmeCacheWidget),
-            CountingCacheStore(),
+        wrapper = CountingCacheStore().wrap(
+            CountingRepository([make(AcmeCacheWidget, id=ROW_A, name="a")], AcmeCacheWidget),
         )
 
         assert wrapper.cache_scope() == ""
 
     @pytest.mark.asyncio
     async def test_a_wrapper_around_a_wrapper_keys_by_the_innermost_scope(self) -> None:
-        repository = ScopedRepository([AcmeCacheWidget(id=ROW_A, name="a")])
-        outer = _wrap(_wrap(repository, CountingCacheStore()), CountingCacheStore())
+        repository = ScopedRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
+        outer = CountingCacheStore().wrap(CountingCacheStore().wrap(repository))
 
         await outer.get_by_id(ROW_A)
         repository.scope = SCOPE_B
@@ -326,10 +267,10 @@ class TestTheScopeIsNeverLost:
         backend = CountingCacheStore()
 
         with pytest.raises(InvalidType, match="cache_scope"):
-            _wrap(repository, backend)
+            backend.wrap(repository)
 
     def test_a_repository_without_session_settings_needs_no_scope(self) -> None:
-        wrapper = _wrap(SettingsRepository(has_session_settings=False), CountingCacheStore())
+        wrapper = CountingCacheStore().wrap(SettingsRepository(has_session_settings=False))
 
         assert wrapper.cache_scope() == ""
 
@@ -339,20 +280,20 @@ class TestAScopeChangeSkipsTheWrite:
 
     @pytest.mark.asyncio
     async def test_an_entity_loaded_under_one_scope_is_not_stored_after_a_change(self) -> None:
-        repository = SwitchingRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        repository = SwitchingRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
         backend = CountingCacheStore()
-        wrapper = _wrap(repository, backend)
+        wrapper = backend.wrap(repository)
 
         row = await wrapper.get_by_id(ROW_A)
 
         assert row is not None
-        assert not _entity_entries(backend)
+        assert not backend.entity_entries()
 
     @pytest.mark.asyncio
     async def test_a_page_loaded_under_one_scope_is_not_stored_after_a_change(self) -> None:
-        repository = SwitchingRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        repository = SwitchingRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
         backend = CountingCacheStore()
-        wrapper = _wrap(repository, backend)
+        wrapper = backend.wrap(repository)
 
         page = await wrapper.list_paginated(PAGE)
 
@@ -361,9 +302,9 @@ class TestAScopeChangeSkipsTheWrite:
 
     @pytest.mark.asyncio
     async def test_a_custom_read_under_one_scope_is_not_stored_after_a_change(self) -> None:
-        repository = SwitchingRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        repository = SwitchingRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
         backend = CountingCacheStore()
-        wrapper = _wrap(repository, backend)
+        wrapper = backend.wrap(repository)
 
         assert await wrapper.all_names() == ["a"]
         assert not [key for key in backend.data if ":custom:" in key]
@@ -372,9 +313,9 @@ class TestAScopeChangeSkipsTheWrite:
     async def test_a_page_reads_the_scope_for_its_keys_and_once_more_before_its_writes(
         self,
     ) -> None:
-        repository = ScopedRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        repository = ScopedRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
         repository.reads = 0
-        wrapper = _wrap(repository, CountingCacheStore())
+        wrapper = CountingCacheStore().wrap(repository)
 
         await wrapper.list_paginated(PAGE)
 
@@ -387,10 +328,10 @@ class TestACallerTransactionBypassesTheCache:
 
     @pytest.mark.asyncio
     async def test_every_read_reaches_the_repository_and_nothing_is_stored(self) -> None:
-        repository = TransactionRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        repository = TransactionRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
         repository.in_transaction = True
         backend = CountingCacheStore()
-        wrapper = _wrap(repository, backend)
+        wrapper = backend.wrap(repository)
 
         for _ in range(2):
             await wrapper.get_by_id(ROW_A)
@@ -409,8 +350,8 @@ class TestACallerTransactionBypassesTheCache:
 
     @pytest.mark.asyncio
     async def test_reads_after_the_transaction_use_the_cache_again(self) -> None:
-        repository = TransactionRepository([AcmeCacheWidget(id=ROW_A, name="a")])
-        wrapper = _wrap(repository, CountingCacheStore())
+        repository = TransactionRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
+        wrapper = CountingCacheStore().wrap(repository)
 
         repository.in_transaction = True
         await wrapper.get_by_id(ROW_A)
@@ -424,9 +365,9 @@ class TestACallerTransactionBypassesTheCache:
 class TestASessionPassedByHandBypassesTheCache:
     @pytest.mark.asyncio
     async def test_a_custom_read_given_a_session_is_never_cached(self) -> None:
-        repository = TransactionRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        repository = TransactionRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
         backend = CountingCacheStore()
-        wrapper = _wrap(repository, backend)
+        wrapper = backend.wrap(repository)
 
         await wrapper.names_in(session=object())
         await wrapper.names_in(session=object())
@@ -436,8 +377,8 @@ class TestASessionPassedByHandBypassesTheCache:
 
     @pytest.mark.asyncio
     async def test_the_same_read_without_a_session_is_cached(self) -> None:
-        repository = TransactionRepository([AcmeCacheWidget(id=ROW_A, name="a")])
-        wrapper = _wrap(repository, CountingCacheStore())
+        repository = TransactionRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
+        wrapper = CountingCacheStore().wrap(repository)
 
         await wrapper.names_in()
         await wrapper.names_in()
@@ -446,9 +387,9 @@ class TestASessionPassedByHandBypassesTheCache:
 
     @pytest.mark.asyncio
     async def test_a_session_passed_positionally_is_never_cached(self) -> None:
-        repository = TransactionRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        repository = TransactionRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
         backend = CountingCacheStore()
-        wrapper = _wrap(repository, backend)
+        wrapper = backend.wrap(repository)
 
         await wrapper.names_in("a", object())
         await wrapper.names_in("a", object())
@@ -458,8 +399,8 @@ class TestASessionPassedByHandBypassesTheCache:
 
     @pytest.mark.asyncio
     async def test_a_session_of_none_is_cached_like_no_session(self) -> None:
-        repository = TransactionRepository([AcmeCacheWidget(id=ROW_A, name="a")])
-        wrapper = _wrap(repository, CountingCacheStore())
+        repository = TransactionRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
+        wrapper = CountingCacheStore().wrap(repository)
 
         await wrapper.names_in("a", None)
         await wrapper.names_in("a", None)
@@ -469,8 +410,8 @@ class TestASessionPassedByHandBypassesTheCache:
 
 class TestAWrapperAroundAWrapperInATransaction:
     def test_the_wrapper_reports_the_wrapped_caller_scoped_session(self) -> None:
-        repository = TransactionRepository([AcmeCacheWidget(id=ROW_A, name="a")])
-        wrapper = _wrap(repository, CountingCacheStore())
+        repository = TransactionRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
+        wrapper = CountingCacheStore().wrap(repository)
 
         repository.in_transaction = True
         assert wrapper.has_caller_scoped_session() is True
@@ -478,19 +419,18 @@ class TestAWrapperAroundAWrapperInATransaction:
         assert wrapper.has_caller_scoped_session() is False
 
     def test_a_wrapper_over_a_repository_without_the_capability_reports_none(self) -> None:
-        wrapper = _wrap(
-            CountingRepository([AcmeCacheWidget(id=ROW_A, name="a")], AcmeCacheWidget),
-            CountingCacheStore(),
+        wrapper = CountingCacheStore().wrap(
+            CountingRepository([make(AcmeCacheWidget, id=ROW_A, name="a")], AcmeCacheWidget),
         )
 
         assert wrapper.has_caller_scoped_session() is False
 
     @pytest.mark.asyncio
     async def test_the_outer_cache_stays_out_of_the_transaction_too(self) -> None:
-        repository = TransactionRepository([AcmeCacheWidget(id=ROW_A, name="a")])
+        repository = TransactionRepository([make(AcmeCacheWidget, id=ROW_A, name="a")])
         repository.in_transaction = True
         outer_backend = CountingCacheStore()
-        outer = _wrap(_wrap(repository, CountingCacheStore()), outer_backend)
+        outer = outer_backend.wrap(CountingCacheStore().wrap(repository))
 
         await outer.get_by_id(ROW_A)
         await outer.get_by_id(ROW_A)
@@ -501,22 +441,43 @@ class TestAWrapperAroundAWrapperInATransaction:
 
 class TestASessionScopedReadFollowsTheSameRule:
     @pytest.mark.asyncio
-    async def test_a_read_without_a_session_is_cached(self) -> None:
-        repository = SessionScopedRepository([AcmeCacheWidget(id=ROW_A, name="a")])
-        wrapper = _wrap(repository, CountingCacheStore())
+    async def test_a_read_without_a_session_is_cached(
+        self,
+        cached_sql_widgets: tuple[
+            ROW_A,
+            SCOPE_A,
+            SCOPE_B,
+            ScopedRepository,
+            SessionScopedWidgetRepository,
+            CachedRepository[AcmeCacheWidget, Any, Any, int],
+        ],
+    ) -> None:
+        repository, wrapper = cached_sql_widgets
 
         assert await wrapper.names_with("a") == ["a"]
         assert await wrapper.names_with("a") == ["a"]
 
-        assert repository.sessions_seen == ["own-session"]
+        assert len(repository.sessions_seen) == 1
 
     @pytest.mark.asyncio
-    async def test_a_read_given_a_session_is_not_cached(self) -> None:
-        repository = SessionScopedRepository([AcmeCacheWidget(id=ROW_A, name="a")])
-        wrapper = _wrap(repository, CountingCacheStore())
-        session = object()
+    async def test_a_read_inside_a_unit_of_work_is_not_cached(
+        self,
+        cached_sql_widgets: tuple[
+            ROW_A,
+            SCOPE_A,
+            SCOPE_B,
+            ScopedRepository,
+            SessionScopedWidgetRepository,
+            CachedRepository[AcmeCacheWidget, Any, Any, int],
+        ],
+    ) -> None:
+        repository, wrapper = cached_sql_widgets
 
         await wrapper.names_with("a")
-        await wrapper.names_with("a", session=session)
+        async with SQLAlchemyUnitOfWork(repository.session_manager) as unit_of_work:
+            session = unit_of_work.session
+            await wrapper.names_with("a")
 
-        assert repository.sessions_seen == ["own-session", session]
+        opened, enlisted = repository.sessions_seen
+        assert opened is not session
+        assert enlisted is session

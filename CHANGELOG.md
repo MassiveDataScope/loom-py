@@ -2,6 +2,28 @@
 
 ## 💥 Breaking
 
+- SQLAlchemy repository methods decorated with `@with_session_scope` take
+  their store's session from the current task. Passing `session=` raises
+  `TypeError` before opening a session or accessing the cache. Introspection
+  shows the method as declared, including the injected session parameter.
+  A standalone writer owns a unit of work. An uncertain commit raises
+  `StoresNotCommittedError` and a failed
+  post-commit action raises `PostCommitError`. Writes to another store require
+  an execution that declared it,
+  and repository calls from a child task, including `asyncio.gather`, cannot
+  join a session the parent task holds. This applies even when the child
+  opens its own decorated read on a different store. A child running a
+  read-only use case now raises `ScopeOwnershipError` before checkout when
+  it reads a store its parent holds. It can still read other stores independently.
+- A decorated read that opens its own session refuses repository writes and
+  post-commit job dispatch. The existing detached dispatch path still applies
+  to tasks whose inherited execution has already ended. Calling `single_store`
+  inside an open invocation raises `UnitOfWorkInsideScope`.
+- Custom cached queries run inline without cache lookup, storage, or miss
+  coalescing while their task holds a session, including inside a decorated
+  read. In the two-store PostgreSQL probe, each bypass cost two application
+  SELECTs compared with a warm hit.
+
 - **REST and Lambda ownership:** Use `RestInterfaceConfig.build_interface(name)` on each decoded entry,
   `FastAPIRouter(app, factory, executor, observability).mount(routes)`, and
   `DeployManifest.from_project` in place of `build_interfaces_from_config`,

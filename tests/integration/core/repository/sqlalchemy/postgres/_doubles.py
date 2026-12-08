@@ -11,11 +11,13 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from loom.core.cache import CachedRepository, GenerationalDependencyResolver
 from loom.core.cache.decorators import cache_query
 from loom.core.command import Command
+from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.model import (
     BaseModel,
@@ -27,10 +29,13 @@ from loom.core.model import (
     ServerDefault,
     String,
 )
+from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository.mutation import MutationEvent
+from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 
 
 class AcmeBulkSku(BaseModel):
@@ -204,6 +209,51 @@ class RejectedWrite(Exception):
     """Abort the transaction after the nested write."""
 
 
+class InvocationTable:
+    """Write from the invocation and observe commits from a separate engine."""
+
+    def __init__(self, name: str, manager: SessionManager, observer: AsyncEngine) -> None:
+        self.name = name
+        self._manager = manager
+        self._observer = observer
+        self.executor = UseCaseExecutor(UseCaseCompiler(), coordinator=self.coordinator())
+
+    def coordinator(self) -> OrderedCommits:
+        return OrderedCommits({DEFAULT_STORE: SQLAlchemyUnitOfWorkFactory(self._manager)})
+
+    def checked_out(self) -> int:
+        return self._manager.engine.pool.checkedout()  # type: ignore[attr-defined]
+
+    async def insert(self, row_id: int) -> None:
+        session = self._manager.active_session
+        assert session is not None
+        await session.execute(
+            text(f"INSERT INTO {self.name} (id, payload) VALUES (:id, 'p')"), {"id": row_id}
+        )
+
+    async def visible_ids(self) -> list[int]:
+        """Read in the store's participant session, or in one of our own."""
+        session = self._manager.active_session
+        if session is not None:
+            return await self._ids(session)
+        async with self._manager.session() as own:
+            return await self._ids(own)
+
+    async def committed_ids(self) -> list[int]:
+        async with self._observer.connect() as observer:
+            return await self._ids(observer)
+
+    async def terminate_own_backend(self) -> None:
+        session = self._manager.active_session
+        assert session is not None
+        pid = (await session.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+        async with self._observer.connect() as observer:
+            await observer.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
+
+    async def _ids(self, connection: AsyncSession | AsyncConnection) -> list[int]:
+        return list(await connection.scalars(text(f"SELECT id FROM {self.name} ORDER BY id")))
+
+
 class SessionProbe:
     """Track physical session lifetimes and allow a deterministic cancellation."""
 
@@ -214,10 +264,12 @@ class SessionProbe:
         self.allow_close = asyncio.Event()
         self.allow_close.set()
         self.loans = 0
+        self.checkouts = 0
         self.peak = 0
 
     def checkout(self, *args: object) -> None:
         self.loans += 1
+        self.checkouts += 1
         self.peak = max(self.peak, self.loans)
 
     def checkin(self, *args: object) -> None:

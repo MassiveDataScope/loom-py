@@ -543,6 +543,15 @@ token carrying another number of key values. Tokens issued before signed cursors
 fate of any invalid token: clients must treat tokens as opaque and restart from
 the first page.
 
+## Custom SQLAlchemy repository methods
+
+Use `@with_session_scope(write=False)` for a custom read and
+`@with_session_scope(write=True)` for a custom write. The decorator injects
+the store's `AsyncSession` as the first argument after the receiver. Tools
+such as `inspect.signature` show the method as declared, including that
+parameter. When calling the method, pass the remaining arguments. An
+explicit `session=` raises `TypeError` before any session or cache access.
+
 ## `sqlalchemy` connection pool
 
 The API, the Celery worker and the streaming SQLAlchemy sinks read the same

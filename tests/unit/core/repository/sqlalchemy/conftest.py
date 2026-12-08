@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from types import SimpleNamespace
 from typing import Annotated, Any, cast
 
@@ -372,6 +372,17 @@ def stores(session_manager_at: SessionManagerAt) -> _Stores:
 @pytest.fixture
 async def audit_rows(stores: _Stores, ephemeral_cursor_codec: CursorCodec) -> _AuditRows:
     return await _AuditRows.over(stores.audit, ephemeral_cursor_codec)
+
+
+@pytest.fixture
+def audit_execution(
+    request: pytest.FixtureRequest, stores: _Stores
+) -> AbstractAsyncContextManager[object]:
+    return {
+        "outside": nullcontext,
+        "read_only": stores.read_only_execution,
+        "joined": stores.joined_execution,
+    }[request.param]()
 
 
 @pytest.fixture

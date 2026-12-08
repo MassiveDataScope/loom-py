@@ -24,19 +24,26 @@ from loom.core.stores.repository import (
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
 from tests.unit.core._doubles import RepositoryRegistrationFactory
+from tests.unit.core.conftest import SessionManagerFactory
 
+from . import _doubles
 from ._doubles import (
     _KEYS,
+    CACHE_CONFIG,
     MEMORY_BACKEND,
+    ROW_A,
     SERIALIZED_BACKEND,
     AcmeCachedEntry,
     AcmeCacheWidget,
     AcmeCompositeCacheEnv,
     AcmeCreateEntry,
+    CachedEnv,
     CachedWidgetRepository,
     CodeWidget,
     CountingCacheStore,
     PlainCodeWidgetRepository,
+    ScopedRepository,
+    SessionScopedWidgetRepository,
     SpyBuilder,
     _Cached,
     _EntryRepository,
@@ -46,7 +53,39 @@ from ._doubles import (
 @pytest.fixture
 def cache_config() -> CacheConfig:
     """Cache configuration with short, explicit TTLs."""
-    return CacheConfig(enabled=True, default_ttl=100, default_list_ttl=50)
+    return CACHE_CONFIG
+
+
+@pytest.fixture
+def scoped_repository() -> ScopedRepository:
+    rows = [make(AcmeCacheWidget, id=ROW_A, name="a"), make(AcmeCacheWidget, id=2, name="b")]
+    return ScopedRepository(rows)
+
+
+@pytest.fixture
+def scoped_cache(
+    scoped_repository: ScopedRepository, cache_config: CacheConfig
+) -> CachedEnv[AcmeCacheWidget]:
+    return CachedEnv.wrap(scoped_repository, cache_config)
+
+
+@pytest.fixture
+async def cached_sql_widgets(
+    sqlite_manager_for: SessionManagerFactory,
+    cache_config: CacheConfig,
+    ephemeral_cursor_codec: CursorCodec,
+) -> tuple[SessionScopedWidgetRepository, CachedRepository[AcmeCacheWidget, Any, Any, int]]:
+    manager = await sqlite_manager_for(AcmeCacheWidget)
+    repository = SessionScopedWidgetRepository(manager, cursor_codec=ephemeral_cursor_codec)
+    await repository.create({"id": 1, "name": "a"})
+    backend = CountingCacheStore()
+    wrapper = CachedRepository(
+        repository,
+        config=cache_config,
+        cache=backend,
+        dependency_resolver=GenerationalDependencyResolver(backend),
+    )
+    return repository, wrapper
 
 
 @pytest.fixture
@@ -114,7 +153,10 @@ async def env(
         cursor_codec=ephemeral_cursor_codec,
     )
     await repository.create_many(
-        [AcmeCreateEntry(account_id=account, id=ident, rank=ident) for account, ident in _KEYS]
+        [
+            make(AcmeCreateEntry, account_id=account, id=ident, rank=ident)
+            for account, ident in _KEYS
+        ]
     )
     backend = CountingCacheStore()
     resolver = GenerationalDependencyResolver(backend)
@@ -132,3 +174,60 @@ async def env(
     event.listen(sync_engine, "before_cursor_execute", _capture)
     yield AcmeCompositeCacheEnv(wrapper, backend, resolver, statements)
     event.remove(sync_engine, "before_cursor_execute", _capture)
+
+
+@pytest.fixture
+def codec_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
+    """A cached repository over a double covering the codec grammar."""
+    return CachedEnv.wrap(
+        _doubles.CodecRepository(_doubles.codec_widgets(), AcmeCacheWidget), cache_config
+    )
+
+
+@pytest.fixture
+def codec_repository(
+    codec_env: CachedEnv[AcmeCacheWidget],
+) -> _doubles.CodecRepository[AcmeCacheWidget]:
+    """The repository double behind ``codec_env``."""
+    repository = codec_env.repository
+    assert isinstance(repository, _doubles.CodecRepository)
+    return repository
+
+
+@pytest.fixture
+def lying_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
+    return CachedEnv.wrap(
+        _doubles.LyingRepository(_doubles.codec_widgets(), AcmeCacheWidget), cache_config
+    )
+
+
+@pytest.fixture
+async def warm_env(codec_env: CachedEnv[AcmeCacheWidget]) -> CachedEnv[AcmeCacheWidget]:
+    await codec_env.wrapper.stats()
+    return codec_env
+
+
+@pytest.fixture
+def override_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
+    repository = _doubles.UnmarkedOverrideRepository(_doubles.codec_widgets(), AcmeCacheWidget)
+    return CachedEnv.wrap(repository, cache_config)
+
+
+@pytest.fixture
+def wrapped_repository(
+    cache_config: CacheConfig,
+) -> CachedRepository[_doubles.EntityOut, _doubles.CreateEntity, _doubles.UpdateEntity, int]:
+    cache = _doubles._MemoryCacheStore()
+    resolver = GenerationalDependencyResolver(cache)
+    return CachedRepository(
+        _doubles._FakeRepository(), config=cache_config, cache=cache, dependency_resolver=resolver
+    )
+
+
+@pytest.fixture
+def write_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
+    rows = [
+        make(AcmeCacheWidget, id=ROW_A, name="a"),
+        make(AcmeCacheWidget, id=_doubles.ROW_B, name="b"),
+    ]
+    return CachedEnv.wrap(_doubles.WritableRepository(rows, AcmeCacheWidget), cache_config)

@@ -8,27 +8,23 @@ is always the one its own participant holds, never the other store's.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, suppress
 from pathlib import Path
 
 import pytest
-from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
 from loom.core.command import Command
 from loom.core.errors import (
     Conflict,
-    ForeignSessionError,
     ScopeOwnershipError,
     UndeclaredStoreWrite,
 )
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository import CursorCodec, PageParams
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
-from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
+from loom.core.stores.uow.scope import Frame, invocation
 from loom.stores.sqlalchemy.event import SqlalchemyEvent
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
@@ -37,20 +33,10 @@ from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from loom.testing import make
 from tests.helpers.driver_errors import ROW_VALUE
-from tests.helpers.elevation import declaring
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.persistence import SessionManagerAt
 
-from ._doubles import _COUNT, _INSERT, AUDIT, _AuditRows, _Row, _Stores
-
-JOINED_AUDIT = Frame(DEFAULT_STORE, frozenset({AUDIT}))
-
-
-def _handle(scope: InvocationScope, key: StoreKey) -> object:
-    return scope.participants[key].handle
-
-
-# active_session itself, for both backends: ../test_active_session_per_store.py
+from ._doubles import _COUNT, _INSERT, AUDIT, _AuditRows, _InvocationFailed, _Row, _Stores
 
 
 class _AuditService:
@@ -67,19 +53,19 @@ class TestTransactional:
     async def test_it_joins_the_participant_of_its_own_store(self, stores: _Stores) -> None:
         service = _AuditService(stores.audit)
 
-        async with (
-            invocation(stores.coordinator()) as scope,
-            scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
-        ):
+        async with stores.joined_execution() as scope:
             await service.record()
-            expected = _handle(scope, AUDIT)
+            expected = scope.participants[AUDIT].handle
 
         assert service.sessions == [expected]
 
     async def test_a_store_outside_the_frame_is_refused(self, stores: _Stores) -> None:
         service = _AuditService(stores.audit)
 
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            invocation(stores.coordinator()) as scope,
+            scope.frame(make(Frame, primary=DEFAULT_STORE)),
+        ):
             with pytest.raises(UndeclaredStoreWrite, match="'audit'"):
                 await service.record()
 
@@ -129,7 +115,10 @@ class TestTransactional:
     async def test_a_gather_child_is_refused(self, stores: _Stores) -> None:
         service = _AuditService(stores.default)
 
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            invocation(stores.coordinator()) as scope,
+            scope.frame(make(Frame, primary=DEFAULT_STORE)),
+        ):
             child = asyncio.gather(service.record())
             with pytest.raises(ScopeOwnershipError):
                 await child
@@ -145,25 +134,15 @@ class TestTransactional:
         assert service.sessions[0] is not None
 
 
-def _sink(stores: _Stores) -> ScopedElevationSink:
-    """``editor`` elevable in the default store, ``reviewer`` in the audit store."""
-    return ScopedElevationSink(
-        {
-            DEFAULT_STORE: declaring(stores.default, "editor"),
-            AUDIT: declaring(stores.audit, "reviewer"),
-        }
-    )
-
-
 class TestElevationSink:
     async def test_a_store_sees_the_transaction_of_its_own_store_only(
         self, stores: _Stores
     ) -> None:
         async with (
             invocation(stores.coordinator()) as scope,
-            scope.frame(Frame(DEFAULT_STORE)),
+            scope.frame(make(Frame, primary=DEFAULT_STORE)),
         ):
-            await _begin_transaction(stores.default)
+            await stores.begin_transaction(DEFAULT_STORE)
             seen = (
                 SQLAlchemyStoreElevation(stores.default).in_transaction(),
                 SQLAlchemyStoreElevation(stores.audit).in_transaction(),
@@ -178,12 +157,9 @@ class TestElevationSink:
     async def test_the_sink_sees_the_transaction_of_the_store_declaring_the_scope(
         self, stores: _Stores, begun: StoreKey, expected: tuple[bool, bool]
     ) -> None:
-        sink = _sink(stores)
-        async with (
-            invocation(stores.coordinator()) as scope,
-            scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
-        ):
-            await _begin_transaction(stores.default if begun == DEFAULT_STORE else stores.audit)
+        sink = stores.elevation_sink()
+        async with stores.joined_execution():
+            await stores.begin_transaction(begun)
             seen = (
                 sink.in_transaction(frozenset({"editor"})),
                 sink.in_transaction(frozenset({"reviewer"})),
@@ -192,24 +168,15 @@ class TestElevationSink:
         assert seen == expected
 
     async def test_the_sink_refuses_a_gather_child(self, stores: _Stores) -> None:
-        sink = _sink(stores)
+        sink = stores.elevation_sink()
 
         async def child() -> bool:
             return sink.in_transaction(frozenset({"reviewer"}))
 
-        async with (
-            invocation(stores.coordinator()) as scope,
-            scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
-        ):
+        async with stores.joined_execution():
             pending = asyncio.gather(child())
             with pytest.raises(ScopeOwnershipError, match="task other than"):
                 await pending
-
-
-async def _begin_transaction(manager: SessionManager) -> None:
-    session = manager.active_session
-    assert session is not None
-    await session.connection()
 
 
 class _NewRow(Command, frozen=True):
@@ -224,9 +191,9 @@ _OPERATIONS = {
     "get_by_id": lambda repo: repo.get_by_id(1),
     "count": lambda repo: repo.count(),
     "list_paginated": lambda repo: repo.list_paginated(make(PageParams, page=1, limit=5)),
-    "create": lambda repo: repo.create(_NewRow(name="b")),
-    "create_many": lambda repo: repo.create_many([_NewRow(name="b")]),
-    "update": lambda repo: repo.update(1, _RowUpdate(name="c")),
+    "create": lambda repo: repo.create(make(_NewRow, name="b")),
+    "create_many": lambda repo: repo.create_many([make(_NewRow, name="b")]),
+    "update": lambda repo: repo.update(1, make(_RowUpdate, name="c")),
     "delete": lambda repo: repo.delete(1),
 }
 
@@ -247,29 +214,38 @@ class TestRepositoryWriteIntent:
     async def test_only_a_write_marks_the_participant(
         self, rows: SQLAlchemyRepository[_Row, int], operation: str, writes: bool
     ) -> None:
-        await rows.create(_NewRow(name="a"))
+        await rows.create(make(_NewRow, name="a"))
         coordinator = OrderedCommits(
             {DEFAULT_STORE: SQLAlchemyUnitOfWorkFactory(rows.session_manager)}
         )
 
-        async with invocation(coordinator) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            invocation(coordinator) as scope,
+            scope.frame(make(Frame, primary=DEFAULT_STORE)),
+        ):
             await _OPERATIONS[operation](rows)
             wrote = scope.participants[DEFAULT_STORE].wrote
 
         assert wrote is writes
 
 
-class _InvocationFailed(Exception):
-    pass
-
-
 class TestWithSessionScope:
     """A custom method declares its write intent (T079)."""
+
+    async def test_a_caller_supplied_session_is_an_unexpected_keyword(
+        self, stores: _Stores, audit_rows: _AuditRows
+    ) -> None:
+        async with stores.audit.session() as session:
+            with pytest.raises(TypeError, match="unexpected keyword argument 'session'"):
+                await audit_rows.insert_raw(ROW_VALUE, session=session)
 
     async def test_a_custom_write_to_an_undeclared_store_is_refused_and_persists_nothing(
         self, stores: _Stores, audit_rows: _AuditRows
     ) -> None:
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            invocation(stores.coordinator()) as scope,
+            scope.frame(make(Frame, primary=DEFAULT_STORE)),
+        ):
             with pytest.raises(UndeclaredStoreWrite, match="'audit'"):
                 await audit_rows.insert_raw("outside")
 
@@ -279,14 +255,14 @@ class TestWithSessionScope:
         self, stores: _Stores, audit_rows: _AuditRows
     ) -> None:
         with pytest.raises(_InvocationFailed):
-            await _write_joined_then_fail(stores, audit_rows)
+            await audit_rows.write_joined(stores, failure=_InvocationFailed())
 
         assert await audit_rows.count() == 0
 
     async def test_a_custom_write_to_a_joined_store_is_recorded_for_the_commit_order(
         self, stores: _Stores, audit_rows: _AuditRows
     ) -> None:
-        async with invocation(stores.coordinator()) as scope, scope.frame(JOINED_AUDIT):
+        async with stores.joined_execution() as scope:
             await audit_rows.insert_raw("joined")
             wrote = scope.participants[AUDIT].wrote
 
@@ -297,45 +273,14 @@ class TestWithSessionScope:
     ) -> None:
         await audit_rows.insert_raw("before")
 
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            invocation(stores.coordinator()) as scope,
+            scope.frame(make(Frame, primary=DEFAULT_STORE)),
+        ):
             counted = await audit_rows.count_raw()
             enlisted = AUDIT in scope.participants
 
         assert (counted, enlisted) == (1, False)
-
-
-_READ_ONLY = Frame(None)
-
-
-async def _insert(manager: SessionManager, name: str, *, write: bool = True) -> None:
-    async with manager.operation_session(write=write) as session:
-        await session.execute(_INSERT, {"name": name})
-
-
-@asynccontextmanager
-async def _no_invocation(stores: _Stores) -> AsyncIterator[None]:
-    yield
-
-
-@asynccontextmanager
-async def _read_only_execution(stores: _Stores) -> AsyncIterator[None]:
-    async with (
-        invocation(stores.coordinator(), read_only=True) as scope,
-        scope.frame(_READ_ONLY),
-    ):
-        yield
-
-
-@asynccontextmanager
-async def _joined_execution(stores: _Stores) -> AsyncIterator[None]:
-    async with invocation(stores.coordinator()) as scope, scope.frame(JOINED_AUDIT):
-        yield
-
-
-def _count_checkouts(manager: SessionManager) -> list[object]:
-    checkouts: list[object] = []
-    event.listen(manager.engine.sync_engine.pool, "checkout", lambda *args: checkouts.append(args))
-    return checkouts
 
 
 class TestOperationSession:
@@ -349,7 +294,7 @@ class TestOperationSession:
     async def test_an_enlisted_store_yields_its_participant_s_session_and_records_a_write(
         self, stores: _Stores, audit_rows: _AuditRows, write: bool
     ) -> None:
-        async with invocation(stores.coordinator()) as scope, scope.frame(JOINED_AUDIT):
+        async with stores.joined_execution() as scope:
             async with stores.audit.operation_session(write=write) as session:
                 joined = session is stores.audit.active_session
             wrote = scope.participants[AUDIT].wrote
@@ -361,10 +306,7 @@ class TestOperationSession:
     ) -> None:
         await audit_rows.insert_raw("before")
 
-        async with (
-            invocation(stores.coordinator(), read_only=True) as scope,
-            scope.frame(_READ_ONLY),
-        ):
+        async with stores.read_only_execution() as scope:
             async with stores.audit.operation_session(write=False) as session:
                 counted = (await session.execute(_COUNT)).scalar_one()
             enlisted = AUDIT in scope.participants
@@ -374,23 +316,27 @@ class TestOperationSession:
     async def test_a_read_only_execution_refuses_a_write_before_any_connection_is_used(
         self, stores: _Stores, audit_rows: _AuditRows
     ) -> None:
-        checkouts = _count_checkouts(stores.audit)
+        checkouts = audit_rows.record_checkouts()
 
-        async with _read_only_execution(stores):
+        async with stores.read_only_execution():
             with pytest.raises(UndeclaredStoreWrite, match="'audit'"):
-                await _insert(stores.audit, "refused")
+                await audit_rows.operation_insert("refused")
 
         assert checkouts == []
 
-    @pytest.mark.parametrize("context", [_no_invocation, _read_only_execution])
+    @pytest.mark.parametrize(
+        "audit_execution",
+        ["outside", "read_only"],
+        indirect=True,
+        ids=["standalone", "read-only-execution"],
+    )
     async def test_a_read_that_writes_persists_nothing(
         self,
-        stores: _Stores,
         audit_rows: _AuditRows,
-        context: Callable[[_Stores], AbstractAsyncContextManager[None]],
+        audit_execution: AbstractAsyncContextManager[object],
     ) -> None:
-        async with context(stores):
-            await _insert(stores.audit, "declared a read", write=False)
+        async with audit_execution:
+            await audit_rows.operation_insert("declared a read", write=False)
 
         assert await audit_rows.count() == 0
 
@@ -455,36 +401,26 @@ class TestIntegrityViolation:
     """A refused constraint leaves the session as loom's error, named without row values."""
 
     @pytest.mark.parametrize(
-        "context", [_no_invocation, _joined_execution], ids=["own-session", "joined"]
+        "audit_execution", ["outside", "joined"], indirect=True, ids=["own-session", "joined"]
     )
     async def test_a_custom_write_of_a_taken_unique_value_raises_conflict(
         self,
-        stores: _Stores,
         audit_rows: _AuditRows,
-        context: Callable[[_Stores], AbstractAsyncContextManager[None]],
+        audit_execution: AbstractAsyncContextManager[object],
     ) -> None:
         await audit_rows.insert_raw(ROW_VALUE)
 
         with pytest.raises(Conflict):
-            async with context(stores):
+            async with audit_execution:
                 await audit_rows.insert_raw(ROW_VALUE)
-
-    async def test_a_custom_write_in_a_handed_in_session_raises_conflict(
-        self, stores: _Stores, audit_rows: _AuditRows
-    ) -> None:
-        await audit_rows.insert_raw(ROW_VALUE)
-
-        async with stores.audit.session() as session:
-            with pytest.raises(Conflict):
-                await audit_rows.insert_raw(ROW_VALUE, session=session)
 
     async def test_the_rollback_log_names_the_conflict_without_driver_text(
         self, audit_rows: _AuditRows, caplog: pytest.LogCaptureFixture
     ) -> None:
-        await audit_rows.create(_NewRow(name=ROW_VALUE))
+        await audit_rows.create(make(_NewRow, name=ROW_VALUE))
 
         with pytest.raises(Conflict):
-            await audit_rows.create(_NewRow(name=ROW_VALUE))
+            await audit_rows.create(make(_NewRow, name=ROW_VALUE))
 
         logged = CapturedLog(caplog).exception_types(SqlalchemyEvent.OPERATION_SESSION_ROLLED_BACK)
         assert logged == [Conflict]
@@ -492,61 +428,15 @@ class TestIntegrityViolation:
         assert "INSERT INTO" not in caplog.text
 
 
-class TestHandedInSession:
-    """A ``session=`` passed by hand must come from the repository's own store (T105)."""
-
-    async def test_a_session_of_another_store_is_refused_and_persists_nothing(
-        self, stores: _Stores, audit_rows: _AuditRows, ephemeral_cursor_codec: CursorCodec
-    ) -> None:
-        default_rows = await _AuditRows.over(stores.default, ephemeral_cursor_codec)
-        async with stores.default.session() as foreign:
-            with pytest.raises(ForeignSessionError, match="store 'audit'"):
-                await audit_rows.insert_raw("foreign", session=foreign)
-            await foreign.commit()
-
-        assert (await audit_rows.count(), await default_rows.count()) == (0, 0)
-
-    async def test_a_session_of_another_engine_is_refused_without_its_secrets(
-        self, audit_rows: _AuditRows, session_manager_at: SessionManagerAt
-    ) -> None:
-        url = "postgresql+asyncpg://loom:s3cret@db.internal/x?sslpassword=hunter2"
-        manager = session_manager_at(url, store=AUDIT)
-
-        async with manager.session() as foreign:
-            with pytest.raises(ForeignSessionError, match="another engine") as raised:
-                await audit_rows.insert_raw("foreign", session=foreign)
-
-        message = str(raised.value)
-        assert "s3cret" not in message
-        assert "hunter2" not in message
-
-    async def test_a_session_outside_the_invocation_is_refused_and_persists_nothing(
-        self, stores: _Stores, audit_rows: _AuditRows
-    ) -> None:
-        with pytest.raises(_InvocationFailed):
-            await _hand_in_another_session_then_fail(stores, audit_rows)
-
-        assert await audit_rows.count() == 0
-
-    async def test_a_session_of_its_own_store_is_used(
-        self, stores: _Stores, audit_rows: _AuditRows
-    ) -> None:
-        async with stores.audit.session() as own:
-            await audit_rows.insert_raw("own", session=own)
-            await own.commit()
-
-        assert await audit_rows.count() == 1
-
-
 class TestCloseAfterRollback:
     """Close drops the connection only of a transaction its rollback left open."""
 
     @pytest.mark.parametrize(
-        ("fails", "rollback_timeout", "invalidations"),
+        ("failure", "rollback_timeout", "invalidations"),
         [
-            pytest.param(False, ROLLBACK_TIMEOUT_S, 0, id="committed"),
-            pytest.param(True, ROLLBACK_TIMEOUT_S, 0, id="rolled-back"),
-            pytest.param(True, 0.0, 1, id="rollback-out-of-time"),
+            pytest.param(None, ROLLBACK_TIMEOUT_S, 0, id="committed"),
+            pytest.param(_InvocationFailed(), ROLLBACK_TIMEOUT_S, 0, id="rolled-back"),
+            pytest.param(_InvocationFailed(), 0.0, 1, id="rollback-out-of-time"),
         ],
     )
     async def test_only_a_transaction_left_open_is_invalidated(
@@ -554,7 +444,7 @@ class TestCloseAfterRollback:
         stores: _Stores,
         audit_rows: _AuditRows,
         monkeypatch: pytest.MonkeyPatch,
-        fails: bool,
+        failure: _InvocationFailed | None,
         rollback_timeout: float,
         invalidations: int,
     ) -> None:
@@ -568,31 +458,8 @@ class TestCloseAfterRollback:
         monkeypatch.setattr(AsyncSession, "invalidate", _spy)
 
         with suppress(_InvocationFailed):
-            await _write_joined(stores.coordinator(rollback_timeout), audit_rows, fail=fails)
+            await audit_rows.write_joined(
+                stores, failure=failure, rollback_timeout=rollback_timeout
+            )
 
         assert len(invalidated) == invalidations
-
-
-async def _write_joined(coordinator: OrderedCommits, audit: _AuditRows, *, fail: bool) -> None:
-    async with invocation(coordinator) as scope, scope.frame(JOINED_AUDIT):
-        await audit.insert_raw("joined")
-        if fail:
-            raise _InvocationFailed
-
-
-async def _hand_in_another_session_then_fail(stores: _Stores, audit: _AuditRows) -> None:
-    """Write through audit's participant, hand in another audit session and commit it, then fail."""
-    async with invocation(stores.coordinator()) as scope, scope.frame(JOINED_AUDIT):
-        await audit.insert_raw("joined")
-        async with stores.audit.session() as other:
-            with pytest.raises(ForeignSessionError, match="did not open"):
-                await audit.insert_raw("other", session=other)
-            await other.commit()
-        raise _InvocationFailed
-
-
-async def _write_joined_then_fail(stores: _Stores, audit: _AuditRows) -> None:
-    """Inside an invocation that joins audit, write to it by hand, then fail."""
-    async with invocation(stores.coordinator()) as scope, scope.frame(JOINED_AUDIT):
-        await audit.insert_raw("joined")
-        raise _InvocationFailed

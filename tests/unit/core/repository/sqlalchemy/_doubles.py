@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, time
 from enum import Enum, IntEnum, StrEnum
@@ -10,7 +12,7 @@ from typing import Any
 from uuid import UUID
 
 import msgspec
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.command import Command
@@ -27,12 +29,16 @@ from loom.core.model import (
 from loom.core.model.enums import Cardinality
 from loom.core.model.relation import RelationField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, OrderedCommits
+from loom.core.stores.uow.scope import Frame, InvocationScope, invocation
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from loom.testing import make
+from tests.helpers.elevation import declaring
 
 _token_counter = itertools.count(1)
 
@@ -91,6 +97,8 @@ class _Badge(BaseModel):
 
 
 AUDIT = StoreKey("audit")
+JOINED_AUDIT = make(Frame, primary=DEFAULT_STORE, joined=frozenset({AUDIT}))
+READ_ONLY = make(Frame, primary=None)
 
 
 @dataclass(frozen=True)
@@ -106,6 +114,39 @@ class _Stores:
             },
             rollback_timeout=rollback_timeout,
         )
+
+    def elevation_sink(self) -> ScopedElevationSink:
+        return ScopedElevationSink(
+            {
+                DEFAULT_STORE: declaring(self.default, "editor"),
+                AUDIT: declaring(self.audit, "reviewer"),
+            }
+        )
+
+    async def begin_transaction(self, key: StoreKey) -> None:
+        manager = self.default if key == DEFAULT_STORE else self.audit
+        session = manager.active_session
+        assert session is not None
+        await session.connection()
+
+    @asynccontextmanager
+    async def read_only_execution(self) -> AsyncIterator[InvocationScope]:
+        async with invocation(self.coordinator(), read_only=True) as scope, scope.frame(READ_ONLY):
+            yield scope
+
+    @asynccontextmanager
+    async def joined_execution(
+        self, rollback_timeout: float = ROLLBACK_TIMEOUT_S
+    ) -> AsyncIterator[InvocationScope]:
+        async with (
+            invocation(self.coordinator(rollback_timeout)) as scope,
+            scope.frame(JOINED_AUDIT),
+        ):
+            yield scope
+
+
+class _InvocationFailed(Exception):
+    pass
 
 
 _INSERT = text("INSERT INTO store_session_rows (name) VALUES (:name)")
@@ -126,6 +167,28 @@ class _AuditRows(SQLAlchemyRepository[_Row, int]):
     @with_session_scope(write=True)
     async def insert_raw(self, session: AsyncSession, name: str) -> None:
         await session.execute(_INSERT, {"name": name})
+
+    async def write_joined(
+        self,
+        stores: _Stores,
+        *,
+        failure: _InvocationFailed | None = None,
+        rollback_timeout: float = ROLLBACK_TIMEOUT_S,
+    ) -> None:
+        async with stores.joined_execution(rollback_timeout):
+            await self.insert_raw("joined")
+            if failure is not None:
+                raise failure
+
+    async def operation_insert(self, name: str, *, write: bool = True) -> None:
+        async with self.session_manager.operation_session(write=write) as session:
+            await session.execute(_INSERT, {"name": name})
+
+    def record_checkouts(self) -> list[object]:
+        checkouts: list[object] = []
+        pool = self.session_manager.engine.sync_engine.pool
+        event.listen(pool, "checkout", lambda *args: checkouts.append(args))
+        return checkouts
 
     @with_session_scope(write=False)
     async def count_raw(self, session: AsyncSession) -> int:
