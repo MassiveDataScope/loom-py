@@ -36,7 +36,7 @@ import logging
 import operator
 import typing
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from http import HTTPStatus
 from typing import Any, NamedTuple
@@ -82,7 +82,16 @@ class RouteKey(NamedTuple):
 
     @classmethod
     def from_route(cls, interface: type[RestInterface[Any]], route: RestRoute) -> RouteKey:
-        """Build the key from a route declaration and its interface prefix."""
+        """Build the key from a route declaration and its interface prefix.
+
+        Raises:
+            InterfaceCompilationError: If the route declares no method.
+        """
+        if not route.method:
+            raise InterfaceCompilationError(
+                f"{interface.__qualname__}: RestRoute for {route.use_case.__qualname__!r} "
+                "is missing 'method'."
+            )
         method = route.method.upper()
         prefix = interface.prefix.rstrip("/")
         path = f"{prefix}{route.path}" if route.path else prefix or "/"
@@ -155,12 +164,17 @@ class RouteSources:
             targets *config*.
         unserved: Python interfaces served by another function, left out of
             *python*. Only their declared route keys are read, to validate *disabled*.
+
+    Raises:
+        InterfaceCompilationError: If a disabled entry matches no route
+            declared by *python* or *unserved*.
     """
 
     python: Sequence[type[RestInterface[Any]]] = ()
     config: Sequence[type[RestInterface[Any]]] = ()
     disabled: Sequence[tuple[str, str]] = ()
     unserved: Sequence[type[RestInterface[Any]]] = ()
+    disabled_keys: frozenset[RouteKey] = field(init=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "unserved", tuple(self.unserved))
@@ -171,20 +185,20 @@ class RouteSources:
         )
         object.__setattr__(self, "config", tuple(self.config))
         object.__setattr__(self, "disabled", tuple(self.disabled))
+        object.__setattr__(self, "disabled_keys", self._checked_disables())
+
+    def serves(self, interface: type[RestInterface[Any]], route: RestRoute) -> bool:
+        """Whether ``route`` of a Python interface is published: no disable names it."""
+        return RouteKey.from_route(interface, route) not in self.disabled_keys
 
     def published_keys(self) -> list[RouteKey]:
-        """List the keys that compile_sources mounts, in order, without compiling.
-
-        Raises:
-            InterfaceCompilationError: If a disabled entry matches no Python-declared route.
-        """
-        disabled = self.disabled_keys()
-        python = (
+        """List the keys that compile_sources mounts, in order, without compiling."""
+        declared = (
             RouteKey.from_route(interface, route)
             for interface in self.python
             for route in interface.routes
         )
-        published = [key for key in python if key not in disabled]
+        published = [key for key in declared if key not in self.disabled_keys]
         published.extend(
             RouteKey.from_route(interface, route)
             for interface in self.config
@@ -192,15 +206,10 @@ class RouteSources:
         )
         return published
 
-    def disabled_keys(self) -> frozenset[RouteKey]:
-        """Return the disabled keys after checking all Python route declarations.
-
-        Raises:
-            InterfaceCompilationError: If a disabled entry matches no route in python or unserved.
-        """
-        if not self.disabled:
-            return frozenset()
+    def _checked_disables(self) -> frozenset[RouteKey]:
         targets = frozenset(RouteKey(method.upper(), path) for method, path in self.disabled)
+        if not targets:
+            return targets
         declared = {
             RouteKey.from_route(interface, route)
             for interface in (*self.python, *self.unserved)
@@ -790,14 +799,11 @@ class RestInterfaceCompiler:
             followed by the config-declared ones.
 
         Raises:
-            InterfaceCompilationError: On a same- or cross-origin collision,
-                or a ``disabled`` entry matching no Python-declared route.
+            InterfaceCompilationError: On a same- or cross-origin collision.
         """
         seen: dict[RouteKey, _SeenRoute] = {}
 
-        compiled = self._compile_many(sources.python)
-        disabled = sources.disabled_keys()
-        python_routes = [route for route in compiled if route.key not in disabled]
+        python_routes = self._compile_many(sources.python, sources)
         self._track_routes(python_routes, _RouteOrigin.PYTHON, seen)
 
         config_routes = self._compile_many(sources.config)
@@ -805,11 +811,20 @@ class RestInterfaceCompiler:
 
         return [*python_routes, *config_routes]
 
-    def _compile_many(self, interfaces: Sequence[type[RestInterface[Any]]]) -> list[CompiledRoute]:
-        """Compile every interface in declaration order, without collision tracking."""
+    def _compile_many(
+        self,
+        interfaces: Sequence[type[RestInterface[Any]]],
+        sources: RouteSources | None = None,
+    ) -> list[CompiledRoute]:
+        """Compile the published routes in declaration order, without collision tracking."""
         compiled: list[CompiledRoute] = []
         for interface in interfaces:
-            compiled.extend(self.compile(interface))
+            routes = (
+                self._compile_fresh(interface, sources)
+                if sources is not None and sources.disabled_keys
+                else self.compile(interface)
+            )
+            compiled.extend(routes)
         return compiled
 
     def _track_routes(
@@ -832,7 +847,9 @@ class RestInterfaceCompiler:
                 raise InterfaceCompilationError(seen[key].collision_message(key, incoming))
             seen[key] = incoming
 
-    def _compile_fresh(self, interface: type[RestInterface[Any]]) -> list[CompiledRoute]:
+    def _compile_fresh(
+        self, interface: type[RestInterface[Any]], sources: RouteSources | None = None
+    ) -> list[CompiledRoute]:
         iface_name = interface.__qualname__
 
         self._validate_interface(interface)
@@ -841,9 +858,8 @@ class RestInterfaceCompiler:
         compiled: list[CompiledRoute] = []
 
         for route in interface.routes:
-            plan, result_type, created_type = self._validate_route(iface_name, route)
-
-            key = RouteKey(route.method.upper(), route.path)
+            mounted = RouteKey.from_route(interface, route)
+            key = RouteKey(mounted.method, route.path)
             if key in seen:
                 raise InterfaceCompilationError(
                     f"{iface_name}: duplicate route {key.label}.  "
@@ -851,8 +867,22 @@ class RestInterfaceCompiler:
                 )
             seen[key] = route
 
-            mounted = RouteKey.from_route(interface, route)
             where = f"{iface_name}: route {key.label}"
+            served = sources is None or sources.serves(interface, route)
+            plan = self._uc_compiler.get_plan(route.use_case) if served else None
+            if served and plan is None:
+                raise InterfaceCompilationError(
+                    f"{where} references {route.use_case.__qualname__!r} which has not been "
+                    "compiled.  Pass it to create_kernel(use_cases=[...]) first."
+                )
+            result_type, created_type = _ExecuteSignature(route.use_case).result_types()
+            if created_type is not None and route.status_code == HTTPStatus.CREATED:
+                raise InterfaceCompilationError(
+                    f"{where} has status_code 201 and its use case returns Created, which "
+                    "answers 201 itself; declare the status of the other result instead."
+                )
+            if plan is None:
+                continue
             settings = _RouteSettings(route, interface, self._defaults, plan, where)
             columns = _ColumnPolicy(
                 where=where,
@@ -909,24 +939,3 @@ class RestInterfaceCompiler:
             raise InterfaceCompilationError(
                 f"{iface_name}: 'routes' is empty.  Declare at least one RestRoute to expose."
             )
-
-    def _validate_route(self, iface_name: str, route: RestRoute) -> tuple[ExecutionPlan, Any, Any]:
-        if not route.method:
-            raise InterfaceCompilationError(
-                f"{iface_name}: RestRoute for {route.use_case.__qualname__!r} is missing 'method'."
-            )
-        plan = self._uc_compiler.get_plan(route.use_case)
-        if plan is None:
-            raise InterfaceCompilationError(
-                f"{iface_name}: route {RouteKey(route.method.upper(), route.path).label} "
-                f"references {route.use_case.__qualname__!r} which has not been "
-                "compiled.  Pass it to create_kernel(use_cases=[...]) first."
-            )
-        result_type, created_type = _ExecuteSignature(route.use_case).result_types()
-        if created_type is not None and route.status_code == HTTPStatus.CREATED:
-            raise InterfaceCompilationError(
-                f"{iface_name}: route {RouteKey(route.method.upper(), route.path).label} has "
-                "status_code 201 and its use case returns Created, which answers 201 "
-                "itself; declare the status of the other result instead."
-            )
-        return plan, result_type, created_type

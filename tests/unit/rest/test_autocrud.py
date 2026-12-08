@@ -1,6 +1,6 @@
 """Unit tests for loom.rest.autocrud."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any, get_args, get_origin
 from uuid import NAMESPACE_URL
@@ -15,6 +15,7 @@ from loom.core.model import BaseModel, BusinessKey, ColumnField, KeyHash, LoomSt
 from loom.core.model.enums import Cardinality, ServerDefault
 from loom.core.model.relation import RelationField
 from loom.core.use_case.constants import CrudOp
+from loom.core.use_case.keys import get_use_case_key
 from loom.core.use_case.use_case import UseCase
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import RestRoute
@@ -79,7 +80,13 @@ class TestGeneratedRoutes:
     def test_default_routes_cover_all_operations(self) -> None:
         routes = GeneratedCrud(_IntItem).routes(())
 
-        assert tuple(GeneratedCrud.crud_op_of(route.use_case) for route in routes) == tuple(CrudOp)
+        assert tuple(get_use_case_key(route.use_case) for route in routes) == (
+            "__int_item:create",
+            "__int_item:get",
+            "__int_item:list",
+            "__int_item:update",
+            "__int_item:delete",
+        )
         assert all(isinstance(route, RestRoute) for route in routes)
 
     def test_include_filters_ops(self) -> None:
@@ -115,7 +122,20 @@ class TestCompositeKeyRoutes:
             GeneratedCrud(_CompositeModel).routes(include=("list", "get"))
 
 
-class TestAutoCrudCache:
+class TestGeneratedUseCases:
+    def test_concurrent_cold_calls_publish_one_set_of_classes(
+        self, concurrent_crud: tuple[Mapping[str, Any], Mapping[str, Any]]
+    ) -> None:
+        first, second = concurrent_crud
+
+        assert all(first[key] is second[key] for key in first)
+
+    def test_the_published_mapping_is_read_only(self) -> None:
+        use_cases: Any = GeneratedCrud(_StrItem).use_cases()
+
+        with pytest.raises(TypeError, match="does not support item assignment"):
+            use_cases["get"] = use_cases["get"]
+
     def test_same_use_cases_are_returned_for_the_same_model(self) -> None:
         first = GeneratedCrud(_IntItem).use_cases()
 

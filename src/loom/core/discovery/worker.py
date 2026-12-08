@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,9 +23,6 @@ class DiscoveryEvent(LogEvent):
     NO_JOBS_DISCOVERED = "loom.discovery.no_jobs_discovered"
 
 
-AutoCRUDUseCases = Callable[[Sequence[type[Any]]], tuple[type[Compilable], ...]]
-
-
 class DuplicateJobName(ConfigError):
     """Two jobs have the same qualified name."""
 
@@ -39,42 +36,38 @@ class WorkerComponents:
     models: tuple[type[BaseModel], ...]
     agent_specs: tuple[str, ...] = ()
 
+    @classmethod
+    def resolve_worker_components(
+        cls,
+        discovered: AppComponents,
+        explicit_jobs: Sequence[type[Job[Any]]],
+        explicit_use_cases: Sequence[type[Compilable]],
+    ) -> WorkerComponents:
+        """Resolve jobs and compilables from explicit classes and what the scan discovered.
 
-def resolve_worker_components(
-    discovered: AppComponents,
-    explicit_jobs: Sequence[type[Job[Any]]],
-    explicit_use_cases: Sequence[type[Compilable]],
-    autocrud_use_cases: AutoCRUDUseCases | None = None,
-) -> WorkerComponents:
-    """Resolve jobs and compilables from explicit classes and what the scan discovered.
+        Args:
+            discovered: What the project's scan of ``app.packages`` found.
+            explicit_jobs: Jobs the entry point names; they replace the discovered ones.
+            explicit_use_cases: Use cases the entry point names.
 
-    Args:
-        discovered: What the project's scan of ``app.packages`` found.
-        explicit_jobs: Jobs the entry point names; they replace the discovered ones.
-        explicit_use_cases: Use cases the entry point names.
-        autocrud_use_cases: Compiles the use cases generated for the discovered models.
+        Returns:
+            The jobs, compilables and models the worker serves.
 
-    Returns:
-        The jobs, compilables and models the worker serves.
-
-    Raises:
-        DuplicateJobName: When two jobs share a qualified name.
-    """
-    jobs = tuple(explicit_jobs) if explicit_jobs else discovered.jobs
-    names: set[str] = set()
-    for job in jobs:
-        if job.__qualname__ in names:
-            raise DuplicateJobName(f"Duplicate job qualname {job.__qualname__!r}")
-        names.add(job.__qualname__)
-    generated = autocrud_use_cases(discovered.models) if autocrud_use_cases else ()
-    compilables = tuple(
-        dict.fromkeys((*explicit_use_cases, *discovered.use_cases, *generated, *jobs))
-    )
-    if not jobs:
-        _logger.warning(DiscoveryEvent.NO_JOBS_DISCOVERED)
-    return WorkerComponents(
-        compilables=compilables,
-        jobs=jobs,
-        models=discovered.models,
-        agent_specs=discovered.agent_specs,
-    )
+        Raises:
+            DuplicateJobName: When two jobs share a qualified name.
+        """
+        jobs = tuple(explicit_jobs) if explicit_jobs else discovered.jobs
+        names: set[str] = set()
+        for job in jobs:
+            if job.__qualname__ in names:
+                raise DuplicateJobName(f"Duplicate job qualname {job.__qualname__!r}")
+            names.add(job.__qualname__)
+        compilables = tuple(dict.fromkeys((*explicit_use_cases, *discovered.use_cases, *jobs)))
+        if not jobs:
+            _logger.warning(DiscoveryEvent.NO_JOBS_DISCOVERED)
+        return cls(
+            compilables=compilables,
+            jobs=jobs,
+            models=discovered.models,
+            agent_specs=discovered.agent_specs,
+        )

@@ -15,11 +15,14 @@ from loom.composition import (
     Runtime,
     create_app,
 )
+from loom.core.bootstrap import BootstrapError
 from loom.core.config.errors import ConfigError
 from loom.core.stores import LAMBDA_PROFILE
 from loom.rest.compiler import InterfaceCompilationError
 from loom.rest.fastapi import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime, LambdaUnservedConfigError
+from loom.serverless.aws.lambda_.manifest import DeployManifest
+from loom.testing import LambdaTestClient
 from tests.unit.serverless.aws.lambda_.http._clients import LambdaProject, lambda_client
 
 pytestmark = [
@@ -52,20 +55,26 @@ _CONFIG_REFUSALS = [
 ProjectFactory = Callable[..., str]
 
 
-@pytest.fixture
-def recipe(contract_project: ProjectFactory) -> Recipe:
-    project = Project.load(
-        contract_project(),
-        config_dir=None,
-        environment=_TEST,
-        code_path=None,
-        resolvers=(),
-        caller=_TEST,
-    )
-    return LambdaRuntime().recipe(project)
-
-
 class TestLambdaRecipe:
+    def test_config_driven_lambda_refuses_an_unserved_generated_operation(
+        self, dynamodb_sibling_project: str
+    ) -> None:
+        with (
+            pytest.raises(
+                BootstrapError,
+                match=r"main_repo: Listable\[Record\] is not served by the repository of Record",
+            ),
+            LambdaTestClient(dynamodb_sibling_project, function="others", environment=_TEST),
+        ):
+            pytest.fail("the Lambda function accepted an unserved repository contract")
+
+    def test_manifest_keeps_the_declared_list_route(self, dynamodb_sibling_project: str) -> None:
+        project = Project.load(dynamodb_sibling_project, environment=_TEST)
+
+        manifest = DeployManifest.from_project(project, function="others")
+
+        assert {"method": "GET", "path": "/others/"} in manifest.functions["others"].event["routes"]
+
     @pytest.mark.parametrize(
         ("field", "expected"),
         [
@@ -76,9 +85,9 @@ class TestLambdaRecipe:
         ],
     )
     def test_the_recipe_asks_for_one_connection_and_no_pool_metrics_or_agent_endpoints(
-        self, recipe: Recipe, field: str, expected: object
+        self, lambda_recipe: Recipe, field: str, expected: object
     ) -> None:
-        assert getattr(recipe, field) == expected
+        assert getattr(lambda_recipe, field) == expected
 
     @pytest.mark.parametrize(("options", "key"), _CONFIG_REFUSALS)
     def test_what_lambda_does_not_serve_is_refused_at_recipe_time(

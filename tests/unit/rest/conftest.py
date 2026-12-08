@@ -6,8 +6,10 @@ import asyncio
 import sys
 import types
 from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, Unpack, cast
+from threading import Barrier
+from typing import TYPE_CHECKING, Any, Protocol, Unpack
 
 import pydantic
 import pytest
@@ -18,22 +20,29 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.routing import Route
 
 from loom.composition import Application, Project
+from loom.core.command import Command
 from loom.core.di.container import LoomContainer
-from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.environment import Environment
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.core.model import BaseModel
+from loom.core.model import BaseModel, ColumnField
 from loom.core.observability.observability import Observability
-from loom.core.stores import StorePlugin
+from loom.core.stores.repository.capabilities import (
+    Creatable,
+    Deletable,
+    Listable,
+    Readable,
+    Updatable,
+)
 from loom.core.stores.repository.query import QuerySpec
 from loom.core.stores.repository.registration import classify_key
+from loom.core.stores.repository.registry import repository_for
 from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from loom.http.asgi import BodySizeLimitMiddleware
 from loom.rest.auth import Authenticator
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.config import RestRouteConfig
 from loom.rest.fastapi._errors import register_error_handlers
@@ -64,8 +73,6 @@ from tests.unit.rest.doubles import (
     GetReport,
     GetUserUseCase,
     ItemsClient,
-    ListingProject,
-    ListingProjectFactory,
     ListUsersUseCase,
     MountedApp,
     PrepareRoute,
@@ -197,22 +204,6 @@ def compile_route(
 
 
 @pytest.fixture
-def listing_project(rest_interface: RestInterfaceFactory) -> ListingProjectFactory:
-    def build(model: type[BaseModel], backend: object) -> Project:
-        interface = rest_interface(name="RecordListing", model=model, auto=True, include=("list",))
-        return make(
-            ListingProject,
-            config=store_context(),
-            environment=Environment.TEST,
-            observability=Observability.noop(),
-            components=make(AppComponents, models=(model,), use_cases=(), classes=(interface,)),
-            backend=cast(StorePlugin, backend),
-        )
-
-    return build
-
-
-@pytest.fixture
 def cors_client(fixture_project: ProjectFactory) -> CorsClient:
     def client(
         cors: dict[str, Any] | None = None, authenticator: Authenticator | None = None
@@ -241,7 +232,7 @@ def discover(monkeypatch: pytest.MonkeyPatch) -> InstallCapabilityDiscovery:
     from tests.unit.rest.test_autocrud_capabilities import CapabilityRecord
 
     def install(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> None:
-        module = types.ModuleType(CapabilityRecord.__module__)
+        module = types.ModuleType(interfaces[0].__module__)
         module.__dict__.update(
             {cls.__name__: cls for cls in (*interfaces, *(models or (CapabilityRecord,)))}
         )
@@ -258,15 +249,117 @@ def capability_scan_config(tmp_path: Path) -> str:
     return str(path)
 
 
+class ComposeRest(Protocol):
+    def __call__(
+        self, store: Mapping[str, object], *, runtime: FastAPIRuntime | None = None
+    ) -> Application: ...
+
+
 @pytest.fixture
-def compose_rest() -> Callable[[Mapping[str, object]], Application]:
+def compose_rest() -> ComposeRest:
     """Compose the capability test app with the selected default store."""
 
-    def compose(store: Mapping[str, object]) -> Application:
+    def compose(
+        store: Mapping[str, object], *, runtime: FastAPIRuntime | None = None
+    ) -> Application:
         config = store_context(store, app={"name": "demo", "packages": [_CAPABILITY_SCAN]})
-        return composition_project(config).compose(FastAPIRuntime())
+        return composition_project(config).compose(runtime or FastAPIRuntime())
 
     return compose
+
+
+RestrictedRecord = Callable[[str], tuple[type[BaseModel], type[RestInterface[Any]]]]
+
+
+@pytest.fixture
+def restricted_record() -> RestrictedRecord:
+    """Declare one repository whose MRO omits exactly the requested capability."""
+    capabilities = {
+        "create": Creatable,
+        "get": Readable,
+        "list": Listable,
+        "update": Updatable,
+        "delete": Deletable,
+    }
+
+    def build(operation: str) -> tuple[type[BaseModel], type[RestInterface[Any]]]:
+        class Record(BaseModel):
+            __tablename__ = "restricted_records"
+
+            id: int = ColumnField(primary_key=True)
+
+        bases = tuple(
+            protocol[Record] for key, protocol in capabilities.items() if key != operation
+        )
+        repository_for(Record)(types.new_class("RestrictedRepository", bases))
+
+        class Interface(RestInterface[Record]):
+            prefix = "/records"
+            auto = True
+
+        return Record, Interface
+
+    return build
+
+
+@pytest.fixture
+def yaml_discovered_use_case(monkeypatch: pytest.MonkeyPatch) -> Project:
+    """A YAML route names a discovered use case whose main model is outside the scan."""
+    from tests.unit.rest.test_autocrud_capabilities import CapabilityRecord
+
+    class RecordLabel(UseCase[CapabilityRecord, str]):
+        read_only = True
+
+        def __init__(self) -> None:
+            super().__init__()
+
+        async def execute(self) -> str:
+            return "Sample"
+
+    package = "_yaml_use_case_scan"
+    module = types.ModuleType(__name__)
+    module.RecordLabel = RecordLabel
+    monkeypatch.setitem(sys.modules, package, module)
+    return composition_project(
+        store_context(
+            app={
+                "name": "records",
+                "packages": [package],
+                "job_service": "inline",
+                "rest": {
+                    "interfaces": {
+                        "records": {
+                            "prefix": "/records",
+                            "routes": [
+                                {"method": "GET", "path": "/", "use_case": f"{package}:RecordLabel"}
+                            ],
+                        }
+                    }
+                },
+            }
+        )
+    )
+
+
+@pytest.fixture
+def concurrent_crud() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """Block both cold builders after their cache read and before publication."""
+    gate = Barrier(2, timeout=5)
+
+    class Record(BaseModel):
+        __tablename__ = "concurrent_records"
+
+        id: int = ColumnField(primary_key=True)
+
+    class SynchronizedCrud(GeneratedCrud):
+        def create_input(self) -> type[Command]:
+            gate.wait()
+            return super().create_input()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(SynchronizedCrud(Record).use_cases)
+        second = pool.submit(SynchronizedCrud(Record).use_cases)
+        return first.result(), second.result()
 
 
 @pytest.fixture

@@ -85,7 +85,7 @@ nothing reads them any more. The whole `persistence` section is gone.
 A backend is a class with a no-argument constructor, a `name`, a
 `repository_type` and a `build` method:
 `build(ctx, models, context) -> StoreWiring`. `repository_type` is the
-repository class the auto-CRUD gate inspects, and it is known before `build`.
+default repository class the store uses when it registers models.
 `None` means the backend serves no repositories. `context` is a
 `StorePluginContext`: the `RuntimeProfile` of the entry point building it
 (`server`, `worker`, ...), whose defaults size any connection pool the backend
@@ -223,14 +223,14 @@ See [Execution lifecycle](use-case-dsl.md#execution-lifecycle) for how the
 executor drives the unit of work `uow_factory` produces — commit, rollback,
 and the post-commit actions that run once it has closed.
 
-## Capabilities and the gate
+## Repository capabilities
 
 Repositories declare what they can do by inheriting capability protocols:
 `Readable` (by primary key), `FieldReadable` (by any field), `Creatable`,
 `BulkCreatable`, `Updatable`, `Deletable`, `Listable` and `Countable`
 (`loom.core.stores.repository`). `RepositoryCapabilities(repository_type).standard_protocols()`
 is the single detector — the registration module binds a DI key per declared
-protocol, and the auto-CRUD gate mounts one operation per protocol:
+protocol, and each auto-CRUD operation declares the protocol it needs.
 
 | Auto-CRUD operation | Requires |
 |---|---|
@@ -240,15 +240,11 @@ protocol, and the auto-CRUD gate mounts one operation per protocol:
 | `update` | `Updatable` |
 | `delete` | `Deletable` |
 
-The gate looks at the class that will serve the model — the explicit
-`repository_for` registration when there is one, else the backend's
-`repository_type` — and:
-
-- narrows an interface with an empty `include` to the supported operations
-  (an `OrderInterface` over `dynamodb` mounts get, create, update and delete);
-- refuses, at startup, an explicit `include` naming an operation the class
-  lacks, naming model and backend;
-- refuses an interface whose backend supports none of the five.
+Startup verifies that the model's mapped repository serves each generated route's
+contract. An interface with an empty `include` declares every operation its primary
+key can address. For DynamoDB, use `include = ("get", "create", "update", "delete")`
+or disable the Python HTTP list route in `app.rest.disable_routes`. Use `include`
+when the interface also serves a Celery worker.
 
 For this example, the detected protocols are `Readable`, `Creatable` and
 `BulkCreatable`, in that order.
@@ -314,10 +310,9 @@ can honour the order and document its atomicity.
 
 ### `UnsupportedQuery`
 
-A capability the class does not declare is absent from DI and from the
-generated routes: DynamoDB reaches an item only through its key, so it declares
-`Readable` and not `FieldReadable`, `Listable` or `Countable`. What the
-protocol cannot express — a cursor from another backend, a filter operator the
+DynamoDB reaches an item through its key and declares `Readable`. A generated
+list operation requires `Listable[Model]`, which DynamoDB does not bind. What a
+served protocol cannot express — a cursor from another backend, a filter operator the
 backend lacks — is refused at run time with `UnsupportedQuery(backend, model,
 reason)`, mapped by the REST layer to `400` with code `unsupported_query`:
 
@@ -335,8 +330,8 @@ worker alike. Every registered use case's constructor is checked against the
 container, and a missing binding raises `ResolutionError` naming the use case,
 the parameter and the key. A backend that registers `Readable[Order]` but not
 `Listable[Order]` therefore fails the bootstrap of a use case injecting
-`Listable[Order]`, not its first request. Use cases of routes the gate pruned
-are dropped before that check.
+`Listable[Order]`. The same check applies when a generated use case declares
+`Listable[Order]` as its main repository contract.
 
 The models a use case or job reads are checked too: its main repository, and
 every model its plan loads through `LoadById`, `Load` or `Exists`. A model no

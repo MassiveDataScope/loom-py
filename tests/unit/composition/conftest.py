@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import sys
+import types
+from collections.abc import AsyncIterator, Callable, Mapping
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
-from tests.helpers.composition import ProjectFactory, application_openings, fixture_project
+from loom.composition import Project
+from loom.core.config import ConfigContext
+from loom.core.model import BaseModel, ColumnField
+from loom.rest.model import RestInterface
+from tests.helpers.composition import (
+    ProjectFactory,
+    application_openings,
+    composition_project,
+    fixture_project,
+)
 from tests.helpers.loops import event_loops
 
 __all__ = ["application_openings", "event_loops", "fixture_project"]
@@ -43,3 +54,42 @@ async def loop_errors() -> AsyncIterator[list[dict[str, object]]]:
         yield reported
     finally:
         loop.set_exception_handler(handler)
+
+
+@pytest.fixture
+def generated_catalog_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[Mapping[str, object]], Project]:
+    """Discover an auto interface whose model belongs to the archive store."""
+
+    class ArchivedRecord(BaseModel):
+        __tablename__ = "archived_records"
+        __store__ = "archive"
+
+        id: int = ColumnField(primary_key=True)
+
+    class Archive(RestInterface[ArchivedRecord]):
+        prefix = "/archive"
+        auto = True
+
+    package = "_generated_catalog_scan"
+    module = types.ModuleType(__name__)
+    module.ArchivedRecord = ArchivedRecord
+    module.Archive = Archive
+    monkeypatch.setitem(sys.modules, package, module)
+
+    def project(archive: Mapping[str, object]) -> Project:
+        stores = {"archive": dict(archive)} if archive else {}
+        return composition_project(
+            ConfigContext.from_dict(
+                {
+                    "app": {"name": "archive", "packages": [package]},
+                    "stores": {
+                        "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
+                        **stores,
+                    },
+                }
+            )
+        )
+
+    return project

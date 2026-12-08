@@ -12,9 +12,14 @@ from loom.core.di.graph import ClassNode
 from loom.core.di.introspection import KeyDependency, RepoDependency
 from loom.core.di.scope import Scope
 from loom.core.stores.repository import Listable
-from loom.core.stores.repository.registration import classify_key
+from loom.core.stores.repository.registration import (
+    RepositoryBindingSpec,
+    RepositoryRegistration,
+    classify_key,
+)
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
+from loom.testing import InMemoryRepository, make
 from tests.unit.core.doubles import IOrderRepo
 from tests.unit.core.use_case.doubles import AcmeProduct, FakeProductRepo
 
@@ -88,3 +93,18 @@ def use_case_with_unresolvable_annotations() -> type[UseCase[Any, Any]]:
         (UseCase,),
         {"__init__": __init__, "execute": execute},
     )
+
+
+@pytest.fixture
+def invoker_repository() -> Callable[[LoomContainer], None]:
+    from tests.unit.core.use_case.test_invoker import InvokerItem
+
+    repository = InMemoryRepository(InvokerItem)
+    registration = make(
+        RepositoryRegistration, model=InvokerItem, repository_type=InMemoryRepository
+    )
+
+    def bind(container: LoomContainer) -> None:
+        RepositoryBindingSpec.serving(registration).bind(container, lambda: repository)
+
+    return bind

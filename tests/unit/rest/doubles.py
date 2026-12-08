@@ -2,22 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, Protocol, TypedDict, Unpack
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from typing_extensions import override
 
-from loom.composition import Project
-from loom.core.discovery.base import AppComponents
 from loom.core.identity import Identity
 from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationField
 from loom.core.observability.event import LifecycleEvent
-from loom.core.stores import StorePlugin
-from loom.core.stores.catalog import StoreKey
 from loom.core.use_case.use_case import UseCase
 from loom.rest.auth import Authenticator, RequestCredentials
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
@@ -179,23 +172,3 @@ class RecordingLifecycleObserver:
 def route_paths(app: FastAPI) -> set[str]:
     """Read the path strings from a FastAPI app’s route table."""
     return {str(getattr(route, "path", "")) for route in app.routes}
-
-
-@dataclass(frozen=True, kw_only=True)
-class ListingProject(Project):
-    """Supply discovered components and a store plugin for the CRUD gate."""
-
-    components: AppComponents
-    backend: StorePlugin
-
-    @property
-    @override
-    def discovered(self) -> AppComponents:
-        return self.components
-
-    @override
-    def resolve_store_plugin(self, key: StoreKey, *, default: str) -> StorePlugin:
-        return self.backend
-
-
-ListingProjectFactory = Callable[[type[BaseModel], object], Project]

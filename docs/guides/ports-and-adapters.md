@@ -177,6 +177,16 @@ under the key its store would bind it, so the double is what the use case
 gets. The caller's modules and the overrides run before the framework's
 defaults, which leave what they bound alone.
 
+When an installer supplies a hand-wired repository for typed use cases or generated CRUD,
+declare the repository class so the binding publishes its capability aliases.
+`RepositoryBindingSpec` and `RepositoryRegistration` are available from
+`loom.core.stores.repository.registration`.
+
+```python
+registration = RepositoryRegistration(model=Order, repository_type=SQLiteOrderRepository)
+RepositoryBindingSpec.serving(registration).bind(container, provide_order_repository)
+```
+
 A composed application's container is sealed once it has started:
 `register`, `register_default`, `register_instance` and `register_repo` on it
 raise `loom.core.di.ContainerSealed`, and so do declaring an execution kind on

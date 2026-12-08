@@ -20,7 +20,8 @@ Usage::
     routes = GeneratedCrud(User).routes(include=("create", "get", "list"))
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from types import MappingProxyType
 from typing import Any, ClassVar, cast, get_type_hints
 
 import msgspec
@@ -37,10 +38,8 @@ from loom.core.stores.repository.capabilities import (
 )
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
 from loom.core.stores.repository.record import WriteSchema
-from loom.core.stores.repository.registration import RepositoryCapabilities
-from loom.core.stores.repository.registry import RepositoryRegistration
 from loom.core.use_case.constants import KEY_SEPARATOR, CrudOp
-from loom.core.use_case.keys import get_use_case_key, set_use_case_key
+from loom.core.use_case.keys import set_use_case_key
 from loom.core.use_case.markers import Input
 from loom.core.use_case.registry import model_entity_key
 from loom.core.use_case.use_case import UseCase
@@ -83,7 +82,7 @@ class GeneratedCrud:
 
     __slots__ = ("_model",)
 
-    _use_case_cache: ClassVar[dict[type[Any], dict[str, Any]]] = {}
+    _use_case_cache: ClassVar[dict[type[Any], Mapping[str, Any]]] = {}
 
     def __init__(self, model: type[Any]) -> None:
         self._model = model
@@ -180,7 +179,9 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoCreate(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+        class AutoCreate(
+            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.CREATE][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+        ):
             async def execute(self, cmd: create_input = Input()) -> model:  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
                 return await GeneratedCrud._write_response(self.main_repo.create(cmd))  # type: ignore[no-any-return]
 
@@ -206,7 +207,9 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoGet(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+        class AutoGet(
+            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.GET][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+        ):
             async def execute(
                 self,
                 id: id_type,  # pyright: ignore[reportInvalidTypeForm]
@@ -232,7 +235,9 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoList(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+        class AutoList(
+            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.LIST][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+        ):
             async def execute(
                 self,
                 query: QuerySpec,
@@ -265,7 +270,9 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoUpdate(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+        class AutoUpdate(
+            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.UPDATE][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+        ):
             async def execute(
                 self,
                 id: id_type,  # pyright: ignore[reportInvalidTypeForm]
@@ -300,9 +307,11 @@ class GeneratedCrud:
 
         model = self._model
 
-        class AutoDelete(UseCase[model, model]):  # type: ignore[valid-type]  # ty: ignore[invalid-type-form]
+        class AutoDelete(
+            UseCase[model, model, CRUD_OP_CAPABILITY[CrudOp.DELETE][model]]  # type: ignore[valid-type,misc]  # ty: ignore[invalid-type-form]
+        ):
             async def execute(self, id: id_type) -> bool:  # pyright: ignore[reportInvalidTypeForm]
-                return await self.main_repo.delete(coerce(id))
+                return await self.main_repo.delete(coerce(id))  # type: ignore[no-any-return]
 
         AutoDelete.__name__ = f"AutoDelete{model.__name__}"
         AutoDelete.__qualname__ = f"AutoDelete{model.__name__}"
@@ -310,10 +319,10 @@ class GeneratedCrud:
         AutoDelete.__doc__ = f"Delete a {model.__name__} by id."
         return AutoDelete
 
-    def use_cases(self) -> dict[str, Any]:
+    def use_cases(self) -> Mapping[str, Any]:
         """Return cached (or freshly built) UseCase classes for all five operations.
 
-        The returned dict contains the five operation keys (``"create"``, ``"get"``,
+        The read-only mapping contains the five operation keys (``"create"``, ``"get"``,
         ``"list"``, ``"update"``, ``"delete"``) plus ``"create_input"`` and
         ``"update_input"`` holding the derived write-input structs.
 
@@ -340,44 +349,7 @@ class GeneratedCrud:
         for operation in _ALL_OPS:
             use_case_type = cast(type[Any], result[operation])
             set_use_case_key(use_case_type, f"{entity}{KEY_SEPARATOR}{operation}")
-        self._use_case_cache[model] = result
-        return result
-
-    @staticmethod
-    def supported_crud_ops(repository_type: type[Any]) -> frozenset[CrudOp]:
-        """Return the CRUD operations *repository_type* declares a capability for.
-
-        Args:
-            repository_type: The repository class that will serve the model.
-
-        Returns:
-            The operations whose protocol in :data:`CRUD_OP_CAPABILITY` is in
-            ``RepositoryCapabilities(repository_type).standard_protocols()``.
-        """
-        capabilities = RepositoryCapabilities(repository_type).standard_protocols()
-        return frozenset(op for op, proto in CRUD_OP_CAPABILITY.items() if proto in capabilities)
-
-    def _supported_ops(self) -> tuple[CrudOp, ...]:
-        """Return the CRUD ops to mount for *model* when ``include`` is empty.
-
-        Delegates to :meth:`supported_crud_ops` for the class an explicit
-        ``repository_for`` registration names.  Without a registration the model
-        is served by the default repository the store backend builds later,
-        so every operation is mounted.  A model with a composite primary key gets
-        no ``/{id}`` operation, since one path segment cannot carry its key.
-
-        Returns:
-            The supported operations in :data:`CRUD_OP_CAPABILITY` order.
-        """
-        repository_type = RepositoryRegistration.repository_type_for(self._model, None)
-        supported = (
-            frozenset(_ALL_OPS)
-            if repository_type is None
-            else self.supported_crud_ops(repository_type)
-        )
-        if self._composite_key():
-            supported -= _BY_ID_OPS
-        return tuple(op for op in CRUD_OP_CAPABILITY if op in supported)
+        return self._use_case_cache.setdefault(model, MappingProxyType(result))
 
     def _composite_key(self) -> tuple[str, ...] | None:
         """Return the key columns of *model* when its primary key is composite, else ``None``."""
@@ -386,33 +358,6 @@ class GeneratedCrud:
         except ValueError:
             return None
         return names if len(names) > 1 else None
-
-    @staticmethod
-    def crud_op_of(use_case_type: type[Any]) -> CrudOp:
-        """Return the CRUD operation a generated use case implements.
-
-        Derived from the use-case key ``<entity>:<operation>`` that
-        :meth:`use_cases` sets on every generated class.
-
-        Args:
-            use_case_type: A use case class produced by :meth:`routes`.
-
-        Returns:
-            The operation the class implements.
-
-        Raises:
-            ValueError: When the class was not generated by this module.
-        """
-        key = get_use_case_key(use_case_type)
-        if key is None:
-            raise InvalidValue(f"{use_case_type.__qualname__} is not a generated CRUD use case")
-        _entity, _separator, operation = key.rpartition(KEY_SEPARATOR)
-        try:
-            return CrudOp(operation)
-        except ValueError as exc:
-            raise InvalidValue(
-                f"{use_case_type.__qualname__} is not a generated CRUD use case"
-            ) from exc
 
     def routes(
         self,
@@ -424,10 +369,8 @@ class GeneratedCrud:
         imports at module load time.
 
         Args:
-            include: Subset of operation names to expose.  If empty, the
-                supported operations are derived automatically from the
-                repository's ``-able`` capability protocols via its MRO.
-                An explicit list is honoured as-is.
+            include: Subset of operation names to expose. If empty, generate
+                every operation the model's primary key can address.
 
         Returns:
             Tuple of :class:`~loom.rest.model.RestRoute` instances, one per
@@ -448,7 +391,7 @@ class GeneratedCrud:
                 f"the /{{id}} path cannot address one row, so {', '.join(by_id)} "
                 "cannot be generated"
             )
-        ops = include or self._supported_ops()
+        ops = include or tuple(op for op in _ALL_OPS if key is None or op not in _BY_ID_OPS)
         use_cases = self.use_cases()
         return tuple(
             RestRoute(

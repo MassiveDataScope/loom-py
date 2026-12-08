@@ -13,7 +13,7 @@ import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from loom.composition import create_app
+from loom.composition import Project, Recipe, create_app
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import HttpTestHarness, make
@@ -184,6 +184,7 @@ class Record(BaseModel):
 class Records(RestInterface[Record]):
     prefix = "/records"
     auto = True
+    include = ("get",)
 
 
 class Others(RestInterface[Record]):
@@ -199,10 +200,11 @@ class Others(RestInterface[Record]):
             "settings": {"cursors": {"signing": "ephemeral"}},
         },
         "lambda": {
+            "handler": "entry.handler",
             "functions": {
                 name: {"trigger": {"source": "http", "interfaces": [interface]}}
                 for name, interface in (("records", "Records"), ("others", "Others"))
-            }
+            },
         },
     }
     path = tmp_path / "app.yaml"
@@ -274,3 +276,16 @@ def direct_middleware_client() -> Client:
     return driven_by(
         HttpTestHarness().build_app(interfaces=[], middleware=[MiddlewareA, MiddlewareB])
     )
+
+
+@pytest.fixture
+def lambda_recipe(contract_project: ContractProject) -> Recipe:
+    project = Project.load(
+        contract_project(),
+        config_dir=None,
+        environment="test",
+        code_path=None,
+        resolvers=(),
+        caller="test",
+    )
+    return LambdaRuntime().recipe(project)

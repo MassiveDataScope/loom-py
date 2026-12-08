@@ -8,6 +8,7 @@ configuration again, and a store's section resolves its placeholders once.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pytest
@@ -99,6 +100,30 @@ class TestStoreCatalog:
         adapter = CeleryRuntime(jobs=[AcmePingJob])
         with pytest.raises(ConfigError, match=r"stores\.default\.backend is 'clickhouse'"):
             project.compose(adapter)
+
+    @pytest.mark.parametrize(
+        ("archive", "message"),
+        [
+            ({}, r"model ArchivedRecord needs stores\.archive, which is not declared"),
+            (
+                {"backend": "clickhouse", "url": "clickhouse://ch"},
+                "ArchivedRecord belongs to store 'archive', a connection-only clickhouse "
+                r"store that serves no model; stores\.archive only hands its connection to "
+                "the sinks that name it",
+            ),
+        ],
+        ids=("undeclared", "connection-only"),
+    )
+    def test_catalog_refuses_generated_crud_before_graph_analysis(
+        self,
+        generated_catalog_project: Callable[[Mapping[str, object]], Project],
+        archive: Mapping[str, object],
+        message: str,
+    ) -> None:
+        project = generated_catalog_project(archive)
+
+        with pytest.raises(ConfigError, match=message):
+            project.compose(FastAPIRuntime())
 
     def test_a_sqlalchemy_store_resolves_its_section_once_per_composition(
         self, fixture_project: ProjectFactory, store_resolutions: Counter[str]
