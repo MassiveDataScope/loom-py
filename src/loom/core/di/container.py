@@ -290,8 +290,7 @@ class LoomContainer:
 
     def is_alias_of(self, interface: BindingKey, target: BindingKey) -> bool:
         """Return ``True`` when ``interface`` is an alias of *target*."""
-        binding = self._bindings.get(interface)
-        return binding is not None and binding.target == target
+        return self._graph.is_alias_of(interface, target)
 
     @contextmanager
     def overriding(self, interface: BindingKey, instance: Any) -> Generator[None]:
@@ -600,6 +599,9 @@ class LoomContainer:
 
     def register_repo(self, model: type[Any], interface: BindingKey) -> None:
         """Register a model-to-repository interface mapping.
+
+        This mapping publishes no capability aliases. Use
+        ``RepositoryBindingSpec.serving(...).bind(...)`` to serve a repository contract.
 
         Args:
             model: Domain/struct model type.
