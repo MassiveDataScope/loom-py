@@ -15,10 +15,9 @@ from loom.core.identity import Identity
 from loom.core.identity.wire import Delegation
 from loom.core.job.config import JobSettings
 from loom.core.job.envelope import JobEnvelope
-from loom.core.job.policy import Redelivery
 from loom.core.observability.observability import Observability
 from loom.core.use_case.factory import UseCaseFactory
-from loom.serverless.aws.lambda_._jobs import JobConsumer, job_runner
+from loom.serverless.aws.lambda_._jobs import JobConsumer
 from loom.testing import LambdaTestClient, make
 
 from .doubles import ALICE, CALLERS, AcmeProbeJob, AcmeRecordingFactory
@@ -55,9 +54,7 @@ class TestLambdaJobsEnvelope:
         )
         envelope = make(JobEnvelope, job="AcmeProbeJob", identity=Delegation(ALICE, None).encoded())
 
-        await JobConsumer(
-            application.job_settings, job_runner(cast(Any, application), Redelivery.SAME)
-        ).run_envelope(
+        await JobConsumer.for_direct_events(cast(Any, application)).run_envelope(
             envelope,
             AcmeProbeJob,
             None,

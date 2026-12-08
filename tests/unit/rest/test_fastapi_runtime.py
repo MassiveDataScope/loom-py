@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from loom.composition import CompositionErrorCode, CompositionStateError
+from loom.composition import CompositionErrorCode, CompositionStateError, Project
 from loom.composition import create_app as compose
 from loom.rest.fastapi import create_app
 from loom.rest.fastapi.runtime import FastAPIRuntime
@@ -48,6 +48,13 @@ class TestFastApiRuntime:
             assert application_openings == ["open"]
 
         assert application_openings == ["open", "close"]
+
+    def test_a_yaml_route_over_a_discovered_use_case_adds_no_model(
+        self, yaml_discovered_use_case: Project
+    ) -> None:
+        application = yaml_discovered_use_case.compose(FastAPIRuntime())
+
+        assert application.discovered.models == ()
 
     def test_mount_before_recipe_is_refused(
         self,

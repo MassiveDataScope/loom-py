@@ -13,24 +13,23 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from loom.composition import CompositionErrorCode, CompositionStateError, LoopHost, Recipe
+from loom.composition import CompositionErrorCode, CompositionStateError, Recipe
+from loom.core.checks import CheckScope
 from loom.core.config import ConfigError
+from loom.core.discovery.worker import WorkerComponents
 from loom.core.errors import MalformedJobMessage
 from loom.core.identity import ON_BEHALF_OF_ATTRIBUTE, Identity
 from loom.core.identity.wire import Delegation
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.outcome import Abandoned, Failed, failure_log_fields
-from loom.core.job.policy import Redelivery
-from loom.core.job.runner import JobRunner
 from loom.core.log_names import LogField
+from loom.core.logger import LogRuntime
+from loom.core.stores import LAMBDA_PROFILE
 from loom.serverless.aws.lambda_._jobs import (
     JobConsumer,
+    LambdaJobHost,
     QueueConsumer,
     Read,
-    fail_in_span,
-    job_runner,
-    jobs_recipe,
-    open_host,
 )
 from loom.serverless.aws.lambda_._refusals import (
     COMPONENT,
@@ -196,9 +195,27 @@ class LambdaRuntime:
     ) -> tuple[Recipe, _Bind]:
         if self._authenticator is not None:
             raise ConfigError(f"{COMPONENT} authenticator= applies to an http function only")
-        recipe, declared = jobs_recipe(
-            project, self._jobs, self._use_cases, self._execution_observer
+        discovered = project.discovered
+        resolved = WorkerComponents.resolve_worker_components(
+            discovered, self._jobs, self._use_cases
         )
+        if resolved.models:
+            _log.warning(ServerlessEvent.AUTOCRUD_IGNORED)
+        recipe = Recipe(
+            profile=LAMBDA_PROFILE,
+            discovered=discovered.with_changes(
+                models=tuple(dict.fromkeys(resolved.models)),
+                use_cases=resolved.compilables,
+                jobs=resolved.jobs,
+            ),
+            check_scope=CheckScope.without_rest(),
+            agents=True,
+            agent_endpoints=False,
+            log_runtime=LogRuntime.LAMBDA,
+            execution_observer=self._execution_observer,
+            connection_only=not resolved.models,
+        )
+        declared = {job_type.__qualname__: job_type for job_type in resolved.jobs}
         if not isinstance(trigger, EventTrigger):
             assert trigger.queue is not None
             return recipe, functools.partial(self._bind_jobs, declared, trigger.queue.name)
@@ -220,7 +237,9 @@ class LambdaRuntime:
             if application.job_settings.options_for(job).queue == queue_name
         ]
         consumer = QueueConsumer.from_application(application, queue_name, served)
-        return SQSBatch(application, declared, open_host(application), consumer)
+        host = LambdaJobHost(application)
+        host.start()
+        return SQSBatch(declared, host, consumer)
 
     @staticmethod
     def _bind_queued_events(
@@ -238,8 +257,9 @@ class LambdaRuntime:
             label=trigger.job,
             job=job_type,
         )
-        host = open_host(application)
-        return SQSBatch(application, {}, host, consumer, source)
+        host = LambdaJobHost(application)
+        host.start()
+        return SQSBatch({}, host, consumer, source)
 
     @staticmethod
     def _bind_direct_events(
@@ -247,9 +267,10 @@ class LambdaRuntime:
     ) -> LambdaHandler:
         """The handler of a direct trigger: any failure fails the event, retried, then sent on."""
         read = _EventReader(name, trigger)
-        host = open_host(application)
-        runner = job_runner(application, Redelivery.SAME)
-        return _DirectEvents(application, runner, host, job_type, read, trigger.job, name)
+        host = LambdaJobHost(application)
+        host.start()
+        consumer = JobConsumer.for_direct_events(application)
+        return _DirectEvents(consumer, host, job_type, read, trigger.job, name)
 
 
 class _EventReader:
@@ -312,16 +333,14 @@ class _DirectEvents:
 
     def __init__(
         self,
-        application: Application,
-        runner: JobRunner,
-        host: LoopHost,
+        consumer: JobConsumer,
+        host: LambdaJobHost,
         job_type: type[Job[Any]],
         read: Read,
         label: str,
         function: str,
     ) -> None:
-        self._application = application
-        self._consumer = JobConsumer(application.job_settings, runner)
+        self._consumer = consumer
         self._host = host
         self._job_type = job_type
         self._read = read
@@ -365,4 +384,4 @@ class _DirectEvents:
         try:
             return self._read(event)
         except MalformedJobMessage as exc:
-            fail_in_span(self._application, exc, self._label)
+            self._host.fail_in_span(exc, self._label)

@@ -20,7 +20,9 @@ from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import Readable
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
+from loom.rest.autocrud import CrudOp
 from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
 from loom.testing.http_harness import HttpTestHarness
 from loom.testing.in_memory import InMemoryRepository
 from loom.testing.overrides import Override
@@ -186,6 +188,24 @@ class TestWithCustomFakeRepo:
 
         resp = client.get("/products/5")
         assert resp.json()["name"] == "from-fake"
+
+
+class TestGeneratedRouteWithCustomFakeRepo:
+    class ProductReadInterface(RestInterface[Product]):
+        prefix = "/products"
+        auto = True
+        include = (CrudOp.GET,)
+
+    class ProductReader:
+        async def get_by_id(self, obj_id: int, profile: str = "default") -> Product:
+            return make(Product, id=obj_id, name="from-fake")
+
+    def test_a_generated_route_accepts_a_duck_typed_repository(self) -> None:
+        harness = HttpTestHarness()
+        harness.inject_repo(Product, self.ProductReader())
+        client = harness.build_app(interfaces=[self.ProductReadInterface])
+
+        assert client.get("/products/5").json() == {"id": 5, "name": "from-fake"}
 
 
 # ---------------------------------------------------------------------------

@@ -12,11 +12,9 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import msgspec
 
-from loom.composition import LoopHost, Recipe
+from loom.composition import LoopHost
 from loom.connections.aws import AwsClients, aws_island
-from loom.core.checks import CheckScope
 from loom.core.config import ConfigError
-from loom.core.discovery.worker import resolve_worker_components
 from loom.core.job.config import JobSettings
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobEvent, JobKey
@@ -25,18 +23,14 @@ from loom.core.job.policy import Redelivery, RetryPolicy
 from loom.core.job.run import EnvelopeInvocation
 from loom.core.job.runner import JobRunner
 from loom.core.job.settlement import JobSettlement
-from loom.core.logger import LogRuntime
 from loom.core.observability.event import Scope
-from loom.core.stores import LAMBDA_PROFILE
 from loom.jobs.aws.queue import AbandonedMessage, SQSRecord
 from loom.jobs.aws.settlement import SQSJobSettlement
 from loom.jobs.aws.sqs import SQSConfig
 from loom.serverless.event import ServerlessEvent, ServerlessKey
 
 if TYPE_CHECKING:
-    from loom.composition import Application, Project
-    from loom.core.engine.compilable import Compilable
-    from loom.core.engine.execution_observer import ExecutionObserver
+    from loom.composition import Application
     from loom.core.job.job import Job
 
 _log = logging.getLogger(__name__)
@@ -47,51 +41,23 @@ Read = Callable[[Any], Sequence[tuple[JobEnvelope, str | None]]]
 """Reads a message body or an event into the jobs it runs, in order, each with its span id."""
 
 
-def jobs_recipe(
-    project: Project,
-    jobs: Sequence[type[Job[Any]]],
-    use_cases: Sequence[type[Compilable]],
-    execution_observer: ExecutionObserver | None,
-) -> tuple[Recipe, dict[str, type[Job[Any]]]]:
-    """The recipe of a function running jobs, with Lambda pool defaults, and the jobs by name.
+class LambdaJobHost(LoopHost):
+    """Serve job invocations and report decoding failures on the Lambda application's loop."""
 
-    AutoCRUD use cases for discovered models are not compiled. Agents are hosted for the
-    use cases, without their HTTP endpoints.
-    """
-    resolved = resolve_worker_components(project.discovered, jobs, use_cases)
-    if resolved.models:
-        _log.warning(ServerlessEvent.AUTOCRUD_IGNORED)
-    recipe = Recipe(
-        profile=LAMBDA_PROFILE,
-        discovered=project.discovered.with_changes(
-            models=tuple(dict.fromkeys(resolved.models)),
-            use_cases=cast(Any, resolved.compilables),
-            jobs=resolved.jobs,
-        ),
-        check_scope=CheckScope.without_rest(),
-        agents=True,
-        agent_endpoints=False,
-        log_runtime=LogRuntime.LAMBDA,
-        execution_observer=execution_observer,
-        connection_only=not resolved.models,
-    )
-    return recipe, {job_type.__qualname__: job_type for job_type in resolved.jobs}
+    def start(self) -> None:
+        """Open the application and log the selected job transport."""
+        super().start()
+        _log.info(
+            ServerlessEvent.JOB_TRANSPORT_SELECTED,
+            extra={
+                ServerlessKey.TRANSPORT: type(self._application.jobs.default_transport).__qualname__
+            },
+        )
 
-
-def open_host(application: Application) -> LoopHost:
-    """Open *application* at Init on a loop of its own, naming where dispatched jobs go.
-
-    Raises:
-        Exception: The failure to open the application, as itself.
-    """
-    service = application.jobs
-    host = LoopHost(application)
-    host.start()
-    _log.info(
-        ServerlessEvent.JOB_TRANSPORT_SELECTED,
-        extra={ServerlessKey.TRANSPORT: type(service.default_transport).__qualname__},
-    )
-    return host
+    def fail_in_span(self, error: Exception, name: str, **meta: Any) -> NoReturn:
+        """Raise the failure of a message or event that could not run its job."""
+        with self._application.observability.span(Scope.JOB, name, **meta):
+            raise error
 
 
 @dataclass(frozen=True)
@@ -100,6 +66,21 @@ class JobConsumer:
 
     settings: JobSettings
     runner: JobRunner
+
+    @classmethod
+    def for_direct_events(cls, application: Application) -> JobConsumer:
+        """Run direct-event jobs under the application's job settings."""
+        return cls(application.job_settings, cls._runner_for(application, Redelivery.SAME))
+
+    @staticmethod
+    def _runner_for(application: Application, redelivery: Redelivery) -> JobRunner:
+        """The runner of *application*'s jobs on a transport that redelivers as *redelivery*."""
+        kernel = application.kernel
+        return JobRunner(
+            EnvelopeInvocation(kernel.factory, kernel.executor, application.observability),
+            redelivery=redelivery,
+            execution_observer=kernel.execution_observer,
+        )
 
     async def run_envelope(
         self,
@@ -180,7 +161,7 @@ class QueueConsumer(JobConsumer):
             )
         return cls(
             settings,
-            job_runner(application, redelivery),
+            cls._runner_for(application, redelivery),
             queue.unknown_job_policy(),
             settlement,
         )
@@ -201,19 +182,3 @@ def run_timeout(job_timeout: int | None, context: Any) -> float | None:
     if job_timeout is not None:
         limits.append(float(job_timeout))
     return min(limits) if limits else None
-
-
-def job_runner(application: Application, redelivery: Redelivery) -> JobRunner:
-    """The runner of *application*'s jobs on a transport that redelivers as *redelivery*."""
-    kernel = application.kernel
-    return JobRunner(
-        EnvelopeInvocation(kernel.factory, kernel.executor, application.observability),
-        redelivery=redelivery,
-        execution_observer=kernel.execution_observer,
-    )
-
-
-def fail_in_span(application: Application, error: Exception, name: str, **meta: Any) -> NoReturn:
-    """Raise *error* inside a failed job span, as a message or event that never ran its job."""
-    with application.observability.span(Scope.JOB, name, **meta):
-        raise error

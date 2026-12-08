@@ -77,6 +77,30 @@ class AppComponents:
             return BaseModel
         return next((kind for kind in _KINDS if issubclass(candidate, kind)), None)
 
+    def with_additional_use_cases(
+        self, use_cases: Iterable[type[UseCase[Any, Any, Any]]]
+    ) -> AppComponents:
+        """Return these components plus the use cases they lack, first seen first."""
+        known = set(self.use_cases)
+        new_use_cases = tuple(
+            use_case for use_case in dict.fromkeys(use_cases) if use_case not in known
+        )
+        return self.with_changes(use_cases=(*self.use_cases, *new_use_cases))
+
+    def with_new_use_cases_and_models(
+        self, use_cases: Iterable[type[UseCase[Any, Any, Any]]]
+    ) -> AppComponents:
+        """Add missing use cases and each new use case's persistible main model."""
+        extended = self.with_additional_use_cases(use_cases)
+        added_models: dict[type[BaseModel], None] = {}
+        known_models = set(self.models)
+        for use_case in extended.use_cases[len(self.use_cases) :]:
+            model = use_case.main_repo_model()
+            persistible = ModelDeclaration(model).persistible_model if model is not None else None
+            if persistible is not None and persistible not in known_models:
+                added_models.setdefault(persistible)
+        return extended.with_changes(models=(*self.models, *added_models))
+
     def with_changes(self, **changes: Any) -> AppComponents:
         """Return a copy with some fields replaced.
 

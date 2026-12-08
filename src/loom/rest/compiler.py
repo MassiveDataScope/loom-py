@@ -79,7 +79,7 @@ class RouteKey(NamedTuple):
     @classmethod
     def from_route(cls, interface: type[RestInterface[Any]], route: RestRoute) -> RouteKey:
         """Build the key from a route declaration and its interface prefix."""
-        method = route.method.upper()
+        method = (route.method or "").upper()
         prefix = interface.prefix.rstrip("/")
         path = f"{prefix}{route.path}" if route.path else prefix or "/"
         return cls(method, path)
@@ -186,6 +186,11 @@ class RouteSources:
         )
         return published
 
+    @functools.cached_property
+    def disable_targets(self) -> frozenset[RouteKey]:
+        """Canonical keys named by the Python route disables."""
+        return frozenset(RouteKey(method.upper(), path) for method, path in self.disabled)
+
     def disabled_keys(self) -> frozenset[RouteKey]:
         """Return the disabled keys after checking all Python route declarations.
 
@@ -194,7 +199,7 @@ class RouteSources:
         """
         if not self.disabled:
             return frozenset()
-        targets = frozenset(RouteKey(method.upper(), path) for method, path in self.disabled)
+        targets = self.disable_targets
         declared = {
             RouteKey.from_route(interface, route)
             for interface in (*self.python, *self.unserved)
@@ -710,9 +715,10 @@ class RestInterfaceCompiler:
         """
         seen: dict[RouteKey, _SeenRoute] = {}
 
-        compiled = self._compile_many(sources.python)
-        disabled = sources.disabled_keys()
-        python_routes = [route for route in compiled if route.key not in disabled]
+        targets = sources.disable_targets
+        compiled = self._compile_many(sources.python, targets)
+        sources.disabled_keys()
+        python_routes = [route for route in compiled if route.key not in targets]
         self._track_routes(python_routes, _RouteOrigin.PYTHON, seen)
 
         config_routes = self._compile_many(sources.config)
@@ -720,11 +726,18 @@ class RestInterfaceCompiler:
 
         return [*python_routes, *config_routes]
 
-    def _compile_many(self, interfaces: Sequence[type[RestInterface[Any]]]) -> list[CompiledRoute]:
-        """Compile every interface in declaration order, without collision tracking."""
+    def _compile_many(
+        self,
+        interfaces: Sequence[type[RestInterface[Any]]],
+        disabled: frozenset[RouteKey] = frozenset(),
+    ) -> list[CompiledRoute]:
+        """Compile served routes in declaration order, without collision tracking."""
         compiled: list[CompiledRoute] = []
         for interface in interfaces:
-            compiled.extend(self.compile(interface))
+            routes = (
+                self._compile_fresh(interface, disabled) if disabled else self.compile(interface)
+            )
+            compiled.extend(routes)
         return compiled
 
     def _track_routes(
@@ -747,7 +760,9 @@ class RestInterfaceCompiler:
                 raise InterfaceCompilationError(seen[key].collision_message(key, incoming))
             seen[key] = incoming
 
-    def _compile_fresh(self, interface: type[RestInterface[Any]]) -> list[CompiledRoute]:
+    def _compile_fresh(
+        self, interface: type[RestInterface[Any]], disabled: frozenset[RouteKey] = frozenset()
+    ) -> list[CompiledRoute]:
         iface_name = interface.__qualname__
 
         self._validate_interface(interface)
@@ -756,18 +771,23 @@ class RestInterfaceCompiler:
         compiled: list[CompiledRoute] = []
 
         for route in interface.routes:
-            plan, result_type, created_type = self._validate_route(iface_name, route)
-
-            key = (route.method.upper(), route.path)
+            mounted = RouteKey.from_route(interface, route)
+            lacks_disabled_plan = (
+                mounted in disabled and self._uc_compiler.get_plan(route.use_case) is None
+            )
+            validated = None if lacks_disabled_plan else self._validate_route(iface_name, route)
+            key = (mounted.method, route.path)
             if key in seen:
                 raise InterfaceCompilationError(
                     f"{iface_name}: duplicate route "
-                    f"({route.method.upper()}, {route.path!r}).  "
+                    f"({mounted.method}, {route.path!r}).  "
                     "Each (method, path) pair must be unique within a RestInterface."
                 )
             seen[key] = route
 
-            mounted = RouteKey.from_route(interface, route)
+            if validated is None:
+                continue
+            plan, result_type, created_type = validated
             where = f"{iface_name}: route ({mounted.method}, {route.path!r})"
             takes_query_spec = any(
                 Annotation(pb.annotation).admits(QuerySpec) for pb in plan.param_bindings

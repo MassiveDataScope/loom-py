@@ -29,15 +29,14 @@ from loom.core.log_names import LogField
 from loom.jobs.aws.queue import SQSRecord
 from loom.serverless.aws.lambda_._jobs import (
     TIMEOUT_SAFETY_MARGIN_MS,
+    LambdaJobHost,
     QueueConsumer,
     Read,
-    fail_in_span,
     remaining_ms,
 )
 from loom.serverless.event import ServerlessEvent, ServerlessKey
 
 if TYPE_CHECKING:
-    from loom.composition import Application, LoopHost
     from loom.core.job.job import Job
 
 _log = logging.getLogger(__name__)
@@ -77,7 +76,6 @@ class SQSBatch:
     failure on a FIFO queue) is reported without settling, as it is not an attempt.
 
     Args:
-        application: The composed, open application.
         jobs: The jobs by the name an envelope gives them.
         host: Runs the batch's jobs on the application's loop.
         consumer: The policies its jobs run under, and what settles their messages.
@@ -86,13 +84,11 @@ class SQSBatch:
 
     def __init__(
         self,
-        application: Application,
         jobs: Mapping[str, type[Job[Any]]],
-        host: LoopHost,
+        host: LambdaJobHost,
         consumer: QueueConsumer,
         source: QueueSource = _JOB_ENVELOPES,
     ) -> None:
-        self._application = application
         self._jobs = jobs
         self._host = host
         self._consumer = consumer
@@ -190,7 +186,7 @@ class SQSBatch:
     def _fail_in_span(
         self, error: Exception, name: str, record: SQSRecord, **meta: Any
     ) -> NoReturn:
-        fail_in_span(self._application, error, name, id=record.message_id or None, **meta)
+        self._host.fail_in_span(error, name, id=record.message_id or None, **meta)
 
     def _log_outcome(self, record: SQSRecord, outcome: JobOutcome) -> None:
         job = self._source.label or _job_label(record.body)

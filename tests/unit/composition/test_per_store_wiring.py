@@ -416,7 +416,10 @@ class TestPerStoreWiring:
         project = _rest_project(stores, monkeypatch)
         adapter = FastAPIRuntime()
 
-        with pytest.raises(RuntimeError, match=r"stores\.ledger\.backend 'none' serves no"):
+        with pytest.raises(
+            ConfigError,
+            match="AcmeLedgerStoreEntry belongs to store 'ledger', a connection-only none store",
+        ):
             project.compose(adapter)
 
     async def test_a_job_without_a_main_model_writes_to_the_store_it_declares(

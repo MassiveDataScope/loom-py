@@ -4,24 +4,32 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+from collections.abc import Callable
+from operator import attrgetter
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+from celery.signals import worker_init
+from fastapi.testclient import TestClient
 
-import loom.celery._discovery as discovery
 import loom.celery.bootstrap as boot
 import loom.celery.runtime as adapter
 from loom.celery.bootstrap import WorkerBootstrapResult
 from loom.celery.config import CeleryRuntimeConfig
 from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX
-from loom.core.config import ConfigContext
+from loom.composition import Project
+from loom.core.bootstrap import BootstrapError
 from loom.core.discovery.base import AppComponents
-from loom.core.discovery.worker import DiscoveryEvent, DuplicateJobName
+from loom.core.discovery.worker import DiscoveryEvent, DuplicateJobName, WorkerComponents
+from loom.core.errors import InvalidUse
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
-from loom.core.use_case.registry import UseCaseRegistry
+from loom.core.use_case.invoker import ApplicationInvoker
+from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.testing import make
+from tests.unit.celery_bootstrap.conftest import WorkerInterfaces
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -45,30 +53,6 @@ class _DiscoveredModel(BaseModel):
     name: str = ColumnField(length=120)
 
 
-def _make_config(extra: dict[str, Any] | None = None) -> ConfigContext:
-    """Build a minimal configuration for bootstrap_worker tests."""
-    base = {
-        "app": {"name": "worker"},
-        "celery": {
-            "broker_url": "memory://",
-            "result_backend": "cache+memory://",
-            "task_always_eager": True,
-        },
-        "stores": {
-            "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///test.db"},
-            "settings": {"cursors": {"signing": "ephemeral"}},
-        },
-    }
-    if extra:
-        base.update(extra)
-    return ConfigContext.from_dict(base)
-
-
-# ---------------------------------------------------------------------------
-# Duplicate job names
-# ---------------------------------------------------------------------------
-
-
 class TestDuplicateJobQualnames:
     def test_celery_discovery_rejects_duplicate_job_qualnames(self) -> None:
         def make_job() -> type[Job[None]]:
@@ -79,10 +63,10 @@ class TestDuplicateJobQualnames:
             return Duplicate
 
         jobs = [make_job(), make_job()]
-        discovered = AppComponents(models=(), use_cases=())
+        discovered = make(AppComponents, models=(), use_cases=())
 
         with pytest.raises(DuplicateJobName):
-            discovery._resolve_compilables_and_jobs(discovered, jobs, [])
+            WorkerComponents.resolve_worker_components(discovered, jobs, [])
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +154,11 @@ class TestBootstrapWorkerTaskRegistration:
         result = self._run(tmp_path)
         assert result.celery_app.conf.task_always_eager is True
 
-    def test_builds_process_bridge_from_yaml(self, tmp_path: Any) -> None:
+    def test_builds_process_bridge_from_yaml(
+        self,
+        tmp_path: Any,
+        bridge_runtime: tuple[type[adapter.CeleryRuntime], list[CeleryRuntimeConfig]],
+    ) -> None:
         import yaml
 
         runtime_cfg: dict[str, object] = {
@@ -191,14 +179,12 @@ class TestBootstrapWorkerTaskRegistration:
         config_path = tmp_path / "worker_with_runtime.yaml"
         config_path.write_text(yaml.dump(cfg))
 
-        with patch.object(
-            adapter, "_build_process_bridge", wraps=adapter._build_process_bridge
-        ) as spy:
-            boot.bootstrap_worker(str(config_path), jobs=[_SyncJob])
+        runtime_type, settings = bridge_runtime
+        project = Project.load(str(config_path))
+        project.serve(runtime_type(jobs=[_SyncJob]))
 
-        call = spy.call_args
-        assert call is not None
-        runtime = call.args[0]
+        assert len(settings) == 1
+        runtime = settings[0]
         assert isinstance(runtime, CeleryRuntimeConfig)
         assert runtime.backend == "trio"
         assert runtime.use_uvloop is True
@@ -231,7 +217,7 @@ class TestBootstrapWorkerTaskRegistration:
         config_path = tmp_path / "worker_no_db.yaml"
         config_path.write_text(yaml.dump(cfg))
 
-        with patch.object(adapter, "_connect_lifecycle_signals") as mock_signals:
+        with patch.object(worker_init, "connect", wraps=worker_init.connect) as mock_signals:
             result = boot.bootstrap_worker(str(config_path), jobs=[_SyncJob])
 
         assert isinstance(result, WorkerBootstrapResult)
@@ -297,23 +283,6 @@ class TestBootstrapWorkerTaskRegistration:
         finally:
             reset_registry(naming_convention=None)
 
-    def test_modules_discovery_includes_autocrud_use_cases_for_models(self, tmp_path: Any) -> None:
-        cfg = {"app": {"packages": ["acme_worker_fixture"]}}
-        result = self._run(tmp_path, extra_cfg=cfg, jobs=None)
-        registry = result.container.resolve(UseCaseRegistry)
-        expected_keys = {
-            "__discovered_model:create",
-            "__discovered_model:get",
-            "__discovered_model:list",
-        }
-        assert expected_keys.issubset(set(registry.keys()))
-
-    def test_autocrud_use_cases_cover_the_five_operations_without_persistence(self) -> None:
-        """Workers derive every operation from the model alone; no backend gates them."""
-        use_cases = discovery._autocrud_use_cases_from_models((_DiscoveredModel,))
-
-        assert len(use_cases) == 5
-
     def test_registers_repo_mapping_for_discovered_models(self, tmp_path: Any) -> None:
         cfg = {"app": {"packages": ["acme_worker_fixture"]}}
         result = self._run(tmp_path, extra_cfg=cfg, jobs=None)
@@ -328,3 +297,81 @@ class TestBootstrapWorkerTaskRegistration:
 
         assert DiscoveryEvent.NO_JOBS_DISCOVERED in caplog.text
         assert JobEnvelope.wire_name_for(_SyncJob) not in result.celery_app.tasks
+
+
+class TestWorkerInterfaces:
+    def test_http_honors_the_disable_but_worker_refuses_the_contract(
+        self, worker_interfaces: WorkerInterfaces
+    ) -> None:
+        project = worker_interfaces.project(worker_interfaces.full, worker_interfaces.record)
+        runtime = FastAPIRuntime()
+        client = TestClient(runtime.mount(project.compose(runtime)))
+
+        assert client.get("/records/").status_code == 405
+
+        with pytest.raises(
+            BootstrapError,
+            match=(
+                r"main_repo: Listable\[worker_interfaces\.<locals>\.Record\] "
+                r"is not served by the repository of worker_interfaces\.<locals>\.Record"
+            ),
+        ):
+            project.compose(adapter.CeleryRuntime(interfaces=(worker_interfaces.full,)))
+
+    @pytest.mark.parametrize(
+        ("interface_name", "key", "params", "label_of"),
+        [
+            ("read", "record:get", {"id": 12, "profile": "default"}, attrgetter("name")),
+            ("written", "record-label", {}, str),
+        ],
+        ids=("generated", "written"),
+    )
+    async def test_interface_route_runs_by_key_with_its_added_model(
+        self,
+        worker_interfaces: WorkerInterfaces,
+        interface_name: str,
+        key: str,
+        params: dict[str, Any],
+        label_of: Callable[[Any], str],
+    ) -> None:
+        worker_interfaces.register_repository()
+        project = worker_interfaces.project()
+        runtime = adapter.CeleryRuntime(interfaces=(getattr(worker_interfaces, interface_name),))
+        application = project.compose(runtime)
+        invoker = application.kernel.container.resolve(ApplicationInvoker)
+
+        async with application.running(check=False):
+            result = await invoker.invoke_name(key, params=params)
+
+        assert label_of(result) == "Sample"
+
+    def test_a_discovered_use_case_brings_no_model(
+        self, worker_interfaces: WorkerInterfaces
+    ) -> None:
+        project = worker_interfaces.project(worker_interfaces.label)
+        runtime = adapter.CeleryRuntime(interfaces=(worker_interfaces.written,))
+
+        assert runtime.recipe(project).discovered.models == ()
+
+    def test_an_unscanned_model_requires_a_registered_repository(
+        self, worker_interfaces: WorkerInterfaces
+    ) -> None:
+        project = worker_interfaces.project()
+        runtime = adapter.CeleryRuntime(interfaces=(worker_interfaces.read,))
+
+        with pytest.raises(
+            InvalidUse,
+            match=r"RecordReads reaches Record, which app\.packages does not scan and no "
+            r"repository_for registers\. Add its package to app\.packages so its repository "
+            r"is registered\.",
+        ):
+            project.compose(runtime)
+
+    def test_a_discovered_model_without_an_interface_has_no_crud_keys(
+        self, worker_interfaces: WorkerInterfaces
+    ) -> None:
+        project = worker_interfaces.project(worker_interfaces.record)
+
+        application = project.compose(adapter.CeleryRuntime())
+
+        assert not application.kernel.registry.has("record:list")

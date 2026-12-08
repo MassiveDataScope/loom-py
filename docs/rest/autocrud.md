@@ -54,6 +54,12 @@ class ProductInterface(RestInterface[Product]):
 
 Valid values: `"get"`, `"list"`, `"create"`, `"update"`, `"delete"`.
 
+Each generated use case declares its repository capability. Strict startup
+fails if the model's repository cannot serve an operation. For example, on
+DynamoDB use `include = ("get", "create", "update", "delete")` or disable the
+Python HTTP list route in `app.rest.disable_routes`. Celery workers read the
+explicit interface's `include`.
+
 ## Filter and sort list routes
 
 A list route filters and sorts only on the columns it declares `filterable`

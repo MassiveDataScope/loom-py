@@ -36,7 +36,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol
 
 from billiard import get_all_start_methods, set_start_method  # type: ignore[import-untyped]
 from celery import Celery  # type: ignore[import-untyped]
@@ -50,10 +50,6 @@ from celery.signals import (  # type: ignore[import-untyped]
     worker_shutdown,
 )
 
-from loom.celery._discovery import (
-    _emit_worker_init_graph,
-    _resolve_compilables_and_jobs,
-)
 from loom.celery.config import CeleryConfig, CeleryRuntimeConfig, create_celery_app
 from loom.celery.event import CeleryEvent
 from loom.celery.runner import (
@@ -73,20 +69,23 @@ from loom.composition import (
 from loom.core.async_bridge import build_backend_options
 from loom.core.checks import CheckScope
 from loom.core.config import ConfigError, ConfigSection
-from loom.core.discovery.worker import (
-    WorkerComponents,
-)
+from loom.core.discovery.base import AppComponents
+from loom.core.discovery.worker import WorkerComponents
 from loom.core.engine.compilable import Compilable
+from loom.core.errors import InvalidUse
 from loom.core.job.callback import CallbackOutcome
 from loom.core.job.event import JobEvent, JobKey
+from loom.core.log_names import LogField
 from loom.core.logger import LogRuntime
 from loom.core.runner import shutdown_runner
 from loom.core.stores import WORKER_PROFILE
+from loom.core.stores.repository.registry import get_repository_registration
 
 if TYPE_CHECKING:
     from loom.core.engine.execution_observer import ExecutionObserver
     from loom.core.job.job import Job
     from loom.core.job.service import JobService
+    from loom.rest.model import RestInterface
 
 _log = logging.getLogger(__name__)
 
@@ -111,18 +110,6 @@ class _ProcessBridgeProtocol(Protocol):
     def run(self, coro: Any, *, eager_fallback: bool) -> Any: ...
 
     def shutdown(self) -> None: ...
-
-
-def _build_process_bridge(
-    runtime_cfg: CeleryRuntimeConfig, jobs: JobService
-) -> _CeleryProcessBridge:
-    """Build the per-process bridge used by Celery worker tasks, waiting eagerly on *jobs*."""
-    return _CeleryProcessBridge(
-        backend=runtime_cfg.backend,
-        backend_options=build_backend_options(runtime_cfg.backend, runtime_cfg.use_uvloop),
-        shutdown_timeout_ms=runtime_cfg.shutdown_timeout_ms,
-        jobs=jobs,
-    )
 
 
 def _is_prefork(worker: Any) -> bool:
@@ -246,69 +233,34 @@ class _WorkerLifecycle:
         stack = AsyncExitStack()
         return partial(stack.enter_async_context, running), stack.aclose
 
+    def connect_signals(self) -> None:
+        """Connect the Celery worker signals to this lifecycle.
 
-def _connect_lifecycle_signals(lifecycle: _WorkerLifecycle) -> None:
-    """Connect the Celery worker signals to *lifecycle*.
+        Each handler carries a ``dispatch_uid``, so composing a worker again (in
+        integration tests, say) replaces the previous handlers instead of
+        accumulating them: only the latest application is checked, opened and
+        closed.
+        """
 
-    Each handler carries a ``dispatch_uid``, so composing a worker again (in
-    integration tests, say) replaces the previous handlers instead of
-    accumulating them: only the latest application is checked, opened and
-    closed.
-    """
+        def _on_worker_init(sender: Any = None, **kwargs: Any) -> None:
+            self.on_worker_init(sender)
 
-    def _on_worker_init(sender: Any = None, **kwargs: Any) -> None:
-        lifecycle.on_worker_init(sender)
+        def _on_process_init(**kwargs: Any) -> None:
+            self.on_process_init()
 
-    def _on_process_init(**kwargs: Any) -> None:
-        lifecycle.on_process_init()
+        def _on_shutdown(**kwargs: Any) -> None:
+            self.close()
 
-    def _on_shutdown(**kwargs: Any) -> None:
-        lifecycle.close()
-
-    handlers = {
-        worker_init: _on_worker_init,
-        worker_process_init: _on_process_init,
-        worker_process_shutdown: _on_shutdown,
-        worker_shutdown: _on_shutdown,
-    }
-    for signal, handler in handlers.items():
-        uid = _SIGNAL_UIDS[signal]
-        signal.disconnect(dispatch_uid=uid)
-        signal.connect(handler, weak=False, dispatch_uid=uid)
-
-
-def _register_tasks(
-    celery_app: Celery,
-    declared: _Declared,
-    application: Application,
-    process_bridge: _CeleryProcessBridge,
-) -> None:
-    """Register one task per job and one per callback class and outcome."""
-    kernel, observability = application.kernel, application.observability
-    if declared.jobs:
-        policies = application.job_settings.describe_retries(REDELIVERY, declared.jobs)
-        _log.info(JobEvent.RETRY_POLICIES_DESCRIBED, extra={JobKey.RETRY_POLICIES: policies})
-    for job_type in declared.jobs:
-        _make_job_task(
-            celery_app,
-            job_type,
-            kernel.factory,
-            kernel.executor,
-            process_bridge,
-            kernel.execution_observer,
-            observability=observability,
-            settings=application.job_settings,
-        )
-    for callback_type in application.discovered.callbacks:
-        for outcome in CallbackOutcome:
-            _make_callback_task(
-                celery_app,
-                callback_type,
-                outcome,
-                kernel.factory,
-                process_bridge,
-                observability=observability,
-            )
+        handlers = {
+            worker_init: _on_worker_init,
+            worker_process_init: _on_process_init,
+            worker_process_shutdown: _on_shutdown,
+            worker_shutdown: _on_shutdown,
+        }
+        for signal, handler in handlers.items():
+            uid = _SIGNAL_UIDS[signal]
+            signal.disconnect(dispatch_uid=uid)
+            signal.connect(handler, weak=False, dispatch_uid=uid)
 
 
 @dataclass(frozen=True)
@@ -341,7 +293,7 @@ class CeleryRuntime:
         *,
         jobs: Sequence[type[Job[Any]]] = (),
         use_cases: Sequence[type[Compilable]] = (),
-        interfaces: Sequence[type[Any]] = (),
+        interfaces: Sequence[type[RestInterface[Any]]] = (),
         execution_observer: ExecutionObserver | None = None,
     ) -> None:
         self._jobs = tuple(jobs)
@@ -367,40 +319,90 @@ class CeleryRuntime:
             )
         ctx = project.config
         celery_cfg = ctx.section(ConfigSection.CELERY, CeleryConfig)
-        resolved = _resolve_compilables_and_jobs(project.discovered, self._jobs, self._use_cases)
-        compilables = tuple(
-            dict.fromkeys(
-                (
-                    *resolved.compilables,
-                    *(
-                        route.use_case
-                        for interface in self._interfaces
-                        for route in interface.routes
-                    ),
-                )
-            )
+        discovered = project.discovered
+        resolved = WorkerComponents.resolve_worker_components(
+            discovered, self._jobs, self._use_cases
         )
-        resolved = WorkerComponents(
-            compilables=compilables,
-            jobs=resolved.jobs,
-            models=tuple(dict.fromkeys(resolved.models)),
+        components = discovered.with_changes(use_cases=resolved.compilables, jobs=resolved.jobs)
+        for interface in self._interfaces:
+            components = self._with_interface(components, interface)
+        _log.info(
+            CeleryEvent.WORKER_GRAPH_INITIALIZED,
+            extra={LogField.USE_CASE_COUNT: len(components.use_cases) - len(components.jobs)},
         )
-        _emit_worker_init_graph(resolved)
 
         self._declared = _Declared(celery=celery_cfg, jobs=resolved.jobs)
         return Recipe(
             profile=WORKER_PROFILE,
-            discovered=project.discovered.with_changes(
-                models=resolved.models,
-                use_cases=cast(Any, resolved.compilables),
-                jobs=resolved.jobs,
-            ),
+            discovered=components,
             check_scope=CheckScope.without_rest(),
             agents=False,
             log_runtime=LogRuntime.CELERY,
             execution_observer=self._execution_observer,
-            connection_only=not resolved.models,
+            connection_only=not components.models,
         )
+
+    def _with_interface(
+        self, components: AppComponents, interface: type[RestInterface[Any]]
+    ) -> AppComponents:
+        """Add an interface and require registrations for the models it brings."""
+        extended = components.with_new_use_cases_and_models(
+            route.use_case for route in interface.routes
+        )
+        for model in extended.models[len(components.models) :]:
+            if get_repository_registration(model) is None:
+                raise InvalidUse(
+                    f"{interface.__name__} reaches {model.__name__}, which app.packages does not "
+                    "scan and no repository_for registers. "
+                    "Add its package to app.packages so its repository is registered."
+                )
+        return extended
+
+    @staticmethod
+    def _build_process_bridge(
+        runtime_cfg: CeleryRuntimeConfig, jobs: JobService
+    ) -> _CeleryProcessBridge:
+        """Build the per-process bridge used by Celery worker tasks, waiting eagerly on *jobs*."""
+        return _CeleryProcessBridge(
+            backend=runtime_cfg.backend,
+            backend_options=build_backend_options(runtime_cfg.backend, runtime_cfg.use_uvloop),
+            shutdown_timeout_ms=runtime_cfg.shutdown_timeout_ms,
+            jobs=jobs,
+        )
+
+    @staticmethod
+    def _register_tasks(
+        celery_app: Celery,
+        declared: _Declared,
+        application: Application,
+        process_bridge: _CeleryProcessBridge,
+    ) -> None:
+        """Register one task per job and one per callback class and outcome."""
+        kernel, observability = application.kernel, application.observability
+        if declared.jobs:
+            policies = application.job_settings.describe_retries(REDELIVERY, declared.jobs)
+            _log.info(JobEvent.RETRY_POLICIES_DESCRIBED, extra={JobKey.RETRY_POLICIES: policies})
+        for job_type in declared.jobs:
+            _make_job_task(
+                celery_app,
+                job_type,
+                kernel.factory,
+                kernel.executor,
+                process_bridge,
+                kernel.execution_observer,
+                observability=observability,
+                settings=application.job_settings,
+            )
+        for callback_type in application.discovered.callbacks:
+            for outcome in CallbackOutcome:
+                _make_callback_task(
+                    celery_app,
+                    callback_type,
+                    outcome,
+                    kernel.factory,
+                    process_bridge,
+                    observability=observability,
+                )
 
     def mount(self, application: Application) -> Celery:
         """Register the tasks and connect the lifecycle signals.
@@ -414,10 +416,10 @@ class CeleryRuntime:
             )
         declared = self._declared
 
-        process_bridge = _build_process_bridge(declared.celery.runtime, application.jobs)
+        process_bridge = self._build_process_bridge(declared.celery.runtime, application.jobs)
         celery_app = create_celery_app(declared.celery)
-        _register_tasks(celery_app, declared, application, process_bridge)
-        _connect_lifecycle_signals(_WorkerLifecycle(application, process_bridge))
+        self._register_tasks(celery_app, declared, application, process_bridge)
+        _WorkerLifecycle(application, process_bridge).connect_signals()
         return celery_app
 
 

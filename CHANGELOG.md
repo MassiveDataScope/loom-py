@@ -5,6 +5,25 @@
 - **REST:** Import `RestRoutes` and `InterfaceSelector` from `loom.rest.discovery`.
   HTTP deployment manifests can build their route keys without FastAPI.
   Use `HttpFunction.from_config` to read a Lambda HTTP function's configuration.
+- **Generated CRUD:** Strict startup refuses an operation its model's own
+  repository cannot serve and names the missing contract. Use an explicit
+  `include`, disable a Python HTTP route, or provide a repository that serves
+  the contract. This also applies to routes written with `GeneratedCrud.routes()`.
+  HTTP route use cases enter composition through served routes or package discovery.
+  Route discovery validates disable targets before store composition. Compilation
+  checks plan-dependent route options wherever the use case has a kernel plan.
+  The Lambda deploy manifest lists declared routes without checking repository
+  capabilities. Compose the selected function to verify that its store serves them.
+  `GeneratedCrud.use_cases()` returns a read-only mapping. Use the use-case key
+  when inspecting a generated operation. The backend pruning helpers were removed.
+- **Celery:** Pass `interfaces=` to serve their generated keys, for example
+  `order:list`. Workers also serve independently discovered and explicit use
+  cases. Workers require a `repository_for` registration for a model brought
+  in by a new interface use case outside `app.packages`. Use the interface's
+  `include` to choose operations for a worker.
+- **Hand-wired repositories:** Generated CRUD requires capability aliases.
+  Migrate from `container.register_repo` alone to
+  `RepositoryBindingSpec.serving(RepositoryRegistration(model=M, repository_type=R)).bind(container, provider)`.
 - **Dependency injection:** A standard main-repository contract must be an alias
   of the model's mapped repository. Strict startup and `UseCaseFactory.verify()`
   refuse missing or independently bound capabilities with

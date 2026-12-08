@@ -16,7 +16,6 @@ from loom.core.job.job import Job
 from loom.core.job.service import JobService
 from loom.rest.compiler import RouteSources
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from loom.serverless.aws.lambda_._jobs import jobs_recipe
 from loom.testing.http_harness import _HarnessRuntime
 from tests.helpers import acme_callbacks, acme_installers, acme_unbound_callbacks
 from tests.helpers.composition import composition_project
@@ -49,7 +48,7 @@ RECIPES = pytest.mark.parametrize(
     [
         pytest.param(lambda project: CeleryRuntime(jobs=[_AcmeJob]).recipe(project), id="celery"),
         pytest.param(
-            lambda project: jobs_recipe(project, [_AcmeJob], [], None)[0], id="lambda-jobs"
+            lambda project: LambdaRuntime(jobs=[_AcmeJob]).recipe(project), id="lambda-jobs"
         ),
         pytest.param(
             lambda project: _HarnessRuntime(RouteSources(), overrides=()).recipe(project),

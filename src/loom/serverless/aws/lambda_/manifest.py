@@ -67,8 +67,9 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
     def from_project(cls, project: Project, function: str | None = None) -> DeployManifest:
         """The manifest of every function of ``lambda.functions``, or of *function* alone.
 
-        HTTP functions discover the application's code and list their routes as
-        startup composes them.
+        HTTP functions discover the application's code and list the routes
+        selected by their trigger and HTTP configuration. Repository contracts
+        are checked when the function starts.
 
         Args:
             project: The configuration as written, from ``CheckedProject.project``;
@@ -79,8 +80,8 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
             ConfigError: When ``lambda.handler`` is missing or malformed, no
                 function is declared, a function or a placeholder cannot be
                 named, a section the functions read is misdeclared, an event
-                trigger names a job startup would refuse, or an HTTP function
-                would not compose at startup.
+                trigger names a job startup would refuse, or an HTTP route
+                declaration is invalid.
         """
         ctx = project.config
         declared = declared_lambda(ctx)

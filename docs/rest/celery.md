@@ -956,8 +956,16 @@ result = bootstrap_worker(
 )
 ```
 
-`interfaces=` and `use_cases=` can be combined. Both are additive on top of any
-discovered compilables — they never disable discovery.
+`interfaces=` and `use_cases=` supplement the use cases found in
+`app.packages`. Pass an interface to register its generated CRUD keys, such
+as `product:list`. Every generated operation must be supported by its
+repository at startup. Use the interface's `include` to select operations
+for the worker. HTTP route disables apply to the HTTP composition.
+
+A new interface use case also brings its persistible main model. A model
+that the package scan did not find needs an imported `repository_for`
+registration. Add the defining package to `app.packages` if startup reports
+a missing registration.
 
 ### Secrets in YAML (`resolvers=`)
 

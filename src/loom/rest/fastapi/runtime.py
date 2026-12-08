@@ -317,10 +317,10 @@ class RestDeclaration:
         auth_section: str | None = None,
         select_interfaces: discovery.InterfaceSelector | None = None,
     ) -> tuple[Recipe, RestDeclaration]:
-        """Validate ``app.rest``, discover, add the YAML routes and prune the CRUD ones.
+        """Validate ``app.rest`` and discover the served routes and their use cases.
 
         The one composition of every HTTP runtime, so the configuration, the
-        authentication, discovery and the CRUD gating have one source of truth.
+        authentication and route discovery have one source of truth.
 
         Args:
             project: What the entry point composes from.
@@ -341,8 +341,8 @@ class RestDeclaration:
                 endpoint is misdeclared; before any discovery.
             RestInterfaceConfigError: When a YAML interface or disabled route
                 is malformed.
-            RuntimeError: When discovery finds nothing to serve, or a CRUD
-                route cannot be served by the backend.
+            InvalidUse: When discovery finds nothing to serve or a generated
+                interface's model is undiscovered.
         """
         ctx = project.config
         rest_cfg = _RestConfig.from_context(ctx)
@@ -404,15 +404,15 @@ class FastAPIRuntime:
         self._declared: RestDeclaration | None = None
 
     def recipe(self, project: Project) -> Recipe:
-        """Validate ``app.rest``, discover, add the YAML routes and prune the CRUD ones.
+        """Validate ``app.rest`` and discover the served routes and their use cases.
 
         Raises:
             ConfigError: When ``app.rest``, the authentication or an SQL
                 endpoint is misdeclared; before any discovery.
             RestInterfaceConfigError: When a YAML interface or disabled route
                 is malformed.
-            RuntimeError: When discovery finds nothing to serve, or a CRUD
-                route cannot be served by the backend.
+            InvalidUse: When discovery finds nothing to serve or a generated
+                interface's model is undiscovered.
             CompositionStateError: When this instance already composed an
                 application.
         """

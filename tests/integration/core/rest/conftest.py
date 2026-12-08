@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Protocol
 
@@ -10,20 +11,26 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
-from loom.composition import Project
+from loom.composition import Project, Recipe
 from loom.core.config import ConfigContext
+from loom.core.di.container import LoomContainer
 from loom.core.observability.observability import Observability
 from loom.core.observability.protocol import LifecycleObserver
 from loom.core.stores.catalog import DEFAULT_STORE, store_binding
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec
-from loom.core.stores.repository.registration import RepositoryRegistrationModule
+from loom.core.stores.repository.cursor import register_cursor_codec
+from loom.core.stores.repository.registration import (
+    RepositoryBindingSpec,
+    RepositoryRegistration,
+    RepositoryRegistrationModule,
+)
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.model import RestInterface, RestRoute
 from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.schema import reset_registry
+from loom.stores.sqlalchemy.schema import compile_all, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import HttpTestHarness, make
 from tests.helpers.composition import WithOverrides, composition_project
@@ -74,10 +81,32 @@ async def auto_product_client(
     request: pytest.FixtureRequest,
 ) -> AsyncIterator[AsyncClient]:
     """Serve auto CRUD against a schema managed for this fixture's lifetime."""
+
+    project = sqlite_rest_project(getattr(request, "param", "ephemeral"))
+    codec = CursorCodec.from_context(project.config)
+
+    def bind_repository(container: LoomContainer) -> None:
+        register_cursor_codec(container, codec)
+        registration = make(
+            RepositoryRegistration, model=AutoProduct, repository_type=SQLAlchemyRepository
+        )
+
+        def provide() -> SQLAlchemyRepository:
+            sessions = container.resolve(store_binding(SessionManager, DEFAULT_STORE))
+            compile_all(AutoProduct, metadata=sessions.metadata, store=DEFAULT_STORE)
+            return SQLAlchemyRepository(sessions, AutoProduct, cursor_codec=codec)
+
+        RepositoryBindingSpec.serving(registration).bind(container, provide)
+
+    class HandWiredCrudRuntime(FastAPIRuntime):
+        def recipe(self, project: Project) -> Recipe:
+            return replace(
+                super().recipe(project), connection_only=True, overrides=(bind_repository,)
+            )
+
     reset_registry()
     try:
-        project = sqlite_rest_project(getattr(request, "param", "ephemeral"))
-        runtime = FastAPIRuntime()
+        runtime = HandWiredCrudRuntime()
         application = project.compose(runtime)
         app = runtime.mount(application)
         sessions = application.kernel.container.resolve(
