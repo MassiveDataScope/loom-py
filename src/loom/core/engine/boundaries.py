@@ -45,7 +45,6 @@ from loom.core.stores.uow.scope import (
     Frame,
     InvocationScope,
     invocation,
-    invocation_error,
     unscoped,
 )
 
@@ -87,7 +86,7 @@ class OpensScope:
             finally:
                 execution.settled = PostCommitChannel()
                 scope.settle_post_commit(execution.settled, error)
-        failure = invocation_error(outcome, error or scope.poisoned)
+        failure = outcome.exception_to_raise(error or scope.poisoned)
         if failure is not None:
             raise failure
         return result
