@@ -2,7 +2,7 @@
 
 ``manifest`` prints, as JSON for the deployment tool, what each function of
 ``lambda.functions`` needs deployed; it resolves no placeholder. ``verify``
-loads the project as a function starts and composes each function, resolving
+loads the project as a function loads it and composes each function, resolving
 the placeholders it reads; it serves nothing. Both first run the deploy checks
 ``loom check --deploy`` runs, whose findings go to stderr.
 """
@@ -19,7 +19,7 @@ from loom.cli.check import ConfigArgument, check_config, print_report
 from loom.composition.checked import CheckedProject
 from loom.composition.project import Project
 from loom.core.config.errors import ConfigError
-from loom.serverless.aws.lambda_.functions import declared_lambda
+from loom.serverless.aws.lambda_.functions import declared_lambda, named_function
 from loom.serverless.aws.lambda_.handler import LambdaRuntime
 from loom.serverless.aws.lambda_.manifest import DeployManifest
 
@@ -65,15 +65,19 @@ def verify(
     env: EnvOption = None,
     skip: SkipOption = None,
 ) -> None:
-    """Compose each function of lambda.functions as it starts, and serve nothing.
+    """Compose each function of lambda.functions as at start-up, and serve nothing.
 
     Loads the project as a function loads it, resolving the placeholders the
     functions read, so it needs the credentials of the deployment. Exits 1 on
-    the first function that does not compose, naming it.
+    the first function that does not compose, naming it. An unknown
+    *function* is refused before anything resolves.
     """
     try:
         checked = _passing_deploy_checks(config, env, skip)
-        names = declared_lambda(checked.config).deployed_names(function)
+        declared = declared_lambda(checked.config)
+        names = declared.deployed_names(function)
+        if function is not None:
+            named_function(declared.functions, function)
         project = Project.load(
             *(str(path) for path in config or []),
             environment=env,
@@ -98,6 +102,8 @@ def _passing_deploy_checks(
 
     Raises:
         typer.Exit: With code 1 when a check of level error fails.
+        typer.BadParameter: When a *skip* path matches no check set and no
+            declared configuration key.
         ConfigError: When the configuration does not load.
     """
     checked = check_config(config or [], env, tuple(skip or ()))

@@ -1,4 +1,4 @@
-"""``loom deploy``: what each function of ``lambda.functions`` needs deployed, and if it starts."""
+"""``loom deploy``: what each Lambda function needs deployed, and if it composes."""
 
 from __future__ import annotations
 
@@ -607,6 +607,15 @@ class TestDeployVerify:
             for name in ("admin", "alerts", "invoices_in", "public", "worker")
         ]
 
+    def test_an_unknown_function_is_refused_before_anything_resolves(
+        self, project: Project
+    ) -> None:
+        result = _verify(project(_SIGNED), "--function", "billing")
+
+        assert result.exit_code == 1
+        assert "declares no function 'billing'" in result.stderr
+        assert _JWT_SECRET not in result.stderr
+
     def test_an_unresolvable_placeholder_is_named_by_its_key(self, project: Project) -> None:
         result = _verify(project(_SIGNED))
 
@@ -625,7 +634,7 @@ class TestDeployVerify:
         ],
         ids=("unserved-contract", "setting-lambda-refuses"),
     )
-    def test_a_function_that_does_not_start_is_named_with_its_refusal(
+    def test_a_function_that_does_not_compose_is_named_with_its_refusal(
         self,
         project: Project,
         resolvable: None,
