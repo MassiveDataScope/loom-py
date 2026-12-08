@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum, StrEnum
+from inspect import iscoroutinefunction
 from typing import Annotated, Any, cast
 
 import msgspec
@@ -877,12 +878,14 @@ class TestMountInterfacesOpenApi:
 
         assert schema["paths"]["/ping/"]["get"]["operationId"] == "handle_AcmePingUseCase_ping__get"
 
-    def test_every_route_endpoint_is_a_coroutine_function(self, mounted_app: MountedApp) -> None:
-        app = mounted_app(_PingInterface)
-        endpoints = [r.endpoint for r in app.routes if getattr(r, "path", "") == "/ping/"]
+    def test_every_route_endpoint_is_a_coroutine_function(
+        self,
+        mounted_endpoints: Callable[[type[RestInterface[Any]], str], list[Callable[..., object]]],
+    ) -> None:
+        endpoints = mounted_endpoints(_PingInterface, "/ping/")
 
         assert endpoints
-        assert all(asyncio.iscoroutinefunction(endpoint) for endpoint in endpoints)
+        assert all(iscoroutinefunction(endpoint) for endpoint in endpoints)
 
     def test_mount_interfaces_uses_use_case_docstring_for_route_docs(
         self,
@@ -1149,13 +1152,20 @@ class TestHttpApp:
         client = HttpTestHarness().build_app(interfaces=[_PingInterface])
         assert client.get("/ping/").json() == "pong"
 
-    def test_build_preserves_the_supplied_log_identity(self) -> None:
-        identity = make(LogIdentity, environment=Environment.TEST, runtime=LogRuntime.FASTAPI)
+    @pytest.mark.parametrize(
+        ("runtime", "expected"),
+        [(LogRuntime.FASTAPI, "fastapi"), (LogRuntime.LAMBDA, "lambda")],
+        ids=["fastapi", "lambda"],
+    )
+    def test_build_preserves_the_supplied_log_identity(
+        self, runtime: LogRuntime, expected: str
+    ) -> None:
+        identity = make(LogIdentity, environment=Environment.TEST, runtime=runtime)
         observability = Observability([], _log_identity=identity)
 
         HttpTestHarness().build_app(interfaces=[_PingInterface], observability=observability)
 
-        assert identity.fields()["loom.runtime"] == "fastapi"
+        assert observability.log_runtime.value == identity.fields()["loom.runtime"] == expected
 
     def test_build_accepts_fastapi_kwargs(self) -> None:
         client = HttpTestHarness().build_app(

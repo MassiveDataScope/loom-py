@@ -133,7 +133,7 @@ class _HarnessRuntime:
             aws=self._aws,
             overrides=self._overrides,
             lenient=True,
-            log_runtime=None,
+            log_runtime=project.observability.log_runtime,
             execution_observer=self._execution_observer,
         )
 

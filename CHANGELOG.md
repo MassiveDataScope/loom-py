@@ -7,6 +7,9 @@
   interfaces to `HttpTestHarness`. The invalid route-source diagnostic is now
   `REST route sources must be a RouteSources instance, got <type>. Pass RouteSources(python=[...]).`
 
+- **Composition:** `Recipe.log_runtime` requires a concrete `LogRuntime`. Read
+  `Observability.log_runtime` to carry the current runtime into a recipe.
+
 - **REST:** Explicit middleware passed to `create_fastapi_app` now runs
   first-outermost. Reverse lists that relied on the previous order.
 - Every `module:symbol` reference (REST middleware, job transports, execution

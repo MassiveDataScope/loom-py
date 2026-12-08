@@ -180,8 +180,7 @@ class Project:
         clock = phases.PhaseClock()
         clock.lap("scan", self.discovered)
         recipe = clock.lap("plan", phases.plan(self, runtime))
-        if recipe.log_runtime is not None:
-            self.observability.running_as(recipe.log_runtime)
+        self.observability.running_as(recipe.log_runtime)
         stores = clock.lap("build_stores", phases.build_stores(self, recipe))
         installers = phases.build_installers(self.config, recipe.discovered.installers)
         kernel, sql, job_resources = clock.lap(
