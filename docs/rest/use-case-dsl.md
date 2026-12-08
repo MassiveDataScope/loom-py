@@ -846,6 +846,28 @@ three lists are empty. Configuration decoding rejects unknown fields and a
 `max_limit` below 1. In Python, supply fields to `RestApiDefaults` by keyword.
 Direct Python construction skips value validation.
 
+## Request middleware (`app.rest.middleware`)
+
+FastAPI and Lambda HTTP accept an ordered list of ASGI middleware classes:
+
+```yaml
+app:
+  rest:
+    middleware:
+      - example.http:AuditMiddleware
+      - example.http:TimingMiddleware
+```
+
+The first class wraps the second. Requests enter audit, then timing, and
+responses unwind in reverse order. Each class must accept the wrapped ASGI
+application as its single positional argument, with no other required
+arguments. Loom validates the references at startup.
+
+On protected routes, Loom authenticates the request before calling these
+layers, so they can read the caller identity with `current_identity()`.
+An authentication refusal skips the configured layers. Omitting the list
+or setting it to `[]` leaves the built-in request stack in place.
+
 ## Declaring routes in configuration (`app.rest.interfaces`)
 
 Every key above has a YAML twin under `app.rest.interfaces.<name>`, named and

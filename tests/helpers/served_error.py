@@ -8,10 +8,12 @@ from typing import Any
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from loom.core.config import ConfigContext
 from loom.core.errors import CodedError
-from loom.rest.middleware import TraceIdMiddleware
+from loom.rest.fastapi.runtime import RestDeclaration
 from loom.testing import HttpTestHarness
 from tests.helpers.asgi import HttpExceptionRecorder
+from tests.helpers.composition import composition_project
 from tests.integration.fake_repo.product.fake import InMemoryProductRepository
 from tests.integration.fake_repo.product.interface import ProductRestInterface
 from tests.integration.fake_repo.product.model import Product
@@ -27,12 +29,20 @@ class ServedError:
 
     trace_id = "equivalence-trace"
 
+    def __init__(self) -> None:
+        config = ConfigContext.from_dict(
+            {"app": {"name": "served-error", "packages": [ProductRestInterface.__module__]}}
+        )
+        _, self._declaration = RestDeclaration.compose(composition_project(config))
+
     def app_raising(self, error: CodedError) -> TestClient:
         """Return the application, built for *error*."""
         harness = HttpTestHarness()
         harness.inject_repo(Product, InMemoryProductRepository())
         harness.force_error(Product, "get_by_id", error)
-        return harness.build_app(interfaces=[ProductRestInterface], middleware=[TraceIdMiddleware])
+        client = harness.build_app(interfaces=[ProductRestInterface])
+        self._declaration.mount_request_stack(client.app)  # type: ignore[arg-type]
+        return client
 
     def get(self, error: CodedError) -> Any:
         """Return the client's response to the request that raises *error*."""

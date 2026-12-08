@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from loom.composition import create_app
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
-from loom.testing import make
+from loom.testing import HttpTestHarness, make
 from tests.helpers.aws import REGION, build_moto_client
 from tests.helpers.composition import application_openings
 from tests.helpers.dynamodb import MotoTable
@@ -32,9 +32,12 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     ContractOptions,
     ContractProject,
     DefaultsCase,
+    MiddlewareA,
+    MiddlewareB,
     NamedProject,
     OpenLambda,
     OpenNamedProject,
+    RecordingMiddleware,
     Serve,
     ServeOptions,
 )
@@ -235,3 +238,39 @@ def defaults_served(request: pytest.FixtureRequest) -> Client:
 @pytest.fixture
 def defaults_config(tmp_path: Path, request: pytest.FixtureRequest) -> str:
     return cast(DefaultsCase, request.param).write(tmp_path)
+
+
+@pytest.fixture
+def middleware_recording() -> type[RecordingMiddleware]:
+    RecordingMiddleware.events.clear()
+    RecordingMiddleware.constructed.clear()
+    return RecordingMiddleware
+
+
+@pytest.fixture
+def middleware_config(contract_project: ContractProject) -> Callable[[Sequence[str]], str]:
+    def write(references: Sequence[str]) -> str:
+        path = Path(contract_project())
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config["app"]["rest"]["middleware"] = list(references)
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        return str(path)
+
+    return write
+
+
+@pytest.fixture(params=["fastapi", "lambda"])
+def middleware_served(
+    request: pytest.FixtureRequest,
+    open_http: Callable[[str, str], Client],
+    middleware_config: Callable[[Sequence[str]], str],
+) -> Client:
+    config = middleware_config((MiddlewareA.reference(), MiddlewareB.reference()))
+    return open_http(request.param, config)
+
+
+@pytest.fixture
+def direct_middleware_client() -> Client:
+    return driven_by(
+        HttpTestHarness().build_app(interfaces=[], middleware=[MiddlewareA, MiddlewareB])
+    )

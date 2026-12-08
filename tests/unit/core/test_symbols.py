@@ -2,7 +2,8 @@ import types
 
 import pytest
 
-from loom.core.symbols import qualified_name
+from loom.core.errors import InvalidValue
+from loom.core.symbols import import_symbol, qualified_name
 
 
 class Outer:
@@ -22,3 +23,16 @@ class TestQualifiedName:
         self, obj: type | types.GenericAlias, expected: str
     ) -> None:
         assert qualified_name(obj) == expected
+
+
+class TestImportSymbol:
+    @pytest.mark.parametrize(
+        "reference",
+        ["no_separator", ":symbol", "module:", ".relative:Symbol", "..parent:Symbol"],
+        ids=["no-separator", "no-module", "no-symbol", "relative", "parent-relative"],
+    )
+    def test_a_reference_outside_absolute_module_symbol_form_is_invalid(
+        self, reference: str
+    ) -> None:
+        with pytest.raises(InvalidValue, match=r"^a reference is not in module:symbol form$"):
+            import_symbol(reference)

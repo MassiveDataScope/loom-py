@@ -54,7 +54,7 @@ and requires identical replies. Some features have no Lambda equivalent:
 | On FastAPI | On Lambda |
 |---|---|
 | Health, OpenAPI and docs routes | Not served. With no `exclude_paths`, no route is public, so a route at `/health` needs a token |
-| `observability.prometheus.enabled` | Refused at startup |
+| `observability.prometheus.enabled` | Refused at startup when set to `true` |
 | SQL endpoints (`app.rest.sql`) | Refused at startup |
 | Agents (an `ai` section, `app.agents`) | Hosted for the use cases: only the agents an `Agent()` marker names are built, and no agent HTTP or A2A endpoint is served. See [Agents and MCP on Lambda](#agents-and-mcp-on-lambda) |
 | MCP servers over `transport: stdio` | Refused at startup |
