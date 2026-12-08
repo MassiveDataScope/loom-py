@@ -2,6 +2,14 @@
 
 ## 💥 Breaking
 
+- **REST:** Build FastAPI applications from configuration with `create_app`.
+  The `create_fastapi_app` factory and export are removed. Tests can pass explicit
+  interfaces to `HttpTestHarness`. The invalid route-source diagnostic is now
+  `REST route sources must be a RouteSources instance, got <type>. Pass RouteSources(python=[...]).`
+
+- **Composition:** `Recipe.log_runtime` requires a concrete `LogRuntime`. Read
+  `Observability.log_runtime` to carry the current runtime into a recipe.
+
 - **REST:** Explicit middleware passed to `create_fastapi_app` now runs
   first-outermost. Reverse lists that relied on the previous order.
 - Every `module:symbol` reference (REST middleware, job transports, execution
@@ -663,6 +671,9 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- **REST testing:** Building an app with `HttpTestHarness` preserves the log
+  runtime on the supplied `Observability` instance.
 
 - **FastAPI:** The OpenAPI `pagination` query parameter lists only the
   effective mode when a route disallows pagination overrides.

@@ -34,6 +34,7 @@ from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext
 from loom.core.config.application import AppConfig
 from loom.core.di.container import LoomContainer
+from loom.core.engine.execution_observer import ExecutionObserver
 from loom.core.environment import resolve_environment
 from loom.core.errors import InvalidUse
 from loom.core.job.service import JobService
@@ -41,8 +42,8 @@ from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.stores import SERVER_PROFILE
 from loom.rest.compiler import RouteSources
-from loom.rest.fastapi.app import create_fastapi_app
-from loom.rest.model import RestInterface
+from loom.rest.fastapi.app import CompiledApi
+from loom.rest.model import RestApiDefaults, RestInterface
 from loom.testing.golden import _ErrorProxy
 from loom.testing.overrides import Override
 
@@ -75,6 +76,10 @@ class _HarnessRuntime:
         routes: The interfaces to serve; their routes' use cases are composed.
         overrides: DI modules binding the fake repositories.
         aws: The AWS clients the composition uses; a fresh set without it.
+        observability: The runtime shared by composition and HTTP handlers.
+        execution_observer: The observer for use-case and job execution.
+        defaults: Policy applied during route compilation.
+        middleware: ASGI middleware classes in outermost-first order.
         **fastapi_kwargs: Forwarded to the ``FastAPI`` constructor.
     """
 
@@ -84,11 +89,19 @@ class _HarnessRuntime:
         *,
         overrides: tuple[Callable[[LoomContainer], None], ...],
         aws: AwsClients | None = None,
+        observability: Observability | None = None,
+        execution_observer: ExecutionObserver | None = None,
+        defaults: RestApiDefaults | None = None,
+        middleware: Sequence[Callable[..., Any]] = (),
         **fastapi_kwargs: Any,
     ) -> None:
         self._routes = routes
         self._overrides = overrides
         self._aws = AwsClients() if aws is None else aws
+        self._observability = Observability.noop() if observability is None else observability
+        self._execution_observer = execution_observer
+        self._defaults = defaults
+        self._middleware = middleware
         self._fastapi_kwargs = fastapi_kwargs
 
     def project(self) -> Project:
@@ -106,7 +119,7 @@ class _HarnessRuntime:
             code_path=Path.cwd(),
             config_root=Path.cwd(),
             app=app,
-            observability=Observability.noop(),
+            observability=self._observability,
             observability_config=ObservabilityConfig(),
         )
 
@@ -120,11 +133,18 @@ class _HarnessRuntime:
             aws=self._aws,
             overrides=self._overrides,
             lenient=True,
+            log_runtime=project.observability.log_runtime,
+            execution_observer=self._execution_observer,
         )
 
     def mount(self, application: Application) -> FastAPI:
         """Mount the routes on *application*'s kernel; each request returns once its jobs ran."""
-        app = create_fastapi_app(application.kernel, self._routes, **self._fastapi_kwargs)
+        api = CompiledApi.from_kernel(application.kernel, self._routes, defaults=self._defaults)
+        app = api.mount_fastapi(
+            observability=application.observability,
+            middleware=self._middleware,
+            **self._fastapi_kwargs,
+        )
         app.add_middleware(_JobsIdleAfterRequest, jobs=application.jobs)
         return app
 
@@ -134,8 +154,7 @@ class HttpTestHarness:
 
     Composes the application through the same pipeline as
     :func:`~loom.composition.create_app`, from an in-memory configuration and
-    leniently (see :class:`~loom.composition.Recipe`), then mounts the routes
-    with :func:`~loom.rest.fastapi.app.create_fastapi_app`.
+    leniently (see :class:`~loom.composition.Recipe`), then mounts the compiled routes.
 
     Repositories are keyed by **domain model type** (the ``TModel`` generic
     parameter of the use case) rather than by interface.  The harness derives
@@ -267,6 +286,10 @@ class HttpTestHarness:
         *,
         config_interfaces: Sequence[type[RestInterface[Any]]] = (),
         disable_routes: Sequence[tuple[str, str]] = (),
+        observability: Observability | None = None,
+        execution_observer: ExecutionObserver | None = None,
+        defaults: RestApiDefaults | None = None,
+        middleware: Sequence[Callable[..., Any]] = (),
         **fastapi_kwargs: Any,
     ) -> TestClient:
         """Build a ``TestClient`` from REST interface declarations.
@@ -288,8 +311,11 @@ class HttpTestHarness:
                 :meth:`~loom.rest.config.RestInterfaceConfig.build_interface`),
                 exercised the same way a Python-declared interface is.
             disable_routes: ``(method, full_path)`` pairs to drop from the
-                routes declared by *interfaces* — forwarded to
-                :func:`~loom.rest.fastapi.app.create_fastapi_app` unchanged.
+                routes declared by *interfaces*.
+            observability: Optional observability runtime shared by composition and HTTP handlers.
+            execution_observer: Optional observer for use-case and job execution.
+            defaults: Policy applied during route compilation.
+            middleware: ASGI middleware classes in outermost-first order.
             **fastapi_kwargs: Forwarded to the ``FastAPI`` constructor
                 (e.g. ``title``, ``version``).
 
@@ -306,6 +332,10 @@ class HttpTestHarness:
             RouteSources(python=interfaces, config=config_interfaces, disabled=disable_routes),
             overrides=(self._build_module(),),
             aws=self._aws,
+            observability=observability,
+            execution_observer=execution_observer,
+            defaults=defaults,
+            middleware=middleware,
             **fastapi_kwargs,
         )
         self.application = runtime.project().compose(runtime)

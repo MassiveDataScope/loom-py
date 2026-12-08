@@ -7,16 +7,8 @@ Install the optional dependency with::
 
     pip install "loom-py[prometheus]"
 
-Usage::
-
-    from loom.prometheus import PrometheusMiddleware
-
-    app = create_fastapi_app(
-        result,
-        RouteSources(python=[OrderInterface]),
-        middleware=[TraceIdMiddleware, PrometheusMiddleware],
-    )
-    # Expose the /metrics scrape endpoint separately as an exact route.
+The configured FastAPI runtime mounts the middleware and its scrape endpoint
+when ``observability.prometheus.enabled`` is set.
 """
 
 from __future__ import annotations
@@ -80,14 +72,6 @@ class PrometheusMiddleware:
         app: The ASGI application to wrap.
         registry: Optional ``CollectorRegistry``.  Defaults to the global
             registry.  Pass a custom registry in tests to avoid pollution.
-
-    Example::
-
-        app = create_fastapi_app(
-            result,
-            RouteSources(python=[OrderInterface]),
-            middleware=[PrometheusMiddleware],
-        )
     """
 
     def __init__(

@@ -8,8 +8,6 @@ link to the Pydantic documentation advertised the internals.
 
 Registering these handlers makes every error of the application look the same,
 correlatable by ``trace_id`` and free of internal detail.
-
-Internal module consumed by :func:`loom.rest.fastapi.app.create_fastapi_app`.
 """
 
 from __future__ import annotations

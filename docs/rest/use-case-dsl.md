@@ -941,11 +941,9 @@ the duplicate declaration instead.
 > duplicate is removed. This applies whether or not any YAML interface is in
 > use.
 
-> **Breaking change:** `create_fastapi_app`'s second parameter is
-> `routes: RouteSources`, and it is required. The `interfaces=` keyword is
-> removed: replace `interfaces=[...]` with `routes=RouteSources(python=[...])`.
-> A list passed positionally raises `TypeError` immediately, naming
-> `RouteSources(python=[...])` as the replacement.
+Build the application with `loom.rest.fastapi.create_app` from its YAML
+configuration. To exercise explicit Python and configuration-declared interfaces
+in a test, use `loom.testing.HttpTestHarness.build_app`.
 
 ### Disabling a route per environment (`app.rest.disable_routes`)
 

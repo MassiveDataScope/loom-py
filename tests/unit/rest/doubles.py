@@ -30,6 +30,10 @@ class CorsClient(Protocol):
     ) -> TestClient: ...
 
 
+class ItemsClient(Protocol):
+    def __call__(self, *, max_limit: int = ...) -> TestClient: ...
+
+
 class RefusingAuthenticator:
     """Authenticator that never accepts anyone, to prove preflights bypass it."""
 

@@ -2,25 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 import msgspec
+import pytest
 from fastapi.testclient import TestClient
 
-from loom.core.bootstrap import create_kernel
 from loom.core.command import Command
-from loom.core.di.container import LoomContainer
 from loom.core.errors import NotFound, RateLimited
-from loom.core.observability.observability import Observability
 from loom.core.use_case import Created, Input, Query
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import RouteSources
-from loom.rest.fastapi.app import create_fastapi_app
 from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
 
 _CUSTOMER = UUID("12345678-1234-5678-1234-567812345678")
 _FASTAPI_SCHEMAS = frozenset({"HTTPValidationError", "ValidationError"})
@@ -79,7 +75,8 @@ class OrderStore:
                 OrderStatus.OPEN,
             ):
                 return view, False
-        view = OrderView(
+        view = make(
+            OrderView,
             order_id=uuid4(),
             customer_id=customer_id,
             channel=channel,
@@ -119,7 +116,7 @@ class ListOrders(UseCase[Any, OrderPage]):
         self._store = store
 
     async def execute(self, query: OrderQuery = Query()) -> OrderPage:
-        return OrderPage(items=self._store.matching(query))
+        return make(OrderPage, items=self._store.matching(query))
 
 
 class CreateOrder(UseCase[Any, OrderView | Created[OrderView]]):
@@ -151,42 +148,25 @@ class OrdersInterface(RestInterface[Any]):
     prefix = "/v1/orders"
     tags = ("orders",)
     routes = (
-        RestRoute(use_case=ListOrders, method="GET", path="", summary="Orders"),
-        RestRoute(use_case=CreateOrder, method="POST", path="", summary="Place an order"),
-        RestRoute(
-            use_case=CancelOrder, method="DELETE", path="/{order_id}", summary="Cancel an order"
+        make(RestRoute, use_case=ListOrders, method="GET", path="", summary="Orders"),
+        make(RestRoute, use_case=CreateOrder, method="POST", path="", summary="Place an order"),
+        make(
+            RestRoute,
+            use_case=CancelOrder,
+            method="DELETE",
+            path="/{order_id}",
+            summary="Cancel an order",
         ),
     )
 
 
-class _Config:
-    debug = False
-
-
-def _client(tokens: int = 10) -> TestClient:
-    def register(container: LoomContainer) -> None:
-        container.register_instance(OrderStore, OrderStore())
-        container.register_instance(OrderBudget, OrderBudget(tokens))
-
-    modules: list[Callable[[LoomContainer], None]] = [register]
-    result = create_kernel(
-        config=_Config(), use_cases=[ListOrders, CreateOrder, CancelOrder], modules=modules
-    )
-    app = create_fastapi_app(
-        result,
-        RouteSources(python=[OrdersInterface]),
-        observability=Observability.noop(),
-    )
-    return TestClient(app)
-
-
-def _order(client: TestClient, channel: str = "web") -> Any:
-    return client.post("/v1/orders", json={"customerId": str(_CUSTOMER), "channel": channel})
-
-
 class TestOrderRoutes:
-    def test_the_openapi_document_matches_the_golden(self, assert_output_snapshot: Any) -> None:
-        document = _client().get("/openapi.json").json()
+    @staticmethod
+    def _place_order(client: TestClient) -> Any:
+        return client.post("/v1/orders", json={"customerId": str(_CUSTOMER), "channel": "web"})
+
+    @staticmethod
+    def _snapshot_projection(document: dict[str, Any]) -> dict[str, Any]:
         operations = {
             f"{method.upper()} {path}": {
                 "parameters": operation.get("parameters", []),
@@ -205,23 +185,26 @@ class TestOrderRoutes:
             for name, schema in document["components"]["schemas"].items()
             if name not in _FASTAPI_SCHEMAS
         }
+        return {"operations": operations, "schemas": schemas}
 
-        assert_output_snapshot(
-            {"operations": operations, "schemas": schemas}, "rest_order_routes_openapi"
-        )
+    def test_the_openapi_document_matches_the_golden(
+        self, order_client: TestClient, assert_output_snapshot: Any
+    ) -> None:
+        document = order_client.get("/openapi.json").json()
 
-    def test_a_new_order_answers_201_and_a_repeated_one_200(self) -> None:
-        client = _client()
+        assert_output_snapshot(self._snapshot_projection(document), "rest_order_routes_openapi")
 
-        created = _order(client)
-        repeated = _order(client)
+    def test_a_new_order_answers_201_and_a_repeated_one_200(self, order_client: TestClient) -> None:
+        created = self._place_order(order_client)
+        repeated = self._place_order(order_client)
 
         assert (created.status_code, repeated.status_code) == (201, 200)
         assert created.json() == repeated.json()
         assert created.headers["Location"] == f"/v1/orders/{created.json()['orderId']}"
 
-    def test_a_spent_budget_answers_429_with_retry_after(self) -> None:
-        response = _order(_client(tokens=0))
+    @pytest.mark.parametrize("order_client", [0], indirect=True, ids=["empty-budget"])
+    def test_a_spent_budget_answers_429_with_retry_after(self, order_client: TestClient) -> None:
+        response = self._place_order(order_client)
 
         assert (response.status_code, response.headers["Retry-After"]) == (429, "2")
         assert response.json()["detail"]["code"] == "rate_limited"

@@ -6,20 +6,6 @@ with::
 
     pip install "loom-py[prometheus]"
 
-Usage::
-
-    from loom.prometheus import PrometheusExecutionObserver
-
-    recorder = PrometheusExecutionObserver()
-
-    kernel = create_kernel(
-        config=cfg,
-        use_cases=[CreateOrderUseCase],
-        modules=[register_repositories],
-        execution_observer=recorder,
-    )
-    app = create_fastapi_app(kernel, RouteSources(python=[OrderInterface]))
-
 :func:`~loom.composition.create_app` builds and passes one itself when
 ``observability.prometheus.enabled`` is set.
 """

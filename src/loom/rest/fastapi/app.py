@@ -1,31 +1,4 @@
-"""FastAPI application factory.
-
-:func:`create_fastapi_app` is the composition root that wires together the
-kernel and REST interface declarations into a runnable
-``FastAPI`` instance.
-
-It is intentionally kept thin — route validation happens during
-:class:`~loom.rest.compiler.RestInterfaceCompiler` compilation, the cursor-key
-check in :meth:`CompiledApi.from_kernel` (both fail-fast at startup; a route that merely lets
-callers choose cursor pages is refused per request without a key), and all request
-handling is delegated to :meth:`~loom.rest.fastapi.router.FastAPIRouter.mount`.
-
-An application normally gets it through :func:`~loom.composition.create_app`,
-which composes the kernel from configuration. Directly::
-
-    kernel = create_kernel(
-        config=cfg,
-        use_cases=[CreateOrderUseCase, GetOrderUseCase],
-        modules=[register_repositories],
-    )
-    app = create_fastapi_app(
-        kernel,
-        RouteSources(python=[OrderRestInterface]),
-        observability=Observability.noop(),
-        title="Orders API",
-        version="1.0.0",
-    )
-"""
+"""Compile a REST application and mount its routes, errors and schemas on FastAPI."""
 
 from __future__ import annotations
 
@@ -90,7 +63,7 @@ class CompiledApi:
         """
         if not isinstance(routes, RouteSources):
             raise InvalidType(
-                "REST compilation requires routes as RouteSources, "
+                "REST route sources must be a RouteSources instance, "
                 f"got {type(routes).__name__}. Pass RouteSources(python=[...])."
             )
         policy = defaults if defaults is not None else RestApiDefaults()
@@ -151,70 +124,3 @@ class CompiledApi:
             return doc
 
         app.openapi = _openapi  # type: ignore[method-assign]
-
-
-def create_fastapi_app(
-    kernel: Kernel,
-    routes: RouteSources,
-    *,
-    observability: Observability | None = None,
-    middleware: Sequence[_MiddlewareClass] = (),
-    defaults: RestApiDefaults | None = None,
-    **fastapi_kwargs: Any,
-) -> FastAPI:
-    """Create a FastAPI application from a kernel and REST interfaces.
-
-    Compiles all ``RestInterface`` declarations via
-    :class:`~loom.rest.compiler.RestInterfaceCompiler`, binds each compiled
-    route to the ``FastAPI`` instance, and returns the ready application.
-
-    Compilation is fail-fast: any structural error (missing use-case plan,
-    duplicate route, missing prefix) raises
-    :class:`~loom.rest.compiler.InterfaceCompilationError` before the app
-    starts accepting requests.
-
-    Args:
-        kernel: The :class:`~loom.core.bootstrap.kernel.Kernel` built by
-            :func:`~loom.core.bootstrap.kernel.create_kernel`.
-        routes: Which interfaces to mount and from which origin — see
-            :class:`~loom.rest.compiler.RouteSources`. ``routes.config``
-            compiles after ``routes.python``, deterministically; a
-            ``(method, path)`` collision between the two aborts naming both
-            — neither side takes precedence. ``routes.disabled`` is applied
-            to ``routes.python`` before the merge, so a disabled Python
-            route can be redeclared in ``routes.config`` without colliding
-            with itself; an entry matching no Python-declared route aborts
-            startup instead of doing nothing.
-        observability: Shared runtime used to emit lifecycle events
-            around each request.
-        middleware: ASGI middleware classes to register on the application.
-            The first class is the outermost wrapper.
-            Accepts any class compatible with ``FastAPI.add_middleware``.
-        defaults: Global REST API defaults (pagination mode, profile policy).
-            Falls back to :class:`~loom.rest.model.RestApiDefaults` when not
-            provided.
-        **fastapi_kwargs: Additional keyword arguments forwarded to the
-            ``FastAPI`` constructor (e.g. ``title``, ``version``,
-            ``docs_url``).
-
-    Returns:
-        Configured :class:`fastapi.FastAPI` instance ready to serve requests.
-
-    Raises:
-        InterfaceCompilationError: If any interface fails structural validation.
-        TypeError: If *routes* is not a ``RouteSources``.
-
-    Example::
-
-        app = create_fastapi_app(
-            kernel,
-            RouteSources(python=[UserRestInterface, OrderRestInterface]),
-            defaults=RestApiDefaults(pagination_mode=PaginationMode.CURSOR),
-            observability=Observability.noop(),
-            middleware=[AuditMiddleware, TimingMiddleware],
-            title="My API",
-            version="2.0.0",
-        )
-    """
-    api = CompiledApi.from_kernel(kernel, routes, defaults=defaults)
-    return api.mount_fastapi(observability=observability, middleware=middleware, **fastapi_kwargs)

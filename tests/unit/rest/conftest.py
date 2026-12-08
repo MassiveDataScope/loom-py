@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Unpack, cast
 
+import pydantic
 import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 from httpx2 import Response as ClientResponse
 from starlette.middleware.base import RequestResponseEndpoint
+from starlette.routing import Route
 
 from loom.composition import Project
 from loom.core.di.container import LoomContainer
@@ -23,15 +26,20 @@ from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.model import BaseModel
 from loom.core.observability.observability import Observability
 from loom.core.stores import StorePlugin
+from loom.core.stores.repository.query import QuerySpec
 from loom.core.stores.repository.registration import classify_key
+from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
+from loom.http.asgi import BodySizeLimitMiddleware
 from loom.rest.auth import Authenticator
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
+from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.router import FastAPIRouter
-from loom.rest.model import RestInterface, RestRoute
+from loom.rest.middleware import TraceIdMiddleware
+from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.composition import (
     ProjectFactory,
@@ -52,6 +60,7 @@ from tests.unit.rest.doubles import (
     CreateUserUseCase,
     GetReport,
     GetUserUseCase,
+    ItemsClient,
     ListingProject,
     ListingProjectFactory,
     ListUsersUseCase,
@@ -282,6 +291,140 @@ def mounted_app(compile_columns: CompileColumns) -> MountedApp:
         return app
 
     return build
+
+
+@pytest.fixture
+def mounted_endpoints(
+    mounted_app: MountedApp,
+) -> Callable[[type[RestInterface[Any]], str], list[Callable[..., object]]]:
+    def select(interface: type[RestInterface[Any]], path: str) -> list[Callable[..., object]]:
+        return [
+            route.endpoint
+            for route in mounted_app(interface).routes
+            if isinstance(route, Route) and route.path == path
+        ]
+
+    return select
+
+
+@pytest.fixture
+def tenant_route_app() -> FastAPI:
+    app = FastAPI()
+
+    @app.get("/{tenant}")
+    async def tenant(tenant: str) -> dict[str, str]:
+        return {"tenant": tenant}
+
+    return app
+
+
+@pytest.fixture
+def echo_app() -> Callable[[int], FastAPI]:
+    def build(max_bytes: int) -> FastAPI:
+        app = FastAPI()
+
+        @app.post("/echo")
+        async def echo(payload: dict[str, Any]) -> dict[str, int]:
+            return {"size": len(payload.get("blob", ""))}
+
+        app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_bytes)
+        return app
+
+    return build
+
+
+@pytest.fixture
+def streamed_request() -> Callable[[list[bytes], str], tuple[Request, list[dict[str, Any]]]]:
+    """Deliver request chunks and expose the messages that remain unread."""
+
+    def build(chunks: list[bytes], content_length: str) -> tuple[Request, list[dict[str, Any]]]:
+        unread: list[dict[str, Any]] = [
+            {"type": "http.request", "body": chunk, "more_body": True} for chunk in chunks
+        ]
+        unread.append({"type": "http.request", "body": b"", "more_body": False})
+
+        async def receive() -> dict[str, Any]:
+            return unread.pop(0)
+
+        headers = [(b"content-length", content_length.encode())]
+        return Request({"type": "http", "headers": headers}, receive), unread
+
+    return build
+
+
+@pytest.fixture
+def unused_receive() -> Callable[[], Awaitable[dict[str, Any]]]:
+    async def receive() -> dict[str, Any]:
+        return {"type": "lifespan.startup"}
+
+    return receive
+
+
+@pytest.fixture
+def unused_send() -> Callable[[dict[str, Any]], Awaitable[None]]:
+    async def send(message: dict[str, Any]) -> None:
+        """Discard outbound ASGI messages."""
+
+    return send
+
+
+@pytest.fixture
+def items_client() -> ItemsClient:
+    class ListItemsUseCase(UseCase[Any, dict[str, int]]):
+        """Report the pagination the router resolved."""
+
+        read_only = True
+
+        async def execute(self, query: QuerySpec) -> dict[str, int]:
+            await asyncio.sleep(0)
+            return {"limit": query.limit, "page": query.page}
+
+    class ItemsInterface(RestInterface[str]):
+        prefix = "/items"
+        routes = (make(RestRoute, use_case=ListItemsUseCase, method="GET", path="/"),)
+
+    def build(*, max_limit: int = 1000) -> TestClient:
+        compiler = UseCaseCompiler()
+        compiler.compile(ListItemsUseCase)
+        factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
+        factory.register(ListItemsUseCase)
+        app = FastAPI()
+        register_error_handlers(app)
+        defaults = make(RestApiDefaults, max_limit=max_limit)
+        FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
+            RestInterfaceCompiler(compiler, defaults=defaults).compile(ItemsInterface)
+        )
+        return TestClient(app, raise_server_exceptions=False)
+
+    return build
+
+
+class _Payload(pydantic.BaseModel):
+    name: str
+
+
+@pytest.fixture
+def validated_body_client() -> TestClient:
+    app = FastAPI()
+    register_error_handlers(app)
+
+    @app.post("/payload")
+    async def payload(body: _Payload) -> dict[str, str]:
+        return {"name": body.name}
+
+    return TestClient(app)
+
+
+@pytest.fixture
+def trace_client() -> TestClient:
+    app = FastAPI()
+
+    @app.get("/trace")
+    async def trace() -> dict[str, str | None]:
+        return {"trace_id": get_trace_id()}
+
+    app.add_middleware(TraceIdMiddleware)
+    return TestClient(app)
 
 
 @pytest.fixture

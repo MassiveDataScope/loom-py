@@ -134,10 +134,8 @@ _MAX_LISTED_CANDIDATES = 20
 class RouteSources:
     """Everything that decides which routes mount, and from which origin.
 
-    Groups the three inputs :meth:`RestInterfaceCompiler.compile_sources` and
-    :func:`~loom.rest.fastapi.app.create_fastapi_app` need — the Python
-    interfaces, the config-declared ones, and the routes disabled between
-    them — into the one value both call sites pass along together.
+    Groups the Python interfaces, the configuration-declared interfaces, and
+    the disabled Python routes for :meth:`RestInterfaceCompiler.compile_sources`.
 
     Args:
         python: ``RestInterface`` subclasses declared in code. Compiled
@@ -641,8 +639,7 @@ class RestInterfaceCompiler:
     """Compiles RestInterface declarations into CompiledRoute records.
 
     Validates structure, resolves policies, and caches the result.  Designed
-    to run once at startup, driven by :func:`~loom.composition.create_app` or
-    :func:`~loom.rest.fastapi.app.create_fastapi_app`.
+    to run once at startup, driven by the configured runtime.
 
     Args:
         use_case_compiler: Compiler that holds the cached

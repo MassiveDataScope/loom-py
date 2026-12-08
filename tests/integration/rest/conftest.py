@@ -18,7 +18,12 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
+from fastapi.testclient import TestClient
+
+from loom.testing import HttpTestHarness, Override
+from tests.integration.rest.test_order_routes import OrderBudget, OrdersInterface, OrderStore
 
 _MODULE_PREFIX = "loom_yaml_rest_fixture"
 _NON_IDENTIFIER = re.compile(r"\W", re.ASCII)
@@ -128,3 +133,16 @@ def write_project(
     config_path = tmp_path / "app.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     return str(config_path), module
+
+
+@pytest.fixture
+def order_client(request: pytest.FixtureRequest) -> TestClient:
+    """Serve the shop with a fresh order store and request budget."""
+    budget = OrderBudget(getattr(request, "param", 10))
+    harness = HttpTestHarness(
+        overrides=[
+            Override.instance(OrderStore, OrderStore()),
+            Override.instance(OrderBudget, budget),
+        ]
+    )
+    return harness.build_app(interfaces=[OrdersInterface])

@@ -101,6 +101,11 @@ class Observability:
         self._log_identity.run_as(runtime)
 
     @property
+    def log_runtime(self) -> LogRuntime:
+        """Return the process identity currently used to label log records."""
+        return self._log_identity.runtime
+
+    @property
     def observers(self) -> tuple[LifecycleObserver, ...]:
         """Return the configured observer chain."""
         return self._observers
