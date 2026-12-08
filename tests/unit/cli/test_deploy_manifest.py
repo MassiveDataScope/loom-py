@@ -596,16 +596,25 @@ def resolvable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 class TestDeployVerify:
-    def test_every_function_composes_with_its_placeholders_resolved(
-        self, project: Project, resolvable: None
+    @pytest.mark.parametrize(
+        ("options", "composed"),
+        [
+            ((), ("admin", "alerts", "invoices_in", "public", "worker")),
+            (("--function", "public"), ("public",)),
+        ],
+        ids=("every-function", "one-function"),
+    )
+    def test_each_function_composes_with_its_placeholders_resolved(
+        self,
+        project: Project,
+        resolvable: None,
+        options: tuple[str, ...],
+        composed: tuple[str, ...],
     ) -> None:
-        result = _verify(project(_SIGNED))
+        result = _verify(project(_SIGNED), *options)
 
         assert result.exit_code == 0, result.stderr
-        assert _verdicts(result) == [
-            f"lambda.functions.{name} composes"
-            for name in ("admin", "alerts", "invoices_in", "public", "worker")
-        ]
+        assert _verdicts(result) == [f"lambda.functions.{name} composes" for name in composed]
 
     def test_an_unknown_function_is_refused_before_anything_resolves(
         self, project: Project
@@ -624,32 +633,51 @@ class TestDeployVerify:
         assert _JWT_SECRET in result.stderr
 
     @pytest.mark.parametrize(
-        ("edit", "refusal"),
+        ("edit", "options", "refusal", "failing", "composed"),
         [
             (
                 _set("stores.default", _DYNAMODB),
+                ("--function", "catalog"),
                 "Listable[Item] is not served by the repository of Item",
+                "catalog",
+                (),
             ),
-            (_set("observability.prometheus.enabled", True), "observability.prometheus.enabled"),
+            (
+                _set("observability.prometheus.enabled", True),
+                (),
+                "observability.prometheus.enabled",
+                "admin",
+                (),
+            ),
+            (
+                _set("lambda.functions.invoices_in.trigger.job", "MissingJob"),
+                (),
+                "MissingJob",
+                "invoices_in",
+                ("admin", "alerts", "catalog"),
+            ),
         ],
-        ids=("unserved-contract", "setting-lambda-refuses"),
+        ids=("unserved-contract", "setting-lambda-refuses", "after-three-compose"),
     )
-    def test_a_function_that_does_not_compose_is_named_with_its_refusal(
+    def test_the_first_function_that_does_not_compose_stops_the_run_naming_its_refusal(
         self,
         project: Project,
         resolvable: None,
         tmp_path: Path,
         package: str,
         edit: Edit,
+        options: tuple[str, ...],
         refusal: str,
+        failing: str,
+        composed: tuple[str, ...],
     ) -> None:
         (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
         catalog = _set("lambda.functions.catalog", _trigger("http", interfaces=["ItemInterface"]))
         config = project(lambda written: catalog(edit(_SIGNED(written))))
 
-        result = _verify(config, "--function", "catalog")
+        result = _verify(config, *options)
 
         assert result.exit_code == 1
-        assert _verdicts(result) == []
-        assert "lambda.functions.catalog does not compose" in result.stderr
+        assert _verdicts(result) == [f"lambda.functions.{name} composes" for name in composed]
+        assert f"lambda.functions.{failing} does not compose" in result.stderr
         assert refusal in result.stderr
