@@ -37,7 +37,7 @@ def configure_logging(
     ``json`` and ``text`` write to *stream*, stdout by default, through a handler
     named ``loom``. It and an export handler named ``loom.export`` replace, and
     close, the ones a previous call installed. ``lambda`` gives the runtime's
-    handlers loom's JSON line, or writes JSON to stdout when there is none. The
+    handlers loom's JSON line, or writes JSON to *stream* when there is none. The
     root level is always the settings'. Each named logger of
     :meth:`~loom.core.logger.settings.LogSettings.logger_levels`, the quiet libraries
     included, gets its level set, whatever it was before. Each format derives the
