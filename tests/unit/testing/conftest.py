@@ -8,7 +8,6 @@ import pytest
 
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.uow.alone import single_store
 from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
 from loom.testing.in_memory import InMemoryRepository
@@ -42,7 +41,7 @@ def coded_tickets() -> InMemoryRepository[CodedTicket]:
 def collect_memory_mutations() -> CollectMutations:
     @asynccontextmanager
     async def collect() -> AsyncIterator[InvocationScope]:
-        async with single_store(DEFAULT_STORE, DynamoDBUnitOfWork()) as scope:
+        async with InvocationScope.single_store(DEFAULT_STORE, DynamoDBUnitOfWork()) as scope:
             scope.mutations = []
             yield scope
 

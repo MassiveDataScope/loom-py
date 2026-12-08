@@ -2,6 +2,8 @@
 
 ## 💥 Breaking
 
+- `single_store(key, unit_of_work, ...)` from `loom.core.stores.uow.alone` is now
+  `InvocationScope.single_store(key, unit_of_work, ...)`.
 - A task that outlives its use case and dispatches a job inside its own
   read-only decorated method now raises `UndeclaredStoreWrite`, as during the use case. Outside that
   method its dispatch still goes out detached.

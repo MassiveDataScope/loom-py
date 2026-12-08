@@ -13,9 +13,8 @@ from loom.core.concurrency import run_to_completion
 from loom.core.errors import Conflict, StoresNotCommittedError
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.abc import UnitOfWork, UnitOfWorkFactory, UowEvent
-from loom.core.stores.uow.alone import single_store
 from loom.core.stores.uow.coordinator import InvocationOutcome, PhysicalStore, RolledBack, Uncertain
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope, current_scope
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWorkFactory
 from tests.helpers.driver_errors import sqlite_integrity_error
 
@@ -308,7 +307,7 @@ class TestSqlAlchemyCommitFailure:
         raised_type = StoresNotCommittedError if outcome is Uncertain else type(error)
 
         with pytest.raises(raised_type) as raised:
-            async with single_store(DEFAULT_STORE, uow) as scope:
+            async with InvocationScope.single_store(DEFAULT_STORE, uow) as scope:
                 pass
 
         assert (raised.value.__cause__ if outcome is Uncertain else raised.value) is error
@@ -324,7 +323,7 @@ class TestSqlAlchemyCommitFailure:
         uow = SQLAlchemyUnitOfWork(RecordingSessionManager(session))  # type: ignore[arg-type]
 
         with pytest.raises(Conflict) as raised:
-            async with single_store(DEFAULT_STORE, uow) as scope:
+            async with InvocationScope.single_store(DEFAULT_STORE, uow) as scope:
                 pass
 
         assert scope.outcome == InvocationOutcome((RolledBack(DEFAULT_STORE, raised.value),))
@@ -339,7 +338,7 @@ class TestSqlAlchemyCommitFailure:
         uow = SQLAlchemyUnitOfWork(RecordingSessionManager(session))  # type: ignore[arg-type]
 
         with pytest.raises(StoresNotCommittedError) as raised:
-            async with single_store(DEFAULT_STORE, uow) as scope:
+            async with InvocationScope.single_store(DEFAULT_STORE, uow) as scope:
                 pass
 
         assert raised.value.__cause__ is error

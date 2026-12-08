@@ -33,7 +33,6 @@ from loom.core.stores.repository import (
     OnConflict,
     SortSpec,
 )
-from loom.core.stores.uow.alone import single_store
 from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
@@ -301,7 +300,7 @@ def collecting_scope(
     @asynccontextmanager
     async def open_scope(repository: Any) -> AsyncIterator[InvocationScope]:
         uow = case.unit_of_work(repository) if case.unit_of_work else DynamoDBUnitOfWork()
-        async with single_store(DEFAULT_STORE, uow) as scope:
+        async with InvocationScope.single_store(DEFAULT_STORE, uow) as scope:
             scope.mutations = []
             yield scope
 

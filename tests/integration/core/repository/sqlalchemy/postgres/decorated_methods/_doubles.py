@@ -34,7 +34,6 @@ from loom.core.projection.loaders import ExistsLoader
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.uow.alone import single_store
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import InvocationScope, current_scope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
@@ -475,7 +474,7 @@ class Writes:
 
     async def enter_single_store(self) -> None:
         manager = self.main.session_manager
-        async with single_store(manager.store, SQLAlchemyUnitOfWork(manager)):
+        async with InvocationScope.single_store(manager.store, SQLAlchemyUnitOfWork(manager)):
             await self.main_create()
 
 
