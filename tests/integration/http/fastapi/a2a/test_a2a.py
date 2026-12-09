@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any, cast
 
+import msgspec
 import pytest
 from a2a.compat.v0_3.types import AgentCard
 from fastapi import FastAPI
+from starlette.types import ASGIApp
 
 from loom.ai.a2a.card import card_path
 from loom.ai.abc import (
@@ -31,12 +33,13 @@ from loom.ai.abc import (
     Conversation,
     ErrorEvent,
     FinalEvent,
+    HealthState,
     HealthStatus,
     TextDeltaEvent,
     ToolCallEvent,
     ToolResultEvent,
 )
-from loom.ai.config import A2AConfig, AgentEndpointConfig
+from loom.ai.config import A2AConfig
 from loom.ai.errors import (
     AgentCompilationError,
     AgentErrorCode,
@@ -67,6 +70,7 @@ from tests.helpers.agent_apps import (
     AuthenticationExcluding,
 )
 from tests.helpers.agents import (
+    ACTIVE_ENDPOINT,
     AGENT,
     OPEN_STATE_SHAPE,
     OUTPUT_TWINS,
@@ -146,7 +150,7 @@ class ExplodingEngine:
 
     async def health(self) -> HealthStatus:
         """Report a healthy engine: the failure is per run, not per probe."""
-        return HealthStatus(status="ok")
+        return HealthStatus(status=HealthState.OK)
 
 
 class _FailingStream:
@@ -208,9 +212,7 @@ class TestOptionality:
         self, agent_host: AgentHostFactory
     ) -> None:
         """No section means no card route and no invocation route."""
-        config = make_ai_config(
-            endpoints={AGENT: make(AgentEndpointConfig, enabled=True, auth="external")}
-        )
+        config = make_ai_config(endpoints={AGENT: ACTIVE_ENDPOINT})
         plans = [scripted_plan(AGENT)]
         host = agent_host(config=config, plans=plans)
 
@@ -835,9 +837,7 @@ class TestAnonymousOptOut:
         self, anonymous_app: AgentAppFactory
     ) -> None:
         """An active stanza with ``allow_anonymous`` serves an unauthenticated caller."""
-        endpoints = {
-            AGENT: make(AgentEndpointConfig, enabled=True, auth="external", allow_anonymous=True)
-        }
+        endpoints = {AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)}
         async with anonymous_app(endpoints=endpoints) as served:
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body()
@@ -855,7 +855,7 @@ class TestAnonymousOptOut:
         on the one surface published to the internet.
         """
         endpoints = {
-            AGENT: make(AgentEndpointConfig, enabled=False, auth="external", allow_anonymous=True)
+            AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, enabled=False, allow_anonymous=True)
         }
         with pytest.raises(ConfigError):
             async with anonymous_app(endpoints=endpoints):
@@ -865,7 +865,7 @@ class TestAnonymousOptOut:
         self, anonymous_app: AgentAppFactory
     ) -> None:
         """Publishing with no authenticator and no opt-out is a dead route, not a posture."""
-        endpoints = {AGENT: make(AgentEndpointConfig, enabled=True, auth="external")}
+        endpoints = {AGENT: ACTIVE_ENDPOINT}
         with pytest.raises(ConfigError) as raised:
             async with anonymous_app(endpoints=endpoints):
                 pass  # pragma: no cover - binding fails before the body runs
@@ -900,8 +900,8 @@ class TestPublicationAnnouncement:
     ) -> None:
         """A disabled stanza is not anonymous; a conversation makes the id the credential."""
         endpoints = {
-            AGENT: make(
-                AgentEndpointConfig, enabled=enabled, auth="external", allow_anonymous=anonymous
+            AGENT: msgspec.structs.replace(
+                ACTIVE_ENDPOINT, enabled=enabled, allow_anonymous=anonymous
             )
         }
         plans = (
@@ -961,7 +961,7 @@ class TestBodyLimit:
         agent_app: AgentAppFactory,
         caller_headers: Mapping[str, str],
         caplog: pytest.LogCaptureFixture,
-        wrapper: type,
+        wrapper: Callable[..., ASGIApp],
         options: dict[str, Any],
         expected: tuple[int, int],
     ) -> None:

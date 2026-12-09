@@ -137,7 +137,7 @@ class StreamingClient(AsgiRecorder):
             headers=[(b"content-type", b"application/json")],
         )
         await self.call(app, scope)
-        return int(next(m["status"] for m in self.sent if m["type"] == "http.response.start"))
+        return next(status for status in self.statuses if status is not None)
 
 
 class FixedIdentityMiddleware:

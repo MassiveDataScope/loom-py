@@ -9,12 +9,12 @@ import pytest
 from starlette.middleware import Middleware
 
 from loom.ai.abc import AgentEngine
-from loom.ai.config import AgentEndpointConfig, AiConfig
+from loom.ai.config import AiConfig
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.http.auth.abc import Authenticator
-from loom.testing import make
 from tests.helpers.agent_apps import AgentConfigFactory, AgentConfigFields, AgentHostFactory
 from tests.helpers.agents import (
+    ACTIVE_ENDPOINT,
     RecordingMcpSession,
     StubMcpClient,
     make_mcp_capability,
@@ -62,7 +62,7 @@ def agent_config(agent_config: AgentConfigFactory) -> AgentConfigFactory:
 
     def build(**fields: Unpack[AgentConfigFields]) -> AiConfig:
         defaults: AgentConfigFields = {
-            "endpoints": {AGENT: make(AgentEndpointConfig, enabled=True, auth="external")},
+            "endpoints": {AGENT: ACTIVE_ENDPOINT},
             "mcp_servers": make_mcp_servers(SERVER),
         }
         return agent_config(**(defaults | fields))

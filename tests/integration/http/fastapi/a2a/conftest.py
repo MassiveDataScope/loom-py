@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Mapping, Sequence
-from pathlib import Path
-from typing import Any, Unpack
+from typing import Unpack
 
 import pytest
-import yaml
 from starlette.middleware import Middleware
 
 from loom.ai.config import A2AConfig, AiConfig
@@ -24,10 +22,8 @@ from tests.helpers.agent_apps import (
     AgentSurface,
     AuthenticationExcluding,
 )
-from tests.helpers.agent_entry_points import ENGINE_NAME, AiProjectWriter
 from tests.helpers.agents import AGENT
 from tests.helpers.authenticators import ROLES_HEADER, SUBJECT_HEADER, HeaderAuthenticator
-from tests.helpers.composition import ProjectFactory
 
 
 @pytest.fixture
@@ -87,25 +83,3 @@ def caller_headers() -> Mapping[str, str]:
 def anonymous_app(agent_app: AgentAppFactory) -> AgentAppFactory:
     """Serve apps with no authentication mounted and no authenticator configured."""
     return functools.partial(agent_app, middleware=(), authenticator=None)
-
-
-@pytest.fixture
-def ai_project(fixture_project: ProjectFactory, fake_engine: None) -> AiProjectWriter:
-    """Write projects served by the in-process engine, each agent spec under ``ai/agents``."""
-    del fake_engine
-
-    def write(agents: Mapping[str, Mapping[str, Any]], **ai: Any) -> str:
-        ai_section = {
-            "engine": ENGINE_NAME,
-            "specs": ["ai/agents/*/agent.yaml"],
-            "models": {"default": {"provider": "fake", "model": "fake-model"}},
-            **ai,
-        }
-        config_path = fixture_project(sections={"ai": ai_section})
-        for name, spec in agents.items():
-            spec_path = Path(config_path).parent / "ai" / "agents" / name / "agent.yaml"
-            spec_path.parent.mkdir(parents=True)
-            spec_path.write_text(yaml.safe_dump(dict(spec)), encoding="utf-8")
-        return config_path
-
-    return write

@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from loom.ai.abc import AgentEvent
 
 _FRAME = re.compile(r"event: (?P<name>[^\n]+)\ndata: (?P<data>[^\n]*)\n\n")
 _EVENT_LINE = "event: "
@@ -77,3 +81,13 @@ class SseBody:
 
     def _lines(self, prefix: str) -> list[str]:
         return [line for line in self.text.splitlines() if line.startswith(prefix)]
+
+
+class SseFrames(Protocol):
+    """Encodes an agent event stream as SSE and collects every frame it sends."""
+
+    async def __call__(
+        self, events: AsyncIterator[AgentEvent], *, heartbeat_ms: int = 1000
+    ) -> list[bytes]:
+        """Return the frames, heartbeats included, until *events* ends."""
+        ...

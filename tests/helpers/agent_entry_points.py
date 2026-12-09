@@ -1,4 +1,4 @@
-"""The in-process engine the AI composition tests install, and the app they serve.
+"""The in-process engine the AI composition tests install, and the agents they write.
 
 The ``fake_engine`` fixture installs :data:`ENGINE_NAME` as a real distribution's
 entry point, so ``create_app`` resolves it the way it resolves any engine.
@@ -6,46 +6,61 @@ entry point, so ``create_app`` resolves it the way it resolves any engine.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
-APP_MODULE = "loom_aigate_fixture_app"
+from loom.ai.errors import AgentCompilationIssue
+
 ENGINE_NAME = "aigate-fake"
 ENGINE_GROUP = "loom.ai.engines"
 
-APP_SOURCE = '''\
-"""Minimal discoverable app used by the agent auth-gate tests."""
-
-from __future__ import annotations
-
-from typing import Any
-
-from loom.core.model import BaseModel, ColumnField
-from loom.core.use_case.use_case import UseCase
-from loom.rest.model import RestInterface, RestRoute
-
-
-class AiGateRecord(BaseModel):
-    __tablename__ = "aigate_records_fixture"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=50)
-
-
-class AiGatePingUseCase(UseCase[AiGateRecord, str]):
-    async def execute(self, **kwargs: Any) -> str:
-        return "pong"
-
-
-class AiGatePingInterface(RestInterface[str]):
-    prefix = "/aigate-ping"
-    routes = (RestRoute(use_case=AiGatePingUseCase, method="GET", path="/"),)
-'''
+ANSWER_SPEC: Mapping[str, Any] = {
+    "spec_version": 1,
+    "description": "Answers plain product questions and returns a short summary.",
+    "instructions": "Answer the user question using only the conversation.",
+    "output": {
+        "kind": "json_schema",
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["answer"],
+            "properties": {"answer": {"type": "string", "description": "Short answer."}},
+        },
+    },
+}
+"""Every field of an agent spec but its name: one artifact answering in plain JSON."""
 
 
 class AiProjectWriter(Protocol):
     """Writes a project served by the in-process engine, with its agent specs."""
 
-    def __call__(self, agents: Mapping[str, Mapping[str, Any]], **ai: Any) -> str:
-        """Write each spec of *agents* and a config whose ``ai:`` adds *ai*; return its path."""
+    def __call__(
+        self,
+        agents: Mapping[str, Mapping[str, Any]],
+        *,
+        rest: dict[str, Any] | None = None,
+        **ai: Any,
+    ) -> str:
+        """Write one spec per agent and a config; return its path.
+
+        Each spec is :data:`ANSWER_SPEC` named after its agent, with the
+        agent's own fields on top. The config's ``ai:`` section adds *ai* and
+        its ``app.rest`` section is *rest*.
+        """
+        ...
+
+
+class JwtRestSection(Protocol):
+    """Builds an ``app.rest`` section verifying HS256 tokens with a written secret."""
+
+    def __call__(self, **jwt: Any) -> dict[str, Any]:
+        """Return the section whose ``auth.jwt`` adds *jwt*."""
+        ...
+
+
+class StartIssues(Protocol):
+    """Starts a project with one granting agent and returns why start-up failed."""
+
+    def __call__(self, capability: Mapping[str, Any], **ai: Any) -> Sequence[AgentCompilationIssue]:
+        """Grant *capability* to one agent, enter the app's lifespan and return its issues."""
         ...

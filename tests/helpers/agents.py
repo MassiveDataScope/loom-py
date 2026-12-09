@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any, ClassVar, Protocol
@@ -39,9 +40,7 @@ from loom.ai.compiler import (
     CompiledOutput,
     CompiledOutputHook,
 )
-from loom.ai.config import (
-    McpServerConfig,
-)
+from loom.ai.config import AgentEndpointConfig, McpServerConfig
 from loom.ai.declarative import PolicySpec
 from loom.ai.inference import InferenceTarget
 from loom.composition._ai import AgentDepsFactory
@@ -79,6 +78,7 @@ class RecordingMcpSession:
             server's own error flag instead (T302).
         list_delay_ms: Time one ``list_tools`` round trip costs, so a test can
             express a start-up budget spent on listing rather than connecting.
+        call_delay_ms: Time one ``call_tool`` round trip costs before the server answers.
     """
 
     def __init__(
@@ -89,12 +89,14 @@ class RecordingMcpSession:
         schemas: Sequence[str] = (),
         results: Mapping[str, object] | None = None,
         list_delay_ms: int = 0,
+        call_delay_ms: int = 0,
     ) -> None:
         self.label = label
         self.tools = tuple(tools)
         self.schemas = frozenset(schemas)
         self.results = dict(results or {})
         self.list_delay_ms = list_delay_ms
+        self.call_delay_ms = call_delay_ms
         self.calls: list[tuple[str, Mapping[str, Any]]] = []
         self.listed = 0
 
@@ -109,6 +111,8 @@ class RecordingMcpSession:
 
     async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> McpToolCallResult:
         """Record the invocation and return the scripted protocol-level result."""
+        if self.call_delay_ms:
+            await asyncio.sleep(self.call_delay_ms / 1000)
         self.calls.append((name, dict(arguments)))
         outcome = self.results.get(name)
         if outcome is FAILED:
@@ -172,8 +176,6 @@ class StubMcpClient:
         connect_delay_ms: Delay before the connection is considered open.
         never_connects: When true the connection never completes, standing in
             for an unreachable server.
-        connect_error: When set, the connection fails with this text instead of
-            completing, standing in for a server that refuses the connection.
     """
 
     def __init__(
@@ -184,19 +186,15 @@ class StubMcpClient:
         log: list[str],
         connect_delay_ms: int = 0,
         never_connects: bool = False,
-        connect_error: str | None = None,
     ) -> None:
         self.label = label
         self.session = session
         self.log = log
         self.connect_delay_ms = connect_delay_ms
         self.never_connects = never_connects
-        self.connect_error = connect_error
 
     async def __aenter__(self) -> McpSession:
         """Connect the stub and record the open in the shared log."""
-        if self.connect_error is not None:
-            raise ConnectionError(self.connect_error)
         if self.never_connects:
             await asyncio.Event().wait()
         if self.connect_delay_ms:
@@ -212,6 +210,29 @@ class StubMcpClient:
     ) -> None:
         """Record the close in the shared log."""
         self.log.append(f"close:{self.label}")
+
+
+@dataclass(frozen=True, slots=True)
+class RefusingMcpClient:
+    """MCP client double whose connection is refused: a server that rejects it.
+
+    Args:
+        reason: Text of the :class:`ConnectionError` the connection fails with.
+    """
+
+    reason: str = "refused"
+
+    async def __aenter__(self) -> McpSession:
+        """Fail the connection with :attr:`reason`."""
+        raise ConnectionError(self.reason)
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        """Nothing to close: the connection never opened."""
 
 
 @dataclass
@@ -231,10 +252,12 @@ class CountingMcpClientFactory:
         calls: Server name of every invocation, in order.
     """
 
-    clients: Mapping[str, StubMcpClient]
+    clients: Mapping[str, AbstractAsyncContextManager[McpSession]]
     calls: list[str] = field(default_factory=list)
 
-    def __call__(self, capability: CompiledMcpCapability) -> StubMcpClient:
+    def __call__(
+        self, capability: CompiledMcpCapability
+    ) -> AbstractAsyncContextManager[McpSession]:
         """Record the call and return the stub client registered for it."""
         self.calls.append(capability.server)
         return self.clients[capability.server]
@@ -351,6 +374,9 @@ TEST_POLICIES = make(
     PolicySpec, retries=0, tool_timeout_ms=1000, max_iterations=8, run_timeout_ms=5000
 )
 """Test-sized limits: no retry and short timeouts, so a failing run fails fast."""
+
+ACTIVE_ENDPOINT = make(AgentEndpointConfig, enabled=True, auth="external")
+"""An HTTP stanza in force, verified by the deployment's own authenticator."""
 
 OPEN_STATE_SHAPE = StateShape(schema=None, loom_type=None)
 """The ``deps_type: dict`` waiver shape: no schema, no boundary type."""
@@ -541,14 +567,12 @@ class ScriptedToolModel:
                     self.tool_returns.append(str(part.content))
 
 
-async def until(predicate: Callable[[], bool], *, timeout: float = 2.0) -> None:
-    """Poll *predicate* until it holds, failing the test if it never does."""
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
-        if predicate():
-            return
-        await asyncio.sleep(0.005)
-    raise AssertionError("the host never reached the expected state")
+class Until(Protocol):
+    """Polls a predicate until it holds, failing the test if it never does."""
+
+    async def __call__(self, predicate: Callable[[], bool]) -> None:
+        """Return once *predicate* holds."""
+        ...
 
 
 class TurnRecorded(msgspec.Struct, frozen=True):

@@ -14,7 +14,6 @@ roles under the grant's bounds.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -375,12 +374,9 @@ class TestAgentPathIncludeIsWiredToo:
         wait for, so this pins which one actually governs.
         """
 
-        class SlowSession(RecordingMcpSession):
-            async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:  # noqa: ANN401
-                await asyncio.sleep(0.05)
-                return await super().call_tool(name, arguments)
-
-        session = SlowSession(tools=("read_orders",), results={"read_orders": {"orders": []}})
+        session = RecordingMcpSession(
+            tools=("read_orders",), call_delay_ms=50, results={"read_orders": {"orders": []}}
+        )
         engine = ShapedRecordingEngine()
         executor, host = _wired(
             engine=engine,

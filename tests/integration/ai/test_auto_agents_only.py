@@ -138,7 +138,7 @@ class _EngineProvider:
 
 
 @pytest.fixture
-def fake_engine(
+def ping_engine(
     installed_entry_points: EntryPointInstaller, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Register the in-process engine ``ai.engine`` resolves to, with a clean log."""
@@ -213,7 +213,7 @@ def _bearer() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-@pytest.mark.usefixtures("fake_engine")
+@pytest.mark.usefixtures("ping_engine")
 class TestAgentsOnlyApp:
     """AC4: a package of use cases and agents alone serves them without persistence."""
 

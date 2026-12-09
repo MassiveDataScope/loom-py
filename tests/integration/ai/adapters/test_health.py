@@ -7,13 +7,13 @@ through ``execute()`` (``test_closure.py``); neither is an agent health check
 
 from __future__ import annotations
 
-from tests.helpers.agents import until
+from tests.helpers.agents import Until
 from tests.integration.ai.adapters.conftest import Compose
 from tests.integration.ai.adapters.doubles import AGENT, AcmeFakeQuotes
 
 
 class TestAdapterOnlyAgentHealth:
-    async def test_is_listed_in_health(self, compose: Compose) -> None:
+    async def test_is_listed_in_health(self, until: Until, compose: Compose) -> None:
         host = compose(quotes=AcmeFakeQuotes()).ai.agent_host
         assert host is not None
 

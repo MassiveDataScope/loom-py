@@ -35,29 +35,30 @@ class OpenApiDocument:
     @property
     def paths(self) -> Mapping[str, Any]:
         """Every published path, with its operations."""
-        return self.raw["paths"]
+        return self._walk(self.raw, "paths")
 
     def operation(self, path: str, method: str = "get") -> Mapping[str, Any]:
         """The operation published for *method* on *path*."""
-        return self.paths[path][method]
+        return self._walk(self.paths, path, method)
 
     def responses(self, path: str, method: str = "get") -> Mapping[str, Any]:
         """The responses of one operation, keyed by status."""
-        return self.operation(path, method)["responses"]
+        return self._walk(self.operation(path, method), "responses")
 
     def response_schema(
         self, path: str, method: str = "get", status: str = "200"
     ) -> Mapping[str, Any]:
         """The JSON body schema of one response, as published (a ``$ref`` stays a ``$ref``)."""
-        return self.responses(path, method)[status]["content"][_JSON]["schema"]
+        return self._walk(self.responses(path, method), status, "content", _JSON, "schema")
 
     def request_schema(self, path: str, method: str = "post") -> Mapping[str, Any]:
         """The JSON request body schema of one operation, as published."""
-        return self.operation(path, method)["requestBody"]["content"][_JSON]["schema"]
+        return self._walk(self.operation(path, method), "requestBody", "content", _JSON, "schema")
 
     def parameters(self, path: str, method: str = "get") -> Sequence[Mapping[str, Any]]:
         """The parameters of one operation, in published order."""
-        return self.operation(path, method)["parameters"]
+        parameters: Sequence[Mapping[str, Any]] = self.operation(path, method)["parameters"]
+        return parameters
 
     def parameter(self, path: str, name: str, method: str = "get") -> Mapping[str, Any]:
         """The single parameter *name* of one operation.
@@ -70,7 +71,7 @@ class OpenApiDocument:
 
     def component(self, name: str) -> Mapping[str, Any]:
         """The schema component *name*."""
-        return self.raw["components"]["schemas"][name]
+        return self._walk(self.raw, "components", "schemas", name)
 
     def resolved(self, schema: Mapping[str, Any]) -> Mapping[str, Any]:
         """*schema* itself, or the component its ``$ref`` names."""
@@ -78,6 +79,13 @@ class OpenApiDocument:
         if reference.startswith(_COMPONENT_REF):
             return self.component(reference.removeprefix(_COMPONENT_REF))
         return schema
+
+    @staticmethod
+    def _walk(node: Mapping[str, Any], *keys: str) -> Mapping[str, Any]:
+        """The object reached from *node* by following *keys*, one level each."""
+        for key in keys:
+            node = node[key]
+        return node
 
 
 @dataclass(frozen=True, slots=True)

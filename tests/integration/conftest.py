@@ -4,9 +4,10 @@ from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Unpack
+from typing import TYPE_CHECKING, Any, Unpack
 
 import pytest
+import yaml
 
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
@@ -36,8 +37,10 @@ if TYPE_CHECKING:
         AgentSurface,
         ServedAgents,
     )
+    from tests.helpers.agent_entry_points import AiProjectWriter
     from tests.helpers.agents import StubMcpClient
     from tests.helpers.ai import StubDepsFactory
+    from tests.helpers.composition import ProjectFactory
     from tests.helpers.package_writer import EntryPointInstaller
 
 
@@ -112,15 +115,44 @@ def fake_engine(installed_entry_points: EntryPointInstaller) -> None:
 
 
 @pytest.fixture
+def ai_project(fixture_project: ProjectFactory, fake_engine: None) -> AiProjectWriter:
+    """Write projects served by the in-process engine, each agent spec under ``ai/agents``."""
+    from tests.helpers.agent_entry_points import ANSWER_SPEC, ENGINE_NAME
+
+    del fake_engine
+
+    def write(
+        agents: Mapping[str, Mapping[str, Any]],
+        *,
+        rest: dict[str, Any] | None = None,
+        **ai: Any,
+    ) -> str:
+        ai_section = {
+            "engine": ENGINE_NAME,
+            "specs": ["ai/agents/*/agent.yaml"],
+            "models": {"default": {"provider": "fake", "model": "fake-model"}},
+            **ai,
+        }
+        config_path = fixture_project(rest=rest, sections={"ai": ai_section})
+        for name, fields in agents.items():
+            spec_path = Path(config_path).parent / "ai" / "agents" / name / "agent.yaml"
+            spec_path.parent.mkdir(parents=True)
+            spec = {**ANSWER_SPEC, "name": name, **fields}
+            spec_path.write_text(yaml.safe_dump(spec), encoding="utf-8")
+        return config_path
+
+    return write
+
+
+@pytest.fixture
 def agent_config() -> AgentConfigFactory:
     """The ``ai:`` section of a served host: one opted-in agent and one MCP server."""
-    from loom.ai.config import AgentEndpointConfig
-    from tests.helpers.agents import AGENT, DEFAULT_MCP_SERVER, make_mcp_servers
+    from tests.helpers.agents import ACTIVE_ENDPOINT, AGENT, DEFAULT_MCP_SERVER, make_mcp_servers
     from tests.helpers.ai import make_ai_config
 
     def build(**fields: Unpack[AgentConfigFields]) -> AiConfig:
         defaults: AgentConfigFields = {
-            "endpoints": {AGENT: make(AgentEndpointConfig, enabled=True, auth="external")},
+            "endpoints": {AGENT: ACTIVE_ENDPOINT},
             "mcp_servers": make_mcp_servers(DEFAULT_MCP_SERVER),
         }
         return make_ai_config(**(defaults | fields))

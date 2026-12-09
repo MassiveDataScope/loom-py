@@ -7,7 +7,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
-from loom.ai.abc import AgentEngine, AgentEvent, HealthStatus
+from loom.ai.abc import AgentEngine, AgentEvent
 from loom.ai.execution import AgentHost
 from loom.core.execution import current_execution, execution_identity
 from loom.core.identity import Identity
@@ -71,8 +71,8 @@ class AcmeNativeAccess:
     guard: Callable[[], AbstractAsyncContextManager[None]]
 
 
-class AcmeNativeEngine:
-    """An engine publishing ``native()`` and nothing else."""
+class AcmeNativeEngine(ScriptedEngine):
+    """The scripted engine, also publishing ``native()``."""
 
     def native(
         self,
@@ -83,6 +83,3 @@ class AcmeNativeEngine:
     ) -> AcmeNativeAccess:
         del identity, state
         return AcmeNativeAccess(guard=guard)
-
-    async def health(self) -> HealthStatus:
-        return HealthStatus(status="ok")

@@ -29,22 +29,6 @@ _AGENT = "published-agent"
 _BASE_URL = "https://agents.example.com"
 _A2A_PATH = f"/a2a/{_AGENT}"
 
-_AGENT_SPEC: dict[str, Any] = {
-    "spec_version": 1,
-    "name": _AGENT,
-    "description": "Answers plain product questions and returns a short summary.",
-    "instructions": "Answer the user question using only the conversation.",
-    "output": {
-        "kind": "json_schema",
-        "schema": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["answer"],
-            "properties": {"answer": {"type": "string", "description": "Short answer."}},
-        },
-    },
-}
-
 
 _PUBLISHED: dict[str, Any] = {
     "a2a": {"base_url": _BASE_URL, "expose": [_AGENT]},
@@ -59,7 +43,7 @@ class TestA2ASurfaceMounted:
 
     def test_serves_the_published_agents_card(self, ai_project: AiProjectWriter) -> None:
         """The card is reachable, anonymous, and advertises the configured base URL."""
-        config_path = ai_project({_AGENT: _AGENT_SPEC}, **_PUBLISHED)
+        config_path = ai_project({_AGENT: {}}, **_PUBLISHED)
 
         with TestClient(create_app(config_path)) as client:
             response = client.get(card_path(_AGENT))
@@ -69,7 +53,7 @@ class TestA2ASurfaceMounted:
 
     def test_responds_a_completed_task_to_message_send(self, ai_project: AiProjectWriter) -> None:
         """One ``message/send`` runs the agent and answers its terminal task."""
-        config_path = ai_project({_AGENT: _AGENT_SPEC}, **_PUBLISHED)
+        config_path = ai_project({_AGENT: {}}, **_PUBLISHED)
 
         with TestClient(create_app(config_path)) as client:
             body = client.post(_A2A_PATH, json=A2AMessage("message/send").body()).json()
@@ -82,7 +66,7 @@ class TestA2ASurfaceMounted:
         self, ai_project: AiProjectWriter
     ) -> None:
         """An advertised-absent method answers ``-32004``, never an HTTP 500."""
-        config_path = ai_project({_AGENT: _AGENT_SPEC}, **_PUBLISHED)
+        config_path = ai_project({_AGENT: {}}, **_PUBLISHED)
 
         with TestClient(create_app(config_path)) as client:
             body = client.post(_A2A_PATH, json=A2AMessage("tasks/get").body()).json()
@@ -95,7 +79,7 @@ class TestNoA2ASection:
 
     def test_serves_no_card_when_there_is_no_a2a_section(self, ai_project: AiProjectWriter) -> None:
         """The agent still has its HTTP surface; the A2A one is simply absent."""
-        config_path = ai_project({_AGENT: _AGENT_SPEC}, endpoints=_PUBLISHED["endpoints"])
+        config_path = ai_project({_AGENT: {}}, endpoints=_PUBLISHED["endpoints"])
 
         with TestClient(create_app(config_path)) as client:
             assert client.get(card_path(_AGENT)).status_code == 404

@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
-import pytest
+import asyncio
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
 
+import pytest
+from fastapi.testclient import TestClient
+
+from loom.ai.errors import AgentCompilationError, AgentCompilationIssue
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
+from loom.http.fastapi.app import create_app
 from loom.testing import make
-from tests.helpers.agents import MarkerExecutor
+from tests.helpers.agent_entry_points import AiProjectWriter, JwtRestSection, StartIssues
+from tests.helpers.agents import AGENT, MarkerExecutor, Until
 
 
 @pytest.fixture
@@ -35,3 +44,49 @@ def marker_executor() -> MarkerExecutor:
         return compiler, UseCaseExecutor(compiler)
 
     return build
+
+
+@pytest.fixture
+def jwt_rest(tmp_path: Path) -> JwtRestSection:
+    """Build ``app.rest`` sections verifying HS256 tokens, with no audience unless given."""
+    secret_path = tmp_path / "hs.key"
+    secret_path.write_text("integration-test-secret-of-32-bytes!", encoding="utf-8")
+
+    def build(**jwt: Any) -> dict[str, Any]:
+        return {"auth": {"jwt": {"algorithms": ["HS256"], **jwt, "secret_path": str(secret_path)}}}
+
+    return build
+
+
+@pytest.fixture
+def start_issues(ai_project: AiProjectWriter) -> StartIssues:
+    """Start a project whose one agent grants a capability; return the start-up issues."""
+
+    def start(capability: Mapping[str, Any], **ai: Any) -> Sequence[AgentCompilationIssue]:
+        config_path = ai_project({AGENT: {"capabilities": [capability]}}, **ai)
+        with pytest.raises(AgentCompilationError) as failure, TestClient(create_app(config_path)):
+            pass  # pragma: no cover - start-up never completes
+        return failure.value.issues
+
+    return start
+
+
+@pytest.fixture
+def until() -> Until:
+    """Poll a predicate until it holds, for at most two seconds.
+
+    What these tests wait for happens on another task or process, such as a
+    host's first health probe or an MCP server process starting, so a test
+    polls for it rather than sleeping a fixed time.
+    """
+
+    async def poll(predicate: Callable[[], bool]) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 2.0
+        while loop.time() < deadline:
+            if predicate():
+                return
+            await asyncio.sleep(0.005)
+        raise AssertionError("the host never reached the expected state")
+
+    return poll

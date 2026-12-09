@@ -11,10 +11,12 @@ substrate grant's, must be what a resolved view enforces.
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Mapping
+from contextlib import AbstractAsyncContextManager
 
 import pytest
 
+from loom.ai.abc import McpSession
 from loom.ai.compiler import CompiledMcpCapability
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
@@ -27,6 +29,7 @@ from loom.core.observability.observability import Observability
 from tests.helpers.agents import (
     CountingMcpClientFactory,
     RecordingMcpSession,
+    RefusingMcpClient,
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
@@ -60,7 +63,7 @@ def _grant(
 
 def _host(
     *,
-    clients: dict[str, StubMcpClient],
+    clients: Mapping[str, AbstractAsyncContextManager[McpSession]],
     use_case_mcp: tuple[UseCaseMcpGrant, ...],
     deps: StubDepsFactory,
     container: LoomContainer,
@@ -236,12 +239,9 @@ class TestTimeoutComesFromTheServersOwnDeadline:
         container: LoomContainer,
         identity: Identity,
     ) -> None:
-        class SlowSession(RecordingMcpSession):
-            async def call_tool(self, name: str, arguments: dict) -> object:  # type: ignore[override]
-                await asyncio.sleep(0.5)
-                return await super().call_tool(name, arguments)
-
-        session = SlowSession(tools=("search",), results={"search": {"ok": 1}})
+        session = RecordingMcpSession(
+            tools=("search",), call_delay_ms=500, results={"search": {"ok": 1}}
+        )
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         host = _host(
             clients=clients,
@@ -266,12 +266,11 @@ class TestUnreachableServerTolerated:
 
     async def test_startup_passes_and_the_first_call_is_tool_unavailable(
         self,
-        lifecycle_log: list[str],
         deps: StubDepsFactory,
         container: LoomContainer,
         identity: Identity,
     ) -> None:
-        client = StubMcpClient(label="a", session=None, log=lifecycle_log, connect_error="refused")
+        client = RefusingMcpClient()
         host = _host(
             clients={_SERVER_A: client},
             use_case_mcp=(_grant(_SERVER_A, include=("search",)),),
@@ -306,7 +305,7 @@ class TestUnreachableServerTolerated:
         identity: Identity,
     ) -> None:
         """Distinguishes 'never entered' (a wiring bug) from 'tolerated down'."""
-        client = StubMcpClient(label="a", session=None, log=lifecycle_log)
+        client = StubMcpClient(label="a", session=RecordingMcpSession(), log=lifecycle_log)
         host = _host(
             clients={_SERVER_A: client},
             use_case_mcp=(_grant(_SERVER_A, include=("search",)),),

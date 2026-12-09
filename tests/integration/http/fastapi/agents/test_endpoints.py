@@ -16,7 +16,7 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -24,15 +24,16 @@ import httpx
 import msgspec
 import pytest
 from fastapi import FastAPI
+from starlette.types import ASGIApp
 
 from loom.ai.abc import (
     AgentEvent,
     ErrorEvent,
     FinalEvent,
+    HealthState,
     StateShape,
     TextDeltaEvent,
 )
-from loom.ai.config import AgentEndpointConfig
 from loom.ai.errors import (
     CONVERSATION_LOAD_FAILED_MESSAGE,
     CONVERSATION_LOAD_TIMEOUT_MESSAGE,
@@ -49,7 +50,6 @@ from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
 from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
-from loom.testing import make
 from tests.helpers.agent_apps import (
     AGENTS_PREFIX,
     AgentAppFactory,
@@ -57,6 +57,7 @@ from tests.helpers.agent_apps import (
     AgentHostFactory,
 )
 from tests.helpers.agents import (
+    ACTIVE_ENDPOINT,
     AGENT,
     DEFAULT_MCP_SERVER,
     OPEN_STATE_SHAPE,
@@ -133,7 +134,7 @@ class TestMounting:
     ) -> None:
         """``enabled: false`` is an opt-out even with a named authentication."""
         async with agent_app(
-            endpoints={AGENT: make(AgentEndpointConfig, enabled=False, auth="external")}
+            endpoints={AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, enabled=False)}
         ) as served:
             assert f"{AGENTS_PREFIX}/{AGENT}/run" not in AppSurface(served.app).paths()
 
@@ -141,9 +142,7 @@ class TestMounting:
         self, agent_host: AgentHostFactory, agent_config: AgentConfigFactory
     ) -> None:
         """Opting in without an authenticator and without anonymous aborts start-up."""
-        config = agent_config(
-            endpoints={AGENT: make(AgentEndpointConfig, enabled=True, auth="external")}
-        )
+        config = agent_config(endpoints={AGENT: ACTIVE_ENDPOINT})
         host = agent_host(config=config)
 
         app = FastAPI()
@@ -176,9 +175,7 @@ class TestMounting:
         )
         serving_deps = request.getfixturevalue("conversation_deps" if conversational else "deps")
         endpoints = {
-            AGENT: make(
-                AgentEndpointConfig, enabled=True, auth="external", allow_anonymous=allow_anonymous
-            )
+            AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=allow_anonymous)
         }
         with caplog.at_level(logging.WARNING):
             async with agent_app(deps=serving_deps, endpoints=endpoints, plans=plans):
@@ -582,11 +579,7 @@ class TestLoaderOverHttp:
         async with agent_app(
             deps=conversation_deps,
             plans=(conversational_plan(AGENT, hook=False, loader=True),),
-            endpoints={
-                AGENT: make(
-                    AgentEndpointConfig, enabled=True, auth="external", allow_anonymous=True
-                )
-            },
+            endpoints={AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)},
             middleware=(),
         ) as served:
             response = await served.client.post(
@@ -625,7 +618,7 @@ class TestBodyCap:
         caplog: pytest.LogCaptureFixture,
         route: str,
         expected: tuple[int, int],
-        wrapper: type,
+        wrapper: Callable[..., ASGIApp],
         options: dict[str, Any],
     ) -> None:
         """A ``BodyTooLarge`` the agent's own limit did not make is no ``413``."""
@@ -1169,7 +1162,7 @@ class TestHealth:
         self, agent_app: AgentAppFactory
     ) -> None:
         """An ``unavailable`` aggregate is reported with a 503 status."""
-        engine = ScriptedEngine(health_status="unavailable")
+        engine = ScriptedEngine(health_status=HealthState.UNAVAILABLE)
         async with agent_app(engines={AGENT: engine}) as served:
             response = await self._wait_for_status(
                 served.client, f"{AGENTS_PREFIX}/{AGENT}/health", "unavailable"

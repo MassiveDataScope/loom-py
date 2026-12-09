@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from decimal import Decimal
-from typing import Any, ClassVar, TypeVar
+from typing import Any, ClassVar
 
 from loom.ai.abc import (
     AgentEngine,
@@ -15,6 +15,7 @@ from loom.ai.abc import (
     AgentUsage,
     Conversation,
     FinalEvent,
+    HealthState,
     HealthStatus,
     Prompt,
     TextDeltaEvent,
@@ -78,7 +79,7 @@ class ScriptedEngine:
         *,
         script: Sequence[AgentEvent] | None = None,
         delays_ms: Sequence[int] = (),
-        health_status: str = "ok",
+        health_status: HealthState = HealthState.OK,
         health_gate: asyncio.Event | None = None,
     ) -> None:
         self.script: tuple[AgentEvent, ...] = tuple(
@@ -157,7 +158,7 @@ class ScriptedEngine:
         """Report the scripted health, optionally blocking on the gate."""
         if self.health_gate is not None:
             await self.health_gate.wait()
-        return HealthStatus(status=self.health_status)  # type: ignore[arg-type]
+        return HealthStatus(status=self.health_status)
 
 
 class CountingEngineProvider:
@@ -270,17 +271,3 @@ class TimeoutWithContext(AgentRunError):
     def __init__(self, tool: str) -> None:
         super().__init__(AgentRunErrorCode.TOOL_TIMEOUT, f"tool {tool!r} timed out")
         self.tool = tool
-
-
-Item = TypeVar("Item")
-
-
-async def replay(items: Iterable[Item]) -> AsyncIterator[Item]:
-    """Yield *items* as an async stream, without any delay."""
-    for item in items:
-        yield item
-
-
-async def drain(stream: AsyncIterator[Item]) -> list[Item]:
-    """Consume *stream* to its end and return everything it yielded."""
-    return [item async for item in stream]

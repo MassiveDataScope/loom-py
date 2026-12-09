@@ -12,8 +12,12 @@ Every dependency is a local stub: no network, no credential, no token.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from contextlib import AbstractAsyncContextManager
+
 import pytest
 
+from loom.ai.abc import McpSession
 from loom.ai.errors import AgentCompilationError, AgentErrorCode, AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.ai.execution._grants import McpGrantView
@@ -23,6 +27,7 @@ from loom.core.identity import Identity
 from tests.helpers.agents import (
     CountingMcpClientFactory,
     RecordingMcpSession,
+    RefusingMcpClient,
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
@@ -57,7 +62,7 @@ def _grant(
 def _host(
     *,
     plans: tuple[object, ...] = (),
-    clients: dict[str, StubMcpClient],
+    clients: Mapping[str, AbstractAsyncContextManager[McpSession]],
     use_case_mcp: tuple[UseCaseMcpGrant, ...],
     deps: StubDepsFactory,
     container: LoomContainer,
@@ -426,9 +431,9 @@ class TestToleratedUnreachableServerDoesNotTriggerTheFilter:
     """
 
     async def test_starts_tolerating_the_failure_without_raising_filter_matches_nothing(
-        self, lifecycle_log: list[str], deps: StubDepsFactory, container: LoomContainer
+        self, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
-        client = StubMcpClient(label="a", session=None, log=lifecycle_log, connect_error="refused")
+        client = RefusingMcpClient()
         host = _host(
             clients={_SERVER_A: client},
             use_case_mcp=(_grant(_SERVER_A, include=("no-such-tool",)),),

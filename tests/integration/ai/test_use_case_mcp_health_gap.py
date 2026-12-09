@@ -24,11 +24,11 @@ from loom.core.identity import Identity
 from loom.core.use_case import Mcp
 from tests.helpers.agents import (
     CountingMcpClientFactory,
-    StubMcpClient,
+    RefusingMcpClient,
+    Until,
     make_mcp_capability,
     make_mcp_servers,
     scripted_plan,
-    until,
 )
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 
@@ -41,12 +41,12 @@ class TestAUseCaseOnlyServerIsLeftOutOfTheProbe:
 
     async def test_startup_reports_ok_and_the_server_does_not_appear_in_the_checks(
         self,
-        lifecycle_log: list[str],
+        until: Until,
         deps: StubDepsFactory,
         container: LoomContainer,
         identity: Identity,
     ) -> None:
-        client = StubMcpClient(label="a", session=None, log=lifecycle_log, connect_error="refused")
+        client = RefusingMcpClient()
         grant = UseCaseMcpGrant(
             capability=make_mcp_capability(_SERVER, include=("search",)),
             usecase="orders.get_order_status",

@@ -16,6 +16,7 @@ from loom.testing import make
 from tests.helpers.agents import (
     CountingMcpClientFactory,
     RecordingMcpSession,
+    RefusingMcpClient,
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
@@ -57,11 +58,10 @@ def make_runtime(session: RecordingMcpSession, engine: AcmeEngine) -> Any:
     """Build the host, not entered; ``reachable=False`` tolerates the server as down."""
 
     def build(*, reachable: bool = True, use_case_servers: tuple[str, ...] = (SERVER,)) -> Any:
-        client = StubMcpClient(
-            label="crm",
-            session=session,
-            log=[],
-            connect_error=None if reachable else "refused",
+        client = (
+            StubMcpClient(label="crm", session=session, log=[])
+            if reachable
+            else RefusingMcpClient()
         )
         return AgentHost(
             plans=[

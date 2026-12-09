@@ -18,7 +18,7 @@ import loom.http.fastapi.agents.endpoints as endpoints_module
 import loom.http.fastapi.agents.streaming as streaming_module
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.transport import failure_event, with_heartbeats
-from tests.helpers.ai import TimeoutWithContext, drain
+from tests.helpers.ai import TimeoutWithContext
 
 
 class TestAgentRunErrorSubclass:
@@ -53,7 +53,9 @@ class TestSharedHeartbeats:
             yield b"one"
             yield b"two"
 
-        assert await drain(with_heartbeats(frames(), heartbeat_ms=1000)) == [b"one", b"two"]
+        sent = [frame async for frame in with_heartbeats(frames(), heartbeat_ms=1000)]
+
+        assert sent == [b"one", b"two"]
 
 
 class TestSingleOwnership:
