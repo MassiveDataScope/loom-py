@@ -17,7 +17,8 @@ from loom.core.execution import ExecutionRequired, ExecutionScope, NoExecution
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.use_case import Agent, Mcp
-from tests.integration.ai.conftest import RecordingMcpSession, RecordingObserver
+from tests.helpers.agents import RecordingMcpSession
+from tests.helpers.lifecycle import EventCollector
 
 from .doubles import AGENT, ALICE, BOB, HANDLE_CALLS, SERVER, TOOL, AcmeEngine, AcmeSqlService
 
@@ -142,7 +143,7 @@ class TestEachCallReadsTheIdentity:
     async def test_one_mcp_handle_calls_each_tool_as_whoever_calls_it(
         self, host: AgentHost, session: RecordingMcpSession
     ) -> None:
-        recorder = RecordingObserver()
+        recorder = EventCollector()
         resolver = McpMarkerResolver(host, observability=Observability([recorder]))
         crm = resolver.resolve(Mcp(SERVER, include=["find_*"]), McpHandle)
 

@@ -16,6 +16,7 @@ from loom.ai.abc import StateShape
 from loom.ai.transport import TransportError
 from loom.core.model import loom_type, msgspec_type
 from loom.http.fastapi.agents.endpoints import _decode_state
+from tests.helpers.agents import OPEN_STATE_SHAPE
 
 _AGENT = "appraiser"
 
@@ -28,7 +29,6 @@ class _StateWithDefault(msgspec.Struct, forbid_unknown_fields=True):
 
 
 _SCHEMA_SHAPE = StateShape(schema={"type": "object"}, loom_type=msgspec_type(_StateWithDefault))
-_OPEN_SHAPE = StateShape(schema=None, loom_type=None)
 
 
 class _PydanticStateWithDefault(BaseModel):
@@ -134,14 +134,14 @@ class TestStateAgainstASchemaShape:
 
 class TestStateAgainstTheOpenDictShape:
     def test_decodes_a_plain_mapping_with_no_defaults_to_apply(self) -> None:
-        state = _decode_state(_AGENT, _OPEN_SHAPE, _raw(b'{"anything": "goes"}'))
+        state = _decode_state(_AGENT, OPEN_STATE_SHAPE, _raw(b'{"anything": "goes"}'))
 
         assert state == {"anything": "goes"}
 
     def test_malformed_bytes_are_refused_with_422(self) -> None:
         payload = _raw(b"not json")
         with pytest.raises(TransportError) as excinfo:
-            _decode_state(_AGENT, _OPEN_SHAPE, payload)
+            _decode_state(_AGENT, OPEN_STATE_SHAPE, payload)
 
         assert excinfo.value.status_code == 422
         assert excinfo.value.code == "INVALID_STATE"

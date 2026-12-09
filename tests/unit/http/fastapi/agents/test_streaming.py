@@ -9,8 +9,7 @@ cancelled consumer.
 from __future__ import annotations
 
 import asyncio
-import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -32,8 +31,9 @@ from loom.ai.event import AiEvent
 from loom.ai.transport import HEARTBEAT_FRAME
 from loom.core.identity import Identity
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
+from tests.helpers.ai import DEFAULT_USAGE, ScriptedEngine, TimeoutWithContext
 from tests.helpers.loggers import CapturedLog
-from tests.integration.ai.conftest import DEFAULT_USAGE, ScriptedEngine
+from tests.helpers.sse import SseBody, SseFrame
 
 _USAGE = AgentUsage(
     input_tokens=1840,
@@ -85,31 +85,7 @@ _EVENTS: dict[str, tuple[AgentEvent, dict[str, Any]]] = {
 _NAMES = tuple(_EVENTS)
 
 
-def _split_frame(frame: bytes) -> tuple[str, dict[str, Any]]:
-    """Split one SSE frame into its event name and decoded data payload.
-
-    Raises:
-        AssertionError: If the frame is not exactly
-            ``event: <name>\\ndata: <json>\\n\\n``.
-    """
-    text = frame.decode("utf-8")
-    assert text.endswith("\n\n"), f"frame must end with a blank line, got {text!r}"
-    lines = text[:-2].split("\n")
-    assert len(lines) == 2, f"a frame carries exactly one event line and one data line: {text!r}"
-    assert lines[0].startswith("event: "), f"missing event line: {text!r}"
-    assert lines[1].startswith("data: "), f"missing data line: {text!r}"
-    return lines[0][len("event: ") :], json.loads(lines[1][len("data: ") :])
-
-
-async def _iterate(events: tuple[AgentEvent, ...]) -> AsyncIterator[AgentEvent]:
-    """Yield ``events`` without any delay."""
-    for event in events:
-        yield event
-
-
-async def _collect(frames: AsyncIterator[bytes]) -> list[bytes]:
-    """Drain an SSE byte stream into a list of frames."""
-    return [frame async for frame in frames]
+_NO_HEARTBEAT_MS = 1000
 
 
 class TestFrameFormat:
@@ -120,14 +96,14 @@ class TestFrameFormat:
         """The SSE ``event:`` line carries the event's contract name."""
         event, _ = _EVENTS[name]
 
-        assert _split_frame(encode_sse_event(event))[0] == name
+        assert SseFrame.parse(encode_sse_event(event)).name == name
 
     @pytest.mark.parametrize("name", _NAMES)
     def test_emits_the_contracts_fields_when_encoding(self, name: str) -> None:
         """The data payload carries exactly the contract's field names."""
         event, payload = _EVENTS[name]
 
-        assert _split_frame(encode_sse_event(event))[1] == payload
+        assert SseFrame.parse(encode_sse_event(event)).data == payload
 
     def test_does_not_emit_messages_even_when_the_final_carries_them(self) -> None:
         """The run's new messages never reach the wire: ``final`` keeps its four keys."""
@@ -135,14 +111,14 @@ class TestFrameFormat:
         assert isinstance(event, FinalEvent)
         with_messages = FinalEvent(output=event.output, usage=event.usage, messages=b"[]")
 
-        assert _split_frame(encode_sse_event(with_messages))[1] == payload
+        assert SseFrame.parse(encode_sse_event(with_messages)).data == payload
 
     @pytest.mark.parametrize("name", _NAMES)
     def test_does_not_leak_the_type_tag_when_encoding(self, name: str) -> None:
         """The ``type`` tag lives on the event line, never inside the payload."""
         event, _ = _EVENTS[name]
 
-        assert "type" not in _split_frame(encode_sse_event(event))[1]
+        assert "type" not in SseFrame.parse(encode_sse_event(event)).data
 
     def test_emits_the_interaction_id_and_hook_result_when_the_final_carries_them(self) -> None:
         """A ``final`` minted by the host carries the id and the hook's result verbatim."""
@@ -153,7 +129,7 @@ class TestFrameFormat:
             hook_result={"triage_id": "a" * 32},
         )
 
-        payload = _split_frame(encode_sse_event(event))[1]
+        payload = SseFrame.parse(encode_sse_event(event)).data
 
         assert payload["interaction_id"] == "a" * 32
         assert payload["hook_result"] == {"triage_id": "a" * 32}
@@ -164,17 +140,25 @@ class TestFrameFormat:
             code=AgentRunErrorCode.HOOK_FAILED, message="hook failed", interaction_id="b" * 32
         )
 
-        assert _split_frame(encode_sse_event(event))[1]["interaction_id"] == "b" * 32
+        assert SseFrame.parse(encode_sse_event(event)).data["interaction_id"] == "b" * 32
 
 
 class TestTermination:
     """Exactly one terminal frame per stream, and ``usage`` only on ``final``."""
 
+    @staticmethod
+    async def _replay(events: Iterable[AgentEvent]) -> AsyncIterator[AgentEvent]:
+        for event in events:
+            yield event
+
     async def test_emits_a_single_terminal_frame_when_the_stream_ends_in_final(self) -> None:
         """A successful stream carries exactly one terminal frame (SC-011)."""
         events = (TextDeltaEvent(text="a"), FinalEvent(output={"answer": "42"}, usage=_USAGE))
-        frames = await _collect(stream_sse(_iterate(events), heartbeat_ms=1000))
-        names = [_split_frame(frame)[0] for frame in frames]
+        names = (
+            await SseBody.from_stream(
+                stream_sse(self._replay(events), heartbeat_ms=_NO_HEARTBEAT_MS)
+            )
+        ).names()
 
         assert [name for name in names if name in {"final", "error"}] == ["final"]
 
@@ -184,8 +168,11 @@ class TestTermination:
             TextDeltaEvent(text="a"),
             ErrorEvent(code=AgentRunErrorCode.PROVIDER_UNAVAILABLE, message="down"),
         )
-        frames = await _collect(stream_sse(_iterate(events), heartbeat_ms=1000))
-        names = [_split_frame(frame)[0] for frame in frames]
+        names = (
+            await SseBody.from_stream(
+                stream_sse(self._replay(events), heartbeat_ms=_NO_HEARTBEAT_MS)
+            )
+        ).names()
 
         assert [name for name in names if name in {"final", "error"}] == ["error"]
 
@@ -197,8 +184,10 @@ class TestTermination:
             ToolResultEvent(call_id="c1", ok=True, summary="142 rows"),
             FinalEvent(output={"answer": "42"}, usage=_USAGE),
         )
-        frames = await _collect(stream_sse(_iterate(events), heartbeat_ms=1000))
-        carriers = [name for name, payload in map(_split_frame, frames) if "usage" in payload]
+        body = await SseBody.from_stream(
+            stream_sse(self._replay(events), heartbeat_ms=_NO_HEARTBEAT_MS)
+        )
+        carriers = [frame.name for frame in body.frames() if "usage" in frame.data]
 
         assert carriers == ["final"]
 
@@ -212,24 +201,43 @@ class TestInBandFailure:
 
     async def test_emits_an_in_band_error_when_it_fails_after_the_first_delta(self) -> None:
         """The injected failure arrives as an ``error`` frame, not an exception."""
-        frames = await _collect(stream_sse(self._failing_stream(), heartbeat_ms=1000))
-        names = [_split_frame(frame)[0] for frame in frames]
+        names = (
+            await SseBody.from_stream(
+                stream_sse(self._failing_stream(), heartbeat_ms=_NO_HEARTBEAT_MS)
+            )
+        ).names()
 
         assert names == ["text_delta", "error"]
 
     async def test_emits_no_final_when_it_fails_after_the_first_delta(self) -> None:
         """The stream ends at the in-band error; nothing follows it."""
-        frames = await _collect(stream_sse(self._failing_stream(), heartbeat_ms=1000))
-        names = [_split_frame(frame)[0] for frame in frames]
+        names = (
+            await SseBody.from_stream(
+                stream_sse(self._failing_stream(), heartbeat_ms=_NO_HEARTBEAT_MS)
+            )
+        ).names()
 
         assert "final" not in names
 
     async def test_logs_the_failure_with_its_exception(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        await _collect(stream_sse(self._failing_stream(), heartbeat_ms=1000))
+        await SseBody.from_stream(stream_sse(self._failing_stream(), heartbeat_ms=_NO_HEARTBEAT_MS))
 
         assert CapturedLog(caplog).exception_types(AiEvent.STREAM_FAILED) == [RuntimeError]
+
+    async def test_the_sse_frame_carries_the_subclasses_code_when_the_stream_fails(
+        self,
+    ) -> None:
+        """End to end over the HTTP encoding: the code survives to the wire."""
+
+        async def failing() -> AsyncIterator[AgentEvent]:
+            yield TextDeltaEvent(text="Demand rose ")
+            raise TimeoutWithContext("sql_analytics")
+
+        body = await SseBody.from_stream(stream_sse(failing(), heartbeat_ms=_NO_HEARTBEAT_MS))
+
+        assert body.frames()[-1].data["code"] == "TOOL_TIMEOUT"
 
 
 class TestDispatchWithoutReflection:
@@ -264,14 +272,14 @@ class TestHeartbeats:
 
     async def test_emits_a_ping_when_the_stream_goes_silent(self) -> None:
         """A silence longer than ``heartbeat_ms`` produces comment frames."""
-        frames = await _collect(stream_sse(self._silent_then_events(), heartbeat_ms=10))
+        body = await SseBody.from_stream(stream_sse(self._silent_then_events(), heartbeat_ms=10))
 
-        assert frames.count(HEARTBEAT_FRAME) >= 2
+        assert body.count(HEARTBEAT_FRAME) >= 2
 
     async def test_keeps_the_order_after_heartbeats(self) -> None:
         """The events after a silence still arrive, and in order."""
-        frames = await _collect(stream_sse(self._silent_then_events(), heartbeat_ms=10))
-        names = [_split_frame(frame)[0] for frame in frames if frame != HEARTBEAT_FRAME]
+        body = await SseBody.from_stream(stream_sse(self._silent_then_events(), heartbeat_ms=10))
+        names = [frame.name for frame in body.frames()]
 
         assert names == ["text_delta", "final"]
 
@@ -308,7 +316,7 @@ class TestCancellation:
         with pytest.raises(asyncio.CancelledError):
             await consumer
         await asyncio.sleep(0)
-        return asyncio.all_tasks() - before - {asyncio.current_task()}  # type: ignore[arg-type]
+        return asyncio.all_tasks() - before - {asyncio.current_task()}
 
     async def test_the_engine_observes_cancelled_when_the_consumer_is_cancelled(
         self, identity: Identity

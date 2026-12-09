@@ -24,12 +24,8 @@ from loom.ai.execution._chain import current_chain
 from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    StubDepsFactory,
-    make_ai_config,
-    make_plan,
-)
+from tests.helpers.agents import scripted_plan
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 
 _AUTHENTICATED = Identity(subject="ada", mechanism="test")
 
@@ -66,9 +62,9 @@ def _host(
         max_agent_depth=max_agent_depth, max_concurrent_runs=max_concurrent_runs
     )
     return AgentHost(
-        plans=[make_plan(name) for name in names],
+        plans=[scripted_plan(name) for name in names],
         config=config,
-        engine_plugin=CountingEngineProvider(engines=engines),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(engines=engines),
         deps=StubDepsFactory(),
         container=LoomContainer(),
     )

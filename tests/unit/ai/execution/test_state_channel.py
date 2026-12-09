@@ -22,13 +22,8 @@ from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.model import loom_type, msgspec_type
 from loom.core.stores.sql.service import NullSqlQueryService
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    RecordingScriptedEngine,
-    StubDepsFactory,
-    make_ai_config,
-    make_plan,
-)
+from tests.helpers.agents import RecordingScriptedEngine, scripted_plan
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 from tests.unit.ai.execution.doubles import AcmeDefaultedState, AcmeRequiredState
 
 _AGENT = "appraiser"
@@ -76,7 +71,7 @@ def _host(plan: Any, engine: RecordingScriptedEngine) -> AgentHost:
     return AgentHost(
         plans=[plan],
         config=make_ai_config(),
-        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),
         deps=StubDepsFactory(),
         container=LoomContainer(),
     )
@@ -85,7 +80,7 @@ def _host(plan: Any, engine: RecordingScriptedEngine) -> AgentHost:
 class TestStateReachesTheEngine:
     async def test_a_non_empty_state_arrives_at_the_engine_intact(self) -> None:
         engine = RecordingScriptedEngine()
-        host = _host(make_plan(_AGENT, state=_SCHEMA_STATE), engine)
+        host = _host(scripted_plan(_AGENT, state=_SCHEMA_STATE), engine)
         async with host:
             await host.run(
                 _AGENT,
@@ -97,7 +92,7 @@ class TestStateReachesTheEngine:
 
     async def test_run_stream_resolves_state_the_same_way_as_run(self) -> None:
         engine = RecordingScriptedEngine()
-        host = _host(make_plan(_AGENT, state=_SCHEMA_STATE), engine)
+        host = _host(scripted_plan(_AGENT, state=_SCHEMA_STATE), engine)
         async with (
             host,
             host.run_stream(
@@ -111,7 +106,7 @@ class TestStateReachesTheEngine:
     async def test_state_reaches_the_engine_through_a_marker_resolved_handle(self) -> None:
         """The same channel, driven from ``AgentHandle.run`` (FR-007)."""
         engine = RecordingScriptedEngine()
-        host = _host(make_plan(_AGENT, state=_SCHEMA_STATE), engine)
+        host = _host(scripted_plan(_AGENT, state=_SCHEMA_STATE), engine)
         handle = _AgentHandle(
             name=_AGENT,
             host=host,
@@ -134,7 +129,7 @@ class TestNoneStateOnAStatefulArtefact:
         self, shape: StateShape
     ) -> None:
         engine = RecordingScriptedEngine()
-        host = _host(make_plan(_AGENT, state=shape), engine)
+        host = _host(scripted_plan(_AGENT, state=shape), engine)
         async with host:
             await host.run(_AGENT, "hello", identity=_AUTHENTICATED)
         assert engine.states == [{"brand": "", "km": 0}]
@@ -152,7 +147,7 @@ class TestNoneStateAgainstARequiredField:
         self, shape: StateShape
     ) -> None:
         engine = RecordingScriptedEngine()
-        host = _host(make_plan(_AGENT, state=shape), engine)
+        host = _host(scripted_plan(_AGENT, state=shape), engine)
         async with host:
             with pytest.raises(AgentRunError) as excinfo:
                 await host.run(_AGENT, "hello", identity=_AUTHENTICATED)
@@ -167,7 +162,7 @@ class TestRuntimeStateAgainstNoDeclaredShape:
         self,
     ) -> None:
         engine = RecordingScriptedEngine()
-        host = _host(make_plan(_AGENT), engine)
+        host = _host(scripted_plan(_AGENT), engine)
         async with host:
             with pytest.raises(AgentRunError) as excinfo:
                 await host.run(_AGENT, "hello", identity=_AUTHENTICATED, state={"anything": 1})
@@ -181,7 +176,7 @@ class TestRuntimeStateAgainstNoDeclaredShape:
 
     async def test_names_the_agent_in_the_refusal(self) -> None:
         engine = RecordingScriptedEngine()
-        host = _host(make_plan(_AGENT), engine)
+        host = _host(scripted_plan(_AGENT), engine)
         async with host:
             with pytest.raises(AgentRunError) as excinfo:
                 await host.run(_AGENT, "hello", identity=_AUTHENTICATED, state={"x": 1})
@@ -191,7 +186,7 @@ class TestRuntimeStateAgainstNoDeclaredShape:
     async def test_a_none_state_is_unaffected(self) -> None:
         """FR-010 refuses a non-empty ``state``; ``None`` is always allowed."""
         engine = RecordingScriptedEngine()
-        host = _host(make_plan(_AGENT), engine)
+        host = _host(scripted_plan(_AGENT), engine)
         async with host:
             await host.run(_AGENT, "hello", identity=_AUTHENTICATED)
         assert engine.states == [None]

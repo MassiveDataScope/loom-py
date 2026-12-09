@@ -7,6 +7,7 @@ from http import HTTPStatus
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.helpers.openapi import OpenApiDocument
 from tests.unit.http.fastapi.rest.doubles import ItemsClient
 
 _LIST_PATH = "/items/"
@@ -35,8 +36,7 @@ class TestQueryBounds:
     ) -> None:
         """A client reading the OpenAPI must see the ceiling and default it gets."""
         client = items_client(max_limit=max_limit)
-        operation = client.get("/openapi.json").json()["paths"][_LIST_PATH]["get"]
-        schema = next(p["schema"] for p in operation["parameters"] if p["name"] == "limit")
+        schema = OpenApiDocument.served_by(client).parameter(_LIST_PATH, "limit")["schema"]
         applied = (
             client.get(f"{_LIST_PATH}?limit=100000000").json()["limit"],
             client.get(_LIST_PATH).json()["limit"],

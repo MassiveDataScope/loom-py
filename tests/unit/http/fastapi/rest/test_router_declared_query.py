@@ -28,6 +28,7 @@ from loom.http.fastapi.runtime import CompiledApi
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.model import RestInterface, RestRoute
 from tests.helpers.compiled_routes import SelectRoutes
+from tests.helpers.openapi import OpenApiDocument
 
 _CUSTOMER = "12345678-1234-5678-1234-567812345678"
 
@@ -228,9 +229,9 @@ class TestDeclaredQueryParameters:
         assert [violation["field"] for violation in detail["violations"]] == [field]
 
     def test_openapi_publishes_exactly_the_declared_parameters(self, client: TestClient) -> None:
-        document = client.get("/openapi.json").json()
+        document = OpenApiDocument.served_by(client)
 
-        parameters = document["paths"]["/orders"]["get"]["parameters"]
+        parameters = document.parameters("/orders")
         assert parameters == [
             {
                 "name": "customerId",
@@ -265,13 +266,13 @@ class TestDeclaredQueryParameters:
                 "schema": {"type": "boolean", "default": False},
             },
         ]
-        assert document["components"]["schemas"]["OrderStatus"]["enum"] == ["open", "shipped"]
+        assert document.component("OrderStatus")["enum"] == ["open", "shipped"]
 
     def test_a_pydantic_query_is_accepted_validated_and_published(self, client: TestClient) -> None:
         accepted = client.get("/orders/from-model?status=shipped&limit=3")
         refused = client.get("/orders/from-model?limit=0")
         unknown = client.get("/orders/from-model?page=2")
-        operation = client.get("/openapi.json").json()["paths"]["/orders/from-model"]["get"]
+        operation = OpenApiDocument.served_by(client).operation("/orders/from-model")
 
         assert (accepted.status_code, accepted.json()) == (200, ["shipped", 3])
         assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "query_validation")
@@ -339,7 +340,7 @@ class TestDeclaredQueryParameters:
         assert "secret-input-value" not in response.text
 
     def test_a_field_without_default_is_a_required_parameter(self, client: TestClient) -> None:
-        operation = client.get("/openapi.json").json()["paths"]["/orders/by-owner"]["get"]
+        operation = OpenApiDocument.served_by(client).operation("/orders/by-owner")
 
         assert [(p["name"], p["required"]) for p in operation["parameters"]] == [
             ("owner", True),

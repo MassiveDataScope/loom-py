@@ -20,7 +20,8 @@ from loom.core.identity import Identity
 from loom.core.observability.event import Scope as SpanScope
 from loom.core.observability.observability import Observability
 from loom.core.use_case import Agent, Mcp, UseCase
-from tests.integration.ai.conftest import RecordingMcpSession, RecordingObserver
+from tests.helpers.agents import RecordingMcpSession
+from tests.helpers.lifecycle import EventCollector
 
 from .doubles import AGENT, ALICE, BOB, CONNECTION, SERVER, TOOL, AcmeEngine, AcmeSqlService
 
@@ -148,7 +149,7 @@ class TestHandlesResolvedInEachExecution:
         sql_service: AcmeSqlService,
         session: RecordingMcpSession,
     ) -> None:
-        recorder = RecordingObserver()
+        recorder = EventCollector()
         executor = UseCaseExecutor(UseCaseCompiler())
         executor.bind_agent_resolver(
             AgentMarkerResolver(host, sql_query_service=sql_service, observability=None)

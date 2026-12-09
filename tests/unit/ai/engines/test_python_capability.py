@@ -161,7 +161,7 @@ class CountingToolsetBuilder:
         return toolset
 
 
-def make_plan(*capabilities: CompiledCapability) -> AgentPlan:
+def granting_plan(*capabilities: CompiledCapability) -> AgentPlan:
     """Build a compiled plan granting ``capabilities`` and nothing else."""
     return AgentPlan(
         name=AGENT,
@@ -209,7 +209,7 @@ class TestFactoryCallShape:
         )
         container = LoomContainer()
 
-        _capabilities.build_toolsets(make_plan(capability), container, mcp=SharedMcpToolsets())
+        _capabilities.build_toolsets(granting_plan(capability), container, mcp=SharedMcpToolsets())
 
         args, kwargs = factory.calls[0]
         assert len(args) == 1
@@ -222,7 +222,7 @@ class TestFactoryCallShape:
         capability = CompiledPythonCapability(factory_ref=FACTORY_REF, factory=factory)
         container = LoomContainer()
 
-        _capabilities.build_toolsets(make_plan(capability), container, mcp=SharedMcpToolsets())
+        _capabilities.build_toolsets(granting_plan(capability), container, mcp=SharedMcpToolsets())
 
         args, kwargs = factory.calls[0]
         assert len(args) == 1
@@ -235,7 +235,7 @@ class TestFactoryCallShape:
         capability = CompiledPythonCapability(factory_ref=FACTORY_REF, factory=factory)
         container = LoomContainer()
 
-        _capabilities.build_toolsets(make_plan(capability), container, mcp=SharedMcpToolsets())
+        _capabilities.build_toolsets(granting_plan(capability), container, mcp=SharedMcpToolsets())
 
         context = context_of(factory)
         assert context.agent == AGENT
@@ -257,7 +257,9 @@ class TestRemote:
         )
         shared = await opened(MCP_GRANT)
 
-        _capabilities.build_toolsets(make_plan(MCP_GRANT, capability), LoomContainer(), mcp=shared)
+        _capabilities.build_toolsets(
+            granting_plan(MCP_GRANT, capability), LoomContainer(), mcp=shared
+        )
         await factory.sessions[0].call_tool("t", {"q": "harbour"})
 
         assert len(toolset_builder.built) == 1
@@ -273,7 +275,7 @@ class TestRemote:
             factory_ref=FACTORY_REF, factory=factory, params={"server": SERVER}
         )
         shared = await opened(MCP_GRANT)
-        plan = make_plan(capability)
+        plan = granting_plan(capability)
         container = LoomContainer()
 
         with pytest.raises(AgentCompilationError) as raised:
@@ -297,7 +299,7 @@ class TestFactoryFailure:
     def test_a_raising_factory_is_reported_by_class_name_without_its_message(self) -> None:
         """The issue names the agent, the factory and the class; the message stays private."""
         capability = CompiledPythonCapability(factory_ref=FACTORY_REF, factory=FailingFactory())
-        plan = make_plan(capability)
+        plan = granting_plan(capability)
         container = LoomContainer()
         mcp = SharedMcpToolsets()
 

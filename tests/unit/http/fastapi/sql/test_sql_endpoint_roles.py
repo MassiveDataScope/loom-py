@@ -29,10 +29,10 @@ from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE
 from tests.helpers.asgi import FixedIdentityMiddleware
 from tests.helpers.authenticators import ROLES_HEADER, SUBJECT_HEADER, HeaderAuthenticator
+from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.sql import DEFAULT_ROLES, READER_ROLE, SALES_ROLE, FakeSqlExecutor
 from tests.unit.http.doubles import ROLES_CLAIM, SignToken
-from tests.unit.http.fastapi.doubles import RecordingLifecycleObserver
 from tests.unit.http.fastapi.sql.doubles import (
     SELECT_ONE,
     SQL_PATH,
@@ -273,7 +273,7 @@ class TestNonJwtMechanismDerivesRoles:
         self, roles_client: RolesClient, post_sql: PostSql
     ) -> None:
         """Repeated body roles narrow to one, and the query runs and is labelled with it."""
-        observer = RecordingLifecycleObserver()
+        observer = EventCollector()
         client = roles_client(
             FakeSqlExecutor(),
             identity=replace(_USER, roles=DEFAULT_ROLES),
@@ -288,7 +288,7 @@ class TestNonJwtMechanismDerivesRoles:
         self, roles_client: RolesClient, post_sql: PostSql
     ) -> None:
         """The span states how the query ran and with which privileges, never who ran it."""
-        observer = RecordingLifecycleObserver()
+        observer = EventCollector()
         client = roles_client(
             FakeSqlExecutor(),
             identity=replace(_USER, roles=DEFAULT_ROLES, subject="user-42"),
@@ -363,7 +363,7 @@ class TestSingleRoleConnection:
         self, roles_app: RolesApp, post_sql: PostSql
     ) -> None:
         """The audit label must state the privileges the query really ran with."""
-        observer = RecordingLifecycleObserver()
+        observer = EventCollector()
         app = roles_app(
             FakeSqlExecutor(),
             observability=Observability([observer]),
@@ -381,7 +381,7 @@ class TestSingleRoleConnection:
         self, roles_app: RolesApp, post_sql: PostSql
     ) -> None:
         """The body roles are judged before the span: a refusal is not a query that ran."""
-        observer = RecordingLifecycleObserver()
+        observer = EventCollector()
         app = roles_app(
             FakeSqlExecutor(),
             observability=Observability([observer]),

@@ -26,7 +26,7 @@ from loom.core.di import LoomContainer
 from loom.core.identity import Identity
 from loom.core.model.redaction import RedactedMap
 from loom.core.use_case.registry import UseCaseRegistry
-from tests.integration.ai.conftest import CANARY, CapabilityDepsFactory, ScriptedToolModel, _until
+from tests.helpers.agents import CANARY, CapabilityDepsFactory, ScriptedToolModel, Until
 
 pytest.importorskip("fastmcp", reason="fastmcp is not installed: uv sync --group mcp-tests")
 
@@ -96,7 +96,7 @@ def _host(config: AiConfig, plan: AgentPlan, model: ScriptedToolModel) -> Any:
         plans=[plan],
         config=config,
         engine_plugin=provider,
-        deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+        deps=CapabilityDepsFactory(),
         container=LoomContainer(),
         # Read off the provider, as ``create_app`` does: the start-up session
         # and the run's toolset are then one shared connection per server.
@@ -172,7 +172,9 @@ class TestStdioServer:
 class TestStartupTolerance:
     """``remote_clients`` decides whether an unreachable command aborts start-up."""
 
-    async def test_starts_and_marks_unavailable_when_it_is_optional(self, tmp_path: Path) -> None:
+    async def test_starts_and_marks_unavailable_when_it_is_optional(
+        self, until: Until, tmp_path: Path
+    ) -> None:
         """An optional server that cannot be spawned is dropped, not fatal."""
         config = _config(
             tmp_path / "pid", command="/nonexistent/mcp-binary", remote_clients="optional"
@@ -181,7 +183,7 @@ class TestStartupTolerance:
         plan = _compile(config, McpCapability(server=_SERVER))
 
         async with _host(config, plan, model) as host:
-            await _until(lambda: host._health.get(_AGENT) is not None)  # noqa: SLF001
+            await until(lambda: host._health.get(_AGENT) is not None)  # noqa: SLF001
             health = await host.health(_AGENT)
 
         assert health.checks[f"mcp:{_SERVER}"] == "unavailable"

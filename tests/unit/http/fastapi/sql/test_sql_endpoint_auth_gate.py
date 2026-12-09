@@ -25,9 +25,9 @@ from loom.http.fastapi.app import create_app
 from loom.http.fastapi.sql.endpoints import mount_sql_endpoints
 from loom.testing import make
 from tests.helpers.composition import ProjectFactory
+from tests.helpers.openapi import AppSurface
 from tests.helpers.sql import DEFAULT_ROLES
 from tests.unit.http.doubles import JwtSection, SecretFile
-from tests.unit.http.fastapi.doubles import route_paths
 from tests.unit.http.fastapi.sql.doubles import (
     ROLE_BINDING,
     ROLELESS,
@@ -60,7 +60,7 @@ class TestSqlEndpointMountsOnlyWithAnIdentityMechanism:
         """``auth: external`` mounts the route (operator acknowledges external auth)."""
         config_path = fixture_project(sql=sql_section({"enabled": True, "auth": "external"}))
         app = create_app(config_path)
-        assert SQL_PATH in route_paths(app)
+        assert SQL_PATH in AppSurface(app).paths()
 
     def test_enabled_endpoint_without_auth_field_does_not_mount(
         self, fixture_project: ProjectFactory, sql_section: SqlSection
@@ -68,7 +68,7 @@ class TestSqlEndpointMountsOnlyWithAnIdentityMechanism:
         """``enabled: true`` without ``auth`` boots the app but mounts nothing."""
         config_path = fixture_project(sql=sql_section({"enabled": True}))
         app = create_app(config_path)
-        assert not any(path.startswith("/sql") for path in route_paths(app))
+        assert not AppSurface(app).paths_under("/sql")
 
     def test_auth_identity_with_a_jwt_section_mounts_the_endpoint(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
@@ -79,7 +79,7 @@ class TestSqlEndpointMountsOnlyWithAnIdentityMechanism:
             rest={"auth": {"jwt": jwt_section()}},
         )
         app = create_app(config_path)
-        assert SQL_PATH in route_paths(app)
+        assert SQL_PATH in AppSurface(app).paths()
 
     def test_a_configured_mechanism_mounts_the_authentication_middleware(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
@@ -110,7 +110,7 @@ class TestSqlEndpointMountsOnlyWithAnIdentityMechanism:
         """Absent ``sql:`` section means zero changes: the app boots with no /sql routes."""
         config_path = fixture_project()
         app = create_app(config_path)
-        assert not any(path.startswith("/sql") for path in route_paths(app))
+        assert not AppSurface(app).paths_under("/sql")
 
 
 class TestSqlEndpointAuthWarnings:
@@ -218,7 +218,7 @@ class TestCustomAuthenticatorSatisfiesTheGate:
             sql=sql_section({"enabled": True, "auth": "identity"}), rest={"auth": {"custom": True}}
         )
         app = create_app(config_path, authenticator=ROLE_BINDING)
-        assert SQL_PATH in route_paths(app)
+        assert SQL_PATH in AppSurface(app).paths()
 
     def test_a_custom_authenticator_binds_the_allowlisted_roles(
         self, fixture_project: ProjectFactory, sql_section: SqlSection
@@ -232,7 +232,7 @@ class TestCustomAuthenticatorSatisfiesTheGate:
             rest={"auth": {"custom": True}},
         )
         app = create_app(config_path, authenticator=ROLE_BINDING)
-        assert SQL_PATH in route_paths(app)
+        assert SQL_PATH in AppSurface(app).paths()
 
 
 class TestUnboundMultiRoleRefusal:

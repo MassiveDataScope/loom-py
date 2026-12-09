@@ -12,9 +12,10 @@ from loom.core.identity import Identity
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.use_case import Caller, Mcp, UseCase
-from tests.integration.ai.conftest import RecordingMcpSession, RecordingObserver
+from tests.helpers.agents import RecordingMcpSession
+from tests.helpers.lifecycle import EventCollector
 
-from .doubles import AGENT, ALICE, SERVER, TOOL, AcmeActingEngine
+from .doubles import AGENT, ALICE, SERVER, TOOL, AcmeActingEngine, MakeRuntime
 
 
 class AcmeWhoUseCase(UseCase[object, str]):
@@ -24,9 +25,9 @@ class AcmeWhoUseCase(UseCase[object, str]):
 
 class TestDuringAnAgentRun:
     async def test_an_mcp_handle_resolved_outside_any_execution_calls_as_the_run_caller(
-        self, make_runtime: Any, session: RecordingMcpSession
+        self, make_runtime: MakeRuntime, session: RecordingMcpSession
     ) -> None:
-        recorder = RecordingObserver()
+        recorder = EventCollector()
         holder: list[Any] = []
 
         async def call_tool() -> object:
@@ -47,7 +48,7 @@ class TestDuringAnAgentRun:
         assert len(session.calls) == 2
 
     async def test_a_use_case_run_from_the_engine_acts_as_the_run_caller(
-        self, make_runtime: Any
+        self, make_runtime: MakeRuntime
     ) -> None:
         executor = UseCaseExecutor(UseCaseCompiler())
         seen: list[str] = []

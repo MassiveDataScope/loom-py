@@ -22,7 +22,8 @@ from loom.core.identity import ANONYMOUS, Identity
 from loom.core.stores.sql.abc.contracts import SqlColumn, SqlQueryResult
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
-from tests.integration.ai.conftest import make_mcp_capability, make_sql_capability
+from loom.testing import make
+from tests.helpers.agents import make_mcp_capability
 
 _AGENT = "triage"
 _CALLER = Identity(subject="ada", roles=("analyst",), mechanism="test")
@@ -73,7 +74,7 @@ def _view(
         capability=capability,
         include=capability.include,
         exclude=capability.exclude,
-        session=session,  # type: ignore[arg-type]
+        session=session,
         catalogue=catalogue,
         timeout_s=1.0,
         observability=None,
@@ -397,7 +398,7 @@ class TestTheSqlGrantsRoles:
     """Roles come from the verified caller, never from an argument."""
 
     async def test_runs_with_the_callers_roles_under_the_allowlist(self) -> None:
-        capability = make_sql_capability()
+        capability = make(CompiledSqlCapability, connection="reporting")
         capability = msgspec.structs.replace(
             capability,
             config=SqlConnectionConfig(
@@ -416,7 +417,7 @@ class TestTheSqlGrantsRoles:
         assert service.roles == ("analyst",)
 
     async def test_an_anonymous_caller_is_rejected_before_querying(self) -> None:
-        capability = make_sql_capability()
+        capability = make(CompiledSqlCapability, connection="reporting")
         capability = msgspec.structs.replace(
             capability,
             config=SqlConnectionConfig(
@@ -440,7 +441,7 @@ class TestTheSqlResultBounds:
     """The byte bound truncates rather than rejecting."""
 
     async def test_trims_trailing_rows_to_stay_within_max_result_bytes(self) -> None:
-        capability = make_sql_capability()
+        capability = make(CompiledSqlCapability, connection="reporting")
         capability = msgspec.structs.replace(
             capability,
             config=SqlConnectionConfig(
@@ -476,7 +477,7 @@ class TestTheSqlResultBounds:
         """Pins the exact boundary: the encoded array overhead and the row
         separator are counted once each, not approximated.
         """
-        capability = make_sql_capability()
+        capability = make(CompiledSqlCapability, connection="reporting")
         capability = msgspec.structs.replace(
             capability,
             config=SqlConnectionConfig(

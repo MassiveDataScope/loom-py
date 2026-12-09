@@ -65,7 +65,7 @@ from loom.core.di import LoomContainer
 from loom.core.identity import Identity
 from loom.core.model.redaction import Dsn
 from loom.core.use_case.registry import UseCaseRegistry
-from tests.integration.ai.conftest import CANARY, CapabilityDepsFactory, ScriptedToolModel
+from tests.helpers.agents import CANARY, CapabilityDepsFactory, ScriptedToolModel
 
 # fastmcp lives in the optional 'mcp-tests' group, not in 'dev': it pulls
 # ~26 packages and resolves py-key-value-aio backwards, a transitive shared
@@ -244,7 +244,7 @@ def _host(url: str, plan: AgentPlan, model: ScriptedToolModel) -> Any:
         plans=[plan],
         config=_config(url),
         engine_plugin=provider,
-        deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+        deps=CapabilityDepsFactory(),
         container=LoomContainer(),
         # Read off the provider, as ``create_app`` does: the start-up session
         # and the run's toolset are then one shared connection per server.

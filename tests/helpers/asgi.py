@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -79,6 +80,64 @@ class AsgiRecorder:
         """The headers of the first ``http.response.start`` message sent."""
         start = next(m for m in self.sent if m["type"] == "http.response.start")
         return dict(start["headers"])
+
+
+class StreamingClient(AsgiRecorder):
+    """Posts one JSON body and stays connected until told to leave, as a streaming client does.
+
+    :class:`AsgiRecorder` reports the client gone once the body is read; a
+    streaming response listens for that concurrently with its frames, so this
+    client waits on *leave* instead and only then reports itself gone.
+
+    Args:
+        body: The whole JSON request body.
+        leave: Set when the client walks away; never set, the response runs to its end.
+        on_frame: Called with every non-empty body chunk the moment it is sent;
+            nobody watches the frames by default.
+    """
+
+    def __init__(
+        self,
+        body: bytes,
+        *,
+        leave: asyncio.Event,
+        on_frame: Callable[[bytes], object] = lambda _chunk: None,
+    ) -> None:
+        super().__init__(body)
+        self._leave = leave
+        self._on_frame = on_frame
+        self._delivered = False
+
+    @classmethod
+    def leaving_after_first_frame(cls, body: bytes) -> StreamingClient:
+        """A client that walks away as soon as the first frame reached the wire."""
+        gone = asyncio.Event()
+        return cls(body, leave=gone, on_frame=lambda _chunk: gone.set())
+
+    async def receive(self) -> dict[str, Any]:
+        """Deliver the body once, then wait for *leave* and report the client gone."""
+        if not self._delivered:
+            self._delivered = True
+            return await super().receive()
+        await self._leave.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(self, message: dict[str, Any]) -> None:
+        """Keep *message* and hand a non-empty body chunk to ``on_frame``."""
+        await super().send(message)
+        if message["type"] == "http.response.body" and message.get("body"):
+            self._on_frame(message["body"])
+
+    async def post(self, app: _ASGIApp, path: str) -> int:
+        """POST the body to *path* through *app* and return the response status."""
+        scope = http_scope(
+            method="POST",
+            path=path,
+            query_string=b"",
+            headers=[(b"content-type", b"application/json")],
+        )
+        await self.call(app, scope)
+        return next(status for status in self.statuses if status is not None)
 
 
 class FixedIdentityMiddleware:

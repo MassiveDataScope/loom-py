@@ -22,17 +22,15 @@ from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.use_case import Mcp
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    StubDepsFactory,
-    StubMcpClient,
-    _until,
-    make_ai_config,
+from tests.helpers.agents import (
+    CountingMcpClientFactory,
+    RefusingMcpClient,
+    Until,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    mcp_client_factory,
+    scripted_plan,
 )
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 
 _AGENT = "triage"
 _SERVER = "alpha-tools"
@@ -43,33 +41,33 @@ class TestAUseCaseOnlyServerIsLeftOutOfTheProbe:
 
     async def test_startup_reports_ok_and_the_server_does_not_appear_in_the_checks(
         self,
-        lifecycle_log: list[str],
+        until: Until,
         deps: StubDepsFactory,
         container: LoomContainer,
         identity: Identity,
     ) -> None:
-        client = StubMcpClient(label="a", session=None, log=lifecycle_log, connect_error="refused")
+        client = RefusingMcpClient()
         grant = UseCaseMcpGrant(
             capability=make_mcp_capability(_SERVER, include=("search",)),
             usecase="orders.get_order_status",
             parameter="gateway",
         )
         host = AgentHost(
-            plans=[make_plan(_AGENT)],  # declares no 'mcp' capability at all
+            plans=[scripted_plan(_AGENT)],  # declares no 'mcp' capability at all
             config=make_ai_config(
                 mcp_servers=make_mcp_servers(_SERVER),
                 remote_clients="optional",
                 health_cache_ttl_ms=5,
             ),
-            engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(),
             deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory({_SERVER: client}),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory({_SERVER: client}),
             use_case_mcp=(grant,),
         )
 
         async with host:
-            await _until(lambda: host._health.get(_AGENT) is not None)
+            await until(lambda: host._health.get(_AGENT) is not None)
             health = await host.health(_AGENT)
 
             assert health.status == "ok"

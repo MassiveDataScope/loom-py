@@ -7,6 +7,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.identity import Identity
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from tests.helpers.agents import RecordingMcpSession
 from tests.helpers.ai import CountingEngineProvider
 from tests.helpers.composition import WithOverrides
 from tests.integration.ai.adapters.doubles import (
@@ -16,7 +17,6 @@ from tests.integration.ai.adapters.doubles import (
     AcmeMarket,
     AcmeQuotes,
 )
-from tests.integration.ai.conftest import RecordingMcpSession
 
 _ALICE = Identity(subject="acme-alice", mechanism="test")
 _BOB = Identity(subject="acme-bob", mechanism="test")

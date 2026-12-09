@@ -19,7 +19,7 @@ from loom.core.execution import (
 from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent
 
-from .doubles import AGENT, ALICE, BOB, AcmeNativeAccess, AcmeNativeEngine
+from .doubles import AGENT, ALICE, BOB, AcmeNativeAccess, AcmeNativeEngine, MakeRuntime
 
 
 def _resolve(host: Any) -> Any:
@@ -30,7 +30,7 @@ def _resolve(host: Any) -> Any:
 
 class TestTheNativeGuard:
     async def test_runs_its_body_as_the_identity_acting_where_it_is_entered(
-        self, make_runtime: Any
+        self, make_runtime: MakeRuntime
     ) -> None:
         host = make_runtime(AcmeNativeEngine())
         handle = _resolve(host)
@@ -47,7 +47,7 @@ class TestTheNativeGuard:
         assert inside == BOB
         assert after is None
 
-    async def test_refuses_its_body_outside_any_execution(self, make_runtime: Any) -> None:
+    async def test_refuses_its_body_outside_any_execution(self, make_runtime: MakeRuntime) -> None:
         host = make_runtime(AcmeNativeEngine())
         handle = _resolve(host)
 
@@ -59,7 +59,7 @@ class TestTheNativeGuard:
                     pass
 
     async def test_refuses_its_body_past_the_deadline_of_the_live_execution(
-        self, make_runtime: Any, past_the_window: Callable[[], None]
+        self, make_runtime: MakeRuntime, past_the_window: Callable[[], None]
     ) -> None:
         host = make_runtime(AcmeNativeEngine())
         handle = _resolve(host)
@@ -73,7 +73,7 @@ class TestTheNativeGuard:
                         pass
 
     async def test_the_native_call_fails_closed_outside_any_execution(
-        self, make_runtime: Any
+        self, make_runtime: MakeRuntime
     ) -> None:
         host = make_runtime(AcmeNativeEngine())
         handle = _resolve(host)

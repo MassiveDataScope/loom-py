@@ -6,19 +6,23 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from decimal import Decimal
-from typing import Any
+from typing import Any, ClassVar
 
 from loom.ai.abc import (
+    AgentEngine,
     AgentEvent,
     AgentResult,
     AgentUsage,
     Conversation,
     FinalEvent,
+    HealthState,
     HealthStatus,
+    Prompt,
     TextDeltaEvent,
 )
 from loom.ai.config import A2AAgentConfig, A2AConfig, AgentEndpointConfig, AiConfig, McpServerConfig
 from loom.ai.engines.pydantic_ai import create_a2a_client, create_mcp_client
+from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.inference import InferenceTarget
 from loom.composition._ai import MarkerDeclarations
 from loom.core.di import LoomContainer
@@ -75,7 +79,7 @@ class ScriptedEngine:
         *,
         script: Sequence[AgentEvent] | None = None,
         delays_ms: Sequence[int] = (),
-        health_status: str = "ok",
+        health_status: HealthState = HealthState.OK,
         health_gate: asyncio.Event | None = None,
     ) -> None:
         self.script: tuple[AgentEvent, ...] = tuple(
@@ -110,7 +114,7 @@ class ScriptedEngine:
 
     def run_stream(
         self,
-        prompt: str,
+        prompt: Prompt,
         *,
         identity: Identity,
         conversation: Conversation | None = None,
@@ -133,7 +137,7 @@ class ScriptedEngine:
 
     async def run(
         self,
-        prompt: str,
+        prompt: Prompt,
         *,
         identity: Identity,
         conversation: Conversation | None = None,
@@ -154,7 +158,7 @@ class ScriptedEngine:
         """Report the scripted health, optionally blocking on the gate."""
         if self.health_gate is not None:
             await self.health_gate.wait()
-        return HealthStatus(status=self.health_status)  # type: ignore[arg-type]
+        return HealthStatus(status=self.health_status)
 
 
 class CountingEngineProvider:
@@ -165,13 +169,13 @@ class CountingEngineProvider:
             fresh default-script :class:`ScriptedEngine`.
     """
 
-    LOOM_AI_ENGINE_API = 2
+    LOOM_AI_ENGINE_API: ClassVar[int] = 2
 
-    def __init__(self, engines: Mapping[str, ScriptedEngine] | None = None) -> None:
-        self.engines: dict[str, ScriptedEngine] = dict(engines or {})
+    def __init__(self, engines: Mapping[str, AgentEngine] | None = None) -> None:
+        self.engines: dict[str, AgentEngine] = dict(engines or {})
         self.calls: list[str] = []
 
-    def create_engine(self, plan: object, *, deps: object, container: object) -> ScriptedEngine:
+    def create_engine(self, plan: object, *, deps: object, container: object) -> AgentEngine:
         """Build (or return the pre-scripted) engine for one plan."""
         del deps, container
         name = str(getattr(plan, "name", plan))
@@ -255,3 +259,15 @@ def declared_markers(*use_cases: type[Any]) -> MarkerDeclarations:
     return MarkerDeclarations.from_analysis(
         analysis, compiler, UseCaseRegistry.build(list(use_cases))
     )
+
+
+class TimeoutWithContext(AgentRunError):
+    """Deployment subclass carrying extra context beside the stable code.
+
+    Subclassing is the documented way to add context to a coded failure, so a
+    subclass must keep answering its own code.
+    """
+
+    def __init__(self, tool: str) -> None:
+        super().__init__(AgentRunErrorCode.TOOL_TIMEOUT, f"tool {tool!r} timed out")
+        self.tool = tool

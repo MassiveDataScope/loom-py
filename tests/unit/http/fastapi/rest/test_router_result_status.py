@@ -12,6 +12,7 @@ from loom.core.use_case import Created
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from tests.helpers.compiled_routes import MountedApp
+from tests.helpers.openapi import InterfaceDocument
 
 
 class OrderView(msgspec.Struct, frozen=True):
@@ -85,13 +86,9 @@ class TestResultStatus:
         assert (response.status_code, response.json()) == (status, {"order_id": "old-1"})
 
     def test_openapi_documents_both_statuses_with_the_same_schema(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
-        responses = (
-            TestClient(mounted_app(AcmeOrderStatusApi))
-            .get("/openapi.json")
-            .json()["paths"]["/orders/{order_id}"]["put"]["responses"]
-        )
+        responses = openapi_document(AcmeOrderStatusApi).responses("/orders/{order_id}", "put")
 
         expected = {"$ref": "#/components/schemas/OrderView"}
         assert responses["200"]["content"]["application/json"]["schema"] == expected
@@ -104,12 +101,10 @@ class TestResultStatus:
         }
         assert "headers" not in responses["200"]
 
-    def test_openapi_of_a_route_without_created_is_unchanged(self, mounted_app: MountedApp) -> None:
-        responses = (
-            TestClient(mounted_app(AcmeOrderStatusApi))
-            .get("/openapi.json")
-            .json()["paths"]["/orders/{order_id}"]["get"]["responses"]
-        )
+    def test_openapi_of_a_route_without_created_is_unchanged(
+        self, openapi_document: InterfaceDocument
+    ) -> None:
+        responses = openapi_document(AcmeOrderStatusApi).responses("/orders/{order_id}")
 
         assert "201" not in responses
         assert responses["200"]["content"]["application/json"]["schema"] == {
@@ -118,12 +113,8 @@ class TestResultStatus:
 
     @pytest.mark.parametrize("path", ["/undocumented/anything", "/undocumented/opaque"])
     def test_a_result_without_json_schema_documents_no_success_body(
-        self, mounted_app: MountedApp, path: str
+        self, openapi_document: InterfaceDocument, path: str
     ) -> None:
-        responses = (
-            TestClient(mounted_app(Undocumented))
-            .get("/openapi.json")
-            .json()["paths"][path]["get"]["responses"]
-        )
+        responses = openapi_document(Undocumented).responses(path)
 
         assert set(responses) == {"200"}

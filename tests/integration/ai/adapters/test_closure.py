@@ -7,9 +7,9 @@ names, is never compiled. Removing the binding is ``test_fake.py``.
 
 from __future__ import annotations
 
+from tests.helpers.agents import CountingMcpClientFactory, RecordingMcpSession
 from tests.integration.ai.adapters.conftest import Compose
 from tests.integration.ai.adapters.doubles import AGENT, SERVER, AcmeFakeAdvice, AcmeFakeQuotes
-from tests.integration.ai.conftest import CountingMcpClientFactory, RecordingMcpSession
 
 
 class TestLambdaClosure:

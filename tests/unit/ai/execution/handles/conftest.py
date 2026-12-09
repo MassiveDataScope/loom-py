@@ -10,19 +10,20 @@ from loom.ai.abc import AgentHandle, McpHandle
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
 from loom.core.di import LoomContainer
+from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.core.use_case import Agent, Mcp
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
+from loom.testing import make
+from tests.helpers.agents import (
+    CountingMcpClientFactory,
     RecordingMcpSession,
-    StubDepsFactory,
+    RefusingMcpClient,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    make_sql_config,
-    mcp_client_factory,
+    scripted_plan,
 )
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
+from tests.helpers.sql import make_sql_config
 
 from .doubles import (
     AGENT,
@@ -56,16 +57,15 @@ def sql_service() -> AcmeSqlService:
 def make_runtime(session: RecordingMcpSession, engine: AcmeEngine) -> Any:
     """Build the host, not entered; ``reachable=False`` tolerates the server as down."""
 
-    def make(*, reachable: bool = True, use_case_servers: tuple[str, ...] = (SERVER,)) -> Any:
-        client = StubMcpClient(
-            label="crm",
-            session=session,
-            log=[],
-            connect_error=None if reachable else "refused",
+    def build(*, reachable: bool = True, use_case_servers: tuple[str, ...] = (SERVER,)) -> Any:
+        client = (
+            StubMcpClient(label="crm", session=session, log=[])
+            if reachable
+            else RefusingMcpClient()
         )
         return AgentHost(
             plans=[
-                make_plan(
+                scripted_plan(
                     AGENT,
                     capabilities=(
                         make_mcp_capability(SERVER, include=("find_*",)),
@@ -80,8 +80,8 @@ def make_runtime(session: RecordingMcpSession, engine: AcmeEngine) -> Any:
             engine_plugin=CountingEngineProvider(engines={AGENT: engine}),  # type: ignore[dict-item]
             deps=StubDepsFactory(),
             container=LoomContainer(),
-            mcp_client_factory=mcp_client_factory({SERVER: client}),  # type: ignore[arg-type]
-            sql_config=make_sql_config(CONNECTION),
+            mcp_client_factory=CountingMcpClientFactory({SERVER: client}),
+            sql_config=make_sql_config(**{CONNECTION: make(SqlConnectionConfig)}),
             use_case_mcp=tuple(
                 UseCaseMcpGrant(
                     capability=make_mcp_capability(server, include=("find_*",)),
@@ -92,7 +92,7 @@ def make_runtime(session: RecordingMcpSession, engine: AcmeEngine) -> Any:
             ),
         )
 
-    return make
+    return build
 
 
 @pytest.fixture

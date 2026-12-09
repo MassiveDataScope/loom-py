@@ -87,7 +87,7 @@ class TestTheCallThatFoundTheSessionDead:
 
     async def test_listing_tools_also_goes_through_the_new_toolset(self) -> None:
         first, second = _DeadSessionToolset("first", dead=True), _DeadSessionToolset("second")
-        second.list_tools = lambda: _async(  # type: ignore[attr-defined]
+        second.list_tools = lambda: _async(
             [SimpleNamespace(name="read_orders", output_schema=None)]
         )
         session = await _session(first, AcmeToolsetFactory(second))

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
+import msgspec
 import pytest
 
 from loom.ai.abc import AgentEvent, FinalEvent, TextDeltaEvent, ToolCallEvent, ToolResultEvent
@@ -18,14 +19,13 @@ from loom.ai.errors import AgentRunErrorCode
 from loom.ai.execution import AgentHost, AgentRunError
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
+from tests.helpers.agents import TEST_POLICIES, scripted_plan
+from tests.helpers.ai import (
     DEFAULT_USAGE,
     CountingEngineProvider,
     ScriptedEngine,
     StubDepsFactory,
     make_ai_config,
-    make_plan,
-    make_policies,
 )
 
 _AGENT = "analyst"
@@ -42,9 +42,10 @@ def _host(
     run_timeout_ms: int = 5000,
 ) -> AgentHost:
     """Build a runtime with one scripted agent and explicit limits."""
-    plan = make_plan(
+    plan = scripted_plan(
         _AGENT,
-        policies=make_policies(
+        policies=msgspec.structs.replace(
+            TEST_POLICIES,
             tool_timeout_ms=tool_timeout_ms,
             max_iterations=max_iterations,
             run_timeout_ms=run_timeout_ms,
@@ -53,7 +54,7 @@ def _host(
     return AgentHost(
         plans=[plan],
         config=make_ai_config(max_concurrent_runs=max_concurrent_runs),
-        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),
         deps=deps,
         container=container,
     )

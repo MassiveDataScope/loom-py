@@ -14,14 +14,8 @@ import pytest
 from loom.ai.abc import HealthStatus
 from loom.ai.execution import AgentHost
 from loom.core.di import LoomContainer
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    ScriptedEngine,
-    StubDepsFactory,
-    _until,
-    make_ai_config,
-    make_plan,
-)
+from tests.helpers.agents import Until, scripted_plan
+from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
 
 _FAILING = "brittle"
 _HEALTHY = "sturdy"
@@ -60,10 +54,10 @@ def container() -> LoomContainer:
 def _host(engines: dict[str, ScriptedEngine], container: LoomContainer) -> AgentHost:
     """Build a runtime over two agents and no live client."""
     return AgentHost(
-        plans=[make_plan(name) for name in engines],
+        plans=[scripted_plan(name) for name in engines],
         config=make_ai_config(health_cache_ttl_ms=5),
-        engine_plugin=CountingEngineProvider(engines),  # type: ignore[arg-type]
-        deps=StubDepsFactory(),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(engines),
+        deps=StubDepsFactory(),
         container=container,
     )
 
@@ -72,31 +66,31 @@ class TestFailureResistantProbe:
     """One agent's failing probe must not silence the whole runtime."""
 
     async def test_marks_the_agent_unavailable_when_its_probe_fails(
-        self, container: LoomContainer
+        self, until: Until, container: LoomContainer
     ) -> None:
         """A raising ``health`` becomes a health state, not a dead task."""
         engines: dict[str, ScriptedEngine] = {_FAILING: ProbeFailingEngine(failures=1000)}
 
         async with _host(engines, container) as host:
-            await _until(lambda: host._health.get(_FAILING) is not None)
+            await until(lambda: host._health.get(_FAILING) is not None)
             health = await host.health(_FAILING)
 
         assert health.status == "unavailable"
 
     async def test_shows_no_failure_text_when_its_probe_fails(
-        self, container: LoomContainer
+        self, until: Until, container: LoomContainer
     ) -> None:
         """The probe reaches a provider: its failure text never reaches a scrape."""
         engines: dict[str, ScriptedEngine] = {_FAILING: ProbeFailingEngine(failures=1000)}
 
         async with _host(engines, container) as host:
-            await _until(lambda: host._health.get(_FAILING) is not None)
+            await until(lambda: host._health.get(_FAILING) is not None)
             health = await host.health(_FAILING)
 
         assert "vendor.internal" not in (health.detail or "")
 
     async def test_keeps_probing_the_rest_when_one_probe_fails(
-        self, container: LoomContainer
+        self, until: Until, container: LoomContainer
     ) -> None:
         """The loop moves on to the next agent instead of ending."""
         engines: dict[str, ScriptedEngine] = {
@@ -105,20 +99,22 @@ class TestFailureResistantProbe:
         }
 
         async with _host(engines, container) as host:
-            await _until(lambda: host._health.get(_HEALTHY) is not None)
+            await until(lambda: host._health.get(_HEALTHY) is not None)
             health = await host.health(_HEALTHY)
 
         assert health.status == "ok"
 
-    async def test_recovers_when_the_probe_answers_again(self, container: LoomContainer) -> None:
+    async def test_recovers_when_the_probe_answers_again(
+        self, until: Until, container: LoomContainer
+    ) -> None:
         """The probe is still alive after the failure: the next pass reports ``ok``."""
         engine = ProbeFailingEngine(failures=1)
         engines: dict[str, ScriptedEngine] = {_FAILING: engine}
 
         async with _host(engines, container) as host:
-            await _until(lambda: host._health.get(_FAILING) is not None)
-            await _until(lambda: engine.probes >= 2)
-            await _until(lambda: (host._health[_FAILING]).status == "ok")
+            await until(lambda: host._health.get(_FAILING) is not None)
+            await until(lambda: engine.probes >= 2)
+            await until(lambda: (host._health[_FAILING]).status == "ok")
             health = await host.health(_FAILING)
 
         assert health.status == "ok"

@@ -560,15 +560,15 @@ _SERVER = "orders"
 @asynccontextmanager
 async def _runtime_over(server: InProcessServer) -> AsyncIterator[AgentHost]:
     """A host on the default start-up budget whose agent and use case share the server."""
+    from tests.helpers.agents import make_mcp_capability, make_mcp_servers, scripted_plan
     from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
-    from tests.integration.ai.conftest import make_mcp_capability, make_mcp_servers, make_plan
 
     del server  # every toolset built while it serves reaches it, whatever the URL
     grant = make_mcp_capability(_SERVER)
     host = AgentHost(
-        plans=[make_plan("agent", capabilities=[grant])],
+        plans=[scripted_plan("agent", capabilities=[grant])],
         config=make_ai_config(mcp_servers=make_mcp_servers(_SERVER), startup_timeout_ms=10000),
-        engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(),
         deps=StubDepsFactory(),
         container=LoomContainer(),
         mcp_client_factory=SharedMcpToolsets().open,

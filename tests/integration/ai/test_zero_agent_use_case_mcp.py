@@ -24,15 +24,11 @@ import yaml
 
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app
-from tests.integration.ai._entrypoints import fake_entry_points
-from tests.integration.ai.conftest import CountingEngineProvider
+from tests.helpers.agent_entry_points import ENGINE_NAME
 
 _APP_MODULE = "loom_zeroagentmcp_fixture_app"
 _MANIFEST_MODULE = "loom_zeroagentmcp_fixture_manifest"
-_ENGINE_NAME = "zeroagentmcp-fake"
-_GROUP = "loom.ai.engines"
 _SERVER = "knowledge"
 _APP_NAME = "zeroagentmcp-demo"
 
@@ -65,25 +61,6 @@ class LookUpKnowledgeUseCase(UseCase[object, str]):
 '''
 
 
-class _FakeDist:
-    """Minimal stand-in for ``importlib.metadata.Distribution``."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-class _FakeEntryPoint:
-    """Entry point resolving the fake engine provider of these tests."""
-
-    def __init__(self) -> None:
-        self.name = _ENGINE_NAME
-        self.group = _GROUP
-        self.dist = _FakeDist("loom-zeroagentmcp-tests")
-
-    def load(self) -> object:
-        return CountingEngineProvider
-
-
 @pytest.fixture(autouse=True)
 def fresh_app() -> Iterator[None]:
     """Re-import the app per test: each writes a different package."""
@@ -92,14 +69,6 @@ def fresh_app() -> Iterator[None]:
     yield
     for name in (_APP_MODULE, f"{_APP_MODULE}.knowledge"):
         sys.modules.pop(name, None)
-
-
-@pytest.fixture
-def fake_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register the in-process engine ``ai.engine`` resolves to."""
-    monkeypatch.setattr(
-        entrypoints_module, "entry_points", fake_entry_points(_GROUP, (_FakeEntryPoint(),))
-    )
 
 
 def _write_project(tmp_path: Path, *, declares_use_case: bool) -> str:
@@ -130,7 +99,7 @@ def _write_project(tmp_path: Path, *, declares_use_case: bool) -> str:
             "settings": {"cursors": {"signing": "ephemeral"}},
         },
         "ai": {
-            "engine": _ENGINE_NAME,
+            "engine": ENGINE_NAME,
             "models": {"default": {"provider": "fake", "model": "fake-model"}},
             "mcp_servers": {_SERVER: {"url": f"https://{_SERVER}.example.com/mcp"}},
         },

@@ -31,17 +31,14 @@ from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.stores.sql.service import NullSqlQueryService
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    ScriptedEngine,
-    StubDepsFactory,
+from tests.helpers.agents import (
+    CountingMcpClientFactory,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    mcp_client_factory,
+    scripted_plan,
 )
+from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
 
 _AGENT_NAME = "triage"
 _MCP_SERVER = "tools"
@@ -53,7 +50,7 @@ class _UndeclaredThirdPartySession:
 
     Stands in for a deployment's own MCP client — the case ``mcp_session_for``
     exists for — the same way
-    :class:`~tests.integration.ai.conftest.InterleavingSensitiveSession`
+    :class:`~tests.helpers.agents.InterleavingSensitiveSession`
     does, but returns a mapping so it can go through
     :meth:`~loom.ai.abc.McpHandle.call_untyped` unmodified.
     """
@@ -101,14 +98,12 @@ class TestUndeclaredThirdPartySession:
         session = _UndeclaredThirdPartySession()
         client = StubMcpClient(label=_MCP_SERVER, session=session, log=[])
         host = AgentHost(
-            plans=[make_plan(_AGENT_NAME, capabilities=(capability,))],
+            plans=[scripted_plan(_AGENT_NAME, capabilities=(capability,))],
             config=make_ai_config(mcp_servers=make_mcp_servers(_MCP_SERVER)),
-            engine_plugin=CountingEngineProvider(  # type: ignore[arg-type]
-                engines={_AGENT_NAME: ScriptedEngine()}
-            ),
-            deps=deps,  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(engines={_AGENT_NAME: ScriptedEngine()}),
+            deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory({_MCP_SERVER: client}),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory({_MCP_SERVER: client}),
         )
         handle = _AgentHandle(
             name=_AGENT_NAME,

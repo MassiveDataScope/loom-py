@@ -10,7 +10,7 @@ from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.engines.pydantic_ai._schemas import reject_unusable_names
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.di import LoomContainer
-from tests.integration.ai.conftest import make_plan
+from tests.helpers.agents import scripted_plan
 
 _AGENT = "searcher"
 
@@ -54,7 +54,7 @@ class TestEngineBuildIssueCodes:
         class _NeverCompiled:
             __execution_plan__ = None
 
-        plan = make_plan(
+        plan = scripted_plan(
             _AGENT,
             capabilities=(
                 CompiledUsecaseCapability(

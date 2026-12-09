@@ -213,7 +213,7 @@ def patches() -> list[tuple[object, str, object]]:
         return listed
 
     for wrapper in (counted_connect, timed_listing):
-        wrapper.a3_probe = True  # type: ignore[attr-defined]
+        wrapper.a3_probe = True
     return [
         (AutoBackend, "connect_tcp", counted_connect),
         (_mcp._ToolsetSession, "list_tools", timed_listing),

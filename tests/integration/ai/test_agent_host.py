@@ -16,27 +16,24 @@ from typing import Any
 
 import pytest
 
-from loom.ai.compiler import CompiledMcpCapability
+from loom.ai.compiler import CompiledMcpCapability, CompiledSqlCapability
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.execution import AgentHost, SharedMcpSession
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
+from loom.core.stores.sql.config import SqlConnectionConfig
+from loom.testing import make
+from tests.helpers.agents import (
+    CountingMcpClientFactory,
     InterleavingSensitiveSession,
     RecordingMcpSession,
-    ScriptedEngine,
-    StubDepsFactory,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    make_sql_capability,
-    make_sql_config,
-    mcp_client_factory,
-    mcp_server_url,
+    scripted_plan,
 )
+from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
+from tests.helpers.sql import make_sql_config
 
 _SERVER_A = "alpha-tools"
 _SERVER_B = "beta-tools"
@@ -62,11 +59,11 @@ def _build_runtime(
     return AgentHost(
         plans=list(plans),  # type: ignore[arg-type]
         config=make_ai_config(mcp_servers=make_mcp_servers(*clients), **(config_kwargs or {})),
-        engine_plugin=provider,  # type: ignore[arg-type]
+        engine_plugin=provider,
         deps=deps,
         container=container,
         sql_config=sql_config,  # type: ignore[arg-type]
-        mcp_client_factory=mcp_client_factory(clients),  # type: ignore[arg-type]
+        mcp_client_factory=CountingMcpClientFactory(clients),
     )
 
 
@@ -84,7 +81,7 @@ class TestLifecycle:
             _SERVER_A: StubMcpClient(label="a", session=RecordingMcpSession(), log=lifecycle_log),
             _SERVER_B: StubMcpClient(label="b", session=RecordingMcpSession(), log=lifecycle_log),
         }
-        plan = make_plan(
+        plan = scripted_plan(
             capabilities=(make_mcp_capability(_SERVER_A), make_mcp_capability(_SERVER_B)),
         )
         host = _build_runtime(
@@ -114,7 +111,7 @@ class TestLifecycle:
                 connect_delay_ms=20,
             ),
         }
-        plan = make_plan(
+        plan = scripted_plan(
             capabilities=(make_mcp_capability(_SERVER_A), make_mcp_capability(_SERVER_B)),
         )
         host = _build_runtime(
@@ -143,7 +140,7 @@ class TestLifecycle:
         }
         provider = CountingEngineProvider()
         host = _build_runtime(
-            plans=(make_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients=clients,
             provider=provider,
             deps=deps,
@@ -171,7 +168,7 @@ class TestLifecycle:
             _SERVER_A: StubMcpClient(label="a", session=RecordingMcpSession(), log=lifecycle_log)
         }
         host = _build_runtime(
-            plans=(make_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -198,7 +195,7 @@ class TestLifecycle:
             _SERVER_A: StubMcpClient(label="a", session=RecordingMcpSession(), log=lifecycle_log)
         }
         host = _build_runtime(
-            plans=(make_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -235,7 +232,7 @@ class TestConcurrentStartup:
                 label="b", session=RecordingMcpSession(), log=lifecycle_log, connect_delay_ms=40
             ),
         }
-        plan = make_plan(
+        plan = scripted_plan(
             capabilities=(make_mcp_capability(_SERVER_A), make_mcp_capability(_SERVER_B)),
         )
         host = _build_runtime(
@@ -270,7 +267,7 @@ class TestConcurrentStartup:
             )
         }
         host = _build_runtime(
-            plans=(make_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -304,7 +301,7 @@ class TestConcurrentStartup:
             )
         }
         host = _build_runtime(
-            plans=(make_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -342,7 +339,7 @@ class TestStartupBudget:
             for server in servers
         }
         plans = tuple(
-            make_plan(
+            scripted_plan(
                 f"agent-{index}",
                 capabilities=(make_mcp_capability(server, include=("alpha",)),),
             )
@@ -405,8 +402,12 @@ class TestStartupBudget:
         session = RecordingMcpSession(tools=("alpha", "beta"))
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         plans = (
-            make_plan("first", capabilities=(make_mcp_capability(_SERVER_A, include=("alpha",)),)),
-            make_plan("second", capabilities=(make_mcp_capability(_SERVER_A, include=("beta",)),)),
+            scripted_plan(
+                "first", capabilities=(make_mcp_capability(_SERVER_A, include=("alpha",)),)
+            ),
+            scripted_plan(
+                "second", capabilities=(make_mcp_capability(_SERVER_A, include=("beta",)),)
+            ),
         )
         host = _build_runtime(
             plans=plans,
@@ -429,8 +430,12 @@ class TestStartupBudget:
         session = RecordingMcpSession(tools=("alpha", "beta"))
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         plans = (
-            make_plan("first", capabilities=(make_mcp_capability(_SERVER_A, include=("alpha",)),)),
-            make_plan("second", capabilities=(make_mcp_capability(_SERVER_A, include=("gamma",)),)),
+            scripted_plan(
+                "first", capabilities=(make_mcp_capability(_SERVER_A, include=("alpha",)),)
+            ),
+            scripted_plan(
+                "second", capabilities=(make_mcp_capability(_SERVER_A, include=("gamma",)),)
+            ),
         )
         host = _build_runtime(
             plans=plans,
@@ -461,7 +466,7 @@ class TestToolFilter:
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         capability = make_mcp_capability(_SERVER_A, include=("gamma",))
         host = _build_runtime(
-            plans=(make_plan(capabilities=(capability,)),),
+            plans=(scripted_plan(capabilities=(capability,)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -484,7 +489,7 @@ class TestToolFilter:
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         capability = make_mcp_capability(_SERVER_A, include=("alpha",))
         host = _build_runtime(
-            plans=(make_plan(capabilities=(capability,)),),
+            plans=(scripted_plan(capabilities=(capability,)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -505,7 +510,7 @@ class TestToolFilter:
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         capability = make_mcp_capability(_SERVER_A, include=("search_*",))
         host = _build_runtime(
-            plans=(make_plan(capabilities=(capability,)),),
+            plans=(scripted_plan(capabilities=(capability,)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -526,7 +531,7 @@ class TestToolFilter:
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         capability = make_mcp_capability(_SERVER_A, include=("write_*",))
         host = _build_runtime(
-            plans=(make_plan(capabilities=(capability,)),),
+            plans=(scripted_plan(capabilities=(capability,)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -549,7 +554,7 @@ class TestToolFilter:
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         capability = make_mcp_capability(_SERVER_A, include=("search_*",), exclude=("search_*",))
         host = _build_runtime(
-            plans=(make_plan(capabilities=(capability,)),),
+            plans=(scripted_plan(capabilities=(capability,)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -572,7 +577,7 @@ class TestToolFilter:
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         capability = make_mcp_capability(_SERVER_A, include=("gamma",))
         host = _build_runtime(
-            plans=(make_plan(capabilities=(capability,)),),
+            plans=(scripted_plan(capabilities=(capability,)),),
             clients=clients,
             provider=CountingEngineProvider(),
             deps=deps,
@@ -584,7 +589,7 @@ class TestToolFilter:
 
         message = str(failure.value)
         assert _SERVER_A in message
-        assert mcp_server_url(_SERVER_A) not in message
+        assert make_mcp_capability(_SERVER_A).url not in message
 
 
 class TestReadOnlyDrift:
@@ -596,14 +601,14 @@ class TestReadOnlyDrift:
         container: LoomContainer,
     ) -> None:
         """A plan compiled against a read-only connection refuses a writable one."""
-        plan = make_plan(capabilities=(make_sql_capability("reporting", readonly=True),))
+        plan = scripted_plan(capabilities=(make(CompiledSqlCapability, connection="reporting"),))
         host = _build_runtime(
             plans=(plan,),
             clients={},
             provider=CountingEngineProvider(),
             deps=deps,
             container=container,
-            sql_config=make_sql_config("reporting", readonly=False),
+            sql_config=make_sql_config(reporting=make(SqlConnectionConfig, readonly=False)),
         )
 
         with pytest.raises(AgentCompilationError) as failure:
@@ -617,14 +622,14 @@ class TestReadOnlyDrift:
         container: LoomContainer,
     ) -> None:
         """The drift issue names the connection the operator must fix."""
-        plan = make_plan(capabilities=(make_sql_capability("reporting", readonly=True),))
+        plan = scripted_plan(capabilities=(make(CompiledSqlCapability, connection="reporting"),))
         host = _build_runtime(
             plans=(plan,),
             clients={},
             provider=CountingEngineProvider(),
             deps=deps,
             container=container,
-            sql_config=make_sql_config("reporting", readonly=False),
+            sql_config=make_sql_config(reporting=make(SqlConnectionConfig, readonly=False)),
         )
 
         with pytest.raises(AgentCompilationError) as failure:
@@ -638,14 +643,14 @@ class TestReadOnlyDrift:
         container: LoomContainer,
     ) -> None:
         """No drift means start-up proceeds with the SQL capability live."""
-        plan = make_plan(capabilities=(make_sql_capability("reporting", readonly=True),))
+        plan = scripted_plan(capabilities=(make(CompiledSqlCapability, connection="reporting"),))
         host = _build_runtime(
             plans=(plan,),
             clients={},
             provider=CountingEngineProvider(engines={"analyst": ScriptedEngine()}),
             deps=deps,
             container=container,
-            sql_config=make_sql_config("reporting", readonly=True),
+            sql_config=make_sql_config(reporting=make(SqlConnectionConfig)),
         )
 
         async with host:
@@ -658,7 +663,7 @@ class TestSharedMcpSession:
     async def test_completes_the_in_flight_call_when_the_caller_is_cancelled(self) -> None:
         """The shielded in-flight call runs to completion despite cancellation."""
         session = InterleavingSensitiveSession(delay_ms=20)
-        shared = SharedMcpSession(session, label="alpha")  # type: ignore[arg-type]
+        shared = SharedMcpSession(session, label="alpha")
 
         first = asyncio.create_task(shared.call_tool("echo", {"token": "a"}))
         while not session.started:
@@ -672,7 +677,7 @@ class TestSharedMcpSession:
     async def test_returns_its_own_result_when_the_neighbour_is_cancelled(self) -> None:
         """The surviving caller gets its own answer, never the cancelled one's."""
         session = InterleavingSensitiveSession(delay_ms=20)
-        shared = SharedMcpSession(session, label="alpha")  # type: ignore[arg-type]
+        shared = SharedMcpSession(session, label="alpha")
 
         first = asyncio.create_task(shared.call_tool("echo", {"token": "a"}))
         while not session.started:
@@ -689,7 +694,7 @@ class TestSharedMcpSession:
     async def test_does_not_interleave_calls_when_they_share_the_session(self) -> None:
         """Two concurrent runs over one session are serialised, never interleaved."""
         session = InterleavingSensitiveSession(delay_ms=20)
-        shared = SharedMcpSession(session, label="alpha")  # type: ignore[arg-type]
+        shared = SharedMcpSession(session, label="alpha")
 
         first = asyncio.create_task(shared.call_tool("echo", {"token": "a"}))
         while not session.started:
@@ -730,8 +735,8 @@ class TestOneConnectionPerServerName:
         The de-duplication keeps the first grant of a name, so the second agent
         would otherwise run against the first agent's URL and credential.
         """
-        first = make_plan("reader", capabilities=(make_mcp_capability(_SERVER_A),))
-        second = make_plan(
+        first = scripted_plan("reader", capabilities=(make_mcp_capability(_SERVER_A),))
+        second = scripted_plan(
             "writer",
             capabilities=(
                 CompiledMcpCapability(server=_SERVER_A, url="https://elsewhere.internal/mcp"),
@@ -753,8 +758,12 @@ class TestOneConnectionPerServerName:
     ) -> None:
         """``include``/``exclude`` are per-agent views, not connection facts."""
         plans = (
-            make_plan("reader", capabilities=(make_mcp_capability(_SERVER_A, include=("alpha",)),)),
-            make_plan("writer", capabilities=(make_mcp_capability(_SERVER_A, exclude=("alpha",)),)),
+            scripted_plan(
+                "reader", capabilities=(make_mcp_capability(_SERVER_A, include=("alpha",)),)
+            ),
+            scripted_plan(
+                "writer", capabilities=(make_mcp_capability(_SERVER_A, exclude=("alpha",)),)
+            ),
         )
         host = self._host(plans, deps, container)
 

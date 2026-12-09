@@ -23,6 +23,7 @@ from loom.core.discovery.base import AppComponents
 from loom.core.job.callback import JobCallback
 from loom.core.stores import SERVER_PROFILE
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from tests.helpers.agents import CountingMcpClientFactory, RecordingMcpSession, StubMcpClient
 from tests.helpers.ai import CountingEngineProvider
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import WithOverrides, composition_project
@@ -37,11 +38,6 @@ from tests.integration.ai.adapters.doubles import (
     AcmeGatewayQuotes,
     AcmeMarket,
     AcmeQuotes,
-)
-from tests.integration.ai.conftest import (
-    CountingMcpClientFactory,
-    RecordingMcpSession,
-    StubMcpClient,
 )
 
 WORKER = "worker"
