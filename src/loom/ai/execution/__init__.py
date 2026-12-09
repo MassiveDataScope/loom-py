@@ -6,7 +6,7 @@ the per-run limits in :mod:`~loom.ai.execution._limits`. This package is the
 whole public surface.
 
 Nothing here imports FastAPI or Starlette: the HTTP surface lives in
-:mod:`loom.ai.fastapi` and this package stays usable from any transport.
+:mod:`loom.http.fastapi.agents` and this package stays usable from any transport.
 
 The classes here are experimental and may change within a major line; the
 artifact format they run is not.  See :mod:`loom.ai` for the distinction.

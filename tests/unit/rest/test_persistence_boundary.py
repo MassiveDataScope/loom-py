@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import loom.rest.fastapi.auto as auto_module
+import loom.http.fastapi.app as auto_module
 from tests.unit.rest._fixture_app import UUID4_ID_FIELD, write_project
 
 _SRC = Path(__file__).resolve().parents[3] / "src"
@@ -25,7 +25,7 @@ _NON_RELATIONAL_APP_SCRIPT = """
 import sys
 sys.modules["sqlalchemy"] = None
 
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app(sys.argv[1])
 assert app is not None

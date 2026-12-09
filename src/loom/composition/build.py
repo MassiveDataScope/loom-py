@@ -81,7 +81,7 @@ def create_app(
 
 
 def _fastapi() -> Runtime[object]:
-    from loom.rest.fastapi.runtime import FastAPIRuntime
+    from loom.http.fastapi.runtime import FastAPIRuntime
 
     return FastAPIRuntime()
 

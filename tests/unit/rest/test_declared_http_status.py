@@ -29,7 +29,7 @@ from loom.core.tracing import get_trace_id
 from loom.http.asgi import ErrorField, HttpErrorResponse
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent, HttpKey
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient

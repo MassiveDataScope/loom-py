@@ -29,7 +29,7 @@ from loom.core.stores.repository import (
 )
 from loom.core.use_case import Input, UseCase
 from loom.core.use_case.errors import UncomposedWriteStore
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestInterface
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder

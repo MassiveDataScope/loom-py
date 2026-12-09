@@ -6,7 +6,7 @@ deployment whose only AI usage is ``Mcp()`` no longer has to ship a filler
 agent artifact it never runs. Every other empty-artifact deployment still
 aborts with ``AGENT_SPECS_MISSING``, exactly as before this train.
 
-Drives :func:`loom.rest.fastapi.auto.create_app` over a temporary project
+Drives :func:`loom.http.fastapi.app.create_app` over a temporary project
 discovered by manifest, mirroring ``tests/integration/ai/test_agent_specs_source.py``.
 The engine entry point is faked in-process and the app lifespan is never
 entered: no provider SDK, no network, no credential.
@@ -25,7 +25,7 @@ import yaml
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.plugins import entrypoints as entrypoints_module
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from tests.integration.ai._entrypoints import fake_entry_points
 from tests.integration.ai.conftest import CountingEngineProvider
 

@@ -27,8 +27,8 @@ from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.identity import Identity
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.http.auth.abc import RequestCredentials
+from loom.http.fastapi.app import create_app
 from loom.rest.checks import AUTHENTICATION_CHECK, SCHEMA_CHECK
-from loom.rest.fastapi.auto import create_app
 from tests.helpers.deploy_checks import write_failing_check_module
 from tests.helpers.loggers import CapturedLog
 from tests.unit.rest._fixture_app import write_project

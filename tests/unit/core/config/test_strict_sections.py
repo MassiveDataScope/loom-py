@@ -20,7 +20,7 @@ from loom.core.observability.config import (
 )
 from loom.http.auth.config import JwtAuthConfig
 from loom.http.cors import CorsConfig
-from loom.rest.fastapi.runtime import _RestAuthConfig, _RestConfig
+from loom.http.fastapi.runtime import _RestAuthConfig, _RestConfig
 
 
 class TestStrictSections:

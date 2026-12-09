@@ -31,7 +31,7 @@ from fastapi.testclient import TestClient
 
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.errors import AgentCompilationError
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 _APP_MODULE = "loom_mcp_timeout_wiring_fixture_app"
 _AGENT = "tool-user"

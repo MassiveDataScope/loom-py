@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-import loom.ai.fastapi.streaming as streaming_module
+import loom.http.fastapi.agents.streaming as streaming_module
 from loom.ai.abc import (
     AgentEvent,
     AgentUsage,
@@ -29,8 +29,9 @@ from loom.ai.abc import (
 )
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.event import AiEvent
-from loom.ai.fastapi.streaming import HEARTBEAT_FRAME, encode_sse_event, stream_sse
+from loom.ai.transport import HEARTBEAT_FRAME
 from loom.core.identity import Identity
+from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
 from tests.helpers.loggers import CapturedLog
 from tests.integration.ai.conftest import DEFAULT_USAGE, ScriptedEngine
 

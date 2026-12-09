@@ -61,7 +61,7 @@ class TestHttpRuntimeWiresExecutionObserver:
     def test_reuses_registered_executor_when_present(
         self, observer_interface: type[RestInterface[Any]]
     ) -> None:
-        from loom.rest.fastapi.app import CompiledApi
+        from loom.http.fastapi.runtime import CompiledApi
         from loom.rest.selection import RouteSources
 
         kernel = create_kernel(config=object(), use_cases=[_SimpleUseCase])

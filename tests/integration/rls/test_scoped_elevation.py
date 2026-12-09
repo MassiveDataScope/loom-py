@@ -30,7 +30,7 @@ from loom.core.errors import ScopeOwnershipError
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.use_case.invoker import AppInvoker
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.integration.agnosticism import notes

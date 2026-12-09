@@ -12,9 +12,9 @@ reports the gap instead of production.
 
 from __future__ import annotations
 
-from loom.ai.a2a._rpc import RUN_ERROR_DETAILS
 from loom.ai.errors import _RUN_ERROR_CLASSES, AgentRunErrorCode
-from loom.ai.fastapi.endpoints import _STATUS_BY_CODE
+from loom.http.fastapi.a2a.rpc import RUN_ERROR_DETAILS
+from loom.http.fastapi.agents.endpoints import _STATUS_BY_CODE
 
 # The remainder of ``AgentRunErrorCode`` deliberately falls back to the plain
 # ``500`` in ``endpoints.py:_run_error_response``: these are wiring bugs (an

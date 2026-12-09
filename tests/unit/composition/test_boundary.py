@@ -165,6 +165,6 @@ class TestRestDiscoveryBoundary:
         ids=("routes", "selector", "interfaces-key", "disable-routes-key"),
     )
     def test_the_fastapi_module_does_not_export_discovery_names(self, name: str) -> None:
-        from loom.rest.fastapi import runtime
+        from loom.http.fastapi import runtime
 
         assert not hasattr(runtime, name)

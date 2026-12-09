@@ -19,7 +19,7 @@ _SENTINEL = "AGENTS_ONLY_APP_OK"
 
 
 def test_create_app_boots_agents_only_app_with_sqlalchemy_blocked(tmp_path: Path) -> None:
-    """``import loom.rest.fastapi.auto`` and ``create_app`` survive a blocked ``sqlalchemy``."""
+    """``import loom.http.fastapi.app`` and ``create_app`` survive a blocked ``sqlalchemy``."""
     result = subprocess.run(
         [sys.executable, str(_HELPER), str(tmp_path)],
         cwd=_REPO_ROOT,

@@ -11,7 +11,7 @@ runtime then mounts itself on that application. Nothing in
 
 ```python
 from loom.composition import create_app
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 
 app = create_app("config/api.yaml", runtime=FastAPIRuntime())
 ```
@@ -216,11 +216,11 @@ shortcuts over the composition:
 
 | Shortcut | Equivalent to |
 |---|---|
-| `loom.rest.fastapi.auto.create_app(..., metrics_registry=, authenticator=)` | `create_app(..., runtime=FastAPIRuntime(metrics_registry=, authenticator=))` |
+| `loom.http.fastapi.app.create_app(..., metrics_registry=, authenticator=)` | `create_app(..., runtime=FastAPIRuntime(metrics_registry=, authenticator=))` |
 | `loom.celery.auto.create_app(..., jobs=, execution_observer=)` | `create_app(..., runtime=CeleryRuntime(jobs=, execution_observer=))` |
 | `loom.celery.bootstrap.bootstrap_worker(...)` | the same composition; returns `WorkerBootstrapResult` |
 
-`FastAPIRuntime` lives in `loom.rest.fastapi.runtime` and `CeleryRuntime` in
+`FastAPIRuntime` lives in `loom.http.fastapi.runtime` and `CeleryRuntime` in
 `loom.celery.runtime`.
 
 ## What `create_app` runs

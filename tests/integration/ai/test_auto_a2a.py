@@ -23,7 +23,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from loom.ai.a2a.card import card_path
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from tests.integration.ai._entrypoints import fake_entry_points
 from tests.integration.ai.conftest import DEFAULT_OUTPUT
 from tests.integration.ai.test_auto_gate import (

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from loom.core.config import ConfigContext
 from loom.core.errors import CodedError
-from loom.rest.fastapi.runtime import RestDeclaration
+from loom.http.fastapi.runtime import RestDeclaration
 from loom.testing import HttpTestHarness
 from tests.helpers.asgi import HttpExceptionRecorder
 from tests.helpers.composition import composition_project
@@ -84,3 +85,9 @@ class ServedError:
         client.get("/products/1", headers={"x-request-id": self.trace_id})
         [seen] = recorder.seen
         return seen
+
+
+@pytest.fixture
+def served_error() -> ServedError:
+    """An application raising a given error, with its wire and handler observations."""
+    return ServedError()

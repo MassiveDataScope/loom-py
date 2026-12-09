@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 
 from loom.ai.errors import AgentCompilationError
 from loom.core.plugins import entrypoints as entrypoints_module
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from tests.integration.ai._entrypoints import fake_entry_points
 from tests.integration.ai.test_auto_gate import (
     _APP_MODULE,

@@ -4,17 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Protocol, TypedDict, Unpack
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from loom.core.identity import Identity
 from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationField
-from loom.core.observability.event import LifecycleEvent
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
-from loom.rest.selection import RouteSelection
 
 
 class ItemsClient(Protocol):
@@ -63,12 +60,6 @@ class CompileBooks(Protocol):
     ) -> list[CompiledRoute]: ...
 
 
-class MountedApp(Protocol):
-    def __call__(
-        self, interface: type[RestInterface[Any]], *, identity: Identity | None = None
-    ) -> FastAPI: ...
-
-
 BUILDS: list[str] = []
 
 
@@ -98,16 +89,6 @@ class CompositeKeyed(BaseModel):
     account_id: int = ColumnField(primary_key=True)
     id: int = ColumnField(primary_key=True)
     name: str = ColumnField(length=100)
-
-
-class SelectRoutes(Protocol):
-    """Select every route of Python *interfaces*, as one composition serving them all."""
-
-    def __call__(self, *interfaces: type[RestInterface[Any]]) -> RouteSelection: ...
-
-
-class CompileColumns(Protocol):
-    def __call__(self, *interfaces: type[RestInterface[Any]]) -> list[CompiledRoute]: ...
 
 
 class CompileRoute(Protocol):
@@ -154,18 +135,3 @@ class ListUsersUseCase(UseCase[Any, str]):
 class UncompiledUseCase(UseCase[Any, str]):
     async def execute(self, **kwargs: Any) -> str:
         return "ok"
-
-
-class RecordingLifecycleObserver:
-    """Captures every lifecycle event emitted through the observability runtime."""
-
-    def __init__(self) -> None:
-        self.events: list[LifecycleEvent] = []
-
-    def on_event(self, event: LifecycleEvent) -> None:
-        self.events.append(event)
-
-
-def route_paths(app: FastAPI) -> set[str]:
-    """Read the path strings from a FastAPI app’s route table."""
-    return {str(getattr(route, "path", "")) for route in app.routes}

@@ -40,7 +40,7 @@ Dependencies point inwards: a layer imports only the layers listed above it.
 | Configuration contracts | `loom.core.config`, `loom.core.connections.<engine>`, `loom.core.stores.database`, `loom.core.stores.profile` | validated data; no SDK |
 | Outbound adapters (islands) | `loom.stores.{sqlalchemy,dynamodb,mongo}`, `loom.stores.clickhouse`, `loom.connections.<engine>.client`, `loom.prometheus`, `loom.celery.service` and `loom.celery.config` (the `JobService` port over Celery and the client it sends with) | implement the ports; the only modules importing an SDK |
 | Composition root | `loom.composition` (`Application`), and `create_app` and the worker bootstrap until they move into it | compose the application and own the lifecycle of its resources; no transport. A top-level package, outside `loom.core`, because it wires the AI runtime and the Celery job service |
-| Inbound adapters | `loom.rest.fastapi`, `loom.celery` (the worker), the ETL and streaming runners, Prefect flows | translate a transport; build no resource of their own |
+| Inbound adapters | `loom.http.fastapi`, `loom.celery` (the worker), the ETL and streaming runners, Prefect flows | translate a transport; build no resource of their own |
 
 This table classifies what exists. Packages move only when work touches them.
 `tests/unit/test_layers.py` enforces the composition-root rules: `loom.core`

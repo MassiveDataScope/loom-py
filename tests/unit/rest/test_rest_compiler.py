@@ -24,17 +24,16 @@ from loom.rest.event import RestEvent
 from loom.rest.model import ALL, PaginationMode, RestApiDefaults, RestInterface, RestRoute
 from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
+from tests.helpers.compiled_routes import CompileColumns, SelectRoutes
 from tests.unit.rest.doubles import (
     Book,
     CompileBooks,
-    CompileColumns,
     CreateUserUseCase,
     GetUserUseCase,
     ListUsersUseCase,
     PaginationOptions,
     PrepareRoute,
     RestInterfaceFactory,
-    SelectRoutes,
     Shelf,
     UncompiledUseCase,
 )

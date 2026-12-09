@@ -1,6 +1,6 @@
 """Shared builders for the ``app.rest.interfaces`` integration suite.
 
-Every test drives :func:`loom.rest.fastapi.auto.create_app` end to end: real
+Every test drives :func:`loom.http.fastapi.app.create_app` end to end: real
 discovery, a real :class:`~loom.core.engine.compiler.UseCaseCompiler`, a real
 :class:`~loom.rest.compiler.RestInterfaceCompiler`, a real ``FastAPI`` app
 over an in-memory SQLite database. There is no edge to fake here the way the

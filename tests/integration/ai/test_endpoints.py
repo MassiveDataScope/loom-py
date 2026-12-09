@@ -28,7 +28,6 @@ import yaml
 from fastapi import FastAPI
 
 from loom.ai.a2a.card import card_path
-from loom.ai.a2a.server import mount_a2a_endpoints
 from loom.ai.abc import (
     AgentEvent,
     DepsFactory,
@@ -49,7 +48,6 @@ from loom.ai.errors import (
 )
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
-from loom.ai.fastapi.endpoints import mount_agent_endpoints
 from loom.core.config.errors import ConfigError
 from loom.core.di import LoomContainer
 from loom.core.errors import Forbidden
@@ -61,6 +59,8 @@ from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
 from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.fastapi.a2a.server import mount_a2a_endpoints
+from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
 from tests.helpers.loggers import CapturedLog
 from tests.integration.ai.conftest import (
@@ -1640,7 +1640,7 @@ class ContainmentPingInterface(RestInterface[str]):
 _CONTAINMENT_SCRIPT = """
 import sys
 
-from loom.rest.fastapi.auto import create_app, describe_fastapi_app
+from loom.http.fastapi.app import create_app, describe_fastapi_app
 
 app = create_app(sys.argv[1])
 description = describe_fastapi_app(app)

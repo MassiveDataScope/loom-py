@@ -12,7 +12,7 @@ from loom.core.config import ConfigError
 from loom.core.discovery import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.stores import SERVER_PROFILE
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from tests.helpers.package_writer import PackageWriter
 

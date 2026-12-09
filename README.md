@@ -58,7 +58,7 @@ infrastructure (DB, cache, transport) without breaking business logic.
 | `src/loom/core/cache` | Decorators and cached repository with dependency invalidation. |
 | `src/loom/core/config` | YAML config loader with cloud URI support and pluggable resolvers. |
 | `src/loom/rest` | Framework-agnostic REST model and route compiler. |
-| `src/loom/rest/fastapi` | Direct FastAPI integration (auto wiring and runtime router). |
+| `src/loom/http/fastapi` | Direct FastAPI integration (auto wiring and runtime router). |
 | `src/loom/prometheus` | Middleware and adapter for runtime metrics. |
 | `src/loom/testing` | Harnesses for unit/integration tests and golden tests. |
 | `src/loom/etl` | Declarative ETL subsystem — pipelines, Polars/Spark backends, observability. |
@@ -426,7 +426,7 @@ observability:
 
 ```python
 # main.py — 3 lines
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app("config/api.yaml")
 ```

@@ -42,7 +42,7 @@ from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.stores import SERVER_PROFILE
 from loom.core.use_case.use_case import UseCase
-from loom.rest.fastapi.app import CompiledApi
+from loom.http.fastapi.runtime import CompiledApi
 from loom.rest.model import RestApiDefaults, RestInterface
 from loom.rest.selection import RouteSelection, RouteSources
 from loom.testing.golden import _ErrorProxy

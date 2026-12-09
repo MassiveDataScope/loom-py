@@ -26,7 +26,7 @@ from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.invoker import ApplicationInvoker
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from tests.helpers.package_writer import ScanPackage
 from tests.unit.celery_bootstrap.conftest import WorkerInterfaces

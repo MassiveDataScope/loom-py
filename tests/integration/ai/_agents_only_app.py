@@ -47,7 +47,7 @@ from typing import Any
 import yaml
 
 from loom.core.plugins import entrypoints as entrypoints_module
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 SENTINEL = "AGENTS_ONLY_APP_OK"
 _ENGINE_NAME = "agentsonly-fake"

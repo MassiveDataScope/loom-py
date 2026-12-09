@@ -8,7 +8,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 _APP = '''\
 """Fixture app listing slots sorted by a time or a date column."""

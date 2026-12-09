@@ -2,7 +2,7 @@
 
 Measures, each in a fresh interpreter so import caches never leak between runs:
 
-* ``startup``: importing ``loom.rest.fastapi.auto`` plus ``create_app()`` for a
+* ``startup``: importing ``loom.http.fastapi.app`` plus ``create_app()`` for a
   one-model application with no ``celery`` section.
 * ``db_op``: the median cost of opening a session and running ``SELECT 1``
   against a SQLite file through :class:`SessionManager`, the path every
@@ -70,7 +70,7 @@ _STARTUP_CHILD = textwrap.dedent(
     import json, sys, time, warnings
     warnings.simplefilter("ignore")
     started = time.perf_counter()
-    from loom.rest.fastapi.auto import create_app
+    from loom.http.fastapi.app import create_app
     imported = time.perf_counter()
     create_app(sys.argv[1])
     built = time.perf_counter()

@@ -30,8 +30,8 @@ from loom.core.log_names import LogField
 from loom.core.observability.observability import Observability
 from loom.core.use_case.factory import UseCaseFactory
 from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.selection import RouteSources
 from tests.helpers.delegation import acting_as, assert_new_delegation
 from tests.helpers.loggers import CapturedLog, user_hash

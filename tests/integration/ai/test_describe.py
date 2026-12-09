@@ -1,6 +1,6 @@
 """Self-description of a live application (US7, T152-T153).
 
-Drives :func:`loom.rest.fastapi.auto.create_app` over a temporary project
+Drives :func:`loom.http.fastapi.app.create_app` over a temporary project
 whose ``ai:`` section declares three agents, then asks the resulting app to
 describe itself through ``describe_fastapi_app``.  Two properties are under
 test:
@@ -29,8 +29,8 @@ from fastapi import FastAPI
 
 from loom.ai.describe import AGENTS_CONTRIBUTOR, AGENTS_SECTION, describe_agents
 from loom.core.plugins import entrypoints as entrypoints_module
-from loom.rest.fastapi.auto import create_app, describe_fastapi_app
-from loom.rest.fastapi.runtime import _AGENTS_CONTRIBUTOR, _AGENTS_SECTION
+from loom.http.fastapi.app import create_app, describe_fastapi_app
+from loom.http.fastapi.runtime import _AGENTS_CONTRIBUTOR, _AGENTS_SECTION
 from tests.integration.ai._entrypoints import fake_entry_points
 from tests.integration.ai.conftest import CountingEngineProvider
 

@@ -3,7 +3,7 @@
 Nothing here touches the network, a credential or a token: every live client
 is a local stub and every engine replays a fixed script.  The module
 deliberately imports no symbol from ``loom.ai.execution`` or
-``loom.ai.fastapi``: a ``conftest`` import error aborts the whole session,
+``loom.http.fastapi.agents``: a ``conftest`` import error aborts the whole session,
 while the red state of the phase must come from each test module's own
 import.
 """

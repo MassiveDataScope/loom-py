@@ -1,6 +1,6 @@
 """Single source of agent artifacts: ``app.agents`` or ``ai.specs`` (§4).
 
-Drives :func:`loom.rest.fastapi.auto.create_app` over a temporary project
+Drives :func:`loom.http.fastapi.app.create_app` over a temporary project
 discovered by package scan, mirroring ``tests/integration/ai/test_auto_gate.py``.
 The two declaration sites are mutually exclusive — an implicit precedence
 would silently ignore half of what an operator declared — so the four
@@ -24,7 +24,7 @@ import yaml
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.config.errors import ConfigError
 from loom.core.plugins import entrypoints as entrypoints_module
-from loom.rest.fastapi.auto import create_app, describe_fastapi_app
+from loom.http.fastapi.app import create_app, describe_fastapi_app
 from tests.integration.ai._entrypoints import fake_entry_points
 from tests.integration.ai.conftest import CountingEngineProvider
 

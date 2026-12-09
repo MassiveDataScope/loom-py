@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 if TYPE_CHECKING:
     from prometheus_client import CollectorRegistry

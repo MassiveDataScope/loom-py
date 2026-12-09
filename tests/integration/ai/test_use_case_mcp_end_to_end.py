@@ -45,7 +45,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent, Mcp, UseCase
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from loom.testing.runner import McpHandleDouble, UseCaseTest
 from tests.helpers.ai import declared_markers
 from tests.integration.ai.conftest import (

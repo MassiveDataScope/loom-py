@@ -13,18 +13,16 @@ from typing import TYPE_CHECKING, Any, Protocol, Unpack
 
 import pydantic
 import pytest
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from httpx2 import Response as ClientResponse
-from starlette.middleware.base import RequestResponseEndpoint
-from starlette.routing import Route
 
 from loom.composition import Application, Project
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository.capabilities import (
@@ -41,49 +39,59 @@ from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
+from loom.http.fastapi.app import create_app
+from loom.http.fastapi.error_handlers import register_error_handlers
+from loom.http.fastapi.rest.router import FastAPIRouter
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.config import RestRouteConfig
-from loom.rest.fastapi._errors import register_error_handlers
-from loom.rest.fastapi.app import CompiledApi
-from loom.rest.fastapi.auto import create_app
-from loom.rest.fastapi.router import FastAPIRouter
-from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
-from loom.rest.selection import RouteSelection, RouteSources
 from loom.testing import make
+from tests.helpers.compiled_routes import (
+    CompileColumns,
+    MountedApp,
+    SelectRoutes,
+    compile_columns,
+    mounted_app,
+    select_routes,
+)
 from tests.helpers.composition import (
     application_openings,
     composition_project,
     fixture_project,
 )
-from tests.helpers.served_error import ServedError
+from tests.helpers.served_error import served_error
 from tests.unit.rest._composition import store_context
 from tests.unit.rest._fixture_app import write_project
 from tests.unit.rest.doubles import (
     BUILDS,
     Book,
     CompileBooks,
-    CompileColumns,
     CompileRoute,
     CreateUserUseCase,
     GetReport,
     GetUserUseCase,
     ItemsClient,
     ListUsersUseCase,
-    MountedApp,
     PrepareRoute,
     ReportUseCase,
     RestInterfaceFactory,
     RestInterfaceOptions,
-    SelectRoutes,
 )
 
 if TYPE_CHECKING:
     from tests.unit.rest.test_fastapi_auto_persistence import _RecordingBackend
 
 
-__all__ = ["application_openings", "fixture_project", "served_error"]
+__all__ = [
+    "application_openings",
+    "compile_columns",
+    "fixture_project",
+    "mounted_app",
+    "select_routes",
+    "served_error",
+]
 
 
 @pytest.fixture
@@ -93,12 +101,6 @@ def ping_route_config() -> RestRouteConfig:
 
     reference = f"{PingUseCase.__module__}:{PingUseCase.__name__}"
     return make(RestRouteConfig, use_case=reference, method="GET", path="/")
-
-
-@pytest.fixture
-def served_error() -> ServedError:
-    """An application raising a given error, with its wire and handler observations."""
-    return ServedError()
 
 
 @pytest.fixture
@@ -112,14 +114,6 @@ def use_case_compiler() -> UseCaseCompiler:
 @pytest.fixture
 def rest_compiler(use_case_compiler: UseCaseCompiler) -> RestInterfaceCompiler:
     return RestInterfaceCompiler(use_case_compiler)
-
-
-@pytest.fixture
-def select_routes() -> SelectRoutes:
-    def select(*interfaces: type[RestInterface[Any]]) -> RouteSelection:
-        return RouteSources.from_interfaces(python=interfaces).select_routes()
-
-    return select
 
 
 @pytest.fixture
@@ -176,23 +170,6 @@ def prepare_route(rest_interface: RestInterfaceFactory) -> PrepareRoute:
         return RestInterfaceCompiler(compiler), rest_interface(route, prefix="/items", model=Any)
 
     return prepare
-
-
-@pytest.fixture
-def compile_columns(select_routes: SelectRoutes) -> CompileColumns:
-    def compile_them(*interfaces: type[RestInterface[Any]]) -> list[CompiledRoute]:
-        compiler = UseCaseCompiler()
-        for interface in interfaces:
-            for route in interface.declared_routes():
-                compiler.compile(route.use_case)
-        rest = RestInterfaceCompiler(compiler)
-        return [
-            route
-            for interface in interfaces
-            for route in rest.compile_selection(select_routes(interface))
-        ]
-
-    return compile_them
 
 
 @pytest.fixture
@@ -297,45 +274,6 @@ def restricted_record() -> RestrictedRecord:
 
 
 @pytest.fixture
-def yaml_discovered_use_case(monkeypatch: pytest.MonkeyPatch) -> Project:
-    """A YAML route names a discovered use case whose main model is outside the scan."""
-    from tests.unit.rest.test_autocrud_capabilities import CapabilityRecord
-
-    class RecordLabel(UseCase[CapabilityRecord, str]):
-        read_only = True
-
-        def __init__(self) -> None:
-            super().__init__()
-
-        async def execute(self) -> str:
-            return "Sample"
-
-    package = "_yaml_use_case_scan"
-    module = types.ModuleType(__name__)
-    module.RecordLabel = RecordLabel
-    monkeypatch.setitem(sys.modules, package, module)
-    return composition_project(
-        store_context(
-            app={
-                "name": "records",
-                "packages": [package],
-                "job_service": "inline",
-                "rest": {
-                    "interfaces": {
-                        "records": {
-                            "prefix": "/records",
-                            "routes": [
-                                {"method": "GET", "path": "/", "use_case": f"{package}:RecordLabel"}
-                            ],
-                        }
-                    }
-                },
-            }
-        )
-    )
-
-
-@pytest.fixture
 def concurrent_crud() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
     """Block both cold builders after their cache read and before publication."""
     gate = Barrier(2, timeout=5)
@@ -396,55 +334,6 @@ def recording_store(tmp_path: Path) -> type[_RecordingBackend]:
     path = write_project(tmp_path, store={"backend": "recording"})
     assert create_app(path, environment="test") is not None
     return _RecordingBackend
-
-
-@pytest.fixture
-def mounted_app(compile_columns: CompileColumns) -> MountedApp:
-    """Mount an interface with an optional fixed caller identity."""
-
-    def build(interface: type[RestInterface[Any]], *, identity: Identity | None = None) -> FastAPI:
-        routes = compile_columns(interface)
-        compiler = UseCaseCompiler()
-        container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        factory = UseCaseFactory(container)
-        use_cases = [route.route.use_case for route in routes]
-        for use_case in use_cases:
-            compiler.compile(use_case)
-        for use_case in use_cases:
-            factory.register(use_case)
-        app = FastAPI()
-        components = FastAPIRouter(
-            app, factory, UseCaseExecutor(compiler), Observability.noop()
-        ).mount(routes)
-        if components:
-            CompiledApi._register_openapi_components(app, components)
-        if identity is not None:
-
-            @app.middleware("http")
-            async def acting_as(request: Request, call_next: RequestResponseEndpoint) -> Response:
-                token = set_identity(identity)
-                try:
-                    return await call_next(request)
-                finally:
-                    reset_identity(token)
-
-        return app
-
-    return build
-
-
-@pytest.fixture
-def mounted_endpoints(
-    mounted_app: MountedApp,
-) -> Callable[[type[RestInterface[Any]], str], list[Callable[..., object]]]:
-    def select(interface: type[RestInterface[Any]], path: str) -> list[Callable[..., object]]:
-        return [
-            route.endpoint
-            for route in mounted_app(interface).routes
-            if isinstance(route, Route) and route.path == path
-        ]
-
-    return select
 
 
 @pytest.fixture
