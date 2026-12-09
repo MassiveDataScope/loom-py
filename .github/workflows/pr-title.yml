@@ -1,21 +1,25 @@
 name: pr-title
 
-# Squash merges use the pull request title as the commit on master, and
+# Squash merges use the pull request title as the commit on the branch, and
 # release-please reads that commit alone, so this workflow owns every rule on the
 # title. It runs again when the title or the labels change, not only on a push.
+# The merge queue has no title to read: there the job is skipped, which a
+# required check counts as passed, since the pull request already passed it.
 on:
   pull_request:
-    branches: ["master"]
+    branches: ["master", "release/**"]
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+  merge_group:
 
 concurrency:
-  group: pr-title-${{ github.event.pull_request.number }}
+  group: pr-title-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 permissions: {}
 
 jobs:
   pr-title:
+    if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -4,7 +4,7 @@
 
 # loom-kernel
 
-[![CI](https://img.shields.io/github/actions/workflow/status/MassiveDataScope/loom-py/ci-main.yml?branch=master&label=ci)](https://github.com/MassiveDataScope/loom-py/actions/workflows/ci-main.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/MassiveDataScope/loom-py/ci-pr.yml?branch=master&label=ci)](https://github.com/MassiveDataScope/loom-py/actions/workflows/ci-pr.yml)
 [![Docs](https://img.shields.io/github/actions/workflow/status/MassiveDataScope/loom-py/docs.yml?branch=master&label=docs)](https://github.com/MassiveDataScope/loom-py/actions/workflows/docs.yml)
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=the-reacher-data_loom-py&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=the-reacher-data_loom-py)
 [![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=the-reacher-data_loom-py&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=the-reacher-data_loom-py)
