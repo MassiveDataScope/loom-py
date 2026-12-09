@@ -22,13 +22,8 @@ from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.model import loom_type, msgspec_type
 from loom.core.stores.sql.service import NullSqlQueryService
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    RecordingScriptedEngine,
-    StubDepsFactory,
-    make_ai_config,
-    make_plan,
-)
+from tests.helpers.agents import RecordingScriptedEngine, make_plan
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 from tests.unit.ai.execution.doubles import AcmeDefaultedState, AcmeRequiredState
 
 _AGENT = "appraiser"

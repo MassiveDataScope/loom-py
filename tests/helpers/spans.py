@@ -16,29 +16,9 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.sdk.trace.sampling import Sampler
 
-from loom.core.observability.event import LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
 from loom.core.observability.otel_ids import LoomMessageIdGenerator
-
-
-class EventCollector:
-    """Lifecycle observer that keeps every event it receives.
-
-    Span structure answers "what shape is the trace"; lifecycle events answer
-    "was a START matched by an END". ``list.append`` is atomic, which is all the
-    thread safety a collector needs under the multi-worker runtime.
-    """
-
-    def __init__(self) -> None:
-        self.events: list[LifecycleEvent] = []
-
-    def on_event(self, event: LifecycleEvent) -> None:
-        """Record one lifecycle event."""
-        self.events.append(event)
-
-    def scoped(self, scope: Scope) -> list[LifecycleEvent]:
-        """Return every recorded event of one scope, in arrival order."""
-        return [event for event in self.events if event.scope is scope]
+from tests.helpers.lifecycle import EventCollector
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +116,6 @@ def span_ids(spans: list[ReadableSpan]) -> set[int]:
 
 
 __all__ = [
-    "EventCollector",
     "SpanRecorder",
     "build_recorder",
     "hex_trace",

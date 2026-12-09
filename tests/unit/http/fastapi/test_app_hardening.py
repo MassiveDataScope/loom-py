@@ -15,8 +15,8 @@ import pytest
 from loom.core.config.errors import ConfigError
 from loom.http.fastapi.app import create_app
 from tests.helpers.composition import NO_DOCS, ProjectFactory
+from tests.helpers.openapi import AppSurface
 from tests.unit.http.doubles import JwtSection
-from tests.unit.http.fastapi.doubles import route_paths
 
 _OPENAPI = "/openapi.json"
 
@@ -39,7 +39,7 @@ class TestStartupExclusions:
         config_path = fixture_project(rest={"auth": {"jwt": jwt_section()}})
         with pytest.warns(UserWarning):
             app = create_app(config_path)
-        assert "/ping/" in route_paths(app)
+        assert "/ping/" in AppSurface(app).paths()
 
     def test_an_unauthenticated_app_has_nothing_to_exclude(
         self, fixture_project: ProjectFactory
@@ -47,7 +47,7 @@ class TestStartupExclusions:
         """Without authentication there is no exclusion list to get wrong."""
         config_path = fixture_project(prefix="/", route_path="/{tenant}")
         app = create_app(config_path)
-        assert "/{tenant}" in route_paths(app)
+        assert "/{tenant}" in AppSurface(app).paths()
 
     def test_the_openapi_url_can_be_switched_off(self, fixture_project: ProjectFactory) -> None:
         """An operator disabling the docs must also be able to withhold the schema."""
@@ -55,7 +55,7 @@ class TestStartupExclusions:
             rest=NO_DOCS,
         )
         app = create_app(config_path)
-        assert _OPENAPI not in route_paths(app)
+        assert _OPENAPI not in AppSurface(app).paths()
 
     def test_an_authenticated_app_warns_about_its_anonymous_schema(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection

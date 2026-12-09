@@ -15,44 +15,10 @@ import pytest
 import yaml
 
 from loom.core.config.errors import ConfigError
-from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app
-from tests.integration.ai._entrypoints import fake_entry_points
-from tests.integration.ai.conftest import CountingEngineProvider
+from tests.helpers.agent_entry_points import APP_MODULE, APP_SOURCE, ENGINE_NAME
 
-_APP_MODULE = "loom_aigate_fixture_app"
-_ENGINE_NAME = "aigate-fake"
 _AGENT = "minimal-agent"
-_GROUP = "loom.ai.engines"
-
-_APP_SOURCE = '''\
-"""Minimal discoverable app used by the agent auth-gate tests."""
-
-from __future__ import annotations
-
-from typing import Any
-
-from loom.core.model import BaseModel, ColumnField
-from loom.core.use_case.use_case import UseCase
-from loom.rest.model import RestInterface, RestRoute
-
-
-class AiGateRecord(BaseModel):
-    __tablename__ = "aigate_records_fixture"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=50)
-
-
-class AiGatePingUseCase(UseCase[AiGateRecord, str]):
-    async def execute(self, **kwargs: Any) -> str:
-        return "pong"
-
-
-class AiGatePingInterface(RestInterface[str]):
-    prefix = "/aigate-ping"
-    routes = (RestRoute(use_case=AiGatePingUseCase, method="GET", path="/"),)
-'''
 
 _AGENT_SPEC: dict[str, Any] = {
     "spec_version": 1,
@@ -76,34 +42,6 @@ _JWT_WITHOUT_AUDIENCE: dict[str, Any] = {
 }
 
 
-class _FakeDist:
-    """Minimal stand-in for ``importlib.metadata.Distribution``."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-class _FakeEntryPoint:
-    """Entry point resolving the fake engine provider of these tests."""
-
-    def __init__(self) -> None:
-        self.name = _ENGINE_NAME
-        self.group = _GROUP
-        self.dist = _FakeDist("loom-aigate-tests")
-
-    def load(self) -> object:
-        """Return the provider class the registry instantiates."""
-        return CountingEngineProvider
-
-
-@pytest.fixture
-def fake_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register the in-process engine ``ai.engine`` resolves to."""
-    monkeypatch.setattr(
-        entrypoints_module, "entry_points", fake_entry_points(_GROUP, (_FakeEntryPoint(),))
-    )
-
-
 def _write_project(
     tmp_path: Path,
     *,
@@ -117,8 +55,8 @@ def _write_project(
     which is the layout ``ai.specs`` globs and where a skill library sits next
     to the artifact that grants it.
     """
-    (tmp_path / _APP_MODULE).mkdir()
-    (tmp_path / _APP_MODULE / "__init__.py").write_text(_APP_SOURCE, encoding="utf-8")
+    (tmp_path / APP_MODULE).mkdir()
+    (tmp_path / APP_MODULE / "__init__.py").write_text(APP_SOURCE, encoding="utf-8")
     secret_path = tmp_path / "hs.key"
     secret_path.write_text("integration-test-secret-of-32-bytes!", encoding="utf-8")
     agent_dir = tmp_path / "ai" / "agents" / _AGENT
@@ -128,7 +66,7 @@ def _write_project(
         "app": {
             "name": "aigate-demo",
             "code_path": str(tmp_path),
-            "packages": [_APP_MODULE],
+            "packages": [APP_MODULE],
             "rest": {"auth": {"jwt": {**jwt_section, "secret_path": str(secret_path)}}},
         },
         "stores": {
@@ -136,7 +74,7 @@ def _write_project(
             "settings": {"cursors": {"signing": "ephemeral"}},
         },
         "ai": {
-            "engine": _ENGINE_NAME,
+            "engine": ENGINE_NAME,
             "specs": ["ai/agents/*/agent.yaml"],
             "models": {"default": {"provider": "fake", "model": "fake-model"}},
             "endpoints": {_AGENT: endpoint},

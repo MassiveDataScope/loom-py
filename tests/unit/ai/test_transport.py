@@ -9,7 +9,6 @@ HTTP. These tests fix the unified behaviour and the single ownership.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -17,32 +16,10 @@ import loom.http.fastapi.a2a.handlers as a2a_handlers
 import loom.http.fastapi.a2a.server as a2a_server
 import loom.http.fastapi.agents.endpoints as endpoints_module
 import loom.http.fastapi.agents.streaming as streaming_module
-from loom.ai.abc import AgentEvent, TextDeltaEvent
-from loom.ai.errors import AgentRunError, AgentRunErrorCode
+from loom.ai.errors import AgentRunErrorCode
 from loom.ai.transport import failure_event, with_heartbeats
-from loom.http.fastapi.agents.streaming import stream_sse
-
-
-class TimeoutWithContext(AgentRunError):
-    """Deployment subclass carrying extra context beside the stable code.
-
-    Subclassing is the documented way to add context to a coded failure, so a
-    subclass must keep answering its own code.
-    """
-
-    def __init__(self, tool: str) -> None:
-        super().__init__(AgentRunErrorCode.TOOL_TIMEOUT, f"tool {tool!r} timed out")
-        self.tool = tool
-
-
-def _payload(frame: bytes) -> dict[str, object]:
-    """Decode the ``data:`` payload of one SSE frame."""
-    _, _, data = frame.decode("utf-8").partition("\ndata: ")
-    return dict(json.loads(data.strip()))
-
-
-async def _collect(frames: AsyncIterator[bytes]) -> list[bytes]:
-    return [frame async for frame in frames]
+from tests.helpers.ai import TimeoutWithContext
+from tests.helpers.sse import drain
 
 
 class TestAgentRunErrorSubclass:
@@ -66,19 +43,6 @@ class TestAgentRunErrorSubclass:
 
         assert "postgres://" not in event.message
 
-    async def test_the_sse_frame_carries_the_subclasses_code_when_the_stream_fails(
-        self,
-    ) -> None:
-        """End to end over the HTTP encoding: the code survives to the wire."""
-
-        async def failing() -> AsyncIterator[AgentEvent]:
-            yield TextDeltaEvent(text="Demand rose ")
-            raise TimeoutWithContext("sql_analytics")
-
-        frames = await _collect(stream_sse(failing(), heartbeat_ms=1000))
-
-        assert _payload(frames[-1])["code"] == "TOOL_TIMEOUT"
-
 
 class TestSharedHeartbeats:
     """The heartbeat race is relayed over already-encoded frames."""
@@ -90,7 +54,7 @@ class TestSharedHeartbeats:
             yield b"one"
             yield b"two"
 
-        assert await _collect(with_heartbeats(frames(), heartbeat_ms=1000)) == [b"one", b"two"]
+        assert await drain(with_heartbeats(frames(), heartbeat_ms=1000)) == [b"one", b"two"]
 
 
 def _a2a_transport_source() -> str:

@@ -14,6 +14,7 @@ import pytest
 from loom.composition import _ai
 from loom.core.di.graph import DependencyGraph, Node
 from loom.core.identity import Identity
+from tests.helpers.agents import CountingMcpClientFactory, RecordingMcpSession
 from tests.integration.ai.adapters.conftest import Compose
 from tests.integration.ai.adapters.doubles import (
     SERVER,
@@ -21,7 +22,6 @@ from tests.integration.ai.adapters.doubles import (
     AcmeHistory,
     AcmeMarket,
 )
-from tests.integration.ai.conftest import CountingMcpClientFactory, RecordingMcpSession
 
 
 class TestOneSessionTwoViews:

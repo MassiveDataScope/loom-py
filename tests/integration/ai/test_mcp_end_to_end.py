@@ -65,7 +65,7 @@ from loom.core.di import LoomContainer
 from loom.core.identity import Identity
 from loom.core.model.redaction import Dsn
 from loom.core.use_case.registry import UseCaseRegistry
-from tests.integration.ai.conftest import CANARY, CapabilityDepsFactory, ScriptedToolModel
+from tests.helpers.agents import CANARY, CapabilityDepsFactory, ScriptedToolModel
 
 # fastmcp lives in the optional 'mcp-tests' group, not in 'dev': it pulls
 # ~26 packages and resolves py-key-value-aio backwards, a transitive shared

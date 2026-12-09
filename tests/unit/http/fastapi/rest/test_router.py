@@ -27,7 +27,6 @@ from loom.core.errors import InvalidType, UnsupportedQuery
 from loom.core.logger import LogIdentity, LogRuntime
 from loom.core.model import BaseModel, ColumnField, LoomStruct, String
 from loom.core.observability.event import EventKind as ObservabilityEventKind
-from loom.core.observability.event import LifecycleEvent as ObservabilityLifecycleEvent
 from loom.core.observability.event import Scope as ObservabilityScope
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository import CursorCodec
@@ -49,6 +48,9 @@ from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.testing import HttpTestHarness, Override, make
 from tests.helpers.compiled_routes import MountedApp, SelectRoutes
+from tests.helpers.lifecycle import EventCollector
+from tests.helpers.openapi import InterfaceDocument
+from tests.helpers.spans import build_recorder
 
 # ---------------------------------------------------------------------------
 # Dummy use cases
@@ -301,23 +303,6 @@ class _AutoItem(LoomStruct):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _resolve_schema(schema_ref: dict[str, Any], openapi_doc: dict[str, Any]) -> dict[str, Any]:
-    """Follow a ``$ref`` to its component definition when present."""
-    ref = schema_ref.get("$ref", "")
-    if ref.startswith("#/components/schemas/"):
-        name = ref.removeprefix("#/components/schemas/")
-        return openapi_doc["components"]["schemas"][name]  # type: ignore[no-any-return]
-    return schema_ref
-
-
-class RecordingObservabilityObserver:
-    def __init__(self) -> None:
-        self.events: list[ObservabilityLifecycleEvent] = []
-
-    def on_event(self, event: ObservabilityLifecycleEvent) -> None:
-        self.events.append(event)
 
 
 class _FakeConfig:
@@ -800,19 +785,19 @@ class TestMountInterfacesFilters:
 
 
 class TestMountInterfacesOpenApi:
-    def test_mount_interfaces_tags_on_routes(self, mounted_app: MountedApp) -> None:
+    def test_mount_interfaces_tags_on_routes(self, openapi_document: InterfaceDocument) -> None:
         class IFace(_PingInterface):
             tags = ("Pings",)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        operation = schema["paths"]["/ping/"]["get"]
+        operation = openapi_document(IFace).operation("/ping/")
         assert "Pings" in operation.get("tags", [])
 
-    def test_the_operation_is_named_after_the_use_case(self, mounted_app: MountedApp) -> None:
-        schema = TestClient(mounted_app(_PingInterface)).get("/openapi.json").json()
+    def test_the_operation_is_named_after_the_use_case(
+        self, openapi_document: InterfaceDocument
+    ) -> None:
+        document = openapi_document(_PingInterface)
 
-        assert schema["paths"]["/ping/"]["get"]["operationId"] == "handle_AcmePingUseCase_ping__get"
+        assert document.operation("/ping/")["operationId"] == "handle_AcmePingUseCase_ping__get"
 
     def test_every_route_endpoint_is_a_coroutine_function(
         self,
@@ -824,56 +809,44 @@ class TestMountInterfacesOpenApi:
         assert all(iscoroutinefunction(endpoint) for endpoint in endpoints)
 
     def test_mount_interfaces_uses_use_case_docstring_for_route_docs(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/docs"
             routes = (make(RestRoute, use_case=DocUseCase, method="GET", path="/"),)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        operation = schema["paths"]["/docs/"]["get"]
+        operation = openapi_document(IFace).operation("/docs/")
         assert operation["summary"] == "Doc summary from use case."
         assert "Extended documentation" in operation["description"]
 
     def test_openapi_response_schema_inferred_from_use_case_return_type(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
-        client = TestClient(mounted_app(_PingInterface))
-        schema = client.get("/openapi.json").json()
-        response_schema = schema["paths"]["/ping/"]["get"]["responses"]["200"]["content"][
-            "application/json"
-        ]["schema"]
+        response_schema = openapi_document(_PingInterface).response_schema("/ping/")
         assert response_schema["type"] == "string"
 
     def test_openapi_request_schema_from_command_excludes_internal_fields(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             routes = (make(RestRoute, use_case=CreateItemUseCase, method="POST", path="/"),)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        raw_schema = schema["paths"]["/items/"]["post"]["requestBody"]["content"][
-            "application/json"
-        ]["schema"]
-        request_schema = _resolve_schema(raw_schema, schema)
+        document = openapi_document(IFace)
+        request_schema = document.resolved(document.request_schema("/items/"))
         properties = request_schema["properties"]
         assert "fullName" in properties
         assert "tenant_id" not in properties
 
-    def test_openapi_request_schema_for_plain_command_type(self, mounted_app: MountedApp) -> None:
+    def test_openapi_request_schema_for_plain_command_type(
+        self, openapi_document: InterfaceDocument
+    ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/plain"
             routes = (make(RestRoute, use_case=PlainCreateUseCase, method="POST", path="/"),)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        raw_schema = schema["paths"]["/plain/"]["post"]["requestBody"]["content"][
-            "application/json"
-        ]["schema"]
-        request_schema = _resolve_schema(raw_schema, schema)
+        document = openapi_document(IFace)
+        request_schema = document.resolved(document.request_schema("/plain/"))
         assert request_schema["type"] == "object"
         assert "full_name" in request_schema["properties"]
 
@@ -924,96 +897,77 @@ class TestMountInterfacesBaseModelResult:
 
 class TestOpenApiPydanticSchemas:
     def test_openapi_response_schema_for_basemodel_return_type(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/model"
             routes = (make(RestRoute, use_case=ModelResultUseCase, method="GET", path="/"),)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        raw_schema = schema["paths"]["/model/"]["get"]["responses"]["200"]["content"][
-            "application/json"
-        ]["schema"]
-        response_schema = _resolve_schema(raw_schema, schema)
+        document = openapi_document(IFace)
+        response_schema = document.resolved(document.response_schema("/model/"))
         assert "fullName" in response_schema["properties"]
         assert "title" not in response_schema
 
     def test_openapi_response_schema_for_basemodel_list_return_type(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/models"
             routes = (make(RestRoute, use_case=ModelListResultUseCase, method="GET", path="/"),)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        response_schema = schema["paths"]["/models/"]["get"]["responses"]["200"]["content"][
-            "application/json"
-        ]["schema"]
+        document = openapi_document(IFace)
+        response_schema = document.response_schema("/models/")
         assert response_schema["type"] == "array"
-        items_schema = _resolve_schema(response_schema["items"], schema)
+        items_schema = document.resolved(response_schema["items"])
         assert "fullName" in items_schema["properties"]
 
     def test_openapi_response_schema_for_root_model_return_type(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/root"
             routes = (make(RestRoute, use_case=RootModelResultUseCase, method="GET", path="/"),)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        raw_schema = schema["paths"]["/root/"]["get"]["responses"]["200"]["content"][
-            "application/json"
-        ]["schema"]
-        response_schema = _resolve_schema(raw_schema, schema)
+        document = openapi_document(IFace)
+        response_schema = document.resolved(document.response_schema("/root/"))
         assert "fullName" in response_schema["properties"]
 
     def test_openapi_autocrud_list_has_response_schema_and_query_parameters(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
         class IFace(RestInterface[_AutoItem]):
             prefix = "/auto-items"
             auto = True
             include = ("list",)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        operation = schema["paths"]["/auto-items/"]["get"]
+        document = openapi_document(IFace)
 
-        response_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
-        assert response_schema
+        assert document.response_schema("/auto-items/")
 
-        parameter_names = {parameter["name"] for parameter in operation["parameters"]}
+        parameter_names = {parameter["name"] for parameter in document.parameters("/auto-items/")}
         expected_params = {"page", "limit", "pagination", "after", "cursor", "sort", "direction"}
         assert expected_params <= parameter_names
 
     def test_openapi_autocrud_summary_uses_generated_docstring(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
         class IFace(RestInterface[_AutoItem]):
             prefix = "/auto-docs"
             auto = True
             include = ("list",)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        operation = schema["paths"]["/auto-docs/"]["get"]
+        operation = openapi_document(IFace).operation("/auto-docs/")
         assert operation["summary"] == "List _AutoItem with filtering, sorting and pagination."
 
     def test_openapi_autocrud_get_path_param_uses_model_id_type(
-        self, mounted_app: MountedApp
+        self, openapi_document: InterfaceDocument
     ) -> None:
         class IFace(RestInterface[_AutoItem]):
             prefix = "/auto-item"
             auto = True
             include = ("get",)
 
-        client = TestClient(mounted_app(IFace))
-        schema = client.get("/openapi.json").json()
-        operation = schema["paths"]["/auto-item/{id}"]["get"]
-        id_param = next(param for param in operation["parameters"] if param["name"] == "id")
+        id_param = openapi_document(IFace).parameter("/auto-item/{id}", "id")
         assert id_param["schema"]["type"] == "integer"
 
 
@@ -1159,7 +1113,7 @@ class TestHttpApp:
 
 class TestUseCaseSpans:
     def test_a_request_emits_a_use_case_span(self) -> None:
-        observer = RecordingObservabilityObserver()
+        observer = EventCollector()
         runtime = Observability([observer])
         client = HttpTestHarness().build_app(interfaces=[_PingInterface], observability=runtime)
         response = client.get("/ping/")
@@ -1185,9 +1139,7 @@ class TestUseCaseSpans:
         host_exporter = InMemorySpanExporter()
         host_provider = TracerProvider()
         host_provider.add_span_processor(SimpleSpanProcessor(host_exporter))
-        loom_exporter = InMemorySpanExporter()
-        loom_provider = TracerProvider()
-        loom_provider.add_span_processor(SimpleSpanProcessor(loom_exporter))
+        loom = build_recorder()
         host_tracer = host_provider.get_tracer("host.sdk")
 
         class _HostSpanMiddleware:
@@ -1203,15 +1155,16 @@ class TestUseCaseSpans:
                 with host_tracer.start_as_current_span("host:request"):
                     await self.app(scope, receive, send)
 
-        runtime = Observability([], tracer=loom_provider.get_tracer("loom.rest"))
         client = HttpTestHarness().build_app(
-            interfaces=[_PingInterface], observability=runtime, middleware=[_HostSpanMiddleware]
+            interfaces=[_PingInterface],
+            observability=loom.runtime,
+            middleware=[_HostSpanMiddleware],
         )
 
         assert client.get("/ping/").status_code == 200
 
         host_spans = host_exporter.get_finished_spans()
-        loom_spans = loom_exporter.get_finished_spans()
+        loom_spans = loom.spans()
         assert [span.name for span in host_spans] == ["host:request"]
         assert [span.name for span in loom_spans] == ["use_case:AcmePingUseCase"]
 

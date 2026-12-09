@@ -30,7 +30,8 @@ from loom.core.execution import ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent
-from tests.integration.ai.conftest import make_ai_config, make_plan
+from tests.helpers.agents import make_plan
+from tests.helpers.ai import make_ai_config
 from tests.integration.ai.test_capabilities import (
     ScriptedToolModel,
     WhoAmIUseCase,

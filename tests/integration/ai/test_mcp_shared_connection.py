@@ -36,15 +36,15 @@ from loom.ai.errors import AgentCompilationError, AgentRunError, AgentRunErrorCo
 from loom.ai.execution import AgentHost
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
+from tests.helpers.agents import (
     CapabilityDepsFactory,
     ScriptedToolModel,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
     make_policies,
 )
+from tests.helpers.ai import make_ai_config
 
 pytest.importorskip("fastmcp", reason="fastmcp is not installed: uv sync --group mcp-tests")
 

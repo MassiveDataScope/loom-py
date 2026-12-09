@@ -29,13 +29,14 @@ from tests.helpers.asgi import (
     failing_http_exception_handler,
 )
 from tests.helpers.deep_json import assert_too_deep_for_msgspec, fixed_thread_stack, nested_array
+from tests.helpers.lifecycle import EventCollector
+from tests.helpers.openapi import OpenApiDocument
 from tests.helpers.sql import (
     FakeSqlExecutor,
     make_connection_config,
     make_sql_config,
 )
 from tests.unit.http.doubles import AsgiClient
-from tests.unit.http.fastapi.doubles import RecordingLifecycleObserver
 from tests.unit.http.fastapi.sql.doubles import (
     EXTERNAL_CONNECTION,
     SQL_PATH,
@@ -386,7 +387,7 @@ class TestSqlEndpointOpenApi:
     ) -> None:
         """``include_in_schema`` defaults to False: the endpoint is absent from OpenAPI."""
         client = external_client(FakeSqlExecutor())
-        paths = client.get("/openapi.json").json()["paths"]
+        paths = OpenApiDocument.served_by(client).paths
         assert SQL_PATH not in paths
 
     def test_endpoint_enters_openapi_when_opted_in(self, external_client: ExternalClient) -> None:
@@ -395,14 +396,14 @@ class TestSqlEndpointOpenApi:
             FakeSqlExecutor(),
             sql_endpoint=SqlEndpointConfig(enabled=True, auth="external", include_in_schema=True),
         )
-        paths = client.get("/openapi.json").json()["paths"]
+        paths = OpenApiDocument.served_by(client).paths
         assert SQL_PATH in paths
 
 
 class TestSqlEndpointSpan:
     def test_emits_the_router_runtime_equivalent_span_per_request(self) -> None:
         """Each request emits one START/END span with the router runtime labels (spec §3)."""
-        observer = RecordingLifecycleObserver()
+        observer = EventCollector()
         config = make_sql_config(analytics=EXTERNAL_CONNECTION)
         app = FastAPI()
         service = SqlQueryService(executors={"analytics": FakeSqlExecutor()}, config=config)

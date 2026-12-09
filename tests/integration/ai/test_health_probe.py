@@ -14,14 +14,8 @@ import pytest
 from loom.ai.abc import HealthStatus
 from loom.ai.execution import AgentHost
 from loom.core.di import LoomContainer
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    ScriptedEngine,
-    StubDepsFactory,
-    _until,
-    make_ai_config,
-    make_plan,
-)
+from tests.helpers.agents import make_plan, until
+from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
 
 _FAILING = "brittle"
 _HEALTHY = "sturdy"
@@ -78,7 +72,7 @@ class TestFailureResistantProbe:
         engines: dict[str, ScriptedEngine] = {_FAILING: ProbeFailingEngine(failures=1000)}
 
         async with _host(engines, container) as host:
-            await _until(lambda: host._health.get(_FAILING) is not None)
+            await until(lambda: host._health.get(_FAILING) is not None)
             health = await host.health(_FAILING)
 
         assert health.status == "unavailable"
@@ -90,7 +84,7 @@ class TestFailureResistantProbe:
         engines: dict[str, ScriptedEngine] = {_FAILING: ProbeFailingEngine(failures=1000)}
 
         async with _host(engines, container) as host:
-            await _until(lambda: host._health.get(_FAILING) is not None)
+            await until(lambda: host._health.get(_FAILING) is not None)
             health = await host.health(_FAILING)
 
         assert "vendor.internal" not in (health.detail or "")
@@ -105,7 +99,7 @@ class TestFailureResistantProbe:
         }
 
         async with _host(engines, container) as host:
-            await _until(lambda: host._health.get(_HEALTHY) is not None)
+            await until(lambda: host._health.get(_HEALTHY) is not None)
             health = await host.health(_HEALTHY)
 
         assert health.status == "ok"
@@ -116,9 +110,9 @@ class TestFailureResistantProbe:
         engines: dict[str, ScriptedEngine] = {_FAILING: engine}
 
         async with _host(engines, container) as host:
-            await _until(lambda: host._health.get(_FAILING) is not None)
-            await _until(lambda: engine.probes >= 2)
-            await _until(lambda: (host._health[_FAILING]).status == "ok")
+            await until(lambda: host._health.get(_FAILING) is not None)
+            await until(lambda: engine.probes >= 2)
+            await until(lambda: (host._health[_FAILING]).status == "ok")
             health = await host.health(_FAILING)
 
         assert health.status == "ok"

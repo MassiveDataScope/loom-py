@@ -8,9 +8,17 @@ from typing import Any
 
 from loom.ai.abc import FinalEvent, TextDeltaEvent
 from loom.core.execution import current_execution
+from tests.helpers.agent_apps import AgentAppFactory
 from tests.helpers.ai import DEFAULT_OUTPUT, DEFAULT_USAGE
 
-from .doubles import AGENT, ALICE, AcmeActingEngine, abandon_stream_after_first_frame
+from .doubles import (
+    AGENT,
+    ALICE,
+    PLANS,
+    AcmeActingEngine,
+    MakeRuntime,
+    abandon_stream_after_first_frame,
+)
 
 _SLOW_SECOND: dict[str, Any] = {
     "script": (
@@ -30,7 +38,9 @@ def _loop_errors() -> list[dict[str, Any]]:
 
 
 class TestAConsumerLeavingEarly:
-    async def test_closes_the_execution_without_a_token_error(self, make_runtime: Any) -> None:
+    async def test_closes_the_execution_without_a_token_error(
+        self, make_runtime: MakeRuntime
+    ) -> None:
         engine = AcmeActingEngine(**_SLOW_SECOND)
         errors = _loop_errors()
 
@@ -48,14 +58,12 @@ class TestAConsumerLeavingEarly:
 
 
 class TestAnHttpClientDisconnecting:
-    async def test_leaves_no_execution_and_no_token_error(
-        self, make_runtime: Any, serving: Any
-    ) -> None:
+    async def test_leaves_no_execution_and_no_token_error(self, agent_app: AgentAppFactory) -> None:
         engine = AcmeActingEngine(**_SLOW_SECOND)
         errors = _loop_errors()
 
-        async with make_runtime(engine) as host, serving(host) as app:
-            await abandon_stream_after_first_frame(app)
+        async with agent_app(plans=PLANS, engines={AGENT: engine}) as served:
+            await abandon_stream_after_first_frame(served.app)
             after = current_execution()
         gc.collect(1)
         await asyncio.sleep(0)

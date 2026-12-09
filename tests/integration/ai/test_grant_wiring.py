@@ -42,7 +42,8 @@ from loom.ai.inference import InferenceTarget
 from loom.core.di import LoomContainer
 from loom.core.model.redaction import Dsn
 from loom.core.use_case.registry import UseCaseRegistry
-from tests.integration.ai.conftest import RecordingMcpSession, StubDepsFactory
+from tests.helpers.agents import RecordingMcpSession
+from tests.helpers.ai import StubDepsFactory
 
 _AGENT = "delegator"
 _REMOTE = "translations"

@@ -11,18 +11,16 @@ from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
 from loom.core.di import LoomContainer
 from loom.core.use_case import Agent, Mcp
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
+from tests.helpers.agents import (
     RecordingMcpSession,
-    StubDepsFactory,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
     make_sql_config,
     mcp_client_factory,
 )
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 
 from .doubles import (
     AGENT,

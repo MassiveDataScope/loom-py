@@ -10,7 +10,7 @@ from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.engines.pydantic_ai._schemas import reject_unusable_names
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.di import LoomContainer
-from tests.integration.ai.conftest import make_plan
+from tests.helpers.agents import make_plan
 
 _AGENT = "searcher"
 

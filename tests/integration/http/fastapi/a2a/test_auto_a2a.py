@@ -10,7 +10,7 @@ against a hand-mounted ``FastAPI``.
 The engine entry point is faked in-process: no provider SDK, no network, no
 credential. The agent opts into anonymous callers so the assertions stay on the
 wiring rather than on token minting, which
-``tests/integration/ai/test_a2a.py`` already covers.
+``tests/integration/http/fastapi/a2a/test_a2a.py`` already covers.
 """
 
 from __future__ import annotations
@@ -24,15 +24,8 @@ from fastapi.testclient import TestClient
 
 from loom.ai.a2a.card import card_path
 from loom.http.fastapi.app import create_app
-from tests.integration.ai._entrypoints import fake_entry_points
-from tests.integration.ai.conftest import DEFAULT_OUTPUT
-from tests.integration.ai.test_auto_gate import (
-    _APP_MODULE,
-    _APP_SOURCE,
-    _ENGINE_NAME,
-    _GROUP,
-    _FakeEntryPoint,
-)
+from tests.helpers.agent_entry_points import APP_MODULE, APP_SOURCE, ENGINE_NAME
+from tests.helpers.ai import DEFAULT_OUTPUT
 
 _AGENT = "published-agent"
 _BASE_URL = "https://agents.example.com"
@@ -54,15 +47,6 @@ _AGENT_SPEC: dict[str, Any] = {
 }
 
 
-@pytest.fixture
-def fake_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register the in-process engine ``ai.engine`` resolves to."""
-    monkeypatch.setattr(
-        "loom.core.plugins.entrypoints.entry_points",
-        fake_entry_points(_GROUP, (_FakeEntryPoint(),)),
-    )
-
-
 def _write_project(tmp_path: Path, *, ai_extra: dict[str, Any]) -> str:
     """Write the fixture app, one agent spec and the YAML config; return its path.
 
@@ -75,8 +59,8 @@ def _write_project(tmp_path: Path, *, ai_extra: dict[str, Any]) -> str:
     Returns:
         Path of the written configuration file.
     """
-    (tmp_path / _APP_MODULE).mkdir()
-    (tmp_path / _APP_MODULE / "__init__.py").write_text(_APP_SOURCE, encoding="utf-8")
+    (tmp_path / APP_MODULE).mkdir()
+    (tmp_path / APP_MODULE / "__init__.py").write_text(APP_SOURCE, encoding="utf-8")
     agent_dir = tmp_path / "ai" / "agents" / _AGENT
     agent_dir.mkdir(parents=True)
     (agent_dir / "agent.yaml").write_text(yaml.safe_dump(_AGENT_SPEC), encoding="utf-8")
@@ -84,14 +68,14 @@ def _write_project(tmp_path: Path, *, ai_extra: dict[str, Any]) -> str:
         "app": {
             "name": "a2a-wiring-demo",
             "code_path": str(tmp_path),
-            "packages": [_APP_MODULE],
+            "packages": [APP_MODULE],
         },
         "stores": {
             "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
             "settings": {"cursors": {"signing": "ephemeral"}},
         },
         "ai": {
-            "engine": _ENGINE_NAME,
+            "engine": ENGINE_NAME,
             "specs": ["ai/agents/*/agent.yaml"],
             "models": {"default": {"provider": "fake", "model": "fake-model"}},
             **ai_extra,

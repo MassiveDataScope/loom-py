@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.integration.ai.conftest import StubDepsFactory
+from tests.helpers.ai import StubDepsFactory
 
 
 @pytest.fixture

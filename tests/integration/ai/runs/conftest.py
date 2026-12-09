@@ -1,32 +1,35 @@
-"""A runtime serving one agent, its HTTP endpoints, and a raw ASGI stream that walks away."""
+"""One host serving one agent with an MCP grant, and Alice calling its HTTP endpoints."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Unpack
 
 import pytest
-from fastapi import FastAPI
+from starlette.middleware import Middleware
 
+from loom.ai.abc import AgentEngine
+from loom.ai.config import AiConfig
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
-from loom.core.di import LoomContainer
-from loom.core.observability.observability import Observability
-from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
+from loom.http.auth.abc import Authenticator
+from tests.helpers.agent_apps import AgentConfigFactory, AgentConfigFields, AgentHostFactory
+from tests.helpers.agents import (
     RecordingMcpSession,
-    StubDepsFactory,
     StubMcpClient,
-    make_ai_config,
     make_endpoint,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    mcp_client_factory,
 )
 
-from .doubles import AGENT, PREFIX, SERVER, TOOL, AcmeAuthenticator, AcmeIdentityMiddleware
+from .doubles import (
+    AGENT,
+    PLANS,
+    SERVER,
+    TOOL,
+    AcmeAuthenticator,
+    AcmeIdentityMiddleware,
+    MakeRuntime,
+)
 
 
 @pytest.fixture
@@ -35,48 +38,54 @@ def session() -> RecordingMcpSession:
 
 
 @pytest.fixture
-def make_runtime(session: RecordingMcpSession) -> Any:
-    """Build a runtime, not entered, serving *engine* as the one agent."""
-
-    def make(engine: object) -> AgentHost:
-        client = StubMcpClient(label="crm", session=session, log=[])
-        return AgentHost(
-            plans=[make_plan(AGENT)],
-            config=make_ai_config(
-                endpoints={AGENT: make_endpoint()}, mcp_servers=make_mcp_servers(SERVER)
-            ),
-            engine_plugin=CountingEngineProvider(engines={AGENT: engine}),  # type: ignore[dict-item]
-            deps=StubDepsFactory(),
-            container=LoomContainer(),
-            mcp_client_factory=mcp_client_factory({SERVER: client}),  # type: ignore[arg-type]
-            use_case_mcp=(
-                UseCaseMcpGrant(
-                    capability=make_mcp_capability(SERVER, include=(TOOL,)),
-                    usecase="acme.find_orders",
-                    parameter="crm",
-                ),
-            ),
-        )
-
-    return make
+def mcp_clients(session: RecordingMcpSession) -> Mapping[str, StubMcpClient]:
+    """The CRM server's stub client, serving the recording session."""
+    return {SERVER: StubMcpClient(label="crm", session=session, log=[])}
 
 
 @pytest.fixture
-def serving() -> Any:
-    """Serve an entered runtime's agent endpoints, acting as Alice for each request."""
+def use_case_grants() -> Sequence[UseCaseMcpGrant]:
+    """The one use case granted the CRM tool."""
+    return (
+        UseCaseMcpGrant(
+            capability=make_mcp_capability(SERVER, include=(TOOL,)),
+            usecase="acme.find_orders",
+            parameter="crm",
+        ),
+    )
 
-    @asynccontextmanager
-    async def serve(host: AgentHost) -> AsyncIterator[FastAPI]:
-        app = FastAPI()
-        mount_agent_endpoints(
-            app,
-            host=host,
-            config=make_ai_config(endpoints={AGENT: make_endpoint()}),
-            authenticator=AcmeAuthenticator(),  # type: ignore[arg-type]
-            observability=Observability([]),
-            prefix=PREFIX,
-        )
-        app.add_middleware(AcmeIdentityMiddleware)
-        yield app
 
-    return serve
+@pytest.fixture
+def agent_config(agent_config: AgentConfigFactory) -> AgentConfigFactory:
+    """The ``ai:`` section opting the one agent in, with the CRM server declared."""
+
+    def build(**fields: Unpack[AgentConfigFields]) -> AiConfig:
+        defaults: AgentConfigFields = {
+            "endpoints": {AGENT: make_endpoint()},
+            "mcp_servers": make_mcp_servers(SERVER),
+        }
+        return agent_config(**(defaults | fields))
+
+    return build
+
+
+@pytest.fixture
+def agent_middleware() -> Sequence[Middleware]:
+    """Alice calls every request."""
+    return (Middleware(AcmeIdentityMiddleware),)
+
+
+@pytest.fixture
+def agent_authenticator() -> Authenticator | None:
+    """The authenticator the agent endpoints are handed."""
+    return AcmeAuthenticator()  # type: ignore[return-value]
+
+
+@pytest.fixture
+def make_runtime(agent_host: AgentHostFactory, agent_config: AgentConfigFactory) -> MakeRuntime:
+    """Build a host, not entered, serving *engine* as the one agent."""
+
+    def make(engine: AgentEngine) -> AgentHost:
+        return agent_host(config=agent_config(), plans=PLANS, engines={AGENT: engine})
+
+    return make

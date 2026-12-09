@@ -66,8 +66,8 @@ from loom.core.job.job import Job  # noqa: E402
 from loom.core.plugins import entrypoints as entrypoints_module  # noqa: E402
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime  # noqa: E402
 from loom.testing import LambdaEvent, LambdaTestClient, make  # noqa: E402
+from tests.helpers.agent_entry_points import fake_entry_points  # noqa: E402
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
-from tests.integration.ai._entrypoints import fake_entry_points  # noqa: E402
 from tests.integration.ai.freeze.server import Era, LiveMcpServer, serving  # noqa: E402
 from tests.integration.ai.freeze.t06_app.clerk_jobs import AskClerkJob  # noqa: E402
 from tests.integration.ai.freeze.t06_app.shared import (  # noqa: E402

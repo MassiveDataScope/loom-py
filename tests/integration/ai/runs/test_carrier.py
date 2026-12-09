@@ -24,7 +24,8 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.use_case import Caller, UseCase
 from loom.core.use_case.factory import main_repository
-from tests.integration.ai.conftest import RecordingDepsFactory, RecordingObserver
+from tests.helpers.agents import RecordingDepsFactory
+from tests.helpers.lifecycle import EventCollector
 from tests.integration.ai.test_capabilities import (
     ALLOWED_ROLE,
     ANALYST,
@@ -80,7 +81,7 @@ async def _alice_guard() -> AsyncIterator[None]:
 def carrier(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Build Alice's carrier over one granted toolset, with the backend's calls and tool spans."""
     calls: list[str] = []
-    recorder = RecordingObserver()
+    recorder = EventCollector()
     container = LoomContainer(classify_key=classify_key, implicit=main_repository)
     container.register_instance(Observability, Observability([recorder]))
     capability, tool = _GRANTS[request.param](calls, monkeypatch)
@@ -180,7 +181,7 @@ class Governed:
         self.kind = kind
         self.seen = CallersSeen()
         self.sql = RecordingSqlQueryService(canary_result(1))
-        self.recorder = RecordingObserver()
+        self.recorder = EventCollector()
         self.deps = RecordingDepsFactory((AcmeCallerProbe,))
 
     def built_for(self, identity: Identity) -> NativeAgent:

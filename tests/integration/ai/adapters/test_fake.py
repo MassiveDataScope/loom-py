@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.identity import Identity
+from tests.helpers.agents import CountingMcpClientFactory
 from tests.helpers.ai import CountingEngineProvider
 from tests.integration.ai.adapters.conftest import Compose
 from tests.integration.ai.adapters.doubles import (
@@ -19,7 +20,6 @@ from tests.integration.ai.adapters.doubles import (
     AcmeGatewayQuotes,
     AcmeMarket,
 )
-from tests.integration.ai.conftest import CountingMcpClientFactory
 
 
 class TestFakePorts:

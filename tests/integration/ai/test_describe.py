@@ -31,8 +31,8 @@ from loom.ai.describe import AGENTS_CONTRIBUTOR, AGENTS_SECTION, describe_agents
 from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app, describe_fastapi_app
 from loom.http.fastapi.runtime import _AGENTS_CONTRIBUTOR, _AGENTS_SECTION
-from tests.integration.ai._entrypoints import fake_entry_points
-from tests.integration.ai.conftest import CountingEngineProvider
+from tests.helpers.agent_entry_points import fake_entry_points
+from tests.helpers.ai import CountingEngineProvider
 
 _APP_MODULE = "loom_aidescribe_fixture_app"
 _ENGINE_NAME = "aidescribe-fake"

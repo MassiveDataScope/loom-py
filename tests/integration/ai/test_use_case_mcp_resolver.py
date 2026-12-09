@@ -24,18 +24,16 @@ from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
+from tests.helpers.agents import (
     RecordingMcpSession,
-    RecordingObserver,
-    StubDepsFactory,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     mcp_client_factory,
     mcp_server_url,
 )
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
+from tests.helpers.lifecycle import EventCollector
 
 _SERVER_A = "alpha-tools"
 
@@ -203,7 +201,7 @@ class TestTheSpanDistinguishesTheUseCasePath:
             deps=deps,
             container=container,
         )
-        observer = RecordingObserver()
+        observer = EventCollector()
         observability = Observability(observers=[observer])
 
         async with host:

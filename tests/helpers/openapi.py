@@ -1,0 +1,115 @@
+"""Readers of what a FastAPI application serves: its routes and its OpenAPI document.
+
+:class:`AppSurface` reads the route table; :class:`OpenApiDocument` reads the
+published document by path and operation, following ``$ref`` into the
+components, so a test asks for an operation instead of drilling into JSON.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from loom.rest.model import RestInterface
+
+_COMPONENT_REF = "#/components/schemas/"
+_JSON = "application/json"
+
+
+@dataclass(frozen=True, slots=True)
+class OpenApiDocument:
+    """The OpenAPI document an application publishes."""
+
+    raw: Mapping[str, Any]
+
+    @classmethod
+    def served_by(cls, client: TestClient) -> OpenApiDocument:
+        """Read the document *client*'s application serves at ``/openapi.json``."""
+        return cls(client.get("/openapi.json").json())
+
+    @property
+    def paths(self) -> Mapping[str, Any]:
+        """Every published path, with its operations."""
+        return self.raw["paths"]
+
+    def operation(self, path: str, method: str = "get") -> Mapping[str, Any]:
+        """The operation published for *method* on *path*."""
+        return self.paths[path][method]
+
+    def responses(self, path: str, method: str = "get") -> Mapping[str, Any]:
+        """The responses of one operation, keyed by status."""
+        return self.operation(path, method)["responses"]
+
+    def response_schema(
+        self, path: str, method: str = "get", status: str = "200"
+    ) -> Mapping[str, Any]:
+        """The JSON body schema of one response, as published (a ``$ref`` stays a ``$ref``)."""
+        return self.responses(path, method)[status]["content"][_JSON]["schema"]
+
+    def request_schema(self, path: str, method: str = "post") -> Mapping[str, Any]:
+        """The JSON request body schema of one operation, as published."""
+        return self.operation(path, method)["requestBody"]["content"][_JSON]["schema"]
+
+    def parameters(self, path: str, method: str = "get") -> Sequence[Mapping[str, Any]]:
+        """The parameters of one operation, in published order."""
+        return self.operation(path, method)["parameters"]
+
+    def parameter(self, path: str, name: str, method: str = "get") -> Mapping[str, Any]:
+        """The single parameter *name* of one operation.
+
+        Raises:
+            ValueError: When the operation publishes no parameter or several of that name.
+        """
+        (found,) = [p for p in self.parameters(path, method) if p["name"] == name]
+        return found
+
+    def component(self, name: str) -> Mapping[str, Any]:
+        """The schema component *name*."""
+        return self.raw["components"]["schemas"][name]
+
+    def resolved(self, schema: Mapping[str, Any]) -> Mapping[str, Any]:
+        """*schema* itself, or the component its ``$ref`` names."""
+        reference = str(schema.get("$ref", ""))
+        if reference.startswith(_COMPONENT_REF):
+            return self.component(reference.removeprefix(_COMPONENT_REF))
+        return schema
+
+
+@dataclass(frozen=True, slots=True)
+class AppSurface:
+    """The route table of one FastAPI application."""
+
+    app: FastAPI
+
+    def paths(self) -> set[str]:
+        """The path of every route the application mounted."""
+        return {str(getattr(route, "path", "")) for route in self.app.routes}
+
+    def paths_under(self, prefix: str) -> set[str]:
+        """The mounted paths starting with *prefix*."""
+        return {path for path in self.paths() if path.startswith(prefix)}
+
+    def operations(self) -> set[tuple[str, frozenset[str]]]:
+        """Every API route as its path and the methods it answers."""
+        return {
+            (route.path, frozenset(route.methods or ()))
+            for route in self.app.router.routes
+            if isinstance(route, APIRoute)
+        }
+
+    def openapi(self) -> OpenApiDocument:
+        """The OpenAPI document the application generates."""
+        return OpenApiDocument(self.app.openapi())
+
+
+class InterfaceDocument(Protocol):
+    """Reads the OpenAPI document of an app mounting one interface."""
+
+    def __call__(self, interface: type[RestInterface[Any]]) -> OpenApiDocument:
+        """Mount *interface* and return the document the app serves."""
+        ...

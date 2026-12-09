@@ -25,8 +25,8 @@ from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.config.errors import ConfigError
 from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app, describe_fastapi_app
-from tests.integration.ai._entrypoints import fake_entry_points
-from tests.integration.ai.conftest import CountingEngineProvider
+from tests.helpers.agent_entry_points import fake_entry_points
+from tests.helpers.ai import CountingEngineProvider
 
 _APP_MODULE = "loom_aispecs_fixture_app"
 _ENGINE_NAME = "aispecs-fake"

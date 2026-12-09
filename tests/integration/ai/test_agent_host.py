@@ -21,14 +21,10 @@ from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.execution import AgentHost, SharedMcpSession
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
+from tests.helpers.agents import (
     InterleavingSensitiveSession,
     RecordingMcpSession,
-    ScriptedEngine,
-    StubDepsFactory,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
@@ -37,6 +33,7 @@ from tests.integration.ai.conftest import (
     mcp_client_factory,
     mcp_server_url,
 )
+from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
 
 _SERVER_A = "alpha-tools"
 _SERVER_B = "beta-tools"

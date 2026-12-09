@@ -38,21 +38,23 @@ from loom.core.identity import Identity
 from loom.core.use_case import Caller, Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.keys import use_case_key
-from tests.integration.ai.conftest import (
-    DEFAULT_USAGE,
-    CountingEngineProvider,
+from tests.helpers.agents import (
     RecordingDepsFactory,
     RecordingMcpSession,
-    ScriptedEngine,
-    StubDepsFactory,
     StubMcpClient,
-    default_script,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
     make_policies,
     mcp_client_factory,
+)
+from tests.helpers.ai import (
+    DEFAULT_USAGE,
+    CountingEngineProvider,
+    ScriptedEngine,
+    StubDepsFactory,
+    default_script,
+    make_ai_config,
 )
 
 _AGENT = "incident-triage"

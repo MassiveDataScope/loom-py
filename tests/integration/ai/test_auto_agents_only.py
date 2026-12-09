@@ -40,9 +40,9 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app
+from tests.helpers.agent_entry_points import fake_entry_points
 from tests.helpers.composition import coordinator_of
 from tests.integration.ai._agents_only_pkg import PINGS, PingUseCase
-from tests.integration.ai._entrypoints import fake_entry_points
 
 _PACKAGE = "tests.integration.ai._agents_only_pkg"
 _ENGINE_NAME = "agentsonly-inprocess-fake"

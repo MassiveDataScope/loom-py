@@ -20,17 +20,15 @@ from loom.ai.execution._grants import McpGrantView
 from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
+from tests.helpers.agents import (
     RecordingMcpSession,
-    StubDepsFactory,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
     mcp_client_factory,
 )
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 
 _SERVER_A = "alpha-tools"
 _SERVER_B = "beta-tools"

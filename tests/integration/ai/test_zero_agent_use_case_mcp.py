@@ -26,8 +26,8 @@ from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app
-from tests.integration.ai._entrypoints import fake_entry_points
-from tests.integration.ai.conftest import CountingEngineProvider
+from tests.helpers.agent_entry_points import fake_entry_points
+from tests.helpers.ai import CountingEngineProvider
 
 _APP_MODULE = "loom_zeroagentmcp_fixture_app"
 _MANIFEST_MODULE = "loom_zeroagentmcp_fixture_manifest"

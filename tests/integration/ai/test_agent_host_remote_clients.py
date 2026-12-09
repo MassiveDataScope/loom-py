@@ -31,19 +31,17 @@ from loom.ai.execution import AgentHost
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
 from loom.core.log_names import LogField
-from tests.helpers.loggers import CapturedLog
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
+from tests.helpers.agents import (
     RecordingMcpSession,
-    StubDepsFactory,
     StubMcpClient,
-    _until,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
     mcp_client_factory,
+    until,
 )
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
+from tests.helpers.loggers import CapturedLog
 
 _SERVER_A = "alpha-tools"
 _SERVER_B = "beta-tools"
@@ -286,7 +284,7 @@ class TestOptionalStartup:
         )
 
         async with host:
-            await _until(lambda: host._health.get(_AGENT) is not None)
+            await until(lambda: host._health.get(_AGENT) is not None)
             health = await host.health(_AGENT)
 
         assert health.checks[f"mcp:{_SERVER_A}"] == "unavailable"

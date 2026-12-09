@@ -29,22 +29,19 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.stores.sql.service import NullSqlQueryService
-from tests.integration.ai.conftest import (
+from tests.helpers.agents import (
     INNER_MARKER_AGENT_NAME,
     MARKER_AGENT_NAME,
     OUTER_MARKER_AGENT_NAME,
-    CountingEngineProvider,
     InnerMarkerUseCase,
     MarkerAgentUseCase,
     OuterMarkerUseCase,
     RecordingScriptedEngine,
-    ScriptedEngine,
     ShadowedIdentityParamUseCase,
-    StubDepsFactory,
-    make_ai_config,
     make_plan,
     marker_use_case_executor,
 )
+from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
 
 _ALICE = Identity(subject="alice", roles=("analyst",), mechanism="test")
 

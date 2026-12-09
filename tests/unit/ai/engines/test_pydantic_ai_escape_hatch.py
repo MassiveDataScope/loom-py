@@ -33,8 +33,8 @@ from loom.ai.execution._chain import current_chain
 from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
+from tests.helpers.ai import make_ai_config
 from tests.helpers.pydantic_ai_engine import make_plan
-from tests.integration.ai.conftest import make_ai_config
 
 _IDENTITY = Identity(subject="caller")
 

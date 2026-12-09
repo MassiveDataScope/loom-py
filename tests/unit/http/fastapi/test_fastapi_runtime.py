@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from loom.composition import CompositionErrorCode, CompositionStateError, Project
@@ -12,14 +10,7 @@ from loom.composition import create_app as compose
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.runtime import FastAPIRuntime
 from tests.helpers.composition import ProjectFactory
-
-
-def _routes(app: FastAPI) -> set[tuple[str, frozenset[str]]]:
-    return {
-        (route.path, frozenset(route.methods))
-        for route in app.router.routes
-        if isinstance(route, APIRoute)
-    }
+from tests.helpers.openapi import AppSurface
 
 
 class TestFastApiRuntime:
@@ -30,8 +21,11 @@ class TestFastApiRuntime:
         shortcut = create_app(fixture_project("shortcut"), environment="test")
         composed = compose(fixture_project("adapter"), runtime=FastAPIRuntime(), environment="test")
 
-        assert _routes(shortcut) == _routes(composed)
-        assert shortcut.openapi()["paths"].keys() == composed.openapi()["paths"].keys()
+        assert AppSurface(shortcut).operations() == AppSurface(composed).operations()
+        assert (
+            AppSurface(shortcut).openapi().paths.keys()
+            == AppSurface(composed).openapi().paths.keys()
+        )
         with TestClient(shortcut) as first, TestClient(composed) as second:
             assert first.get("/health").json() == second.get("/health").json()
             assert first.get("/ping/").json() == second.get("/ping/").json() == "pong"

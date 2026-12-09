@@ -18,14 +18,13 @@ from loom.ai.errors import AgentRunErrorCode
 from loom.ai.execution import AgentHost, AgentRunError
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
+from tests.helpers.agents import make_plan, make_policies
+from tests.helpers.ai import (
     DEFAULT_USAGE,
     CountingEngineProvider,
     ScriptedEngine,
     StubDepsFactory,
     make_ai_config,
-    make_plan,
-    make_policies,
 )
 
 _AGENT = "analyst"

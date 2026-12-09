@@ -28,6 +28,7 @@ from tests.helpers.compiled_routes import (
     MountedApp,
     SelectRoutes,
 )
+from tests.helpers.openapi import InterfaceDocument, OpenApiDocument
 from tests.unit.http.fastapi.rest.doubles import ItemsClient, NamedPayload
 
 
@@ -88,3 +89,13 @@ def validated_body_client() -> TestClient:
         return {"name": body.name}
 
     return TestClient(app)
+
+
+@pytest.fixture
+def openapi_document(mounted_app: MountedApp) -> InterfaceDocument:
+    """Read the OpenAPI document an app mounting one interface serves."""
+
+    def read(interface: type[RestInterface[Any]]) -> OpenApiDocument:
+        return OpenApiDocument.served_by(TestClient(mounted_app(interface)))
+
+    return read

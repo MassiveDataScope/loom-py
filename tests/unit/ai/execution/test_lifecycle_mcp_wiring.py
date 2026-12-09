@@ -31,17 +31,14 @@ from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.stores.sql.service import NullSqlQueryService
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    ScriptedEngine,
-    StubDepsFactory,
+from tests.helpers.agents import (
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
     mcp_client_factory,
 )
+from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
 
 _AGENT_NAME = "triage"
 _MCP_SERVER = "tools"
@@ -53,7 +50,7 @@ class _UndeclaredThirdPartySession:
 
     Stands in for a deployment's own MCP client — the case ``mcp_session_for``
     exists for — the same way
-    :class:`~tests.integration.ai.conftest.InterleavingSensitiveSession`
+    :class:`~tests.helpers.agents.InterleavingSensitiveSession`
     does, but returns a mapping so it can go through
     :meth:`~loom.ai.abc.McpHandle.call_untyped` unmodified.
     """

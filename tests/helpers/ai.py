@@ -19,6 +19,7 @@ from loom.ai.abc import (
 )
 from loom.ai.config import A2AAgentConfig, A2AConfig, AgentEndpointConfig, AiConfig, McpServerConfig
 from loom.ai.engines.pydantic_ai import create_a2a_client, create_mcp_client
+from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.inference import InferenceTarget
 from loom.composition._ai import MarkerDeclarations
 from loom.core.di import LoomContainer
@@ -255,3 +256,15 @@ def declared_markers(*use_cases: type[Any]) -> MarkerDeclarations:
     return MarkerDeclarations.from_analysis(
         analysis, compiler, UseCaseRegistry.build(list(use_cases))
     )
+
+
+class TimeoutWithContext(AgentRunError):
+    """Deployment subclass carrying extra context beside the stable code.
+
+    Subclassing is the documented way to add context to a coded failure, so a
+    subclass must keep answering its own code.
+    """
+
+    def __init__(self, tool: str) -> None:
+        super().__init__(AgentRunErrorCode.TOOL_TIMEOUT, f"tool {tool!r} timed out")
+        self.tool = tool

@@ -42,17 +42,13 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent, Caller, Input, UseCase
 from loom.core.use_case.factory import main_repository
-from tests.integration.ai.conftest import (
-    DEFAULT_USAGE,
+from tests.helpers.agents import (
     ConversationRecorder,
-    CountingEngineProvider,
     RecordingDepsFactory,
     RecordingMcpSession,
     RecordTurn,
-    StubDepsFactory,
     StubMcpClient,
     conversational_plan,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
@@ -60,6 +56,7 @@ from tests.integration.ai.conftest import (
     make_sql_config,
     mcp_client_factory,
 )
+from tests.helpers.ai import DEFAULT_USAGE, CountingEngineProvider, StubDepsFactory, make_ai_config
 
 
 class _MessageOnlyCommand(Command, frozen=True, kw_only=True):

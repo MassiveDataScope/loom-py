@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-import httpx
-
 from loom.core.execution import current_execution
 from loom.core.identity import current_caller
+from tests.helpers.agent_apps import AgentAppFactory
 
-from .doubles import AGENT, ALICE, PREFIX, AcmeActingEngine
+from .doubles import AGENT, ALICE, PLANS, PREFIX, AcmeActingEngine, MakeRuntime
 
 
 class TestARun:
     async def test_acts_as_its_caller_while_the_engine_produces_events(
-        self, make_runtime: Any
+        self, make_runtime: MakeRuntime
     ) -> None:
         engine = AcmeActingEngine()
 
@@ -27,7 +24,7 @@ class TestARun:
         assert current_caller() is None
 
     async def test_a_streamed_run_acts_as_its_caller_until_the_stream_is_closed(
-        self, make_runtime: Any
+        self, make_runtime: MakeRuntime
     ) -> None:
         engine = AcmeActingEngine()
 
@@ -43,14 +40,12 @@ class TestARun:
 
 class TestTheHttpStream:
     async def test_runs_as_the_request_caller_with_no_execution_opened_by_the_endpoint(
-        self, make_runtime: Any, serving: Any
+        self, agent_app: AgentAppFactory
     ) -> None:
         engine = AcmeActingEngine()
 
-        async with make_runtime(engine) as host, serving(host) as app:
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://acme") as client:
-                response = await client.post(f"{PREFIX}/{AGENT}/stream", json={"prompt": "p"})
+        async with agent_app(plans=PLANS, engines={AGENT: engine}) as served:
+            response = await served.client.post(f"{PREFIX}/{AGENT}/stream", json={"prompt": "p"})
 
         assert response.status_code == 200
         assert "event: final" in response.text

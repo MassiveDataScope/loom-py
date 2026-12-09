@@ -47,18 +47,20 @@ from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent, Mcp, UseCase
 from loom.http.fastapi.app import create_app
 from loom.testing.runner import McpHandleDouble, UseCaseTest
-from tests.helpers.ai import declared_markers
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
+from tests.helpers.agents import (
     CountingMcpClientFactory,
     RecordingMcpSession,
-    StubDepsFactory,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
     mcp_client_factory,
+)
+from tests.helpers.ai import (
+    CountingEngineProvider,
+    StubDepsFactory,
+    declared_markers,
+    make_ai_config,
 )
 
 _SERVER = "alpha-tools"

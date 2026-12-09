@@ -6,13 +6,15 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import FastAPI
 
-from loom.ai.abc import AgentEvent, HealthStatus
+from loom.ai.abc import AgentEngine, AgentEvent, HealthStatus
+from loom.ai.execution import AgentHost
 from loom.core.execution import current_execution, execution_identity
 from loom.core.identity import Identity, reset_identity, set_identity
+from tests.helpers.agents import make_plan
 from tests.helpers.ai import ScriptedEngine
 
 AGENT = "acme-analyst"
@@ -22,6 +24,17 @@ PREFIX = "/agents"
 
 ALICE = Identity(subject="acme-alice", roles=("analyst",), mechanism="test")
 BOB = Identity(subject="acme-bob", roles=("analyst",), mechanism="test")
+
+PLANS = (make_plan(AGENT),)
+"""The plans every host of this folder runs: the one agent."""
+
+
+class MakeRuntime(Protocol):
+    """Builds a host, not entered, serving one engine as the one agent."""
+
+    def __call__(self, engine: AgentEngine) -> AgentHost:
+        """Return the host running :data:`PLANS` with *engine*."""
+        ...
 
 
 class AcmeActingEngine(ScriptedEngine):

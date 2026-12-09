@@ -19,7 +19,7 @@ import pytest
 
 from loom.ai.compiler import CompiledMcpCapability
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
-from tests.integration.ai.conftest import _until
+from tests.helpers.agents import until
 
 pytest.importorskip("fastmcp", reason="fastmcp is not installed: uv sync --group mcp-tests")
 
@@ -61,5 +61,5 @@ class TestASessionThatDiedAfterOpening:
             again = await session.call_tool("read_orders", {"customer": "acme"})
 
             assert again.ok
-            await _until(pid_file.exists)
+            await until(pid_file.exists)
             assert int(pid_file.read_text(encoding="utf-8")) != dead

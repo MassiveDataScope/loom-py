@@ -15,7 +15,8 @@ from loom.core.identity import Identity
 from loom.core.stores.sql.abc import SqlColumn, SqlQueryResult
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
-from tests.integration.ai.conftest import DEFAULT_USAGE, make_sql_capability
+from tests.helpers.agents import make_sql_capability
+from tests.helpers.ai import DEFAULT_USAGE
 
 AGENT = "acme-triage"
 SERVER = "acme-crm"

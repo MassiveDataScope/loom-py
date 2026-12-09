@@ -19,13 +19,8 @@ from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
-    DEFAULT_USAGE,
-    CountingEngineProvider,
-    StubDepsFactory,
-    make_ai_config,
-    make_plan,
-)
+from tests.helpers.agents import make_plan
+from tests.helpers.ai import DEFAULT_USAGE, CountingEngineProvider, StubDepsFactory, make_ai_config
 
 _OUTER = "outer"
 _INNER = "inner"

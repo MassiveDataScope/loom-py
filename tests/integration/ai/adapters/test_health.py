@@ -7,9 +7,9 @@ through ``execute()`` (``test_closure.py``); neither is an agent health check
 
 from __future__ import annotations
 
+from tests.helpers.agents import until
 from tests.integration.ai.adapters.conftest import Compose
 from tests.integration.ai.adapters.doubles import AGENT, AcmeFakeQuotes
-from tests.integration.ai.conftest import _until
 
 
 class TestAdapterOnlyAgentHealth:
@@ -18,7 +18,7 @@ class TestAdapterOnlyAgentHealth:
         assert host is not None
 
         async with host:
-            await _until(lambda: host._health.get(AGENT) is not None)  # noqa: SLF001
+            await until(lambda: host._health.get(AGENT) is not None)  # noqa: SLF001
             health = await host.health(AGENT)
 
         assert health.status == "ok"

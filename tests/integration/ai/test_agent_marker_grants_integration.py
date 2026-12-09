@@ -40,15 +40,11 @@ from loom.core.stores.sql.abc.contracts import SqlColumn, SqlQueryResult
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import NullSqlQueryService, SqlQueryService
 from loom.core.use_case import Agent, UseCase
-from tests.integration.ai.conftest import (
+from tests.helpers.agents import (
     MARKER_AGENT_NAME,
-    CountingEngineProvider,
     RecordingMcpSession,
-    RecordingObserver,
     ShapedRecordingEngine,
-    StubDepsFactory,
     StubMcpClient,
-    make_ai_config,
     make_mcp_capability,
     make_plan,
     make_policies,
@@ -57,6 +53,8 @@ from tests.integration.ai.conftest import (
     marker_use_case_executor,
     mcp_client_factory,
 )
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
+from tests.helpers.lifecycle import EventCollector
 
 _ALICE = Identity(subject="alice", roles=("analyst",), mechanism="test")
 _MCP_SERVER = "tools"
@@ -348,7 +346,7 @@ class TestAgentPathIncludeIsWiredToo:
             capabilities=(_granted_mcp_capability(),),
             mcp_clients={_MCP_SERVER: StubMcpClient(label=_MCP_SERVER, session=session, log=[])},
         )
-        observer = RecordingObserver()
+        observer = EventCollector()
         observability = Observability(observers=[observer])
 
         async with host:

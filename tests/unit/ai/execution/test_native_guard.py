@@ -24,12 +24,8 @@ from loom.ai.execution._chain import current_chain
 from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    StubDepsFactory,
-    make_ai_config,
-    make_plan,
-)
+from tests.helpers.agents import make_plan
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 
 _AUTHENTICATED = Identity(subject="ada", mechanism="test")
 

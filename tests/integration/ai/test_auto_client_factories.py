@@ -23,16 +23,8 @@ import yaml
 from fastapi.testclient import TestClient
 
 from loom.ai.errors import AgentCompilationError
-from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app
-from tests.integration.ai._entrypoints import fake_entry_points
-from tests.integration.ai.test_auto_gate import (
-    _APP_MODULE,
-    _APP_SOURCE,
-    _ENGINE_NAME,
-    _GROUP,
-    _FakeEntryPoint,
-)
+from tests.helpers.agent_entry_points import APP_MODULE, APP_SOURCE, ENGINE_NAME
 
 _MCP_AGENT = "tool-user"
 _A2A_AGENT = "delegator"
@@ -66,22 +58,10 @@ def _spec(name: str, capability: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@pytest.fixture
-def fake_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register the in-process engine ``ai.engine`` resolves to.
-
-    The engine is faked so that no provider SDK, credential or model call is
-    involved: what is under test is the composition root, not the adapter.
-    """
-    monkeypatch.setattr(
-        entrypoints_module, "entry_points", fake_entry_points(_GROUP, (_FakeEntryPoint(),))
-    )
-
-
 def _write_project(tmp_path: Path, *, specs: dict[str, dict[str, Any]]) -> str:
     """Write the fixture app, one artifact per spec and the YAML config."""
-    (tmp_path / _APP_MODULE).mkdir()
-    (tmp_path / _APP_MODULE / "__init__.py").write_text(_APP_SOURCE, encoding="utf-8")
+    (tmp_path / APP_MODULE).mkdir()
+    (tmp_path / APP_MODULE / "__init__.py").write_text(APP_SOURCE, encoding="utf-8")
     for name, spec in specs.items():
         agent_dir = tmp_path / "ai" / "agents" / name
         agent_dir.mkdir(parents=True)
@@ -90,14 +70,14 @@ def _write_project(tmp_path: Path, *, specs: dict[str, dict[str, Any]]) -> str:
         "app": {
             "name": "ai-factories-demo",
             "code_path": str(tmp_path),
-            "packages": [_APP_MODULE],
+            "packages": [APP_MODULE],
         },
         "stores": {
             "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
             "settings": {"cursors": {"signing": "ephemeral"}},
         },
         "ai": {
-            "engine": _ENGINE_NAME,
+            "engine": ENGINE_NAME,
             "specs": ["ai/agents/*/agent.yaml"],
             "models": {"default": {"provider": "fake", "model": "fake-model"}},
             "mcp_servers": {_SERVER: {"url": f"{_UNREACHABLE}/mcp"}},

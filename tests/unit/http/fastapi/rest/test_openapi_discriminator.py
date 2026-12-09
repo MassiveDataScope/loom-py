@@ -31,6 +31,7 @@ from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.compiled_routes import SelectRoutes
+from tests.helpers.openapi import OpenApiDocument
 
 _COMPONENT_PREFIX = "#/components/schemas/"
 _DISCRIMINATOR = "discriminator"
@@ -152,8 +153,7 @@ def document(select_routes: SelectRoutes) -> dict[str, Any]:
         RestInterfaceCompiler(compiler).compile_selection(select_routes(Payments))
     )
     CompiledApi._register_openapi_components(app, registry)
-    document: dict[str, Any] = TestClient(app).get("/openapi.json").json()
-    return document
+    return dict(OpenApiDocument.served_by(TestClient(app)).raw)
 
 
 def _references(node: Any) -> Iterator[str]:

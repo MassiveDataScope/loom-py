@@ -80,8 +80,8 @@ from loom.core.use_case import Caller
 from loom.core.use_case.invoker import ApplicationInvoker, EntityInvoker
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
+from tests.helpers.agents import make_plan, make_policies
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
-from tests.integration.ai.conftest import make_plan, make_policies
 
 _HARNESS_MISSING = pytest.mark.skipif(
     importlib.util.find_spec("pydantic_ai_harness") is None,

@@ -22,17 +22,15 @@ from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.use_case import Mcp
-from tests.integration.ai.conftest import (
-    CountingEngineProvider,
-    StubDepsFactory,
+from tests.helpers.agents import (
     StubMcpClient,
-    _until,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
     make_plan,
     mcp_client_factory,
+    until,
 )
+from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 
 _AGENT = "triage"
 _SERVER = "alpha-tools"
@@ -69,7 +67,7 @@ class TestAUseCaseOnlyServerIsLeftOutOfTheProbe:
         )
 
         async with host:
-            await _until(lambda: host._health.get(_AGENT) is not None)
+            await until(lambda: host._health.get(_AGENT) is not None)
             health = await host.health(_AGENT)
 
             assert health.status == "ok"
