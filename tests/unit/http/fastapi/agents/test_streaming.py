@@ -33,7 +33,7 @@ from loom.core.identity import Identity
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
 from tests.helpers.ai import DEFAULT_USAGE, ScriptedEngine, TimeoutWithContext
 from tests.helpers.loggers import CapturedLog
-from tests.helpers.sse import SseFrame, SseFrames
+from tests.helpers.sse import SseBody, SseFrame
 
 _USAGE = AgentUsage(
     input_tokens=1840,
@@ -83,6 +83,9 @@ _EVENTS: dict[str, tuple[AgentEvent, dict[str, Any]]] = {
 }
 
 _NAMES = tuple(_EVENTS)
+
+
+_NO_HEARTBEAT_MS = 1000
 
 
 class TestFrameFormat:
@@ -148,32 +151,32 @@ class TestTermination:
         for event in events:
             yield event
 
-    async def test_emits_a_single_terminal_frame_when_the_stream_ends_in_final(
-        self, sse_frames: SseFrames
-    ) -> None:
+    async def test_emits_a_single_terminal_frame_when_the_stream_ends_in_final(self) -> None:
         """A successful stream carries exactly one terminal frame (SC-011)."""
         events = (TextDeltaEvent(text="a"), FinalEvent(output={"answer": "42"}, usage=_USAGE))
-        frames = await sse_frames(self._replay(events))
-        names = [SseFrame.parse(frame).name for frame in frames]
+        names = (
+            await SseBody.from_stream(
+                stream_sse(self._replay(events), heartbeat_ms=_NO_HEARTBEAT_MS)
+            )
+        ).names()
 
         assert [name for name in names if name in {"final", "error"}] == ["final"]
 
-    async def test_emits_a_single_terminal_frame_when_the_stream_ends_in_error(
-        self, sse_frames: SseFrames
-    ) -> None:
+    async def test_emits_a_single_terminal_frame_when_the_stream_ends_in_error(self) -> None:
         """A failed stream carries exactly one terminal frame (SC-011)."""
         events = (
             TextDeltaEvent(text="a"),
             ErrorEvent(code=AgentRunErrorCode.PROVIDER_UNAVAILABLE, message="down"),
         )
-        frames = await sse_frames(self._replay(events))
-        names = [SseFrame.parse(frame).name for frame in frames]
+        names = (
+            await SseBody.from_stream(
+                stream_sse(self._replay(events), heartbeat_ms=_NO_HEARTBEAT_MS)
+            )
+        ).names()
 
         assert [name for name in names if name in {"final", "error"}] == ["error"]
 
-    async def test_only_final_carries_usage_while_walking_the_stream(
-        self, sse_frames: SseFrames
-    ) -> None:
+    async def test_only_final_carries_usage_while_walking_the_stream(self) -> None:
         """No frame other than ``final`` carries a ``usage`` key."""
         events = (
             TextDeltaEvent(text="a"),
@@ -181,8 +184,10 @@ class TestTermination:
             ToolResultEvent(call_id="c1", ok=True, summary="142 rows"),
             FinalEvent(output={"answer": "42"}, usage=_USAGE),
         )
-        frames = await sse_frames(self._replay(events))
-        carriers = [frame.name for frame in map(SseFrame.parse, frames) if "usage" in frame.data]
+        body = await SseBody.from_stream(
+            stream_sse(self._replay(events), heartbeat_ms=_NO_HEARTBEAT_MS)
+        )
+        carriers = [frame.name for frame in body.frames() if "usage" in frame.data]
 
         assert carriers == ["final"]
 
@@ -194,34 +199,35 @@ class TestInBandFailure:
         yield TextDeltaEvent(text="Demand rose ")
         raise RuntimeError("provider exploded")
 
-    async def test_emits_an_in_band_error_when_it_fails_after_the_first_delta(
-        self, sse_frames: SseFrames
-    ) -> None:
+    async def test_emits_an_in_band_error_when_it_fails_after_the_first_delta(self) -> None:
         """The injected failure arrives as an ``error`` frame, not an exception."""
-        frames = await sse_frames(self._failing_stream())
-        names = [SseFrame.parse(frame).name for frame in frames]
+        names = (
+            await SseBody.from_stream(
+                stream_sse(self._failing_stream(), heartbeat_ms=_NO_HEARTBEAT_MS)
+            )
+        ).names()
 
         assert names == ["text_delta", "error"]
 
-    async def test_emits_no_final_when_it_fails_after_the_first_delta(
-        self, sse_frames: SseFrames
-    ) -> None:
+    async def test_emits_no_final_when_it_fails_after_the_first_delta(self) -> None:
         """The stream ends at the in-band error; nothing follows it."""
-        frames = await sse_frames(self._failing_stream())
-        names = [SseFrame.parse(frame).name for frame in frames]
+        names = (
+            await SseBody.from_stream(
+                stream_sse(self._failing_stream(), heartbeat_ms=_NO_HEARTBEAT_MS)
+            )
+        ).names()
 
         assert "final" not in names
 
     async def test_logs_the_failure_with_its_exception(
-        self, sse_frames: SseFrames, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        await sse_frames(self._failing_stream())
+        await SseBody.from_stream(stream_sse(self._failing_stream(), heartbeat_ms=_NO_HEARTBEAT_MS))
 
         assert CapturedLog(caplog).exception_types(AiEvent.STREAM_FAILED) == [RuntimeError]
 
     async def test_the_sse_frame_carries_the_subclasses_code_when_the_stream_fails(
         self,
-        sse_frames: SseFrames,
     ) -> None:
         """End to end over the HTTP encoding: the code survives to the wire."""
 
@@ -229,9 +235,9 @@ class TestInBandFailure:
             yield TextDeltaEvent(text="Demand rose ")
             raise TimeoutWithContext("sql_analytics")
 
-        frames = await sse_frames(failing())
+        body = await SseBody.from_stream(stream_sse(failing(), heartbeat_ms=_NO_HEARTBEAT_MS))
 
-        assert SseFrame.parse(frames[-1]).data["code"] == "TOOL_TIMEOUT"
+        assert body.frames()[-1].data["code"] == "TOOL_TIMEOUT"
 
 
 class TestDispatchWithoutReflection:
@@ -264,16 +270,16 @@ class TestHeartbeats:
         yield TextDeltaEvent(text="late")
         yield FinalEvent(output={"answer": "42"}, usage=_USAGE)
 
-    async def test_emits_a_ping_when_the_stream_goes_silent(self, sse_frames: SseFrames) -> None:
+    async def test_emits_a_ping_when_the_stream_goes_silent(self) -> None:
         """A silence longer than ``heartbeat_ms`` produces comment frames."""
-        frames = await sse_frames(self._silent_then_events(), heartbeat_ms=10)
+        body = await SseBody.from_stream(stream_sse(self._silent_then_events(), heartbeat_ms=10))
 
-        assert frames.count(HEARTBEAT_FRAME) >= 2
+        assert body.count(HEARTBEAT_FRAME) >= 2
 
-    async def test_keeps_the_order_after_heartbeats(self, sse_frames: SseFrames) -> None:
+    async def test_keeps_the_order_after_heartbeats(self) -> None:
         """The events after a silence still arrive, and in order."""
-        frames = await sse_frames(self._silent_then_events(), heartbeat_ms=10)
-        names = [SseFrame.parse(frame).name for frame in frames if frame != HEARTBEAT_FRAME]
+        body = await SseBody.from_stream(stream_sse(self._silent_then_events(), heartbeat_ms=10))
+        names = [frame.name for frame in body.frames()]
 
         assert names == ["text_delta", "final"]
 

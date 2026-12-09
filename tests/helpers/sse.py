@@ -11,14 +11,13 @@ import json
 import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
-
-if TYPE_CHECKING:
-    from loom.ai.abc import AgentEvent
+from typing import Any
 
 _FRAME = re.compile(r"event: (?P<name>[^\n]+)\ndata: (?P<data>[^\n]*)\n\n")
 _EVENT_LINE = "event: "
 _DATA_LINE = "data: "
+_FRAME_END = "\n\n"
+_COMMENT = ":"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +47,31 @@ class SseBody:
     """A whole SSE response body, comment frames included."""
 
     text: str
+
+    @classmethod
+    async def from_stream(cls, stream: AsyncIterator[bytes]) -> SseBody:
+        """Read every frame *stream* sends, until it ends."""
+        return cls(b"".join([frame async for frame in stream]).decode("utf-8"))
+
+    def frames(self) -> list[SseFrame]:
+        """Every event frame in order, comment frames skipped.
+
+        Raises:
+            ValueError: When the body does not end a frame, or a frame does not
+                have the published shape.
+        """
+        *chunks, rest = self.text.split(_FRAME_END)
+        if rest:
+            raise ValueError(f"the body does not end a frame: {rest!r}")
+        return [
+            SseFrame.parse(f"{chunk}{_FRAME_END}".encode())
+            for chunk in chunks
+            if not chunk.startswith(_COMMENT)
+        ]
+
+    def count(self, frame: bytes) -> int:
+        """How many times the exact *frame* was sent."""
+        return self.text.count(frame.decode("utf-8"))
 
     def names(self) -> list[str]:
         """The event names in order, ignoring comment frames."""
@@ -81,13 +105,3 @@ class SseBody:
 
     def _lines(self, prefix: str) -> list[str]:
         return [line for line in self.text.splitlines() if line.startswith(prefix)]
-
-
-class SseFrames(Protocol):
-    """Encodes an agent event stream as SSE and collects every frame it sends."""
-
-    async def __call__(
-        self, events: AsyncIterator[AgentEvent], *, heartbeat_ms: int = 1000
-    ) -> list[bytes]:
-        """Return the frames, heartbeats included, until *events* ends."""
-        ...
