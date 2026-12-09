@@ -10,7 +10,7 @@ from starlette.applications import Starlette
 from loom.core.checks import silenced_checks
 from loom.core.config.errors import ConfigError
 from loom.http.auth.abc import Authenticator
-from loom.http.auth.config import DEFAULT_EXCLUDE_PATHS, JwtAuthConfig, _RestAuthConfig
+from loom.http.auth.config import DEFAULT_EXCLUDE_PATHS, JwtAuthConfig, RestAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class _AuthWiring:
-    """Resolved authentication for the REST adapter.
+class ResolvedAuth:
+    """Authentication resolved once for one HTTP application.
 
     Args:
         authenticator: Mechanism authenticating callers, or ``None`` when the
@@ -89,17 +89,17 @@ class _AuthWiring:
 
 
 def _resolve_authentication(
-    auth_cfg: _RestAuthConfig,
+    auth_cfg: RestAuthConfig,
     authenticator: Authenticator | None,
-    documentation_paths: tuple[str, ...],
-) -> _AuthWiring:
+    default_auth_exclusions: tuple[str, ...],
+) -> ResolvedAuth:
     """Pick the single authentication mechanism of the application.
 
     Args:
         auth_cfg: Parsed ``app.rest.auth`` section.
         authenticator: Mechanism supplied by the composition root, if any.
-        documentation_paths: Effective docs/schema/metrics/health paths, used
-            as the default exclusion list.
+        default_auth_exclusions: Docs, schema, metrics and health paths the
+            application serves, excluded when ``exclude_paths`` keeps its default.
 
     The configuration names the mechanism, so ``loom check --deploy`` sees
     what ``create_app`` builds: ``app.rest.auth.jwt`` for the built-in one,
@@ -112,22 +112,22 @@ def _resolve_authentication(
     jwt_cfg = auth_cfg.jwt
     _require_declared_mechanism(auth_cfg, authenticator)
     if authenticator is not None:
-        return _AuthWiring(
+        return ResolvedAuth(
             authenticator=authenticator,
-            exclude_paths=_effective_exclusions(auth_cfg.exclude_paths, documentation_paths),
+            exclude_paths=_effective_exclusions(auth_cfg.exclude_paths, default_auth_exclusions),
             jwt_config=None,
         )
     if jwt_cfg is not None:
-        return _AuthWiring(
+        return ResolvedAuth(
             authenticator=JwtAuthenticator(jwt_cfg),
-            exclude_paths=_effective_exclusions(jwt_cfg.exclude_paths, documentation_paths),
+            exclude_paths=_effective_exclusions(jwt_cfg.exclude_paths, default_auth_exclusions),
             jwt_config=jwt_cfg,
         )
-    return _AuthWiring(authenticator=None, exclude_paths=(), jwt_config=None)
+    return ResolvedAuth(authenticator=None, exclude_paths=(), jwt_config=None)
 
 
 def _require_declared_mechanism(
-    auth_cfg: _RestAuthConfig, authenticator: Authenticator | None
+    auth_cfg: RestAuthConfig, authenticator: Authenticator | None
 ) -> None:
     """Refuse a mechanism the configuration does not name, or names twice."""
     if auth_cfg.custom and auth_cfg.jwt is not None:
@@ -150,7 +150,7 @@ def _require_declared_mechanism(
 
 def _effective_exclusions(
     configured: tuple[str, ...],
-    documentation_paths: tuple[str, ...],
+    default_auth_exclusions: tuple[str, ...],
 ) -> tuple[str, ...]:
     """Resolve which paths are served without authentication.
 
@@ -161,10 +161,10 @@ def _effective_exclusions(
     """
     if configured != DEFAULT_EXCLUDE_PATHS:
         return tuple(dict.fromkeys(configured))
-    return documentation_paths
+    return default_auth_exclusions
 
 
-def _mount_authentication(app: Starlette, auth: _AuthWiring) -> None:
+def _mount_authentication(app: Starlette, auth: ResolvedAuth) -> None:
     """Mount :class:`AuthenticationMiddleware` when a mechanism is configured.
 
     Mounted before the optional middlewares so ``TraceIdMiddleware`` wraps it

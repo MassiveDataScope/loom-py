@@ -281,7 +281,7 @@ class _DeclaredQuery:
         ``profile`` is accepted only under the condition OpenAPI publishes it:
         the route exposes it and ``execute`` declares an annotated ``profile``
         parameter, and only with one of the route's allowed profiles;
-        :meth:`_ResolvedRoute._profile` then selects it.
+        :meth:`RouteBinding._profile` then selects it.
 
         Raises:
             CodedError: ``unsupported_query`` for an unknown or repeated key.
@@ -304,7 +304,7 @@ class _DeclaredQuery:
 
 
 @dataclass(frozen=True, slots=True)
-class _ResolvedRoute:
+class RouteBinding:
     """Per-route facts resolved once at startup and read on every request."""
 
     compiled_route: CompiledRoute
@@ -317,7 +317,7 @@ class _ResolvedRoute:
     filter_values: _FilterValues
 
     @classmethod
-    def from_compiled_route(cls, compiled_route: CompiledRoute) -> _ResolvedRoute:
+    def from_compiled_route(cls, compiled_route: CompiledRoute) -> RouteBinding:
         """Resolve the request-time facts of one compiled route."""
         uc_type = compiled_route.route.use_case
         plan = getattr(uc_type, "__execution_plan__", None)
@@ -520,14 +520,14 @@ class _ResolvedRoute:
         )
 
 
-class _RouteHandler:
-    """FastAPI endpoint of one compiled route.
+class RouteHandler:
+    """Request handler of one compiled route, served by the FastAPI and Lambda transports.
 
     Authorizes the caller, binds the request, runs the use case and answers;
     a failure becomes the response the caller sees.
 
     Args:
-        runtime: Request-time facts of the route.
+        binding: Request-time facts of the route.
         factory: Factory used to construct the use-case instance per request.
         executor: Executor that drives the use-case pipeline.
         observability: Runtime that opens one span per request.
@@ -535,19 +535,19 @@ class _RouteHandler:
 
     def __init__(
         self,
-        runtime: _ResolvedRoute,
+        binding: RouteBinding,
         factory: UseCaseFactory,
         executor: UseCaseExecutor,
         observability: Observability,
     ) -> None:
-        self._runtime = runtime
+        self._binding = binding
         self._factory = factory
         self._executor = executor
         self._observability = observability
 
     def _authorize(self, identity: Identity) -> None:
         """Require any declared role and audit a denial before refusing the request."""
-        compiled_route = self._runtime.compiled_route
+        compiled_route = self._binding.compiled_route
         required_roles = compiled_route.effective_requires_roles
         route = compiled_route.full_path
         if not required_roles or any(identity.has_role(role) for role in required_roles):
@@ -573,8 +573,8 @@ class _RouteHandler:
             return await self(request, **path_kwargs)
 
         served: Any = endpoint
-        served.__signature__ = self._runtime.signature()
-        served.__name__ = f"handle_{self._runtime.use_case_type.__name__}"
+        served.__signature__ = self._binding.signature()
+        served.__name__ = f"handle_{self._binding.use_case_type.__name__}"
         return endpoint
 
     async def __call__(self, request: Request, **path_kwargs: Any) -> Response:
@@ -602,20 +602,20 @@ class _RouteHandler:
             _logger.exception(
                 HttpEvent.REQUEST_UNHANDLED,
                 extra={
-                    LogField.USE_CASE: self._runtime.use_case_type.__name__,
-                    LogField.HTTP_ROUTE: self._runtime.compiled_route.full_path,
+                    LogField.USE_CASE: self._binding.use_case_type.__name__,
+                    LogField.HTTP_ROUTE: self._binding.compiled_route.full_path,
                 },
             )
             return MsgspecJSONResponse.internal_error()
 
     async def _execute(self, request: Request, path_kwargs: Mapping[str, Any]) -> Response:
-        runtime = self._runtime
-        compiled_route = runtime.compiled_route
+        binding = self._binding
+        compiled_route = binding.compiled_route
         status_code = compiled_route.route.status_code
         identity = current_identity()
         with self._observability.span(
             Scope.USE_CASE,
-            runtime.use_case_type.__name__,
+            binding.use_case_type.__name__,
             trace_id=get_trace_id(),
             route=compiled_route.full_path,
             method=compiled_route.route.method.upper(),
@@ -623,10 +623,10 @@ class _RouteHandler:
             read_only=compiled_route.read_only,
         ):
             self._authorize(identity)
-            params = runtime.params(request, path_kwargs)
-            payload = await runtime.payload(request)
+            params = binding.params(request, path_kwargs)
+            payload = await binding.payload(request)
             result = await self._executor.run(
-                runtime.use_case_type,
+                binding.use_case_type,
                 factory=self._factory,
                 params=params,
                 payload=payload,
@@ -658,8 +658,8 @@ class FastAPIRouter:
         component_registry: dict[str, Any] = {}
 
         for cr in compiled_routes:
-            handler = _RouteHandler(
-                _ResolvedRoute.from_compiled_route(cr),
+            handler = RouteHandler(
+                RouteBinding.from_compiled_route(cr),
                 self._factory,
                 self._executor,
                 self._observability,

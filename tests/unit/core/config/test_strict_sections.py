@@ -18,17 +18,17 @@ from loom.core.observability.config import (
     OtelObservabilityConfig,
     PrometheusObservabilityConfig,
 )
-from loom.http.auth.config import JwtAuthConfig
+from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.cors import CorsConfig
-from loom.http.fastapi.runtime import _RestAuthConfig, _RestConfig
+from loom.http.fastapi.runtime import RestConfig
 
 
 class TestStrictSections:
     @pytest.mark.parametrize(
         ("struct", "document", "typo"),
         [
-            (_RestConfig, {"docs_ulr": None}, "docs_ulr"),
-            (_RestAuthConfig, {"custm": True}, "custm"),
+            (RestConfig, {"docs_ulr": None}, "docs_ulr"),
+            (RestAuthConfig, {"custm": True}, "custm"),
             (
                 JwtAuthConfig,
                 {"secret_path": "/k", "algorithms": ["HS256"], "audiance": "a"},
