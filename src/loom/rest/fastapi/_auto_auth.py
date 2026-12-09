@@ -9,8 +9,10 @@ from starlette.applications import Starlette
 
 from loom.core.checks import silenced_checks
 from loom.core.config.errors import ConfigError
-from loom.rest.auth import AuthenticationMiddleware, Authenticator, JwtAuthConfig, JwtAuthenticator
-from loom.rest.auth.config import DEFAULT_EXCLUDE_PATHS
+from loom.rest.auth.abc import Authenticator
+from loom.rest.auth.config import DEFAULT_EXCLUDE_PATHS, JwtAuthConfig
+from loom.rest.auth.jwt import JwtAuthenticator
+from loom.rest.auth.middleware import AuthenticationMiddleware
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:

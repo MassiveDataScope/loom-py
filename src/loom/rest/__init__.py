@@ -1,41 +1,4 @@
-"""Loom REST layer — transport-agnostic declarations and adapters.
+"""Declared REST resources: interfaces, routes, discovery, selection and compilation.
 
-Provides the declarative REST interface model, route compiler, and HTTP
-adapters.  These components are framework-agnostic and do not depend on
-FastAPI directly.
-
-For FastAPI-specific bindings (response class, route registration, app
-factory) see :mod:`loom.rest.fastapi`.
+Import each name from the module that defines it.
 """
-
-from loom.rest.checks import AUTHENTICATION_CHECK, SCHEMA_CHECK
-from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
-from loom.rest.config import RestInterfaceConfigError
-from loom.rest.errors import HttpErrorMapper
-from loom.rest.middleware import TraceIdMiddleware
-from loom.rest.model import (
-    ALL,
-    PaginationMode,
-    RestApiDefaults,
-    RestInterface,
-    RestRoute,
-)
-from loom.rest.selection import InterfaceCompilationError, RouteSelection, RouteSources
-
-__all__ = [
-    "ALL",
-    "AUTHENTICATION_CHECK",
-    "SCHEMA_CHECK",
-    "CompiledRoute",
-    "HttpErrorMapper",
-    "InterfaceCompilationError",
-    "PaginationMode",
-    "RestApiDefaults",
-    "RestInterface",
-    "RestInterfaceCompiler",
-    "RestInterfaceConfigError",
-    "RestRoute",
-    "RouteSelection",
-    "RouteSources",
-    "TraceIdMiddleware",
-]

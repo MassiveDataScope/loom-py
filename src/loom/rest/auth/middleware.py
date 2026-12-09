@@ -146,7 +146,8 @@ class JwtAuthMiddleware:
 
     Example — FastAPI::
 
-        from loom.rest.auth import JwtAuthConfig, JwtAuthMiddleware
+        from loom.rest.auth.config import JwtAuthConfig
+        from loom.rest.auth.middleware import JwtAuthMiddleware
 
         config = JwtAuthConfig(secret_path="/run/secrets/jwt", algorithms=("HS256",))
         app.add_middleware(JwtAuthMiddleware, config=config)

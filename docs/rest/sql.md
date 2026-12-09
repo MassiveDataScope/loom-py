@@ -505,7 +505,7 @@ unchanged in an application that also serves a multi-role one.
 ## Authentication
 
 `sql_endpoint.auth: identity` requires an authentication mechanism. Any
-{class}`~loom.rest.auth.Authenticator` satisfies it — see
+{class}`~loom.rest.auth.abc.Authenticator` satisfies it — see
 {doc}`identity` for a non-JWT one. The batteries-included mechanism is the
 framework's native stateless JWT, configured under `app.rest.auth.jwt`:
 

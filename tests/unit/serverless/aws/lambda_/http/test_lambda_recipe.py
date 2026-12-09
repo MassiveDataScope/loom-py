@@ -18,7 +18,7 @@ from loom.composition import (
 from loom.core.bootstrap import BootstrapError
 from loom.core.config.errors import ConfigError
 from loom.core.stores import LAMBDA_PROFILE
-from loom.rest.fastapi import FastAPIRuntime
+from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.selection import InterfaceCompilationError
 from loom.serverless.aws.lambda_ import LambdaRuntime, LambdaUnservedConfigError
 from loom.serverless.aws.lambda_.manifest import DeployManifest

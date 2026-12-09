@@ -35,7 +35,7 @@ from loom.core.stores.uow.coordinator import Committed, InvocationOutcome
 from loom.core.tracing import get_trace_id
 from loom.etl import Format, UnsupportedFormatError
 from loom.http.asgi import ErrorField, HttpErrorResponse
-from loom.rest.auth import AuthenticationUnavailable
+from loom.rest.auth.abc import AuthenticationUnavailable
 from loom.rest.errors import HttpErrorMapper
 from loom.testing import make
 

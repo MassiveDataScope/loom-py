@@ -52,7 +52,7 @@ no transport; `tests/unit/test_layers.py` and
 `tests/unit/composition/test_boundary.py` enforce both, as ADR 0006 set out.
 
 The transport factories stay as shortcuts with their signatures:
-`loom.rest.fastapi.create_app` over `FastAPIAdapter`,
+`loom.rest.fastapi.auto.create_app` over `FastAPIAdapter`,
 `loom.celery.auto.create_app` and `bootstrap_worker` over `CeleryAdapter`.
 
 ### Adapters declare a recipe

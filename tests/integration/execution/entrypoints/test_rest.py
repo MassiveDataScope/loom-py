@@ -29,7 +29,7 @@ from loom.core.identity.context import IdentityEvent, IdentityKey
 from loom.core.log_names import LogField
 from loom.core.observability.observability import Observability
 from loom.core.use_case.factory import UseCaseFactory
-from loom.rest.auth import AuthenticationMiddleware
+from loom.rest.auth.middleware import AuthenticationMiddleware
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.selection import RouteSources

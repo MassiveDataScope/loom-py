@@ -1,4 +1,7 @@
-"""The neutral modules import no web framework: HTTP values, REST declarations, Celery."""
+"""The neutral modules import no web framework: HTTP values, REST declarations, Celery.
+
+Discovering REST declarations also leaves the route compiler unloaded.
+"""
 
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ attempts = []
 
 class Blocker:
     def find_spec(self, name, path=None, target=None):
-        if name.split(".")[0] in blocked:
+        if any(name == b or name.startswith(b + ".") for b in blocked):
             attempts.append(name)
             raise ImportError(f"{name} is blocked")
         return None
@@ -49,8 +52,9 @@ class TestHttpImportContainment:
             (["loom.ai._transport"], "fastapi"),
             (["loom.rest", "loom.rest.errors"], "fastapi,starlette,pydantic"),
             (_CELERY_MODULES, "fastapi,starlette,pydantic"),
+            (["loom.rest.discovery"], "fastapi,starlette,pydantic,loom.rest.compiler"),
         ],
-        ids=["http-asgi", "ai-transport", "rest", "celery"],
+        ids=["http-asgi", "ai-transport", "rest", "celery", "rest-discovery"],
     )
     def test_the_modules_import_without_attempting_a_blocked_framework(
         self, modules: list[str], blocked: str

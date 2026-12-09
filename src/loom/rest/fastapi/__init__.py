@@ -1,21 +1,4 @@
-"""FastAPI-specific REST layer for Loom.
+"""FastAPI binding of compiled REST interfaces: app factory, runtime, router and responses.
 
-Provides the FastAPI binding for compiled REST interfaces:
-- :class:`~loom.rest.fastapi.response.MsgspecJSONResponse` — zero-copy JSON response.
-- :meth:`~loom.rest.fastapi.router.FastAPIRouter.mount` — binds compiled routes to FastAPI.
-- :class:`~loom.rest.fastapi.runtime.FastAPIRuntime` — the HTTP runtime of ``create_app``.
-- :func:`~loom.rest.fastapi.auto.describe_fastapi_app` — application self-description.
+Import each name from the module that defines it.
 """
-
-from loom.rest.fastapi.auto import create_app, describe_fastapi_app
-from loom.rest.fastapi.response import MsgspecJSONResponse
-from loom.rest.fastapi.router import FastAPIRouter
-from loom.rest.fastapi.runtime import FastAPIRuntime
-
-__all__ = [
-    "FastAPIRuntime",
-    "MsgspecJSONResponse",
-    "FastAPIRouter",
-    "create_app",
-    "describe_fastapi_app",
-]

@@ -23,7 +23,8 @@ from fastapi.testclient import TestClient
 from loom.core.errors import SystemError
 from loom.core.identity import Identity, current_identity
 from loom.core.tracing import active_trace_id
-from loom.rest.auth import AuthenticationMiddleware, AuthenticationUnavailable, RequestCredentials
+from loom.rest.auth.abc import AuthenticationUnavailable, RequestCredentials
+from loom.rest.auth.middleware import AuthenticationMiddleware
 from loom.rest.fastapi.auto import create_app
 from loom.rest.middleware import TraceIdMiddleware
 from tests.unit.rest._fixture_app import write_project
