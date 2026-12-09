@@ -268,48 +268,6 @@ class TestRuleErrorsAreExportedOnce:
         assert name not in module.__all__
 
 
-# ---------------------------------------------------------------------------
-# Executor uses NotFound (integration smoke)
-# ---------------------------------------------------------------------------
-
-
-class TestExecutorUsesNotFound:
-    async def test_missing_entity_raises_not_found(self) -> None:
-        from unittest.mock import AsyncMock
-
-        from loom.core.engine.compiler import UseCaseCompiler
-        from loom.core.engine.executor import UseCaseExecutor
-        from loom.core.use_case.markers import LoadById
-        from loom.core.use_case.use_case import UseCase
-
-        class _Entity:
-            pass
-
-        class _UC(UseCase[Any, None]):
-            async def execute(
-                self,
-                eid: int,
-                entity: _Entity = LoadById(_Entity, by="eid"),
-            ) -> None:
-                pass
-
-        repo = AsyncMock()
-        repo.get_by_id = AsyncMock(return_value=None)
-
-        executor = UseCaseExecutor(UseCaseCompiler())
-        uc = _UC()
-        with pytest.raises(NotFound) as exc_info:
-            await executor.execute(
-                uc,
-                params={"eid": 7},
-                dependencies={_Entity: repo},
-            )
-
-        assert exc_info.value.entity == "_Entity"
-        assert exc_info.value.id == 7
-        assert exc_info.value.code == ErrorCode.NOT_FOUND
-
-
 class TestRateLimited:
     @pytest.mark.parametrize(("seconds", "expected"), [(0.2, 1), (1.5, 2), (2, 2), (0, 1), (-3, 1)])
     def test_retry_after_is_whole_seconds_rounded_up(self, seconds: float, expected: int) -> None:

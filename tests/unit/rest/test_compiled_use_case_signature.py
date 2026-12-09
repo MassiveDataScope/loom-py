@@ -107,8 +107,9 @@ class TestCompiledUseCaseSignature:
             compile_route(GetParcelByReference)
 
         assert (str(error.value), type(error.value.__cause__)) == (
-            "GetParcelByReference.execute annotations cannot be resolved; "
-            "import the names they use at runtime, not only under TYPE_CHECKING",
+            "GetParcelByReference.execute annotations cannot be resolved "
+            "(name 'UUID' is not defined); import the names they use at runtime, "
+            "not only under TYPE_CHECKING",
             NameError,
         )
 

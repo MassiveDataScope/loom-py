@@ -61,7 +61,7 @@ def verify(
     the placeholders the functions read, so it needs the credentials of the
     deployment. The application's log records go to stderr in its format, so
     stdout carries only one verdict per function.
-    Exits 1 on the first function that does not compose, naming it. An unknown
+    Exits 1 on the first function that cannot be composed, naming it. An unknown
     *function* is refused before anything resolves.
     """
     try:
@@ -75,7 +75,7 @@ def verify(
         try:
             project.compose(LambdaRuntime(function=name))
         except Exception as exc:
-            typer.echo(f"lambda.functions.{name} does not compose: {exc}", err=True)
+            typer.echo(f"lambda.functions.{name} cannot be composed: {exc}", err=True)
             raise typer.Exit(1) from exc
         typer.echo(f"lambda.functions.{name} composes")
 

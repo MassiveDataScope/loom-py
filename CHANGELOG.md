@@ -5,10 +5,30 @@
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.
-- **rest:** A use case whose `execute` annotations cannot be resolved is refused
-  when the application is composed, in every composition, instead of falling back
-  to the raw annotation text. The typical case is a name that ruff's `TC` rules
-  moved under `if TYPE_CHECKING:`:
+- **core:** `CompilationError` lives in `loom.core.engine.errors` and
+  `ExecuteSignature` in `loom.core.engine.signature`. `ExecuteSignature.param_types`
+  is replaced by `parameters`, a tuple of `ExecuteParameter(name, annotation,
+  default)`, and `has_profile_parameter()` by `annotates(name)`, beside
+  `declares(name)`.
+  **Migration:** import `CompilationError` from `loom.core.engine.errors` and
+  `ExecuteSignature` from `loom.core.engine.signature`.
+- **core:** A use case or job whose `execute` annotations cannot be resolved, or
+  whose result declares `Created` malformed, is refused when the application is
+  composed, in every composition. Before, the compiler bound every parameter of
+  such an `execute` as `Any` (no coercion, an empty agent tool schema) and REST
+  used the raw annotation text. `ExecuteSignature` is the one reader of `execute`:
+  the kernel, REST and the Lambda event-trigger check all refuse through it. The
+  refusal is raised as `CompilationError`, or as `BootstrapError` with it as
+  `__cause__` when the kernel compiles the use case first; the message names the
+  cause:
+  ```
+  GetOrder.execute annotations cannot be resolved (name 'UUID' is not defined);
+  import the names they use at runtime, not only under TYPE_CHECKING
+  ```
+  `InterfaceCompilationError` is left for faults of a REST interface declaration.
+  `loom check --deploy`, `loom deploy manifest` and `loom deploy verify` report it
+  on one line, `<where> cannot be composed: <message>`, and exit 1.
+  The typical case is a name that ruff's `TC` rules moved under `if TYPE_CHECKING:`:
   ```python
   from __future__ import annotations
 
@@ -20,28 +40,16 @@
   class GetOrder(UseCase[Order, Order]):
       async def execute(self, order_id: UUID) -> Order: ...
   ```
-  Composition now raises `CompilationError: GetOrder.execute annotations
-  cannot be resolved; import the names they use at runtime, not only under
-  TYPE_CHECKING`.
-  **Migration:** move the import out of the `TYPE_CHECKING` block. To keep ruff
-  from moving it back, list the module under
-  `[tool.ruff.lint.flake8-type-checking] exempt-modules`, or add
-  `# noqa: TC003` (`TC001`/`TC002` for first-party and third-party imports) on the
-  import. `runtime-evaluated-base-classes` and `runtime-evaluated-decorators` do not
-  help here: they only cover class-level annotations, not the parameters of
-  `execute`.
-- **core:** `CompilationError` lives in `loom.core.engine.errors` and
-  `ExecuteSignature` in `loom.core.engine.signature`; import them from there. `ExecuteSignature.param_types` is replaced by `parameters`, a
-  tuple of `ExecuteParameter(name, annotation, default)`, and
-  `has_profile_parameter()` by `annotates(name)`, beside `declares(name)`. A use
-  case whose `execute` annotations cannot be resolved, or whose result declares
-  `Created` malformed, is refused with `CompilationError` in every composition,
-  REST included; `InterfaceCompilationError` is left for faults of a REST
-  interface declaration. `loom deploy manifest` reports both as
-  "cannot be composed".
-  **Migration:** import `CompilationError` from `loom.core.engine.errors` and
-  `ExecuteSignature` from `loom.core.engine.signature`; catch `CompilationError`
-  where you caught `InterfaceCompilationError` for those two faults.
+  A use case defined inside a function whose `execute` annotates a type local to
+  that function stops compiling for the same reason.
+  **Migration:** import the names `execute` annotates at runtime. To keep ruff from
+  moving them back, list the module under
+  `[tool.ruff.lint.flake8-type-checking] exempt-modules`, or add `# noqa: TC003`
+  (`TC001`/`TC002` for first-party and third-party imports) on the import;
+  `runtime-evaluated-base-classes` and `runtime-evaluated-decorators` only cover
+  class-level annotations, not the parameters of `execute`. Define use cases, jobs
+  and the types they annotate at module level. Code that caught the refusal must
+  catch `CompilationError` and `BootstrapError` (reading its `__cause__`).
 - **http:** One encoder, `loom.http.json.ENCODER`, serves the SQL and agent
   surfaces; values `msgspec` does not encode natively are written as their `str()`.
   Responses are byte-identical.
@@ -843,7 +851,8 @@
   recorded. On a host that was not entered it raises `InvalidUse`.
 - `loom deploy verify [--function NAME]` loads the project as a function does and
   composes each function of `lambda.functions`, resolving the placeholders it reads,
-  and serves nothing; it exits 1 naming the first function that does not compose.
+  and serves nothing; it exits 1 with `lambda.functions.<name> cannot be composed:
+  <error>` for the first function that does not compose.
 - **REST:** `app.rest.middleware` declares ordered ASGI middleware classes
   for FastAPI and Lambda HTTP. The first entry wraps the others, inside
   authentication. Invalid references fail at composition.

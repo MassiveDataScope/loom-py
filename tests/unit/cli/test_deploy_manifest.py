@@ -123,13 +123,30 @@ class ReferencesInterface(RestInterface[Order]):
     routes = (RestRoute(use_case=GetOrderByReference, method="GET", path="/{reference}"),)
 """
 
+_UNRESOLVABLE_JOB_SOURCE = """\
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from loom.core.job.job import Job
+from loom.core.use_case import Input
+
+if TYPE_CHECKING:
+    from PACKAGE.api import InvoiceArrived
+
+
+class SettleInvoice(Job[None]):
+    async def execute(self, invoice: InvoiceArrived = Input()) -> None:
+        return None
+"""
+
 _QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-jobs"
 _ALERTS_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-alerts"
 _SENTINEL = "resolved-secret-value"
 
 Project = Callable[..., Path]
 Edit = Callable[[dict[str, Any]], dict[str, Any]]
-Declare = Callable[[str | None, dict[str, Any] | None, str], Edit]
+Declare = Callable[[str | None, object, str], Edit]
 
 
 def _config(package: str) -> dict[str, Any]:
@@ -330,7 +347,7 @@ def project(tmp_path: Path, package: str) -> Project:
 
 @pytest.fixture
 def declare(project: Project, tmp_path: Path, package: str) -> Declare:
-    """Write *python* into the application package; return the edit adding YAML *interface*.
+    """Write *python* into the application package; return the edit setting *key* to *value*.
 
     ``PACKAGE`` in either names the application package; the sibling module
     ``PACKAGE_outside``, holding models ``app.packages`` does not scan, is
@@ -339,13 +356,13 @@ def declare(project: Project, tmp_path: Path, package: str) -> Declare:
     del project
     code = tmp_path / "src"
 
-    def write(name: str | None, interface: dict[str, Any] | None, python: str) -> Edit:
+    def write(key: str | None, value: object, python: str) -> Edit:
         (code / f"{package}_outside.py").write_text(_OUTSIDE_SOURCE, encoding="utf-8")
         (code / package / "declared.py").write_text(python.replace("PACKAGE", package))
-        if name is None:
+        if key is None:
             return lambda config: config
-        rendered = json.loads(json.dumps(interface).replace("PACKAGE", package))
-        return _set(f"app.rest.interfaces.{name}", rendered)
+        rendered = json.loads(json.dumps(value).replace("PACKAGE", package))
+        return _set(key, rendered)
 
     return write
 
@@ -381,6 +398,7 @@ def _set(key: str, value: object) -> Edit:
 
 
 _JWT_SECRET = "app.rest.auth.jwt.secret_path"
+_REST = "app.rest declarations"
 _WORKER_ONLY = ("--function", "worker")
 
 
@@ -540,10 +558,10 @@ class TestDeployManifest:
         assert message in result.stderr
 
     @pytest.mark.parametrize(
-        ("name", "interface", "python", "message"),
+        ("key", "value", "python", "where", "message"),
         [
             pytest.param(
-                "tenants",
+                "app.rest.interfaces.tenants",
                 {
                     "prefix": "/{tenant}",
                     "routes": [
@@ -551,6 +569,7 @@ class TestDeployManifest:
                     ],
                 },
                 "",
+                _REST,
                 "'/{tenant}' contains a path placeholder",
                 id="placeholder-prefix",
             ),
@@ -558,11 +577,12 @@ class TestDeployManifest:
                 None,
                 None,
                 _UNDISCOVERED_MODEL_SOURCE,
+                _REST,
                 "NotesInterface generates CRUD routes over Note, which discovery did not find",
                 id="auto-crud-over-undiscovered-model",
             ),
             pytest.param(
-                "lines",
+                "app.rest.interfaces.lines",
                 {
                     "prefix": "/lines",
                     "auto": True,
@@ -570,6 +590,7 @@ class TestDeployManifest:
                     "include": ["get"],
                 },
                 "",
+                _REST,
                 "Line has the composite primary key (order_id, position)",
                 id="id-operation-over-composite-key",
             ),
@@ -577,8 +598,19 @@ class TestDeployManifest:
                 None,
                 None,
                 _UNRESOLVABLE_ANNOTATION_SOURCE,
+                _REST,
                 "GetOrderByReference.execute annotations cannot be resolved",
                 id="unresolvable-execute-annotation",
+            ),
+            pytest.param(
+                "lambda.functions.invoices_in.trigger.job",
+                "SettleInvoice",
+                _UNRESOLVABLE_JOB_SOURCE,
+                "lambda.functions.invoices_in",
+                "SettleInvoice.execute annotations cannot be resolved "
+                "(name 'InvoiceArrived' is not defined); import the names they use at runtime, "
+                "not only under TYPE_CHECKING\n",
+                id="unresolvable-event-trigger-job",
             ),
         ],
     )
@@ -586,17 +618,18 @@ class TestDeployManifest:
         self,
         project: Project,
         declare: Declare,
-        name: str | None,
-        interface: dict[str, Any] | None,
+        key: str | None,
+        value: object,
         python: str,
+        where: str,
         message: str,
     ) -> None:
-        broken = declare(name, interface, python)
+        broken = declare(key, value, python)
 
         result = _manifest(project(broken))
 
         assert (result.exit_code, result.stdout) == (1, "")
-        assert "app.rest declarations cannot be composed" in result.stderr
+        assert f"{where} cannot be composed" in result.stderr
         assert message in result.stderr
 
     @pytest.mark.parametrize("function", ["public", "admin", "worker", "invoices_in", "alerts"])
@@ -608,7 +641,7 @@ class TestDeployManifest:
         result = _manifest(project(broken), "--function", function)
 
         assert (result.exit_code, result.stdout) == (1, "")
-        assert "app.rest declarations cannot be composed" in result.stderr
+        assert f"{_REST} cannot be composed" in result.stderr
 
     def test_no_skip_hides_an_event_trigger_naming_no_job(self, project: Project) -> None:
         missing = _set("lambda.functions.invoices_in.trigger.job", "MissingJob")
@@ -838,5 +871,5 @@ class TestDeployVerify:
         assert result.stdout.splitlines() == [
             f"lambda.functions.{name} composes" for name in composed
         ]
-        assert f"lambda.functions.{failing} does not compose" in result.stderr
+        assert f"lambda.functions.{failing} cannot be composed" in result.stderr
         assert refusal in result.stderr

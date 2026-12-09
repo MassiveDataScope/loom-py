@@ -60,9 +60,13 @@ class GetOrder(UseCase[Order, Order]):
 ```
 
 ```
-CompilationError: GetOrder.execute annotations cannot be resolved;
+CompilationError: GetOrder.execute annotations cannot be resolved (name 'UUID' is not defined);
 import the names they use at runtime, not only under TYPE_CHECKING
 ```
+
+The refusal is raised as `CompilationError`, or as `BootstrapError` with it as
+`__cause__` when the kernel compiles the use case first. `loom check --deploy` and
+`loom deploy manifest` print it on one line, `<where> cannot be composed: <message>`.
 
 Import `UUID` at module level. To keep ruff from moving it back, list the module in
 `[tool.ruff.lint.flake8-type-checking] exempt-modules` or mark the import

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import inspect
 import logging
-import typing
 from dataclasses import dataclass, field
 from typing import Any, Final, get_args, get_origin
 
@@ -21,6 +19,7 @@ from loom.core.engine.plan import (
     ParamBinding,
     QueryBinding,
 )
+from loom.core.engine.signature import ExecuteParameter, ExecuteSignature
 from loom.core.errors import UnsupportedBoundaryType
 from loom.core.execution import ExecutionBinding
 from loom.core.job.job import Job
@@ -214,36 +213,20 @@ class UseCaseCompiler:
                 f"{use_case_type.__qualname__} must override execute() before it can be compiled"
             )
 
-        try:
-            hints = typing.get_type_hints(execute_fn)
-        except Exception:
-            hints = {}
-
         bindings = _SignatureBindings()
-        for name, param in inspect.signature(execute_fn).parameters.items():
-            if self._should_skip_parameter(name, param):
-                continue
-            self._collect_binding_from_parameter(
-                use_case_type=use_case_type,
-                name=name,
-                param=param,
-                annotation=hints.get(name, Any),
-                bindings=bindings,
-            )
+        for parameter in ExecuteSignature(use_case_type).parameters:
+            self._collect_binding_from_parameter(use_case_type, parameter, bindings)
 
         bindings.load_steps, bindings.exists_steps = self._readable_lookups(use_case_type, bindings)
         return bindings
 
     def _collect_binding_from_parameter(
         self,
-        *,
         use_case_type: type[Compilable],
-        name: str,
-        param: inspect.Parameter,
-        annotation: Any,
+        parameter: ExecuteParameter,
         bindings: _SignatureBindings,
     ) -> None:
-        marker = param.default
+        name, annotation, marker = parameter.name, parameter.binding_annotation, parameter.default
 
         if isinstance(marker, _InputMarker):
             self._collect_input(use_case_type, name, annotation, bindings)
@@ -291,11 +274,6 @@ class UseCaseCompiler:
             return
 
         bindings.param_bindings.append(ParamBinding(name=name, annotation=annotation))
-
-    @staticmethod
-    def _should_skip_parameter(name: str, param: inspect.Parameter) -> bool:
-        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        return name == "self" or param.kind in variadic
 
     def _collect_input(
         self,
