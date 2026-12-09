@@ -786,50 +786,6 @@ class TestConversations:
         assert engine.stream_count == 1
 
 
-class TestEffectiveExclusions:
-    """The FR-041b guard reads the exclusions actually mounted (T151 B3, M1)."""
-
-    async def test_fails_to_start_when_the_mounted_exclusion_opens_the_invocation(
-        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
-    ) -> None:
-        """A mounted exclusion aborts start-up even if the caller never declares it.
-
-        ``exclude_paths`` defaults to empty, so validating only the argument
-        would let a deployment open the invocation path by simply not repeating
-        it here.
-        """
-        excluded = f"{A2A_PREFIX}/{AGENT}"
-        with pytest.raises(AgentCompilationError) as raised:
-            async with agent_app(middleware=authentication_excluding(excluded)):
-                pass  # pragma: no cover - binding fails before the body runs
-
-        issue = raised.value.issues[0]
-        assert issue.code is AgentErrorCode.AUTH_EXCLUSION_OVERLAPS_AGENTS
-        assert excluded in issue.message
-
-    async def test_fails_to_start_when_the_exclusion_covers_another_agents_prefix(
-        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
-    ) -> None:
-        """The HTTP prefix under guard is the one the deployment really mounts."""
-        excluded = "/bots/analyst/run"
-        with pytest.raises(AgentCompilationError):
-            async with agent_app(
-                middleware=authentication_excluding(excluded),
-                surfaces=(A2ASurface(agents_prefix="/bots"),),
-            ):
-                pass  # pragma: no cover - binding fails before the body runs
-
-    async def test_starts_when_the_exclusion_covers_the_unused_default_prefix(
-        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
-    ) -> None:
-        """With the agents mounted elsewhere, ``/agents`` is nobody's invocation path."""
-        async with agent_app(
-            middleware=authentication_excluding("/agents/analyst/run"),
-            surfaces=(A2ASurface(agents_prefix="/bots"),),
-        ):
-            pass
-
-
 class TestAnonymousOptOut:
     """Anonymity is granted by an active stanza only (T151 I1, I2)."""
 
@@ -1059,46 +1015,75 @@ class TestResponseProtocol:
         assert "code" not in payload
 
 
-class TestAuthenticationExclusions:
-    """Only the card may be excluded from authentication (T141, FR-041b)."""
+class TestEffectiveExclusions:
+    """Only the card may be excluded from authentication, wherever the exclusion is read from.
+
+    The guard reads the exclusions actually mounted on the middleware, so a
+    deployment cannot open an invocation path by not repeating it in
+    ``exclude_paths`` (T141, T151 B3, M1, FR-041b).
+    """
 
     @pytest.mark.parametrize(
-        "excluded",
-        [A2A_PREFIX, f"{A2A_PREFIX}/{AGENT}", AGENTS_PREFIX, f"{AGENTS_PREFIX}/{AGENT}/run"],
+        ("excluded", "surface"),
+        [
+            (A2A_PREFIX, make(A2ASurface, exclusions=(A2A_PREFIX,))),
+            (f"{A2A_PREFIX}/{AGENT}", make(A2ASurface, exclusions=(f"{A2A_PREFIX}/{AGENT}",))),
+            (AGENTS_PREFIX, make(A2ASurface, exclusions=(AGENTS_PREFIX,))),
+            (
+                f"{AGENTS_PREFIX}/{AGENT}/run",
+                make(A2ASurface, exclusions=(f"{AGENTS_PREFIX}/{AGENT}/run",)),
+            ),
+            (f"{A2A_PREFIX}/{AGENT}", make(A2ASurface)),
+            ("/bots/analyst/run", make(A2ASurface, agents_prefix="/bots")),
+        ],
+        ids=[
+            "a2a-prefix",
+            "a2a-invocation",
+            "agents-prefix",
+            "agents-invocation",
+            "mounted-only",
+            "moved-agents-prefix",
+        ],
     )
     async def test_fails_to_start_when_the_exclusion_covers_an_invocation(
         self,
         agent_app: AgentAppFactory,
         authentication_excluding: AuthenticationExcluding,
         excluded: str,
+        surface: A2ASurface,
     ) -> None:
-        """Any exclusion under the A2A or agents prefix other than a card aborts start-up."""
-        with pytest.raises(AgentCompilationError) as raised:
+        """Any exclusion under the A2A or the mounted agents prefix other than a card aborts."""
+        with pytest.raises(AgentCompilationError, match=re.escape(excluded)) as raised:
             async with agent_app(
-                middleware=authentication_excluding(excluded),
-                surfaces=(A2ASurface(exclusions=(excluded,)),),
+                middleware=authentication_excluding(excluded), surfaces=(surface,)
             ):
-                pass  # pragma: no cover - binding fails before the body runs
+                pass  # pragma: no cover
 
         assert raised.value.issues[0].code is AgentErrorCode.AUTH_EXCLUSION_OVERLAPS_AGENTS
-        assert excluded in raised.value.issues[0].message
 
-    async def test_starts_when_the_only_exclusion_is_the_card(
-        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
+    @pytest.mark.parametrize(
+        ("excluded", "surface"),
+        [
+            (
+                ("/a2a/analyst/.well-known/agent-card.json",),
+                make(A2ASurface, exclusions=("/a2a/analyst/.well-known/agent-card.json",)),
+            ),
+            (("/health", "/docs"), make(A2ASurface, exclusions=("/health", "/docs"))),
+            (("/agents/analyst/run",), make(A2ASurface, agents_prefix="/bots")),
+        ],
+        ids=["card-only", "outside-both-prefixes", "unused-default-prefix"],
+    )
+    async def test_serves_the_card_when_no_exclusion_covers_an_invocation(
+        self,
+        agent_app: AgentAppFactory,
+        authentication_excluding: AuthenticationExcluding,
+        excluded: tuple[str, ...],
+        surface: A2ASurface,
     ) -> None:
-        """The card path is the one exclusion this surface accepts."""
-        card = card_path(AGENT, prefix=A2A_PREFIX)
+        """Exclusions the surface accepts leave it started, serving its card anonymously."""
         async with agent_app(
-            middleware=authentication_excluding(card), surfaces=(A2ASurface(exclusions=(card,)),)
-        ):
-            pass
+            middleware=authentication_excluding(*excluded), surfaces=(surface,)
+        ) as served:
+            response = await served.client.get(card_path(AGENT, prefix=A2A_PREFIX))
 
-    async def test_starts_when_the_exclusion_does_not_touch_the_agents(
-        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
-    ) -> None:
-        """Exclusions outside both prefixes are none of this surface's business."""
-        async with agent_app(
-            middleware=authentication_excluding("/health", "/docs"),
-            surfaces=(A2ASurface(exclusions=("/health", "/docs")),),
-        ):
-            pass
+        assert response.status_code == 200

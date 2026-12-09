@@ -55,17 +55,9 @@ def _warn_sql_endpoints(sql_cfg: SqlConfig, auth: ResolvedAuth) -> None:
             "'auth' only authenticates the caller; the roles it may use come from the "
             "identity binding: "
             f"{_role_exposure_notice(bound, len(connection.allowed_roles))}"
-            f"{_roles_source_detail(auth, bound)}.",
+            f"{auth.roles_source_detail(bound)}.",
             stacklevel=3,
         )
-
-
-def _roles_source_detail(auth: ResolvedAuth, bound_mechanism: str | None) -> str:
-    """Name the JWT claim carrying the roles, when the JWT mechanism is in use."""
-    jwt_cfg = auth.jwt_config
-    if bound_mechanism is None or jwt_cfg is None or jwt_cfg.roles_claim is None:
-        return ""
-    return f" (JWT roles claim: {jwt_cfg.roles_claim!r})"
 
 
 def _role_exposure_notice(mechanism: str | None, allowed_role_count: int) -> str:

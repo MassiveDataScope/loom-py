@@ -1,10 +1,8 @@
 """Mounting policy of the A2A surface: what is published, and how safely.
 
-Selection, the start-up refusals and the authentication exclusions. Binding
-refuses to start when an exclusion mounted on the application's authentication
-middleware covers a path under the A2A or the agents prefix other than a card
-path, then registers the card paths as the sole exclusion. An agent no caller
-could authenticate against is refused.
+Selection and the start-up refusals. Binding refuses to start when an
+authentication exclusion covers a path under the A2A or the agents prefix other
+than a card path. An agent no caller could authenticate against is refused.
 """
 
 from __future__ import annotations
@@ -12,10 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, cast
-
-from fastapi import FastAPI
-from starlette.middleware import Middleware
+from typing import Final
 
 from loom.ai.a2a.card import build_agent_card
 from loom.ai.compiler import AgentPlan
@@ -26,7 +21,6 @@ from loom.ai.execution import AgentHost
 from loom.core.config.errors import ConfigError
 from loom.core.log_names import LogField
 from loom.http.auth.abc import Authenticator
-from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
@@ -145,85 +139,6 @@ def verify_exclusions(
         raise AgentCompilationError(
             [AgentErrorCode.AUTH_EXCLUSION_OVERLAPS_AGENTS.issue(paths=offending)]
         )
-
-
-def _is_auth_middleware(entry: Middleware) -> bool:
-    """Report whether one recorded middleware entry is the authentication one.
-
-    ``Middleware.cls`` is typed as a generic ASGI factory protocol, so the
-    identity test needs the cast to be expressible at all.
-    """
-    return cast(object, entry.cls) is AuthenticationMiddleware
-
-
-def _auth_middleware_entries(app: FastAPI) -> list[Middleware]:
-    return [entry for entry in app.user_middleware if _is_auth_middleware(entry)]
-
-
-def _declared_exclusions(entry: Middleware) -> tuple[str, ...]:
-    """Read one middleware entry's exclusion list.
-
-    Raises:
-        ConfigError: When the recorded ``exclude_paths`` argument is not a list
-            of paths, since neither the guard nor the card registration could
-            then be trusted.
-    """
-    declared = entry.kwargs.get("exclude_paths", ())
-    if not isinstance(declared, Sequence) or isinstance(declared, str):
-        raise ConfigError(
-            "The mounted 'AuthenticationMiddleware' declares an unrecognisable "
-            "'exclude_paths' argument, so the A2A agent card paths cannot be excluded "
-            "from authentication."
-        )
-    return tuple(str(path) for path in declared)
-
-
-def mounted_exclusions(app: FastAPI) -> tuple[str, ...]:
-    """Return the authentication exclusions the deployment actually runs with.
-
-    The authoritative list is the one mounted on the middleware, not the one
-    the caller of :func:`mount_a2a_endpoints` chose to repeat in its argument —
-    which defaults to empty. Reading it here makes the exclusion guard
-    fail closed.
-    """
-    return tuple(
-        path for entry in _auth_middleware_entries(app) for path in _declared_exclusions(entry)
-    )
-
-
-def register_card_exclusions(app: FastAPI, card_paths: Sequence[str]) -> None:
-    """Add the card paths to the authentication middleware's exclusion list.
-
-    The middleware is mounted by ``create_app`` *before* the routes exist, so
-    the exclusion cannot be passed at construction time; the ASGI stack is not
-    built yet, which is what makes extending the recorded keyword argument
-    sound. Doing this here — rather than in ``create_app`` — keeps the card the
-    *only* path this feature can ever open.
-
-    Args:
-        app: Application whose authentication middleware is amended.
-        card_paths: Paths to serve without credentials.
-
-    Raises:
-        ConfigError: When the ASGI stack is already built, or when no
-            recognisable :class:`AuthenticationMiddleware` entry is mounted
-            even though the deployment configured an authenticator.
-    """
-    if app.middleware_stack is not None:
-        raise ConfigError(
-            "The A2A surface must be bound before the ASGI middleware stack is built: "
-            "the agent card paths can no longer be excluded from authentication."
-        )
-    entries = _auth_middleware_entries(app)
-    if not entries:
-        raise ConfigError(
-            "The application configures an authenticator but no 'AuthenticationMiddleware' is "
-            "mounted, so the A2A agent card paths cannot be excluded from authentication. "
-            "Mount the middleware through create_app() before binding the A2A endpoints."
-        )
-    for entry in entries:
-        kwargs = cast(dict[str, object], entry.kwargs)
-        kwargs["exclude_paths"] = (*_declared_exclusions(entry), *card_paths)
 
 
 def announce_publication(agent: PublishedAgent, *, prefix: str) -> None:
