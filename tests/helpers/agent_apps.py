@@ -133,10 +133,11 @@ AgentSurface = AgentsSurface | A2ASurface
 
 @dataclass(frozen=True, slots=True)
 class ServedAgents:
-    """An app serving an entered host, and the in-process client that calls it."""
+    """An app serving an entered host, the in-process client that calls it, and the host."""
 
     app: FastAPI
     client: httpx.AsyncClient
+    host: AgentHost
 
 
 class AgentConfigFields(TypedDict, total=False):

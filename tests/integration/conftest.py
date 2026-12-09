@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import MappingProxyType
@@ -265,7 +265,7 @@ def agent_app(
         authenticator: Authenticator | None = agent_authenticator,
         observability: Observability = unobserved,
         **fields: Unpack[AgentConfigFields],
-    ) -> AsyncIterator[ServedAgents]:
+    ) -> AsyncGenerator[ServedAgents]:
         config = agent_config(**fields)
         host = agent_host(config=config, plans=plans, engines=engines, deps=deps)
         async with host:
@@ -275,6 +275,6 @@ def agent_app(
                 surface.mount(app, deployment)
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url=SERVED_BASE_URL) as client:
-                yield ServedAgents(app, client)
+                yield ServedAgents(app, client, host)
 
     return serve

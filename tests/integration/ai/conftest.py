@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Callable, Mapping, Sequence
+import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from loom.ai.abc import AgentEngine
+from loom.ai.compiler import CompiledMcpCapability
 from loom.ai.errors import AgentCompilationError, AgentCompilationIssue
 from loom.ai.execution import AgentHost
 from loom.core.engine.compilable import Compilable
@@ -21,7 +22,7 @@ from loom.http.fastapi.app import create_app
 from loom.testing import make
 from tests.helpers.agent_apps import AgentHostFactory, EngineHostFactory
 from tests.helpers.agent_entry_points import AiProjectWriter, JwtRestSection, StartIssues
-from tests.helpers.agents import AGENT, MarkerExecutor, Until, scripted_plan
+from tests.helpers.agents import AGENT, MarkerExecutor, scripted_plan
 from tests.helpers.ai import make_ai_config
 
 
@@ -34,6 +35,28 @@ def engine_host(agent_host: AgentHostFactory) -> EngineHostFactory:
         return agent_host(config=make_ai_config(), plans=plans, engines=engines)
 
     return build
+
+
+@pytest.fixture
+def stdio_server_pid(tmp_path: Path) -> Path:
+    """File the stdio MCP server of :func:`stdio_server` writes its pid to before serving."""
+    return tmp_path / "server.pid"
+
+
+@pytest.fixture
+def stdio_server(stdio_server_pid: Path) -> CompiledMcpCapability:
+    """An MCP capability served by ``mcp_stdio_server.py``, spawned as a child process."""
+    return CompiledMcpCapability(
+        server="orders",
+        transport="stdio",
+        command=sys.executable,
+        args=(
+            str(Path(__file__).parent / "mcp_stdio_server.py"),
+            str(stdio_server_pid),
+            "recovery",
+        ),
+        timeout_ms=5_000,
+    )
 
 
 @pytest.fixture
@@ -84,24 +107,3 @@ def start_issues(ai_project: AiProjectWriter) -> StartIssues:
         return failure.value.issues
 
     return start
-
-
-@pytest.fixture
-def until() -> Until:
-    """Poll a predicate until it holds, for at most two seconds.
-
-    What these tests wait for happens on another task or process, such as a
-    host's first health probe or an MCP server process starting, so a test
-    polls for it rather than sleeping a fixed time.
-    """
-
-    async def poll(predicate: Callable[[], bool]) -> None:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + 2.0
-        while loop.time() < deadline:
-            if predicate():
-                return
-            await asyncio.sleep(0.005)
-        raise AssertionError("the host never reached the expected state")
-
-    return poll

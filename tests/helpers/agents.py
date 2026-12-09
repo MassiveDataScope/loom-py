@@ -10,7 +10,7 @@ needs a fake.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from types import TracebackType
@@ -565,14 +565,6 @@ class ScriptedToolModel:
                 if isinstance(part, ToolReturnPart) and part.tool_call_id not in self._seen:
                     self._seen.add(part.tool_call_id)
                     self.tool_returns.append(str(part.content))
-
-
-class Until(Protocol):
-    """Polls a predicate until it holds, failing the test if it never does."""
-
-    async def __call__(self, predicate: Callable[[], bool]) -> None:
-        """Return once *predicate* holds."""
-        ...
 
 
 class TurnRecorded(msgspec.Struct, frozen=True):
