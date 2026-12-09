@@ -2,12 +2,15 @@
 
 These tests pin the public contract of ``loom.core.plugins.entrypoints``:
 duplicate-name policies, ``None`` on a miss, the not-found error, the
-API-version handshake and one read of the installed distributions per group.
+API-version handshake, how ``InstalledEntryPoints`` groups and extends its
+entries, and one read of the installed distributions per group.
 """
 
 from __future__ import annotations
 
 import logging
+import re
+from importlib.metadata import EntryPoint
 
 import pytest
 
@@ -19,17 +22,29 @@ from loom.core.plugins.entrypoints import (
     DuplicatePolicy,
     EntryPointError,
     EntryPointNotFoundError,
+    InstalledEntryPoints,
     PluginsEvent,
     PluginsKey,
-    check_api_version,
     list_entry_points,
     load_entry_point,
-    select_entry_point,
+)
+from tests.unit.core.plugins.doubles import (
+    BOOL_DECLARED,
+    ELSEWHERE,
+    GROUP,
+    NAME,
+    OTHER,
+    SUPPORTED,
+    UNDECLARED,
+    UNSUPPORTED,
+    ZETA,
+    SupportedEngine,
+    UndeclaredEngine,
+    UnsupportedEngine,
 )
 
-_GROUP = "loom.ai.engines"
-_NAME = "pydantic-ai"
 _LOGGER_NAME = "loom.core.plugins.entrypoints"
+_REQUIREMENT = ApiVersionRequirement(attribute="LOOM_AI_ENGINE_API", supported=frozenset({1}))
 
 
 class _FakeDist:
@@ -44,7 +59,7 @@ class _FakeEntryPoint:
 
     def __init__(self, name: str, dist_name: str | None, target: object) -> None:
         self.name = name
-        self.group = _GROUP
+        self.group = GROUP
         self.dist = None if dist_name is None else _FakeDist(dist_name)
         self._target = target
 
@@ -69,128 +84,7 @@ class _Engine:
         self.label = label
 
 
-def _install(
-    monkeypatch: pytest.MonkeyPatch,
-    entries: tuple[_FakeEntryPoint, ...],
-) -> None:
-    """Replace ``entry_points`` inside the loader module with a fake collection."""
-    monkeypatch.setattr(
-        entrypoints_module,
-        "entry_points",
-        lambda: _FakeEntryPoints(entries),
-    )
-
-
-def _duplicates() -> tuple[_FakeEntryPoint, ...]:
-    return (
-        _FakeEntryPoint(_NAME, "loom-engine-alpha", _Engine("alpha")),
-        _FakeEntryPoint(_NAME, "loom-engine-beta", _Engine("beta")),
-    )
-
-
-class TestDuplicatePolicyError:
-    def test_raises_duplicate_error_when_two_distributions_share_the_name(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, _duplicates())
-
-        with pytest.raises(DuplicateEntryPointError):
-            select_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-    def test_error_message_names_all_distributions_on_conflict(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, _duplicates())
-
-        with pytest.raises(DuplicateEntryPointError) as excinfo:
-            select_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-        message = str(excinfo.value)
-        assert all(
-            token in message for token in ("loom-engine-alpha", "loom-engine-beta", _GROUP, _NAME)
-        )
-
-    def test_raises_duplicate_error_when_one_distribution_is_unknown(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        entries = (
-            _FakeEntryPoint(_NAME, None, _Engine("alpha")),
-            _FakeEntryPoint(_NAME, "loom-engine-beta", _Engine("beta")),
-        )
-        _install(monkeypatch, entries)
-
-        with pytest.raises(DuplicateEntryPointError):
-            select_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-    def test_load_entry_point_propagates_duplicate_error_when_the_policy_is_error(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, _duplicates())
-
-        with pytest.raises(DuplicateEntryPointError):
-            load_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-
-class TestDuplicatePolicyWarnFirst:
-    def test_returns_the_first_entry_point_when_the_policy_is_warn_first(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        entries = _duplicates()
-        _install(monkeypatch, entries)
-
-        selected = select_entry_point(_GROUP, _NAME, on_duplicate="warn_first")
-
-        assert selected is entries[0]
-
-    def test_emits_a_warning_when_duplicates_exist_under_warn_first(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        _install(monkeypatch, _duplicates())
-
-        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
-            select_entry_point(_GROUP, _NAME, on_duplicate="warn_first")
-
-        assert [record.levelno for record in caplog.records] == [logging.WARNING]
-
-    def test_warning_names_the_group_the_entry_point_and_every_distribution(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        _install(monkeypatch, _duplicates())
-
-        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
-            select_entry_point(_GROUP, _NAME, on_duplicate="warn_first")
-
-        (record,) = caplog.records
-        assert record.msg == PluginsEvent.ENTRY_POINT_DUPLICATED
-        assert record.__dict__[PluginsKey.GROUP] == _GROUP
-        assert record.__dict__[PluginsKey.ENTRY_POINT] == _NAME
-        assert record.__dict__[PluginsKey.DISTRIBUTIONS] == [
-            "loom-engine-alpha",
-            "loom-engine-beta",
-        ]
-
-    def test_load_entry_point_returns_the_first_objects_value_when_duplicates_exist(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        entries = _duplicates()
-        _install(monkeypatch, entries)
-
-        loaded = load_entry_point(_GROUP, _NAME, on_duplicate="warn_first")
-
-        assert loaded is entries[0].load()
-
-
-class TestWithoutDuplicates:
+class TestSelect:
     @pytest.mark.parametrize(
         "on_duplicate",
         [
@@ -201,200 +95,278 @@ class TestWithoutDuplicates:
         ],
     )
     def test_returns_the_sole_entry_point_whatever_the_policy(
-        self,
-        on_duplicate: DuplicatePolicy,
-        monkeypatch: pytest.MonkeyPatch,
+        self, on_duplicate: DuplicatePolicy
     ) -> None:
-        entry = _FakeEntryPoint(_NAME, "loom-engine-alpha", _Engine("alpha"))
-        _install(monkeypatch, (entry,))
+        installed = InstalledEntryPoints([OTHER, SUPPORTED])
 
-        assert select_entry_point(_GROUP, _NAME, on_duplicate=on_duplicate) is entry
+        assert installed.select(GROUP, NAME, on_duplicate=on_duplicate) is SUPPORTED
+
+    @pytest.mark.parametrize(
+        "entries",
+        [
+            pytest.param([OTHER], id="no_entry_point_has_the_name"),
+            pytest.param([], id="the_group_is_empty"),
+            pytest.param([ELSEWHERE], id="the_name_is_registered_in_another_group"),
+        ],
+    )
+    def test_returns_none_when(self, entries: list[EntryPoint]) -> None:
+        installed = InstalledEntryPoints(entries)
+
+        assert installed.select(GROUP, NAME, on_duplicate="error") is None
+
+    def test_keeps_the_first_registration_when_the_policy_is_warn_first(
+        self, claimed_twice: InstalledEntryPoints
+    ) -> None:
+        selected = claimed_twice.select(GROUP, NAME, on_duplicate="warn_first")
+
+        assert selected == SUPPORTED
+
+    def test_warns_once_naming_the_group_the_entry_point_and_every_distribution(
+        self, claimed_twice: InstalledEntryPoints, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            claimed_twice.select(GROUP, NAME, on_duplicate="warn_first")
+
+        assert [
+            (
+                record.levelno,
+                record.msg,
+                record.__dict__[PluginsKey.GROUP],
+                record.__dict__[PluginsKey.ENTRY_POINT],
+                record.__dict__[PluginsKey.DISTRIBUTIONS],
+            )
+            for record in caplog.records
+        ] == [
+            (
+                logging.WARNING,
+                PluginsEvent.ENTRY_POINT_DUPLICATED,
+                GROUP,
+                NAME,
+                ["loom-engine-alpha", "loom-engine-beta"],
+            )
+        ]
 
     def test_emits_no_warning_when_there_are_no_duplicates(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        _install(monkeypatch, (_FakeEntryPoint(_NAME, "loom-engine-alpha", _Engine("alpha")),))
+        installed = InstalledEntryPoints([SUPPORTED])
 
         with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
-            select_entry_point(_GROUP, _NAME, on_duplicate="warn_first")
+            installed.select(GROUP, NAME, on_duplicate="warn_first")
 
         assert caplog.records == []
 
-    def test_selecting_ignores_entry_points_with_a_different_name(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_rejects_a_duplicate_naming_every_distribution_when_the_policy_is_error(
+        self, claimed_twice: InstalledEntryPoints
     ) -> None:
-        wanted = _FakeEntryPoint(_NAME, "loom-engine-alpha", _Engine("alpha"))
-        other = _FakeEntryPoint("other-engine", "loom-engine-beta", _Engine("beta"))
-        _install(monkeypatch, (other, wanted))
-
-        assert select_entry_point(_GROUP, _NAME, on_duplicate="error") is wanted
-
-
-class TestMissingEntryPoint:
-    def test_select_returns_none_when_no_entry_point_matches(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, (_FakeEntryPoint("other-engine", "loom-engine-beta", _Engine("b")),))
-
-        assert select_entry_point(_GROUP, _NAME, on_duplicate="error") is None
-
-    def test_select_returns_none_when_the_group_is_empty(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, ())
-
-        assert select_entry_point(_GROUP, _NAME, on_duplicate="warn_first") is None
-
-    def test_load_raises_not_found_when_no_entry_point_matches(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, ())
-
-        with pytest.raises(EntryPointNotFoundError):
-            load_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-    def test_not_found_message_names_the_group_and_name(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, ())
-
-        with pytest.raises(EntryPointNotFoundError) as excinfo:
-            load_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-        message = str(excinfo.value)
-        assert _GROUP in message
-        assert _NAME in message
-
-
-class TestApiVersionHandshake:
-    ATTRIBUTE = "LOOM_AI_ENGINE_API"
-
-    def _requirement(self) -> ApiVersionRequirement:
-        return ApiVersionRequirement(attribute=self.ATTRIBUTE, supported=frozenset({1}))
-
-    def _install_target(self, monkeypatch: pytest.MonkeyPatch, target: object) -> None:
-        _install(monkeypatch, (_FakeEntryPoint(_NAME, "loom-engine-alpha", target),))
-
-    def test_returns_the_loaded_object_when_the_version_is_supported(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        engine = _Engine("alpha")
-        engine.LOOM_AI_ENGINE_API = 1  # type: ignore[attr-defined]
-        self._install_target(monkeypatch, engine)
-
-        loaded = load_entry_point(
-            _GROUP,
-            _NAME,
-            on_duplicate="error",
-            api_version=self._requirement(),
+        message = (
+            "Entry point 'pydantic-ai' in group 'loom.ai.engines' is registered by several "
+            "distributions: loom-engine-alpha, loom-engine-beta."
         )
 
-        assert loaded is engine
+        with pytest.raises(DuplicateEntryPointError, match=re.escape(message)):
+            claimed_twice.select(GROUP, NAME, on_duplicate="error")
 
-    def test_raises_mismatch_when_the_version_attribute_is_missing(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_duplicate_error_carries_the_group_the_name_and_the_distributions_in_order(
+        self, claimed_twice: InstalledEntryPoints
     ) -> None:
-        self._install_target(monkeypatch, _Engine("alpha"))
-        requirement = self._requirement()
+        with pytest.raises(DuplicateEntryPointError) as excinfo:
+            claimed_twice.select(GROUP, NAME, on_duplicate="error")
+
+        error = excinfo.value
+        assert (error.group, error.name, error.distributions) == (
+            GROUP,
+            NAME,
+            ("loom-engine-alpha", "loom-engine-beta"),
+        )
+
+    def test_duplicate_error_names_a_distribution_less_entry_point_as_unknown(self) -> None:
+        installed = InstalledEntryPoints([SUPPORTED, UNSUPPORTED])
+
+        with pytest.raises(DuplicateEntryPointError) as excinfo:
+            installed.select(GROUP, NAME, on_duplicate="error")
+
+        assert excinfo.value.distributions == ("<unknown distribution>", "<unknown distribution>")
+
+
+class TestLoad:
+    def test_returns_the_object_the_entry_point_names(self) -> None:
+        installed = InstalledEntryPoints([UNSUPPORTED])
+
+        assert installed.load(GROUP, NAME, on_duplicate="error") is UnsupportedEngine
+
+    def test_returns_the_first_registrations_object_when_the_policy_is_warn_first(
+        self, claimed_twice: InstalledEntryPoints
+    ) -> None:
+        assert claimed_twice.load(GROUP, NAME, on_duplicate="warn_first") is SupportedEngine
+
+    def test_propagates_the_duplicate_error_when_the_policy_is_error(
+        self, claimed_twice: InstalledEntryPoints
+    ) -> None:
+        with pytest.raises(DuplicateEntryPointError):
+            claimed_twice.load(GROUP, NAME, on_duplicate="error")
+
+    @pytest.mark.parametrize(
+        ("entries", "available"),
+        [
+            pytest.param([], (), id="nothing_is_registered"),
+            pytest.param(
+                [ZETA, OTHER, OTHER], ("other-engine", "zeta-engine"), id="others_are_registered"
+            ),
+        ],
+    )
+    def test_not_found_error_carries_the_group_the_name_and_the_registered_names(
+        self, entries: list[EntryPoint], available: tuple[str, ...]
+    ) -> None:
+        installed = InstalledEntryPoints(entries)
+
+        with pytest.raises(EntryPointNotFoundError) as excinfo:
+            installed.load(GROUP, NAME, on_duplicate="warn_first")
+
+        error = excinfo.value
+        assert (error.group, error.name, error.available) == (GROUP, NAME, available)
+
+    def test_not_found_message_names_the_group_the_name_and_the_registered_names(self) -> None:
+        installed = InstalledEntryPoints([OTHER])
+        message = (
+            "No entry point named 'pydantic-ai' registered in group 'loom.ai.engines'. "
+            "Available: other-engine."
+        )
+
+        with pytest.raises(EntryPointNotFoundError, match=re.escape(message)):
+            installed.load(GROUP, NAME, on_duplicate="error")
+
+    def test_returns_the_object_when_its_declared_version_is_supported(self) -> None:
+        installed = InstalledEntryPoints([SUPPORTED])
+
+        loaded = installed.load(GROUP, NAME, on_duplicate="error", api_version=_REQUIREMENT)
+
+        assert loaded is SupportedEngine
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            pytest.param(UNDECLARED, id="the_version_attribute_is_missing"),
+            pytest.param(UNSUPPORTED, id="the_version_is_unsupported"),
+            pytest.param(BOOL_DECLARED, id="the_declared_version_is_a_bool"),
+        ],
+    )
+    def test_rejects_the_object_when(self, entry: EntryPoint) -> None:
+        installed = InstalledEntryPoints([entry])
 
         with pytest.raises(ApiVersionMismatchError):
-            load_entry_point(
-                _GROUP,
-                _NAME,
-                on_duplicate="error",
-                api_version=requirement,
-            )
+            installed.load(GROUP, NAME, on_duplicate="error", api_version=_REQUIREMENT)
 
-    def test_mismatch_message_names_the_attribute_and_supported_versions_when_missing(
+    def test_mismatch_message_names_the_attribute_the_seen_value_and_the_supported_versions(
         self,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        self._install_target(monkeypatch, _Engine("alpha"))
-        requirement = self._requirement()
+        installed = InstalledEntryPoints([UNSUPPORTED])
+        message = "declares LOOM_AI_ENGINE_API=99, which is not supported. Supported versions: 1."
 
+        with pytest.raises(ApiVersionMismatchError, match=re.escape(message)):
+            installed.load(GROUP, NAME, on_duplicate="error", api_version=_REQUIREMENT)
+
+
+class TestNames:
+    @pytest.mark.parametrize(
+        ("entries", "names"),
+        [
+            pytest.param(
+                [ZETA, SUPPORTED, UNSUPPORTED],
+                ("pydantic-ai", "zeta-engine"),
+                id="sorted_and_deduplicated",
+            ),
+            pytest.param([ELSEWHERE], (), id="empty_for_a_group_with_no_entry_point"),
+        ],
+    )
+    def test_lists_the_names_of_the_group(
+        self, entries: list[EntryPoint], names: tuple[str, ...]
+    ) -> None:
+        assert InstalledEntryPoints(entries).names(GROUP) == names
+
+
+class TestInGroup:
+    @pytest.mark.parametrize(
+        ("group", "expected"),
+        [
+            pytest.param(GROUP, (SUPPORTED, OTHER), id="the_group_in_registration_order"),
+            pytest.param("loom.etl.engines", (ELSEWHERE,), id="only_the_group_asked_for"),
+            pytest.param("loom.stores.plugins", (), id="none_for_a_group_with_no_entry_point"),
+        ],
+    )
+    def test_returns(self, group: str, expected: tuple[EntryPoint, ...]) -> None:
+        installed = InstalledEntryPoints([SUPPORTED, ELSEWHERE, OTHER])
+
+        assert installed.in_group(group) == expected
+
+
+class TestWithEntries:
+    @pytest.mark.parametrize(
+        ("held", "extra", "expected"),
+        [
+            pytest.param(
+                [SUPPORTED, OTHER],
+                UNSUPPORTED,
+                (UNSUPPORTED, OTHER),
+                id="replaces_the_entry_with_the_same_group_and_name_in_its_place",
+            ),
+            pytest.param(
+                [SUPPORTED, OTHER, BOOL_DECLARED],
+                UNSUPPORTED,
+                (UNSUPPORTED, OTHER),
+                id="replaces_every_claimant_of_the_same_group_and_name_with_one_entry",
+            ),
+            pytest.param(
+                [SUPPORTED, OTHER],
+                ZETA,
+                (SUPPORTED, OTHER, ZETA),
+                id="adds_a_new_name_at_the_end_of_its_group",
+            ),
+            pytest.param(
+                [SUPPORTED, OTHER],
+                ELSEWHERE,
+                (SUPPORTED, OTHER),
+                id="keeps_the_entry_of_the_same_name_in_another_group",
+            ),
+        ],
+    )
+    def test_holds(
+        self, held: list[EntryPoint], extra: EntryPoint, expected: tuple[EntryPoint, ...]
+    ) -> None:
+        installed = InstalledEntryPoints(held).with_entries(extra)
+
+        assert installed.in_group(GROUP) == expected
+
+    def test_keeps_what_was_installed(self) -> None:
+        installed = InstalledEntryPoints.read().with_entries(SUPPORTED)
+
+        assert {"dynamodb", "mongo", "none", "sqlalchemy"} <= set(
+            installed.names("loom.stores.plugins")
+        )
+
+
+class TestApiVersionRequirement:
+    def test_accepts_an_object_declaring_a_supported_version(self) -> None:
+        assert _REQUIREMENT.check(SupportedEngine) is None
+
+    @pytest.mark.parametrize(
+        ("plugin", "declared"),
+        [
+            pytest.param(UnsupportedEngine, 99, id="the_unsupported_value"),
+            pytest.param(UndeclaredEngine, None, id="none_when_the_attribute_is_absent"),
+        ],
+    )
+    def test_mismatch_error_carries_the_requirement_and(
+        self, plugin: object, declared: int | None
+    ) -> None:
         with pytest.raises(ApiVersionMismatchError) as excinfo:
-            load_entry_point(
-                _GROUP,
-                _NAME,
-                on_duplicate="error",
-                api_version=requirement,
-            )
+            _REQUIREMENT.check(plugin)
 
-        message = str(excinfo.value)
-        assert self.ATTRIBUTE in message
-        assert "1" in message
+        assert (excinfo.value.declared, excinfo.value.requirement) == (declared, _REQUIREMENT)
 
-    def test_raises_mismatch_when_the_version_is_unsupported(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        engine = _Engine("alpha")
-        engine.LOOM_AI_ENGINE_API = 99  # type: ignore[attr-defined]
-        self._install_target(monkeypatch, engine)
-        requirement = self._requirement()
-
-        with pytest.raises(ApiVersionMismatchError):
-            load_entry_point(
-                _GROUP,
-                _NAME,
-                on_duplicate="error",
-                api_version=requirement,
-            )
-
-    def test_mismatch_message_names_the_seen_value_when_the_version_is_unsupported(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        engine = _Engine("alpha")
-        engine.LOOM_AI_ENGINE_API = 99  # type: ignore[attr-defined]
-        self._install_target(monkeypatch, engine)
-        requirement = self._requirement()
-
-        with pytest.raises(ApiVersionMismatchError) as excinfo:
-            load_entry_point(
-                _GROUP,
-                _NAME,
-                on_duplicate="error",
-                api_version=requirement,
-            )
-
-        message = str(excinfo.value)
-        assert all(token in message for token in (self.ATTRIBUTE, "99", "1"))
-
-    def test_raises_mismatch_when_the_declared_version_is_a_bool(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        engine = _Engine("alpha")
-        engine.LOOM_AI_ENGINE_API = True  # type: ignore[attr-defined]
-        self._install_target(monkeypatch, engine)
-        requirement = self._requirement()
-
-        with pytest.raises(ApiVersionMismatchError):
-            load_entry_point(
-                _GROUP,
-                _NAME,
-                on_duplicate="error",
-                api_version=requirement,
-            )
-
-    def test_skips_version_validation_when_no_handshake_is_requested(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        engine = _Engine("alpha")
-        self._install_target(monkeypatch, engine)
-
-        assert load_entry_point(_GROUP, _NAME, on_duplicate="error") is engine
+    def test_is_immutable(self) -> None:
+        with pytest.raises((AttributeError, TypeError)):
+            _REQUIREMENT.attribute = "OTHER"  # type: ignore[misc]
 
 
 class TestErrorHierarchy:
@@ -408,160 +380,6 @@ class TestErrorHierarchy:
             )
         )
 
-    def test_api_version_requirement_is_immutable(self) -> None:
-        requirement = ApiVersionRequirement(
-            attribute="LOOM_AI_ENGINE_API",
-            supported=frozenset({1}),
-        )
-
-        with pytest.raises((AttributeError, TypeError)):
-            requirement.attribute = "OTHER"  # type: ignore[misc]
-
-
-class TestNotFoundErrorReporting:
-    """A host must be able to name what is installed without re-scanning."""
-
-    def test_not_found_error_carries_group_and_name(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, ())
-
-        with pytest.raises(EntryPointNotFoundError) as excinfo:
-            load_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-        assert (excinfo.value.group, excinfo.value.name) == (_GROUP, _NAME)
-
-    def test_not_found_error_carries_the_registered_names_sorted_and_deduplicated(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(
-            monkeypatch,
-            (
-                _FakeEntryPoint("zeta-engine", "loom-engine-zeta", _Engine("zeta")),
-                _FakeEntryPoint("alpha-engine", "loom-engine-alpha", _Engine("alpha")),
-                _FakeEntryPoint("alpha-engine", "loom-engine-beta", _Engine("beta")),
-            ),
-        )
-
-        with pytest.raises(EntryPointNotFoundError) as excinfo:
-            load_entry_point(_GROUP, _NAME, on_duplicate="warn_first")
-
-        assert excinfo.value.available == ("alpha-engine", "zeta-engine")
-
-    def test_not_found_error_carries_an_empty_tuple_when_nothing_is_registered(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, ())
-
-        with pytest.raises(EntryPointNotFoundError) as excinfo:
-            load_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-        assert excinfo.value.available == ()
-
-    def test_not_found_message_names_the_registered_names(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, (_FakeEntryPoint("other-engine", "loom-engine-beta", _Engine("b")),))
-
-        with pytest.raises(EntryPointNotFoundError) as excinfo:
-            load_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-        assert "other-engine" in str(excinfo.value)
-
-
-class TestDuplicateErrorReporting:
-    """FR-021 messages name every claiming distribution; so must the exception."""
-
-    def test_duplicate_error_carries_group_and_name(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, _duplicates())
-
-        with pytest.raises(DuplicateEntryPointError) as excinfo:
-            select_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-        assert (excinfo.value.group, excinfo.value.name) == (_GROUP, _NAME)
-
-    def test_duplicate_error_carries_the_claiming_distributions_in_registration_order(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(monkeypatch, _duplicates())
-
-        with pytest.raises(DuplicateEntryPointError) as excinfo:
-            select_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-        assert excinfo.value.distributions == ("loom-engine-alpha", "loom-engine-beta")
-
-    def test_duplicate_error_names_a_distribution_less_entry_point_as_unknown(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        _install(
-            monkeypatch,
-            (
-                _FakeEntryPoint(_NAME, None, _Engine("alpha")),
-                _FakeEntryPoint(_NAME, "loom-engine-beta", _Engine("beta")),
-            ),
-        )
-
-        with pytest.raises(DuplicateEntryPointError) as excinfo:
-            select_entry_point(_GROUP, _NAME, on_duplicate="error")
-
-        assert excinfo.value.distributions == ("<unknown distribution>", "loom-engine-beta")
-
-
-class TestCheckApiVersion:
-    """Hosts that must construct the plugin first reuse the same handshake."""
-
-    REQUIREMENT = ApiVersionRequirement(
-        attribute="LOOM_AI_ENGINE_API",
-        supported=frozenset({1}),
-    )
-
-    def test_accepts_an_object_declaring_a_supported_version(self) -> None:
-        engine = _Engine("alpha")
-        engine.LOOM_AI_ENGINE_API = 1  # type: ignore[attr-defined]
-
-        assert check_api_version(engine, self.REQUIREMENT) is None
-
-    def test_rejects_an_object_declaring_an_unsupported_version(self) -> None:
-        engine = _Engine("alpha")
-        engine.LOOM_AI_ENGINE_API = 99  # type: ignore[attr-defined]
-
-        with pytest.raises(ApiVersionMismatchError):
-            check_api_version(engine, self.REQUIREMENT)
-
-    def test_mismatch_error_carries_the_declared_value(self) -> None:
-        engine = _Engine("alpha")
-        engine.LOOM_AI_ENGINE_API = 99  # type: ignore[attr-defined]
-
-        with pytest.raises(ApiVersionMismatchError) as excinfo:
-            check_api_version(engine, self.REQUIREMENT)
-
-        assert excinfo.value.declared == 99
-
-    def test_mismatch_error_carries_none_when_the_attribute_is_absent(self) -> None:
-        engine = _Engine("alpha")
-
-        with pytest.raises(ApiVersionMismatchError) as excinfo:
-            check_api_version(engine, self.REQUIREMENT)
-
-        assert excinfo.value.declared is None
-
-    def test_mismatch_error_carries_the_requirement_it_was_checked_against(self) -> None:
-        engine = _Engine("alpha")
-
-        with pytest.raises(ApiVersionMismatchError) as excinfo:
-            check_api_version(engine, self.REQUIREMENT)
-
-        assert excinfo.value.requirement is self.REQUIREMENT
-
 
 class TestReadOncePerGroup:
     def test_reads_the_installed_distributions_once_per_group(
@@ -572,12 +390,12 @@ class TestReadOncePerGroup:
 
         def counted() -> _FakeEntryPoints:
             reads.append("entry_points")
-            return _FakeEntryPoints((_FakeEntryPoint(_NAME, "loom-engine-alpha", _Engine("a")),))
+            return _FakeEntryPoints((_FakeEntryPoint(NAME, "loom-engine-alpha", _Engine("a")),))
 
         monkeypatch.setattr(entrypoints_module, "entry_points", counted)
 
         for _ in range(3):
-            load_entry_point(_GROUP, _NAME, on_duplicate="error")
+            load_entry_point(GROUP, NAME, on_duplicate="error")
         list_entry_points("loom.stores.plugins")
 
         assert len(reads) == 2
