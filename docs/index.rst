@@ -7,8 +7,8 @@ loom-kernel documentation
      <img src="_static/logo-transparent.png" alt="loom-kernel logo" />
    </div>
    <p align="center" style="margin:0.5rem 0 1.5rem;">
-     <a href="https://github.com/MassiveDataScope/loom-py/actions/workflows/ci-main.yml">
-       <img src="https://img.shields.io/github/actions/workflow/status/MassiveDataScope/loom-py/ci-main.yml?branch=master&label=ci" alt="CI" />
+     <a href="https://github.com/MassiveDataScope/loom-py/actions/workflows/ci-pr.yml">
+       <img src="https://img.shields.io/github/actions/workflow/status/MassiveDataScope/loom-py/ci-pr.yml?branch=master&label=ci" alt="CI" />
      </a>
      &nbsp;
      <a href="https://github.com/MassiveDataScope/loom-py/actions/workflows/docs.yml">

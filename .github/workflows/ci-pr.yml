@@ -1,14 +1,24 @@
 name: ci-pr
 
+# One CI for every change: the pull request, its entry in the merge queue, and
+# the push that lands it. The merge queue already tested the commit a push
+# lands; the push run gives Sonar, Codecov and Snyk their branch baseline.
+# Nothing here publishes: release.yml owns every upload.
 on:
   pull_request:
+    branches: ["master", "release/**"]
+  merge_group:
+  # Only master: a push to a release branch would make this a release workflow
+  # whose cached test jobs a pull request could poison; its pull requests
+  # already run everything here.
+  push:
     branches: ["master"]
 
-# Not applied to ci-main: a push to master must never cancel the run validating
-# the commit before it.
+# A pull request cancels its own older run. A merge queue entry and a push run
+# once per commit, so a push never cancels the run validating the commit before it.
 concurrency:
-  group: ci-pr-${{ github.head_ref }}
-  cancel-in-progress: true
+  group: ci-pr-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The Python whose results feed coverage, the report and Sonar. Every supported
 # version is tested; see the matrix of `tests-fast`.
@@ -16,8 +26,8 @@ env:
   PRIMARY_PYTHON: "3.12"
   HYPOTHESIS_PROFILE: ci
 
-# Read-only by default. Only `validate` comments on the PR and publishes the
-# prerelease to TestPyPI, so only it gets those permissions.
+# Read-only by default. Only `validate` comments on the PR, so only it can write
+# to pull requests.
 permissions:
   contents: read
 
@@ -222,7 +232,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write # the quality comment
-      id-token: write # trusted publishing of the prerelease to TestPyPI
     env:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -317,49 +326,17 @@ jobs:
           test-results-dir: "."
 
       - name: Publish PR quality comment
-        if: ${{ always() && steps.quality.outputs.report-file != '' }}
+        if: ${{ always() && github.event_name == 'pull_request' && steps.quality.outputs.report-file != '' }}
         uses: MassiveDataScope/loom-actions/actions/core/pr-comment-update@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           tags: "<!-- loom-quality-report -->"
           body-file: ${{ steps.quality.outputs.report-file }}
 
-      # A feat, fix, perf or refactor title ships a prerelease to TestPyPI; the
-      # release pull request and the other types (docs, chore, ci, test, build)
-      # do not. The title is what the squash commit and release-please read.
-      - name: Decide whether this pull request ships a prerelease
-        id: ships
-        shell: bash
-        env:
-          TITLE: ${{ github.event.pull_request.title }}
-          HEAD_REF: ${{ github.head_ref }}
-        run: |
-          set -euo pipefail
-          pattern='^(feat|fix|perf|refactor)(\([a-z0-9_,-]+\))?!?: '
-          deploy=false
-          if [[ "$HEAD_REF" != release-please--* && "$TITLE" =~ $pattern ]]; then
-            deploy=true
-          fi
-          echo "deploy=${deploy}" >> "$GITHUB_OUTPUT"
-
-      # hatch-vcs derives this from the tag and the distance from it, which is
-      # the version the prerelease will actually carry. The calculator cannot
-      # answer it any more: it reads project.version, which no longer exists.
-      - name: Resolve the prerelease version
-        id: prerelease
-        shell: bash
-        run: |
-          set -euo pipefail
-          version=$(uv run --frozen python -c \
-            "import importlib.metadata as m; print(m.version('loom-kernel'))")
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
-      # ships no wheel. The glob is '*/agent.yaml' because each corpus entry is a
-      # the validator exits 0 on an empty match — so the wrong glob is a step
-      # that passes without validating anything.
+      # The merge queue entry was reported as its pull request; only the pull
+      # request and the push report to Codecov, Sonar and Snyk.
       - name: Upload coverage to Codecov
-        if: ${{ always() && hashFiles('coverage.xml') != '' }}
+        if: ${{ always() && github.event_name != 'merge_group' && hashFiles('coverage.xml') != '' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         with:
           files: ./coverage.xml
@@ -367,14 +344,14 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Upload test results to Codecov
-        if: ${{ !cancelled() && hashFiles('junit.xml') != '' }}
+        if: ${{ !cancelled() && github.event_name != 'merge_group' && hashFiles('junit.xml') != '' }}
         uses: codecov/test-results-action@0fa95f0e1eeaafde2c782583b36b28ad0d8c77d3 # v1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       # Dependabot pull requests get no repository secrets, so they run without the scan.
       - name: Require SonarQube analysis configuration
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+        if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -391,7 +368,7 @@ jobs:
           fi
 
       - name: SonarQube scan
-        if: ${{ env.SONAR_TOKEN != '' && env.SONAR_HOST_URL != '' && env.SONAR_PROJECT_KEY != '' }}
+        if: ${{ github.event_name != 'merge_group' && env.SONAR_TOKEN != '' && env.SONAR_HOST_URL != '' && env.SONAR_PROJECT_KEY != '' }}
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         with:
           args: >
@@ -401,21 +378,31 @@ jobs:
           SONAR_HOST_URL: ${{ env.SONAR_HOST_URL }}
 
       - name: Setup Snyk CLI
-        if: ${{ env.SNYK_TOKEN != '' }}
+        if: ${{ github.event_name != 'merge_group' && env.SNYK_TOKEN != '' }}
         uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # master
 
+      # A pull request tests its dependencies; a push records the branch's in
+      # Snyk (monitor), which alerts on vulnerabilities published later.
       - name: Snyk dependency scan by scope (core/dev/extras)
         id: snyk
-        if: ${{ env.SNYK_TOKEN != '' }}
+        if: ${{ github.event_name != 'merge_group' && env.SNYK_TOKEN != '' }}
         continue-on-error: true
         shell: bash
         env:
           SNYK_TOKEN: ${{ env.SNYK_TOKEN }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
 
+          if [ "$EVENT" = push ]; then
+            snyk_run=(snyk monitor --target-reference="$GITHUB_REF_NAME")
+          else
+            snyk_run=(snyk test --severity-threshold=high)
+          fi
+
           MANIFEST_DIR="$RUNNER_TEMP/snyk-manifests"
           mkdir -p "$MANIFEST_DIR"
+          extras=(rest sqlalchemy config cache pyspark prometheus celery streaming lambda)
 
           # Two exports of the same locked resolution: Snyk reads the plain
           # manifest, pip installs the hashed twin so every downloaded artifact
@@ -429,7 +416,7 @@ jobs:
           uv export --frozen --only-group dev --no-emit-project \
             -o "$MANIFEST_DIR/hashed-dev.txt"
 
-          for extra in rest sqlalchemy config cache pyspark prometheus celery streaming; do
+          for extra in "${extras[@]}"; do
             uv export --frozen --no-default-groups --no-dev --extra "$extra" \
               --no-hashes --no-emit-project \
               -o "$MANIFEST_DIR/requirements-extra-${extra}.txt"
@@ -439,22 +426,22 @@ jobs:
           done
 
           python -m pip install --require-hashes -r "$MANIFEST_DIR/hashed-core.txt"
-          snyk test --severity-threshold=high \
+          "${snyk_run[@]}" \
             --skip-unresolved \
             --file="$MANIFEST_DIR/requirements-core.txt" \
             --package-manager=pip \
             --project-name="loom-py/core"
 
           python -m pip install --require-hashes -r "$MANIFEST_DIR/hashed-dev.txt"
-          snyk test --severity-threshold=high \
+          "${snyk_run[@]}" \
             --skip-unresolved \
             --file="$MANIFEST_DIR/requirements-dev.txt" \
             --package-manager=pip \
             --project-name="loom-py/dev"
 
-          for extra in rest sqlalchemy config cache pyspark prometheus celery streaming; do
+          for extra in "${extras[@]}"; do
             python -m pip install --require-hashes -r "$MANIFEST_DIR/hashed-extra-${extra}.txt"
-            snyk test --severity-threshold=high \
+            "${snyk_run[@]}" \
               --skip-unresolved \
               --file="$MANIFEST_DIR/requirements-extra-${extra}.txt" \
               --package-manager=pip \
@@ -462,7 +449,7 @@ jobs:
           done
 
       - name: Report the Snyk outcome
-        if: ${{ always() && env.SNYK_TOKEN != '' }}
+        if: ${{ always() && github.event_name != 'merge_group' && env.SNYK_TOKEN != '' }}
         env:
           OUTCOME: ${{ steps.snyk.outcome }}
         shell: bash
@@ -483,24 +470,6 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::warning title=Snyk scan did not complete::No dependency was scanned. This does NOT block the build. A 401 with SNYK-0005 means the SNYK_TOKEN is expired or unprovisioned; renew it in Snyk and update the repository secret."
           fi
-
-      # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
-      # ships no wheel.
-      - name: Build the prerelease distributions
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && steps.ships.outputs.deploy == 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          uv run --frozen --with "build==1.3.0" python -m build
-
-      # Trusted publishing: TestPyPI mints a token for this repository and this
-      # workflow, for this run. A fork gets no OIDC identity, so it cannot publish.
-      - name: Publish prerelease package to TestPyPI
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && steps.ships.outputs.deploy == 'true' }}
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
-        with:
-          repository-url: https://test.pypi.org/legacy/
-          skip-existing: true
 
       - name: Enforce quality gate
         if: ${{ always() }}
