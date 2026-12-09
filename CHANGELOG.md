@@ -26,7 +26,7 @@
   `import loom.rest.discovery` loads no web framework and no route compiler.
   **Migration:** import each name from the module that defines it, e.g.
   `from loom.rest.model import RestInterface`,
-  `from loom.rest.auth.abc import Authenticator`,
+  `from loom.http.auth.abc import Authenticator`,
   `from loom.rest.fastapi.auto import create_app`.
 - `single_store` and `loom.core.stores.uow.alone` are removed. Enter the unit of
   work by hand (`async with uow:`), or run a block as an invocation with
