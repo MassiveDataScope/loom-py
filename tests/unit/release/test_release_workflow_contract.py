@@ -53,14 +53,15 @@ def _pyproject() -> dict[str, Any]:
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
 
-def _title_check(title: str, tmp_path: Path) -> tuple[bool, str]:
-    """Runs the title step's own script, as the runner would, and returns (passed, output)."""
-    step = _step("ci-pr.yml", "pr-title", "title")
+def _run_step(
+    workflow: str, job: str, step_id: str, env: dict[str, str], tmp_path: Path
+) -> tuple[bool, str]:
+    """Runs a step's own script, as the runner would, and returns (passed, output)."""
+    step = _step(workflow, job, step_id)
     output = tmp_path / "github_output"
-    env = {**os.environ, **step["env"], "TITLE": title, "GITHUB_OUTPUT": str(output)}
     run = subprocess.run(
         ["bash", "-e", "-c", step["run"]],
-        env=env,
+        env={**os.environ, **step.get("env", {}), **env, "GITHUB_OUTPUT": str(output)},
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -68,6 +69,10 @@ def _title_check(title: str, tmp_path: Path) -> tuple[bool, str]:
     )
     written = output.read_text(encoding="utf-8") if output.exists() else ""
     return run.returncode == 0, run.stdout + written
+
+
+def _title_check(title: str, tmp_path: Path) -> tuple[bool, str]:
+    return _run_step("pr-title.yml", "pr-title", "title", {"TITLE": title}, tmp_path)
 
 
 def _title_pattern(workflow: str, job: str) -> re.Pattern[str]:
@@ -183,11 +188,27 @@ class TestTheTitleDecides:
         passed, output = _title_check(title, tmp_path)
         assert not passed, output
 
+    @pytest.mark.parametrize(("labels", "passes"), [("major docs", True), ("docs", False)])
+    def test_a_breaking_change_needs_the_major_label(
+        self, labels: str, passes: bool, tmp_path: Path
+    ) -> None:
+        passed, output = _run_step(
+            "pr-title.yml", "pr-title", "major", {"LABELS": labels}, tmp_path
+        )
+        assert passed is passes, output
+
     def test_a_breaking_change_must_update_the_upgrade_guide(self) -> None:
-        guide = _step("ci-pr.yml", "pr-title", "guide")
+        guide = _step("pr-title.yml", "pr-title", "guide")
         assert "docs/migration/" in guide["run"]
         assert guide["if"] == "steps.title.outputs.breaking == 'true'"
-        assert _job("ci-pr.yml", "pr-title")["permissions"] == {"pull-requests": "read"}
+        assert _job("pr-title.yml", "pr-title")["permissions"] == {
+            "contents": "read",
+            "pull-requests": "read",
+        }
+
+    def test_an_edited_title_or_label_is_checked_again(self) -> None:
+        types = _triggers("pr-title.yml")["pull_request"]["types"]
+        assert {"edited", "labeled", "unlabeled", "synchronize"} <= set(types)
 
     @pytest.mark.parametrize(
         ("title", "ships"),
@@ -200,9 +221,6 @@ class TestTheTitleDecides:
     )
     def test_the_title_type_decides_the_prerelease(self, title: str, ships: bool) -> None:
         assert bool(_title_pattern("ci-pr.yml", "validate").match(title)) is ships
-
-    def test_the_gate_requires_the_title_check(self) -> None:
-        assert "pr-title" in _job("ci-pr.yml", "gate")["needs"]
 
     def test_no_workflow_reads_the_branch_name_calculator(self) -> None:
         for workflow in WORKFLOWS.glob("*.yml"):
