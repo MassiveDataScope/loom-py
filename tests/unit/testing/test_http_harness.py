@@ -2,80 +2,36 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Iterator
 from typing import Any, Protocol, cast
-from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from loom.composition import Application, Project
-from loom.composition.recipe import Runtime
 from loom.core.command.base import Command
 from loom.core.environment import Environment
 from loom.core.errors import Conflict, NotFound
-from loom.core.job.job import Job
-from loom.core.job.service import JobService
 from loom.core.logger import LogIdentity, LogRuntime
 from loom.core.model import BaseModel, ColumnField
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository import CursorCodec, Readable
 from loom.core.stores.repository.query import PaginationMode, QuerySpec
+from loom.core.use_case.constants import CrudOp
 from loom.core.use_case.markers import Exists, Input
 from loom.core.use_case.use_case import UseCase
-from loom.rest.autocrud import CrudOp
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
 from loom.testing.http_harness import HttpTestHarness
 from loom.testing.in_memory import InMemoryRepository
 from loom.testing.overrides import Override
 from tests.helpers.jobs import JobActivity
-from tests.unit.testing._doubles import AcmeUserRecord, TakenEmailRepository
-
-# ---------------------------------------------------------------------------
-# Domain fixtures
-# ---------------------------------------------------------------------------
-
-
-class Product(BaseModel):
-    __tablename__ = "harness_products"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=64)
-
-
-class CreateProductCmd(Command, frozen=True):
-    name: str
-
-
-class GetProductUseCase(UseCase[Product, Product | None]):
-    async def execute(self, product_id: int) -> Product | None:
-        return await self.main_repo.get_by_id(product_id)
-
-
-class CreateProductUseCase(UseCase[Product, Product]):
-    async def execute(self, cmd: CreateProductCmd = Input()) -> Product:
-        return cast(Product, await self.main_repo.create(cmd))
-
-
-class DeleteProductUseCase(UseCase[Product, bool]):
-    async def execute(self, product_id: int) -> bool:
-        return await self.main_repo.delete(product_id)
-
-
-class ProductInterface(RestInterface[Product]):
-    prefix = "/products"
-    routes = (
-        RestRoute(use_case=GetProductUseCase, method="GET", path="/{product_id}"),
-        RestRoute(use_case=CreateProductUseCase, method="POST", path="/", status_code=201),
-    )
-
-
-# ---------------------------------------------------------------------------
-# Second domain for multi-interface tests
-# ---------------------------------------------------------------------------
+from tests.unit.testing._doubles import (
+    AcmeUserRecord,
+    BuiltHarness,
+    Product,
+    ProductInterface,
+    TakenEmailRepository,
+)
 
 
 class Tag(BaseModel):
@@ -92,18 +48,13 @@ class GetTagUseCase(UseCase[Tag, Tag | None]):
 
 class TagInterface(RestInterface[Tag]):
     prefix = "/tags"
-    routes = (RestRoute(use_case=GetTagUseCase, method="GET", path="/{tag_id}"),)
-
-
-# ---------------------------------------------------------------------------
-# GET — happy path via InMemoryRepository
-# ---------------------------------------------------------------------------
+    routes = (make(RestRoute, use_case=GetTagUseCase, method="GET", path="/{tag_id}"),)
 
 
 class TestGetWithInMemoryRepo:
     def test_returns_seeded_entity(self) -> None:
         repo: InMemoryRepository[Product] = InMemoryRepository(Product)
-        repo.seed(Product(id=1, name="Widget"))
+        repo.seed(make(Product, id=1, name="Widget"))
 
         harness = HttpTestHarness()
         harness.inject_repo(Product, repo)
@@ -127,7 +78,7 @@ class TestGetWithInMemoryRepo:
 
     def test_path_param_forwarded_correctly(self) -> None:
         repo: InMemoryRepository[Product] = InMemoryRepository(Product)
-        repo.seed(Product(id=42, name="FortyTwo"))
+        repo.seed(make(Product, id=42, name="FortyTwo"))
 
         harness = HttpTestHarness()
         harness.inject_repo(Product, repo)
@@ -135,11 +86,6 @@ class TestGetWithInMemoryRepo:
 
         resp = client.get("/products/42")
         assert resp.json()["id"] == 42
-
-
-# ---------------------------------------------------------------------------
-# POST — create via InMemoryRepository
-# ---------------------------------------------------------------------------
 
 
 class TestCreateWithInMemoryRepo:
@@ -171,19 +117,14 @@ class TestCreateWithInMemoryRepo:
         assert r1.json()["id"] != r2.json()["id"]
 
 
-# ---------------------------------------------------------------------------
-# Custom fake repo
-# ---------------------------------------------------------------------------
-
-
 class TestWithCustomFakeRepo:
     def test_custom_fake_is_used(self) -> None:
         class FakeProductRepo:
             async def get_by_id(self, obj_id: Any, profile: str = "default") -> Product | None:
-                return Product(id=int(obj_id), name="from-fake")
+                return make(Product, id=int(obj_id), name="from-fake")
 
             async def create(self, cmd: Any) -> Product:
-                return Product(id=99, name=cmd.name)
+                return make(Product, id=99, name=cmd.name)
 
             async def delete(self, obj_id: Any) -> bool:
                 return True
@@ -214,11 +155,6 @@ class TestGeneratedRouteWithCustomFakeRepo:
         assert client.get("/products/5").json() == {"id": 5, "name": "from-fake"}
 
 
-# ---------------------------------------------------------------------------
-# Error injection
-# ---------------------------------------------------------------------------
-
-
 class TestForceError:
     def test_not_found_maps_to_404(self) -> None:
         harness = HttpTestHarness()
@@ -240,7 +176,7 @@ class TestForceError:
 
     def test_unaffected_method_still_works(self) -> None:
         repo: InMemoryRepository[Product] = InMemoryRepository(Product)
-        repo.seed(Product(id=1, name="Widget"))
+        repo.seed(make(Product, id=1, name="Widget"))
 
         harness = HttpTestHarness()
         harness.inject_repo(Product, repo)
@@ -262,18 +198,13 @@ class TestSimulateSystemError:
         assert resp.status_code == 500
 
 
-# ---------------------------------------------------------------------------
-# Multiple interfaces
-# ---------------------------------------------------------------------------
-
-
 class TestMultipleInterfaces:
     def test_both_interfaces_work(self) -> None:
         product_repo: InMemoryRepository[Product] = InMemoryRepository(Product)
-        product_repo.seed(Product(id=1, name="Widget"))
+        product_repo.seed(make(Product, id=1, name="Widget"))
 
         tag_repo: InMemoryRepository[Tag] = InMemoryRepository(Tag)
-        tag_repo.seed(Tag(id=10, label="python"))
+        tag_repo.seed(make(Tag, id=10, label="python"))
 
         harness = HttpTestHarness()
         harness.inject_repo(Product, product_repo)
@@ -293,11 +224,6 @@ class TestMultipleInterfaces:
         assert client.get("/tags/99").json() is None
 
 
-# ---------------------------------------------------------------------------
-# FastAPI kwargs forwarded
-# ---------------------------------------------------------------------------
-
-
 class TestFastAPIKwargs:
     def test_title_forwarded(self) -> None:
         harness = HttpTestHarness()
@@ -310,11 +236,6 @@ class TestFastAPIKwargs:
         assert schema["info"]["title"] == "My Test API"
 
 
-# ---------------------------------------------------------------------------
-# config_interfaces and disable_routes forwarding (H7)
-# ---------------------------------------------------------------------------
-
-
 class ConfigStyleTagInterface(RestInterface[Tag]):
     """Stands in for an interface built by ``RestInterfaceConfig.build_interface``.
 
@@ -325,13 +246,13 @@ class ConfigStyleTagInterface(RestInterface[Tag]):
     """
 
     prefix = "/tags"
-    routes = (RestRoute(use_case=GetTagUseCase, method="GET", path="/{tag_id}"),)
+    routes = (make(RestRoute, use_case=GetTagUseCase, method="GET", path="/{tag_id}"),)
 
 
 class TestConfigInterfacesForwarding:
     def test_a_config_declared_interface_is_reachable(self) -> None:
         repo: InMemoryRepository[Tag] = InMemoryRepository(Tag)
-        repo.seed(Tag(id=1, label="python"))
+        repo.seed(make(Tag, id=1, label="python"))
 
         harness = HttpTestHarness()
         harness.inject_repo(Tag, repo)
@@ -343,9 +264,9 @@ class TestConfigInterfacesForwarding:
 
     def test_python_and_config_interfaces_coexist(self) -> None:
         product_repo: InMemoryRepository[Product] = InMemoryRepository(Product)
-        product_repo.seed(Product(id=1, name="Widget"))
+        product_repo.seed(make(Product, id=1, name="Widget"))
         tag_repo: InMemoryRepository[Tag] = InMemoryRepository(Tag)
-        tag_repo.seed(Tag(id=1, label="python"))
+        tag_repo.seed(make(Tag, id=1, label="python"))
 
         harness = HttpTestHarness()
         harness.inject_repo(Product, product_repo)
@@ -369,11 +290,6 @@ class TestDisableRoutesForwarding:
 
         assert client.get("/products/1").status_code == 404
         assert client.post("/products/", json={"name": "still-here"}).status_code == 201
-
-
-# ---------------------------------------------------------------------------
-# Capability keys — a fake is bound as a store binds its repository
-# ---------------------------------------------------------------------------
 
 
 class AcmeItem(BaseModel):
@@ -407,125 +323,64 @@ class GetAcmeItemUseCase(UseCase[AcmeItem, AcmeItem | None]):
 
 class AcmeItemInterface(RestInterface[AcmeItem]):
     prefix = "/items"
-    routes = (RestRoute(use_case=GetAcmeItemUseCase, method="GET", path="/{item_id}"),)
+    routes = (make(RestRoute, use_case=GetAcmeItemUseCase, method="GET", path="/{item_id}"),)
 
 
 class TestCapabilityKeys:
-    def test_the_fake_is_bound_under_its_standard_and_custom_capabilities(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        composed: list[Application] = []
-        compose = Project.compose
-
-        def captured(self: Project, adapter: Runtime[object], **kwargs: Any) -> Application:
-            composed.append(compose(self, adapter, **kwargs))
-            return composed[-1]
-
-        monkeypatch.setattr(Project, "compose", captured)
+    def test_the_fake_is_bound_under_its_standard_and_custom_capabilities(self) -> None:
         fake = AcmeItemFake()
         harness = HttpTestHarness()
         harness.inject_repo(AcmeItem, fake)
         harness.build_app(interfaces=[AcmeItemInterface])
+        application = harness.application
+        assert application is not None
 
-        container = composed[0].kernel.container
-        assert container.resolve(Readable[AcmeItem]) is fake
-        assert container.resolve(AcmeItemLookup) is fake
+        container = application.kernel.container
 
-
-@pytest.fixture(scope="module")
-def shared_override_harness() -> tuple[HttpTestHarness, Any, list[int]]:
-    baseline = InMemoryRepository(Product)
-    baseline.seed(Product(id=1, name="baseline"))
-    calls: list[int] = []
-    compose = Project.compose
-
-    def counted(project: Project, adapter: Runtime[object]) -> Application:
-        calls.append(1)
-        return compose(project, adapter)
-
-    harness = HttpTestHarness(overrides=[Override.repository(Product, baseline)])
-    with patch.object(Project, "compose", counted):
-        client = harness.build_app(interfaces=[ProductInterface])
-    yield harness, client, calls
-    client.close()
+        assert (container.resolve(Readable[AcmeItem]), container.resolve(AcmeItemLookup)) == (
+            fake,
+            fake,
+        )
 
 
 class TestHarnessOverride:
     def test_instance_override_restores_the_previous_value(self) -> None:
-        repository = InMemoryRepository(Product)
-        harness = HttpTestHarness(
-            overrides=[Override.repository(Product, repository), Override.instance(str, "baseline")]
-        )
-        client = harness.build_app(interfaces=[ProductInterface])
-        container = harness.application.kernel.container
-
-        assert container.resolve(str) == "baseline"
-        with harness.overriding(Override.instance(str, "temporary")):
-            assert container.resolve(str) == "temporary"
-        assert container.resolve(str) == "baseline"
-        client.close()
-
-    @pytest.mark.parametrize("name", ["first", "second", "third"])
-    def test_each_double_uses_one_composition_and_restores(
-        self, shared_override_harness: tuple[HttpTestHarness, Any, list[int]], name: str
-    ) -> None:
-        harness, client, calls = shared_override_harness
-        double = InMemoryRepository(Product)
-        double.seed(Product(id=1, name=name))
-
-        with harness.overriding(Override.repository(Product, double)):
-            assert client.get("/products/1").json()["name"] == name
-
-        assert client.get("/products/1").json()["name"] == "baseline"
-        assert len(calls) == 1
-
-
-class StockedJob(Job[None]):
-    """Records the product it was sent for after some I/O, and sends the next until two are."""
-
-    def __init__(self, jobs: JobService, activity: JobActivity) -> None:
-        self._jobs = jobs
-        self._activity = activity
-
-    async def execute(self, product_id: int) -> None:
-        await asyncio.sleep(0.01)
-        self._activity.record(f"stocked {product_id}")
-        if product_id == 1:
-            await self._jobs.dispatch_now(StockedJob, params={"product_id": 2})
-
-
-class RestockProductUseCase(UseCase[Product, bool]):
-    def __init__(self, jobs: JobService) -> None:
-        super().__init__()
-        self._jobs = jobs
-
-    async def execute(self, product_id: int) -> bool:
-        self._jobs.dispatch_after_commit(StockedJob, params={"product_id": product_id})
-        return True
-
-
-class RestockInterface(RestInterface[Product]):
-    prefix = "/restocks"
-    routes = (RestRoute(use_case=RestockProductUseCase, method="POST", path="/{product_id}"),)
-
-
-class TestHarnessJobs:
-    @pytest.fixture
-    def client(self, activity: JobActivity) -> Iterator[TestClient]:
         harness = HttpTestHarness(
             overrides=[
                 Override.repository(Product, InMemoryRepository(Product)),
-                Override.instance(JobActivity, activity),
+                Override.instance(str, "baseline"),
             ]
         )
-        client = harness.build_app(interfaces=[RestockInterface])
-        yield client
-        client.close()
+        with harness.build_app(interfaces=[ProductInterface]):
+            application = harness.application
+            assert application is not None
+            container = application.kernel.container
 
-    def test_a_request_returns_once_the_jobs_it_dispatched_and_theirs_have_run(
-        self, client: TestClient, activity: JobActivity
+            with harness.overriding(Override.instance(str, "temporary")):
+                overridden = container.resolve(str)
+
+            assert (overridden, container.resolve(str)) == ("temporary", "baseline")
+
+    @pytest.mark.parametrize("name", ["first", "second", "third"])
+    def test_each_double_uses_one_composition_and_restores(
+        self, override_harness: BuiltHarness, name: str
     ) -> None:
-        response = client.post("/restocks/1")
+        double = InMemoryRepository(Product)
+        double.seed(make(Product, id=1, name=name))
+
+        with override_harness.harness.overriding(Override.repository(Product, double)):
+            overridden = override_harness.client.get("/products/1").json()["name"]
+
+        restored = override_harness.client.get("/products/1").json()["name"]
+        same_composition = override_harness.harness.application is override_harness.composed
+        assert (overridden, restored, same_composition) == (name, "baseline", True)
+
+
+class TestHarnessJobs:
+    def test_a_request_returns_once_the_jobs_it_dispatched_and_theirs_have_run(
+        self, restock_client: TestClient, activity: JobActivity
+    ) -> None:
+        response = restock_client.post("/restocks/1")
 
         assert (response.status_code, activity.entries) == (200, ["stocked 1", "stocked 2"])
 

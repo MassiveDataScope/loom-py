@@ -132,11 +132,17 @@ class ExecuteSignature:
 
     @functools.cached_property
     def _hints(self) -> dict[str, Any]:
-        """Resolved annotations, or an empty mapping when resolution fails."""
+        """The resolved annotations of ``execute``.
+
+        Raises:
+            InterfaceCompilationError: An annotation names something that cannot be resolved.
+        """
         try:
             return typing.get_type_hints(self.use_case.execute)
-        except Exception:
-            return {}
+        except Exception as error:
+            raise InterfaceCompilationError(
+                f"{self.use_case.__qualname__}.execute annotations cannot be resolved"
+            ) from error
 
 
 @dataclass(frozen=True, slots=True)

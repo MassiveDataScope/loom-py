@@ -123,6 +123,12 @@ class ItemUseCase(UseCase[Any, dict[str, Any]]):
         return {"item_id": item_id}
 
 
+class OrderLineUseCase(UseCase[Any, dict[str, Any]]):
+    async def execute(self, order_id: str, line_id: str) -> dict[str, Any]:
+        await asyncio.sleep(0)
+        return {"order_id": order_id, "line_id": line_id}
+
+
 class IntItemUseCase(UseCase[Any, dict[str, Any]]):
     async def execute(self, item_id: int, **kwargs: Any) -> dict[str, Any]:
         await asyncio.sleep(0)
@@ -367,6 +373,18 @@ class TestMountInterfacesRouting:
         response = rest_client(interface).get("/items/42")
 
         assert (response.status_code, response.json()) == (200, {"item_id": "42"})
+
+    def test_every_path_placeholder_reaches_execute(
+        self, rest_client: RestClient, interface_for: InterfaceFor
+    ) -> None:
+        interface = interface_for(OrderLineUseCase, path="/{order_id}/lines/{line_id}")
+
+        response = rest_client(interface).get("/items/o-1/lines/l-2")
+
+        assert (response.status_code, response.json()) == (
+            200,
+            {"order_id": "o-1", "line_id": "l-2"},
+        )
 
     @pytest.mark.parametrize(
         "use_case",
@@ -726,13 +744,13 @@ class TestMountInterfacesFilters:
         response = entry_client(EntryFilterValuesUseCase).get(f"/entries/?{query}")
 
         detail = response.json()["detail"]
-        refusal = (response.status_code, detail["code"], detail["violations"][0]["field"])
-        assert (*refusal, len(detail["violations"]), "s3cr3t" in response.text) == (
-            *QUERY_VALIDATION,
-            field,
-            1,
-            False,
+        observed = (
+            response.status_code,
+            detail["code"],
+            [violation["field"] for violation in detail["violations"]],
+            "s3cr3t" in response.text,
         )
+        assert observed == (400, "query_validation", [field], False)
 
 
 class TestMountInterfacesOpenApi:

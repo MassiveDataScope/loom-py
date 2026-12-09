@@ -281,7 +281,7 @@ class _SchemaComponents:
                 return members[0]
             return {"anyOf": members}
 
-        raw = self._msgspec_schema(annotation) or self._pydantic_schema(annotation)
+        raw = self._rendered_schema(annotation)
         if raw is None:
             return None
         return self.register(raw)
@@ -299,16 +299,18 @@ class _SchemaComponents:
         return rewritten
 
     @staticmethod
-    def _msgspec_schema(annotation: Any) -> JsonSchema | None:
-        """The schema msgspec renders for *annotation*, or ``None`` when it cannot."""
-        try:
-            return msgspec.json.schema(annotation)
-        except (TypeError, ValueError):
-            return None
+    def _rendered_schema(annotation: Any) -> JsonSchema | None:
+        """The schema msgspec renders for *annotation*, else pydantic's, else ``None``.
 
-    @staticmethod
-    def _pydantic_schema(annotation: Any) -> JsonSchema | None:
-        """The schema pydantic renders for *annotation*, or ``None`` on any failure."""
+        msgspec renders ``Any`` as ``{}``, so an empty msgspec schema falls through
+        to pydantic too.
+        """
+        try:
+            rendered = msgspec.json.schema(annotation)
+        except (TypeError, ValueError):
+            rendered = None
+        if rendered:
+            return rendered
         try:
             return dict(pydantic_type(annotation).schema())
         except Exception:

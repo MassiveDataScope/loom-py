@@ -1,17 +1,23 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from enum import Enum
 
 import pytest
+from fastapi.testclient import TestClient
 
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWork
+from loom.testing import make
+from loom.testing.http_harness import HttpTestHarness
 from loom.testing.in_memory import InMemoryRepository
+from loom.testing.overrides import Override
+from tests.helpers.jobs import JobActivity
+from tests.unit.testing._doubles import BuiltHarness, Product, ProductInterface, RestockInterface
 
 CollectMutations = Callable[[], AbstractAsyncContextManager[InvocationScope]]
 
@@ -50,3 +56,26 @@ def collect_memory_mutations() -> CollectMutations:
             yield scope
 
     return collect
+
+
+@pytest.fixture(scope="module")
+def override_harness() -> Iterator[BuiltHarness]:
+    """One harness serving a seeded product, built once for the module."""
+    baseline = InMemoryRepository(Product)
+    baseline.seed(make(Product, id=1, name="baseline"))
+    harness = HttpTestHarness(overrides=[Override.repository(Product, baseline)])
+    with harness.build_app(interfaces=[ProductInterface]) as client:
+        yield BuiltHarness(harness=harness, client=client, composed=harness.application)
+
+
+@pytest.fixture
+def restock_client(activity: JobActivity) -> Iterator[TestClient]:
+    """A client of the restock route, its jobs recording into *activity*."""
+    harness = HttpTestHarness(
+        overrides=[
+            Override.repository(Product, InMemoryRepository(Product)),
+            Override.instance(JobActivity, activity),
+        ]
+    )
+    with harness.build_app(interfaces=[RestockInterface]) as client:
+        yield client

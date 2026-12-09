@@ -16,6 +16,7 @@ from loom.core.command import Command
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
 from tests.helpers.openapi import COMPONENT_REF, InterfaceDocument
 from tests.unit.http.fastapi.rest.doubles import InheritedMarkers, LateMarkers, OwnMarkers
 
@@ -101,9 +102,9 @@ class ReadPaymentModel(UseCase[Any, PaymentModel]):
 class MarkedCommands(RestInterface[Any]):
     prefix = "/commands"
     routes = (
-        RestRoute(use_case=SendOwnMarkers, method="POST", path="/own"),
-        RestRoute(use_case=SendInheritedMarkers, method="POST", path="/inherited"),
-        RestRoute(use_case=SendLateMarkers, method="POST", path="/late"),
+        make(RestRoute, use_case=SendOwnMarkers, method="POST", path="/own"),
+        make(RestRoute, use_case=SendInheritedMarkers, method="POST", path="/inherited"),
+        make(RestRoute, use_case=SendLateMarkers, method="POST", path="/late"),
     )
 
 
@@ -115,9 +116,9 @@ class FooCommands(RestInterface[Any]):
 class Payments(RestInterface[Any]):
     prefix = "/payments"
     routes = (
-        RestRoute(use_case=PayOrderUseCase, method="POST", path="/"),
-        RestRoute(use_case=ReadPayment, method="GET", path="/{payment_id}"),
-        RestRoute(use_case=ReadPaymentModel, method="GET", path="/{payment_id}/model"),
+        make(RestRoute, use_case=PayOrderUseCase, method="POST", path="/"),
+        make(RestRoute, use_case=ReadPayment, method="GET", path="/{payment_id}"),
+        make(RestRoute, use_case=ReadPaymentModel, method="GET", path="/{payment_id}/model"),
     )
 
 

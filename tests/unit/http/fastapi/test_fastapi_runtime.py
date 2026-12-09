@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any, cast
 
 import pytest
@@ -104,13 +103,12 @@ class TestCompiledApi:
         ids=["routes-missing", "interfaces-keyword"],
     )
     def test_routes_are_the_one_way_to_name_the_interfaces_to_compile(
-        self, build_kernel: BuildKernel, arguments: dict[str, object], match: str
+        self, build_kernel: BuildKernel, arguments: dict[str, Any], match: str
     ) -> None:
         kernel = build_kernel(AcmePingUseCase)
-        compile_routes = cast(Callable[..., CompiledApi], CompiledApi.from_kernel)
 
         with pytest.raises(TypeError, match=match):
-            compile_routes(kernel, **arguments)
+            CompiledApi.from_kernel(kernel, **arguments)
 
     def test_invalid_route_sources_report_a_rest_compilation_error(
         self, build_kernel: BuildKernel

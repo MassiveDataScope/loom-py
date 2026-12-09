@@ -307,14 +307,14 @@ class RouteBinding:
                 profiles=frozenset(compiled_route.effective_allowed_profiles),
                 decoder=_QueryDecoder(loom_type(query_binding.query_type)),
             )
-        query_param_name = None
-        hints = typing.get_type_hints(uc_type.execute)
-        for name, parameter in execute_parameters.items():
-            if name != "self" and Annotation(hints.get(name, parameter.annotation)).admits(
-                QuerySpec
-            ):
-                query_param_name = name
-                break
+        query_param_name = next(
+            (
+                name
+                for name, annotation in compiled_route.signature.param_types
+                if Annotation(annotation).admits(QuerySpec)
+            ),
+            None,
+        )
         return cls(
             compiled_route=compiled_route,
             use_case_type=uc_type,

@@ -92,17 +92,13 @@ class TestCompiledUseCaseSignature:
             "sortable=ALL to open every column on purpose."
         )
 
-    def test_unresolved_reference_preserves_raw_parameters(
+    def test_an_unresolvable_annotation_is_refused_at_compile(
         self, compile_route: CompileRoute
     ) -> None:
-        route = compile_route(GetParcelByReference)
+        with pytest.raises(InterfaceCompilationError) as error:
+            compile_route(GetParcelByReference)
 
-        assert route.signature.param_types == (("reference", "UUID"), ("weight", "int"))
-
-    def test_unresolved_reference_defaults_result_to_any(self, compile_route: CompileRoute) -> None:
-        route = compile_route(GetParcelByReference)
-
-        assert route.result_type is Any
+        assert str(error.value) == "GetParcelByReference.execute annotations cannot be resolved"
 
     def test_a_created_result_keeps_every_other_member(self, compile_route: CompileRoute) -> None:
         route = compile_route(PutParcel)
