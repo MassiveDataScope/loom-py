@@ -247,6 +247,13 @@ class TestOneCiForEveryChange:
 
     def test_it_is_the_only_test_workflow(self) -> None:
         assert not (WORKFLOWS / "ci-main.yml").exists()
+        assert not (WORKFLOWS / "ty.yml").exists()
+
+    def test_ty_blocks_a_new_diagnostic_against_its_baseline(self) -> None:
+        baseline = _pyproject()["tool"]["ty"]["baseline"]
+        assert json.loads((ROOT / baseline).read_text(encoding="utf-8"))["files"]
+        assert "ty" in _job("ci-pr.yml", "gate")["needs"]
+        assert "continue-on-error" not in _job("ci-pr.yml", "ty")
 
     def test_the_title_check_skips_the_merge_queue_and_release_please(self) -> None:
         assert "merge_group" in _triggers("pr-title.yml")
