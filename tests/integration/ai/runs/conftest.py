@@ -10,9 +10,9 @@ import pytest
 from fastapi import FastAPI
 
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
-from loom.ai.fastapi.endpoints import mount_agent_endpoints
 from loom.core.di import LoomContainer
 from loom.core.observability.observability import Observability
+from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
 from tests.integration.ai.conftest import (
     CountingEngineProvider,
     RecordingMcpSession,

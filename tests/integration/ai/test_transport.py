@@ -13,14 +13,14 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-import loom.ai.a2a._handlers as a2a_handlers
-import loom.ai.a2a.server as a2a_server
-import loom.ai.fastapi.endpoints as endpoints_module
-import loom.ai.fastapi.streaming as streaming_module
+import loom.http.fastapi.a2a.handlers as a2a_handlers
+import loom.http.fastapi.a2a.server as a2a_server
+import loom.http.fastapi.agents.endpoints as endpoints_module
+import loom.http.fastapi.agents.streaming as streaming_module
 from loom.ai.abc import AgentEvent, TextDeltaEvent
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
-from loom.ai.fastapi.streaming import stream_sse
 from loom.ai.transport import failure_event, with_heartbeats
+from loom.http.fastapi.agents.streaming import stream_sse
 
 
 class TimeoutWithContext(AgentRunError):
@@ -109,7 +109,7 @@ class TestSingleOwnership:
 
     def test_the_a2a_server_does_not_import_the_http_surfaces_private_names(self) -> None:
         """A leading underscore is a boundary; the A2A module must not cross it."""
-        assert "from loom.ai.fastapi.endpoints import" not in _a2a_transport_source()
+        assert "from loom.http.fastapi.agents.endpoints import" not in _a2a_transport_source()
 
     def test_both_transports_use_the_same_race_when_they_beat(self) -> None:
         """One heartbeat generator, not a copy per surface."""

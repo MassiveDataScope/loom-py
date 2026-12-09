@@ -71,7 +71,7 @@ observability:
 
 ```python
 # main.py
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app("config/api.yaml")
 ```
@@ -420,7 +420,7 @@ observability:
 
 ```python
 # main.py — 3 lines
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app("config/api.yaml")
 ```
@@ -529,7 +529,7 @@ sql:
 ```
 
 ```python
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app("config/api.yaml")
 ```
@@ -544,7 +544,7 @@ to install, `loom-kernel[aws]`.
 with a `name` and a `resolve(key) -> object` works:
 
 ```python
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 
 class VaultResolver:
@@ -574,7 +574,7 @@ from typing import Protocol
 from loom.core.di import Installer
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 
 class Clock(Protocol):

@@ -499,7 +499,7 @@ ignore_missing_imports = true
 follow_imports = "skip"
 
 # 'fasta2a' ships no py.typed marker, but its 'schema' module is the A2A wire
-# contract used by 'loom.ai.a2a.server': following it keeps those TypedDicts
+# contract used by 'loom.http.fastapi.a2a.server': following it keeps those TypedDicts
 # type-checked instead of degrading them to Any.
 [[tool.mypy.overrides]]
 module = [

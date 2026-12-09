@@ -27,7 +27,7 @@ from loom.http.asgi import TraceIdMiddleware
 from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from tests.unit.rest._fixture_app import write_project
 
 _SUBJECT_HEADER = "x-subject"

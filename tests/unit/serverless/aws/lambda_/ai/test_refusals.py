@@ -23,7 +23,7 @@ from loom.core.config import ConfigContext
 from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.job.job import Job
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime, LambdaUnservedConfigError
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.serverless.event import ServerlessEvent, ServerlessKey

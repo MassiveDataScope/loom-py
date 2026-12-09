@@ -39,9 +39,9 @@ sit outside `ErrorCode` (`core/errors/codes.py:20-38`):
 - `boundary_type_unsupported` (`_loom_type.py:116`);
 - `job_timeout` (`handle.py:28`);
 - `job_failed` (`handle.py:52`);
-- `payload_too_large` (`rest/_body.py:30`, `rest/fastapi/sql.py:149`).
+- `payload_too_large` (`rest/_body.py:30`, `http/fastapi/sql/endpoints.py:149`).
 
-`_code_for` derives codes from reason phrases (`rest/fastapi/_errors.py:86-91`).
+`_code_for` derives codes from reason phrases (`http/fastapi/error_handlers.py:86-91`).
 Those phrases differ by interpreter: 413 gives `request_entity_too_large` on
 3.11 and `content_too_large` on 3.13; 422 gives `unprocessable_entity` and
 `unprocessable_content`.
@@ -59,12 +59,12 @@ and the router answers them with 500 (`rest/fastapi/router_runtime.py:486-499`;
 - `query_validation`, from a declared query on 2.21.0.
 
 FastAPI's validation of path and query values answers 422
-(`rest/fastapi/_errors.py:45-59`). The owner's decision is 400.
+(`http/fastapi/error_handlers.py:45-59`). The owner's decision is 400.
 
 **Mapping.** REST builds error bodies in seven places:
 
 - `http/errors.py:93-139`;
-- `rest/fastapi/_errors.py:45-91`;
+- `http/fastapi/error_handlers.py:45-91`;
 - `router_runtime.py:101-110` (500);
 - `sql.py:143-153` (413) and `sql.py:202-211` (500);
 - `rest/_body.py:57-63`, `:164-171` (413);
@@ -79,7 +79,7 @@ and constraint and column names (`integrity.py:59-71`, `:103-122`; #354).
 Celery retries `DomainError`s (`celery/runner.py:220-227`; #355), against
 `core/errors/base.py`.
 
-AI has its own table (`ai/fastapi/endpoints.py:74-98`). `TransportError`,
+AI has its own table (`http/fastapi/agents/endpoints.py:74-98`). `TransportError`,
 however, takes literal statuses and raw codes at each raise site
 (`ai/transport.py:96-99`, `:165`; `endpoints.py:189-204`, `:243-270`). A
 provider's 401 or 403 becomes `UNAUTHORIZED` and then 403
@@ -210,7 +210,7 @@ Compile and startup errors do not move.
 | Transport | The one place |
 |---|---|
 | REST | `HttpErrorMapper`, `http/errors.py` |
-| AI | `_STATUS_BY_CODE`, `ai/fastapi/endpoints.py` |
+| AI | `_STATUS_BY_CODE`, `http/fastapi/agents/endpoints.py` |
 | Jobs | `JobRunner._decide`, `core/job/runner.py` |
 
 Nothing else builds an error status or an error body.
@@ -278,7 +278,7 @@ R2 and R4-REST wait for the R2 rebases.
 | R1 | `code=` keywords of `__init__` calls inside error classes in `src/loom` | the value is not `<Catalogue>ErrorCode.<MEMBER>` and not the `code` parameter the class received |
 | R2 | class bases | a class other than `DomainError`/`SystemError` names `CodedError` as a base; any call to `CodedError(` or `DomainError(`; a class whose name ends in `CompilationError`, `ConfigError` or is `BootstrapError` names a `CodedError` family base |
 | R3 | classes whose bases name anything in `loom.core.errors.__all__` | the defining module is not under `loom/core/errors/` and is not a module named `errors.py`/`_errors.py` |
-| R4-REST (pending) | `src/loom/rest` | `HTTPException(` or a response built with a status of 400 or more, outside `http/errors.py`. Two exceptions are named in the test because they are not error mapping: the readiness 503 (`rest/fastapi/health.py:117`) and the metrics trailing-slash 404 (`rest/fastapi/auto.py:1435`) |
+| R4-REST (pending) | `src/loom/rest` | `HTTPException(` or a response built with a status of 400 or more, outside `http/errors.py`. Two exceptions are named in the test because they are not error mapping: the readiness 503 (`http/fastapi/health.py:117`) and the metrics trailing-slash 404 (`http/fastapi/app.py:1435`) |
 | R5 | `src/loom/core` | an import of `http`, `fastapi` or `starlette` |
 
 R1 is checked by this test because mypy runs only in pre-commit, not in CI,
@@ -720,7 +720,7 @@ What the hotfix did where this ADR left a choice, and what it found:
 4. **The ETL historify checks sharing `INVALID_TARGET_TYPE`.** Decided: each
    gets its own code in the 2.x hotfix.
 
-> Renamed in 12.0.0: modules rest/fastapi/router_runtime.py → rest/fastapi/router.py, ai/runtime/ → ai/execution/, etl/backends/ → etl/engines/.
+> Renamed in 12.0.0: modules rest/fastapi/router_runtime.py → http/fastapi/rest/router.py, ai/runtime/ → ai/execution/, etl/backends/ → etl/engines/.
 
 
 ## Amendment (spec 022): the marker base

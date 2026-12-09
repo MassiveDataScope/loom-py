@@ -22,7 +22,7 @@ from typing import Any
 
 import yaml
 
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 SENTINEL = "NO_MARKER_APP_OK"
 

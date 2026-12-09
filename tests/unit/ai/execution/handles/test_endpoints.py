@@ -10,7 +10,15 @@ import pytest
 from tests.helpers.source_tree import SRC, parsed
 
 _ENDPOINTS = tuple(
-    sorted((*(SRC / "ai" / "fastapi").glob("*.py"), *(SRC / "ai" / "a2a").glob("*.py")))
+    sorted(
+        path
+        for folder in (
+            SRC / "http" / "fastapi" / "agents",
+            SRC / "http" / "fastapi" / "a2a",
+            SRC / "ai" / "a2a",
+        )
+        for path in folder.glob("*.py")
+    )
 )
 _OPENERS = frozenset({"ExecutionScope", "entered"})
 
@@ -28,14 +36,18 @@ def _openers_called(tree: ast.AST) -> list[str]:
 
 
 class TestEndpointModules:
-    @pytest.mark.parametrize("module", _ENDPOINTS, ids=[path.stem for path in _ENDPOINTS])
+    @pytest.mark.parametrize(
+        "module",
+        _ENDPOINTS,
+        ids=[str(path.relative_to(SRC).with_suffix("")) for path in _ENDPOINTS],
+    )
     def test_open_no_execution(self, module: Path) -> None:
         assert _openers_called(parsed(module)) == []
 
     def test_the_check_reads_every_endpoint_module(self) -> None:
         stems = {path.stem for path in _ENDPOINTS}
 
-        assert {"endpoints", "streaming", "_handlers", "server"} <= stems
+        assert {"endpoints", "streaming", "handlers", "server"} <= stems
 
     @pytest.mark.parametrize(
         "source",

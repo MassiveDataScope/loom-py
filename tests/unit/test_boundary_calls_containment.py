@@ -28,7 +28,7 @@ _TARGETS = frozenset(
 )
 
 _ALLOWED: dict[tuple[str, str], int] = {
-    ("ai/a2a/_rpc.py", "msgspec.json.Decoder"): 1,
+    ("http/fastapi/a2a/rpc.py", "msgspec.json.Decoder"): 1,
     ("ai/abc.py", "msgspec.json.decode"): 1,
     ("ai/compiler/_fingerprint.py", "msgspec.json.encode"): 1,
     ("ai/declarative/_envelope.py", "msgspec.json.decode"): 1,
@@ -36,8 +36,8 @@ _ALLOWED: dict[tuple[str, str], int] = {
     ("ai/describe.py", "msgspec.to_builtins"): 1,
     ("ai/engines/pydantic_ai/_events.py", "msgspec.json.decode"): 1,
     ("ai/engines/pydantic_ai/_returns.py", "msgspec.json.encode"): 1,
-    ("ai/fastapi/endpoints.py", "msgspec.json.Decoder"): 1,
-    ("ai/fastapi/response.py", "msgspec.json.Encoder"): 1,
+    ("http/fastapi/agents/endpoints.py", "msgspec.json.Decoder"): 1,
+    ("http/fastapi/agents/response.py", "msgspec.json.Encoder"): 1,
     ("ai/remote_auth.py", "msgspec.convert"): 1,
     ("ai/execution/_grants.py", "msgspec.json.encode"): 1,
     # Path parameters validated as FastAPI validates them, so the 422 is identical.
@@ -48,10 +48,10 @@ _ALLOWED: dict[tuple[str, str], int] = {
     ("core/cache/repository.py", "msgspec.convert"): 1,
     ("core/cache/result_codec.py", "msgspec.to_builtins"): 1,
     ("http/asgi.py", "msgspec.json.encode"): 1,
-    ("rest/fastapi/response.py", "msgspec.json.encode"): 1,
-    ("rest/fastapi/router.py", "msgspec.json.decode"): 1,
-    ("rest/fastapi/sql.py", "msgspec.json.Decoder"): 1,
-    ("rest/fastapi/sql.py", "msgspec.json.Encoder"): 1,
+    ("http/fastapi/response.py", "msgspec.json.encode"): 1,
+    ("http/fastapi/rest/router.py", "msgspec.json.decode"): 1,
+    ("http/fastapi/sql/endpoints.py", "msgspec.json.Decoder"): 1,
+    ("http/fastapi/sql/endpoints.py", "msgspec.json.Encoder"): 1,
     ("serverless/aws/lambda_/manifest.py", "msgspec.to_builtins"): 2,
 }
 

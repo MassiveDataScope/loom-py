@@ -71,7 +71,7 @@ def fastapi(
     composition: Composition, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> LoomContainer:
     pytest.importorskip("fastapi")
-    from loom.rest.fastapi.runtime import FastAPIRuntime
+    from loom.http.fastapi.runtime import FastAPIRuntime
 
     return _composed(composition, {}, None, FastAPIRuntime(), tmp_path, monkeypatch)
 

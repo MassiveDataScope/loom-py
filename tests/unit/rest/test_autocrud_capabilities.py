@@ -22,16 +22,16 @@ from loom.core.stores.repository import Listable
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
+from loom.http.fastapi.app import create_app
+from loom.http.fastapi.error_handlers import register_error_handlers
+from loom.http.fastapi.rest.router import FastAPIRouter
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.fastapi._errors import register_error_handlers
-from loom.rest.fastapi.auto import create_app
-from loom.rest.fastapi.router import FastAPIRouter
-from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
+from tests.helpers.compiled_routes import SelectRoutes
 from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
 from tests.unit.rest._fixture_app import write_project
-from tests.unit.rest.doubles import SelectRoutes
 
 if TYPE_CHECKING:
     from tests.unit.rest.conftest import ComposeRest, InstallCapabilityDiscovery, RestrictedRecord

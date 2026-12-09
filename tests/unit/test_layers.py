@@ -29,6 +29,37 @@ _HTTP_FRAMEWORK_FREE = sorted(
 )
 """Every ``loom.http`` module and package outside ``fastapi/``, named from the files."""
 
+_FASTAPI = _SRC / "loom" / "http" / "fastapi"
+
+_FASTAPI_ROOT = sorted(entry.stem for entry in _FASTAPI.glob("*.py") if entry.name != "__init__.py")
+"""Every shared module at the ``loom.http.fastapi`` root, named from the files."""
+
+_FASTAPI_ROOT_EDGES: dict[str, tuple[str, ...]] = {
+    "runtime": (
+        "loom.http.fastapi.agents.publication",
+        "loom.http.fastapi.auth.exclusions",
+        "loom.http.fastapi.auth.wiring",
+        "loom.http.fastapi.rest.router",
+        "loom.http.fastapi.sql.endpoints",
+        "loom.http.fastapi.sql.exposure",
+    ),
+}
+"""The surface modules a root module may import: only the runtime mounts surfaces."""
+
+_FASTAPI_FOLDER_EDGES: dict[str, tuple[str, ...]] = {
+    "auth": (),
+    "rest": ("loom.http.fastapi.response",),
+    "sql": ("loom.http.fastapi.response", "loom.http.fastapi.auth.wiring"),
+    "agents": (
+        "loom.http.fastapi.response",
+        "loom.http.fastapi.auth.wiring",
+        "loom.http.fastapi.a2a.server",
+    ),
+    "a2a": ("loom.http.fastapi.agents.response",),
+}
+"""What each ``loom.http.fastapi`` folder may import from the rest of the adapter."""
+
+
 # layer → (packages it must not import at run time, modules allowed inside them).
 _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # The core composes nothing: the composition root, transports, store and connection adapters sit
@@ -76,11 +107,19 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "loom.etl.engines.spark": (("polars",), ()),
     # No transport but the JobService adapter and the ones app.entry selects, lazily.
     "loom.composition": (
-        ("fastapi", "starlette", "celery", "loom.rest", "loom.celery", "loom.serverless"),
+        (
+            "fastapi",
+            "starlette",
+            "celery",
+            "loom.http",
+            "loom.rest",
+            "loom.celery",
+            "loom.serverless",
+        ),
         (
             "loom.celery.service",
             "loom.celery.config",
-            "loom.rest.fastapi.runtime",
+            "loom.http.fastapi.runtime",
             "loom.serverless.aws.lambda_.handler",
         ),
     ),
@@ -124,6 +163,33 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             (),
         ),
     ),
+    # The adapter root shares pieces; only the runtime reaches into the surfaces it mounts.
+    **{
+        f"loom.http.fastapi.{module}": (
+            (*(f"loom.http.fastapi.{folder}" for folder in _FASTAPI_FOLDER_EDGES), "fasta2a"),
+            _FASTAPI_ROOT_EDGES.get(module, ()),
+        )
+        for module in _FASTAPI_ROOT
+    },
+    # Each adapter folder imports the others only through today's edges; only a2a loads fasta2a.
+    **{
+        f"loom.http.fastapi.{folder}": (
+            ("loom.http.fastapi", *(() if folder == "a2a" else ("fasta2a",))),
+            (f"loom.http.fastapi.{folder}", *edges),
+        )
+        for folder, edges in _FASTAPI_FOLDER_EDGES.items()
+    },
+    # The agent run endpoints know nothing of A2A; only the publication mounts it, lazily.
+    **dict.fromkeys(
+        (
+            "loom.http.fastapi.agents.endpoints",
+            "loom.http.fastapi.agents.response",
+            "loom.http.fastapi.agents.streaming",
+        ),
+        (("loom.http.fastapi.a2a",), ()),
+    ),
+    # The agent pillar is served by the adapter, never the other way round.
+    "loom.ai": (("loom.rest", "loom.http.fastapi", "fasta2a"), ()),
     # A job transport raises its own errors; the composition root maps them.
     "loom.jobs": (("loom.composition",), ()),
 }
@@ -207,6 +273,27 @@ def test_the_check_sees_function_local_and_relative_imports() -> None:
         "loom",
         "loom.composition",
     }
+
+
+class TestFrameworkImporters:
+    def test_outside_the_fastapi_adapter_only_the_named_modules_import_fastapi_or_starlette(
+        self,
+    ) -> None:
+        importers = []
+        for path in source_files():
+            module, package = _module_of(path)
+            imported = imported_modules(parsed(path), package=package)
+            if not _within(module, "loom.http.fastapi") and any(
+                _within(name, framework)
+                for name in imported
+                for framework in ("fastapi", "starlette")
+            ):
+                importers.append(module)
+
+        assert importers == [
+            "loom.serverless.aws.lambda_.triggers.http",
+            "loom.testing.http_harness",
+        ]
 
 
 _NAMED_TRANSPORTS = ("loom.http", "loom.rest", "loom.serverless")

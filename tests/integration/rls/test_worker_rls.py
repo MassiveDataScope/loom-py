@@ -26,7 +26,7 @@ from loom.core.environment import Environment
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.identity.wire import Delegation
 from loom.core.job.envelope import JobEnvelope
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.stores.sqlalchemy.rls import register_scope_source
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
 from tests.helpers.celery import WorkerDouble, isolated_signals

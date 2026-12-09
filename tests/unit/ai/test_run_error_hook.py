@@ -44,7 +44,7 @@ class TestHookFailed:
         assert str(error) == "the output hook failed"
 
     def test_hook_failed_has_an_explicit_http_status_mapping(self) -> None:
-        from loom.ai.fastapi.endpoints import _STATUS_BY_CODE
+        from loom.http.fastapi.agents.endpoints import _STATUS_BY_CODE
 
         assert _STATUS_BY_CODE[AgentRunErrorCode.HOOK_FAILED] == 500
 
@@ -58,7 +58,7 @@ class TestConversationLoadFailed:
         assert is_retriable(code) is False
 
     def test_conversation_load_failed_has_an_explicit_http_status_mapping(self) -> None:
-        from loom.ai.fastapi.endpoints import _STATUS_BY_CODE
+        from loom.http.fastapi.agents.endpoints import _STATUS_BY_CODE
 
         assert _STATUS_BY_CODE[AgentRunErrorCode.CONVERSATION_LOAD_FAILED] == 500
 
@@ -79,7 +79,7 @@ class TestConversationLoadTimeout:
         assert is_retriable(code) is True
 
     def test_conversation_load_timeout_has_an_explicit_http_status_mapping(self) -> None:
-        from loom.ai.fastapi.endpoints import _STATUS_BY_CODE
+        from loom.http.fastapi.agents.endpoints import _STATUS_BY_CODE
 
         assert _STATUS_BY_CODE[AgentRunErrorCode.CONVERSATION_LOAD_TIMEOUT] == 504
 

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from loom.core.config import ConfigError
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.unit._resolver_stubs import MappingResolver
 from tests.unit.rest._fixture_app import write_project

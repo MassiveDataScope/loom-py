@@ -1,6 +1,6 @@
 """Integration suite for ``app.rest.interfaces`` (spec 014, T501-T504).
 
-Drives :func:`loom.rest.fastapi.auto.create_app` over a real, temporary
+Drives :func:`loom.http.fastapi.app.create_app` over a real, temporary
 project. One class per property under test, following the AI integration
 suite's layout.
 
@@ -21,9 +21,9 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from loom.core.identity import Identity, reset_identity, set_identity
+from loom.http.fastapi.app import create_app
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.config import RestInterfaceConfigError
-from loom.rest.fastapi.auto import create_app
 from loom.rest.selection import InterfaceCompilationError
 
 from .conftest import module_name, write_project

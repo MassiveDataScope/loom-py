@@ -1,6 +1,6 @@
 """An agents-only application serves a use case with no persistence (AC4).
 
-Drives the real :func:`loom.rest.fastapi.auto.create_app` over a package that
+Drives the real :func:`loom.http.fastapi.app.create_app` over a package that
 declares one keyed use case and one agent — no models, no interfaces, no
 ``stores`` section but ``stores.default.backend: none``. The engine provider is
 defined here and does what a real engine does with a ``usecase`` grant: it
@@ -39,7 +39,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.plugins import entrypoints as entrypoints_module
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from tests.helpers.composition import coordinator_of
 from tests.integration.ai._agents_only_pkg import PINGS, PingUseCase
 from tests.integration.ai._entrypoints import fake_entry_points

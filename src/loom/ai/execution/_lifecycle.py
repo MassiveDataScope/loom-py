@@ -895,7 +895,7 @@ class AgentHost:
     def state_shape(self, name: str) -> StateShape | None:
         """Return one agent's declared state shape.
 
-        Read by :func:`~loom.ai.fastapi.endpoints._decode_state` to parse a
+        Read by :func:`~loom.http.fastapi.agents.endpoints._decode_state` to parse a
         request's raw ``state`` bytes against the artefact's own shape, and available
         before this host is entered — a compiled plan already carries its shape,
         unlike a grant, which is resolved only once the host opens its clients.

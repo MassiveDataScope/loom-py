@@ -30,10 +30,10 @@ from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.event import HttpEvent
+from loom.http.fastapi.agents.publication import _bind_agent_surfaces
+from loom.http.fastapi.app import create_app
+from loom.http.fastapi.auth.wiring import _AuthWiring, _require_deployed_jwt_claims
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
-from loom.rest.fastapi._auto_ai import _bind_agent_surfaces
-from loom.rest.fastapi._auto_auth import _AuthWiring, _require_deployed_jwt_claims
-from loom.rest.fastapi.auto import create_app
 from loom.testing import jwt_test_auth
 from tests.unit.rest._fixture_app import write_project
 from tests.unit.rest.test_deploy_checks import _signed_cursors

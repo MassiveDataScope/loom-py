@@ -27,7 +27,7 @@ from loom.composition import Application, Project
 from loom.core.errors import NestedElevation, NestedIdentityMismatch, UndeclaredStoreWrite
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.use_case.invoker import AppInvoker
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from tests.integration.agnosticism import notes
 from tests.integration.rls.apps.nested_identity import (
     ANA,

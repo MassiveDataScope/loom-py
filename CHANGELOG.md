@@ -2,6 +2,38 @@
 
 ## 💥 Breaking
 
+- **http:** The FastAPI adapter for REST, SQL, agents and A2A moves to
+  `loom.http.fastapi`, one folder per surface. Behaviour, responses, log event
+  values and config keys are unchanged. `loom.rest.fastapi` and `loom.ai.fastapi`
+  are gone, `loom.ai.fastapi` re-exports included.
+  **Migration:** change the import paths:
+  - `loom.rest.fastapi.auto` → `loom.http.fastapi.app` (`create_app`,
+    `describe_fastapi_app`);
+  - `loom.rest.fastapi.app.CompiledApi` → `loom.http.fastapi.runtime.CompiledApi`;
+  - `loom.rest.fastapi.runtime` → `loom.http.fastapi.runtime`;
+  - `loom.rest.fastapi.response` → `loom.http.fastapi.response`;
+  - `loom.rest.fastapi._errors` → `loom.http.fastapi.error_handlers`;
+  - `loom.rest.fastapi.health` → `loom.http.fastapi.health`;
+  - `loom.rest.fastapi._auto_auth` → `loom.http.fastapi.auth.wiring`;
+  - `loom.rest.fastapi._exclusions` → `loom.http.fastapi.auth.exclusions`;
+  - `loom.rest.fastapi.router` → `loom.http.fastapi.rest.router`;
+  - `loom.rest.fastapi.openapi` → `loom.http.fastapi.rest.openapi`;
+  - `loom.rest.fastapi.sql` → `loom.http.fastapi.sql.endpoints`;
+  - `loom.rest.fastapi._auto_sql` → `loom.http.fastapi.sql.exposure`;
+  - `loom.rest.fastapi._auto_ai` → `loom.http.fastapi.agents.publication`;
+  - `loom.ai.fastapi.{endpoints,response,streaming}` →
+    `loom.http.fastapi.agents.{endpoints,response,streaming}`; the names
+    `loom.ai.fastapi` re-exported (`mount_agent_endpoints`, `AgentJSONResponse`,
+    `HEARTBEAT_FRAME`, `encode_sse_event`, `stream_sse`) are imported from
+    those modules;
+  - `loom.ai.a2a.server` → `loom.http.fastapi.a2a.server`;
+  - `loom.ai.a2a._binding`, `._handlers`, `._rpc` →
+    `loom.http.fastapi.a2a.binding`, `.handlers`, `.rpc`.
+  `loom.ai.a2a.card` and `loom.ai.a2a.events` stay. The loggers of the moved
+  modules take their new module names, e.g. `loom.http.fastapi.runtime` instead
+  of `loom.rest.fastapi.runtime` and `loom.http.fastapi.agents.streaming`
+  instead of `loom.ai.fastapi.streaming`; a per-logger level set under an old
+  name no longer matches.
 - **http:** Authentication, the HTTP error mapper, CORS, the trace id middleware
   and the HTTP header names move to the framework-free `loom.http` package.
   Log event values, config keys (`app.rest.auth` stays), responses, statuses and

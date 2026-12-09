@@ -11,7 +11,7 @@ from loom.celery.runtime import CeleryRuntime
 from loom.composition import Project, Runtime
 from loom.core.stores.repository.query import QuerySpec
 from loom.core.use_case.invoker import ApplicationInvoker
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.manifest import DeployManifest
 from loom.testing import LambdaTestClient

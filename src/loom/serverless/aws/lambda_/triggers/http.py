@@ -33,16 +33,15 @@ from loom.core.observability.observability import Observability
 from loom.core.stores import LAMBDA_PROFILE
 from loom.core.stores.sql import SqlConfig
 from loom.http.auth.abc import Authenticator
-from loom.rest.compiler import CompiledRoute
-from loom.rest.fastapi._errors import register_error_handlers
-from loom.rest.fastapi._exclusions import verify_exclusion_paths
-from loom.rest.fastapi.app import CompiledApi
-from loom.rest.fastapi.router import (
+from loom.http.fastapi.auth.exclusions import verify_exclusion_paths
+from loom.http.fastapi.error_handlers import register_error_handlers
+from loom.http.fastapi.rest.router import (
     _ResolvedRoute,
     _RouteHandler,
     path_param_annotation,
 )
-from loom.rest.fastapi.runtime import RestDeclaration
+from loom.http.fastapi.runtime import CompiledApi, RestDeclaration
+from loom.rest.compiler import CompiledRoute
 from loom.serverless.aws.lambda_._refusals import COMPONENT, LambdaUnservedConfigError
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
 
@@ -144,7 +143,7 @@ class LambdaHTTPHandler:
         Raises:
             LambdaUnservedConfigError: When the configuration mounts an SQL
                 endpoint.
-            ConfigError: For any reason :meth:`~loom.rest.fastapi.runtime.RestDeclaration.compose`
+            ConfigError: For any reason :meth:`~loom.http.fastapi.runtime.RestDeclaration.compose`
                 raises it.
         """
         sql = project.config.section_optional(ConfigSection.SQL, SqlConfig)

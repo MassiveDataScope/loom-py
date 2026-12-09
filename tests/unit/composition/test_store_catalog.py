@@ -19,7 +19,7 @@ from loom.celery.runtime import CeleryRuntime
 from loom.composition import AppConfig, Project
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreSpec
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from tests.helpers.composition import ProjectFactory, composition_project
 from tests.helpers.persistence import record_catalogs
 from tests.unit.core.repository.mongo._fake import FakeMongoClient

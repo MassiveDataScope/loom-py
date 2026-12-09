@@ -89,7 +89,7 @@ config/
 ```
 
 ```python
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app(config_dir="config")
 ```

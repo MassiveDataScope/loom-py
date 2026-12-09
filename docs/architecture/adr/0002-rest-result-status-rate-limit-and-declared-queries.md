@@ -49,7 +49,7 @@ A use case that refuses a caller for exceeding a budget therefore answers 500.
 - A use case receives query parameters only through a parameter typed
   `QuerySpec` (`router_runtime.py:325-338`, `:414-420`).
 - Any such route publishes the fixed set `page`, `limit`, `pagination`, `after`,
-  `cursor`, `sort`, `direction` (`src/loom/rest/fastapi/openapi.py:44-52`,
+  `cursor`, `sort`, `direction` (`src/loom/http/fastapi/rest/openapi.py:44-52`,
   `:170-222`), with `limit` published as `maximum: 1000` whatever the
   configured ceiling (`openapi.py:184`; the ceiling is
   `RestApiDefaults.max_limit`, `model.py:238`, global only: `compiler.py:406`).
@@ -58,7 +58,7 @@ A use case that refuses a caller for exceeding a budget therefore answers 500.
   refused as unknown at the REST layer. Filters are not published in OpenAPI.
 - A malformed `page`/`limit` is an `HTTPException(400, str)`
   (`router_runtime.py:266-287`), which `_detail` turns into code
-  `bad_request` (`src/loom/rest/fastapi/_errors.py:79-91`). A `limit` above the
+  `bad_request` (`src/loom/http/fastapi/error_handlers.py:79-91`). A `limit` above the
   ceiling is clamped, not refused (`router_runtime.py:299-301`).
 - The SQLAlchemy query compiler raises `FilterPathError`/`UnsafeFilterError`,
   both `ValueError` (`src/loom/stores/sqlalchemy/query_compiler/errors.py:6-30`),
@@ -645,5 +645,5 @@ the cursor binding and the error documentation.
 Estimated effort: `Created` 0.5 day; `RateLimited` 0.5 day; `Query()` with
 `from_query`, compiler checks and OpenAPI 2 days; tests included.
 
-> Renamed in 12.0.0: LoomRestAdapter → RestUseCaseDispatcher, _RouteRuntime → _ResolvedRoute, module rest/fastapi/router_runtime.py → rest/fastapi/router.py.
+> Renamed in 12.0.0: LoomRestAdapter → RestUseCaseDispatcher, _RouteRuntime → _ResolvedRoute, module rest/fastapi/router_runtime.py → http/fastapi/rest/router.py.
 > Removed later: `RestUseCaseDispatcher` and its `error_mapper=` hook, with `loom.core.transport`; the generated routes are the REST entry point. `HttpErrorMapper.to_http` is `response_for`, which returns a framework-neutral `HttpErrorResponse`.

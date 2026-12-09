@@ -29,7 +29,6 @@ from a2a.compat.v0_3.types import AgentCard
 from fastapi import FastAPI
 
 from loom.ai.a2a.card import card_path
-from loom.ai.a2a.server import mount_a2a_endpoints
 from loom.ai.abc import (
     AgentEvent,
     Conversation,
@@ -50,7 +49,6 @@ from loom.ai.errors import (
 )
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
-from loom.ai.fastapi.endpoints import mount_agent_endpoints
 from loom.ai.transport import TransportError
 from loom.core.config.errors import ConfigError
 from loom.core.di import LoomContainer
@@ -63,6 +61,8 @@ from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
 from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.fastapi.a2a.server import mount_a2a_endpoints
+from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
 from tests.helpers.loggers import CapturedLog
 from tests.integration.ai.conftest import (

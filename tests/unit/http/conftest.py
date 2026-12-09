@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from loom.http.auth.abc import Authenticator
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from tests.helpers.composition import ProjectFactory, fixture_project
 from tests.unit.http.doubles import CorsClient
 

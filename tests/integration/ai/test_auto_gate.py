@@ -1,8 +1,8 @@
 """Start-up gates the agent surface inherits from the SQL one (§4).
 
-Drives :func:`loom.rest.fastapi.auto.create_app` over a temporary project whose
+Drives :func:`loom.http.fastapi.app.create_app` over a temporary project whose
 ``ai:`` section exposes one agent, mirroring
-``tests/unit/rest/test_sql_endpoint_auth_gate.py``. The engine entry point is
+``tests/unit/http/fastapi/sql/test_sql_endpoint_auth_gate.py``. The engine entry point is
 faked in-process: no provider SDK, no network, no credential.
 """
 
@@ -16,7 +16,7 @@ import yaml
 
 from loom.core.config.errors import ConfigError
 from loom.core.plugins import entrypoints as entrypoints_module
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 from tests.integration.ai._entrypoints import fake_entry_points
 from tests.integration.ai.conftest import CountingEngineProvider
 

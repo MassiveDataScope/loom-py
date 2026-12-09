@@ -17,7 +17,7 @@ from loom.core.checks import (
 )
 from loom.core.config import ConfigContext
 from loom.core.environment import Environment
-from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime
 from tests.helpers.composition import composition_project
 from tests.helpers.lambda_jobs import jobs_trigger
 

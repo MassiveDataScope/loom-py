@@ -137,7 +137,7 @@ stores:
 
 ```python
 # main.py
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app("config/api.yaml")
 ```
