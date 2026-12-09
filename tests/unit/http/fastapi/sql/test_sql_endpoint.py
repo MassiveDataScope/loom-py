@@ -20,6 +20,7 @@ from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpo
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import set_trace_id
 from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge, ErrorField
+from loom.http.event import HttpEvent
 from loom.http.fastapi.sql.endpoints import mount_sql_endpoints
 from tests.helpers.asgi import (
     AnotherRequestsRefusal,
@@ -307,7 +308,7 @@ class TestSqlEndpointBodyCap:
             response = await client.post("/sql/analytics", content=chunked())
 
         errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
-        assert (response.status_code, errors) == (status, ["loom.rest.sql_endpoint_unhandled"])
+        assert (response.status_code, errors) == (status, [HttpEvent.SQL_ENDPOINT_UNHANDLED])
 
     def test_the_413_reaches_a_custom_handler_uncaused_and_keyed_by_error_field(self) -> None:
         """The endpoint's own 413 is raised on its own, its detail keyed like a mapped error."""

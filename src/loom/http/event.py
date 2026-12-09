@@ -1,28 +1,32 @@
-"""What the HTTP layer logs about authentication and errors, and the fields of each record."""
+"""What the HTTP layer logs about authentication, errors and SQL, and each record's fields."""
 
 from __future__ import annotations
 
-from loom.core.log_names import LogEvent, LogKey
+from loom.core.log_names import LogEvent, LogKey, ValueKind
 
 
 class HttpEvent(LogEvent):
-    """The authentication and error events the HTTP layer logs."""
+    """The authentication, error and SQL endpoint events the HTTP layer logs."""
 
-    TOKEN_ISSUED = "loom.rest.token_issued"
-    TOKEN_SIGNING_FAILED = "loom.rest.token_signing_failed"
-    TOKEN_INVALID = "loom.rest.token_invalid"
-    TOKEN_TYPE_REFUSED = "loom.rest.token_type_refused"
-    TOKEN_KEY_UNKNOWN = "loom.rest.token_key_unknown"
-    TOKEN_ROLES_CLAIM_MISSING = "loom.rest.token_roles_claim_missing"
-    AUTHENTICATION_UNAVAILABLE = "loom.rest.authentication_unavailable"
-    AUTHENTICATION_REFUSED = "loom.rest.authentication_refused"
-    AUTHORIZATION_DENIED = "loom.rest.authorization_denied"
-    REQUEST_UNHANDLED = "loom.rest.request_unhandled"
-    HTTP_ERROR_SERVED = "loom.rest.http_error_served"
-    HTTP_ERROR_MISDECLARED = "loom.rest.http_error_misdeclared"
+    TOKEN_ISSUED = "loom.http.token_issued"
+    TOKEN_SIGNING_FAILED = "loom.http.token_signing_failed"
+    TOKEN_INVALID = "loom.http.token_invalid"
+    TOKEN_TYPE_REFUSED = "loom.http.token_type_refused"
+    TOKEN_KEY_UNKNOWN = "loom.http.token_key_unknown"
+    TOKEN_ROLES_CLAIM_MISSING = "loom.http.token_roles_claim_missing"
+    AUTHENTICATION_UNAVAILABLE = "loom.http.authentication_unavailable"
+    AUTHENTICATION_REFUSED = "loom.http.authentication_refused"
+    AUTHORIZATION_DENIED = "loom.http.authorization_denied"
+    REQUEST_UNHANDLED = "loom.http.request_unhandled"
+    HTTP_ERROR_SERVED = "loom.http.http_error_served"
+    HTTP_ERROR_MISDECLARED = "loom.http.http_error_misdeclared"
+    SQL_ENDPOINT_MOUNTED = "loom.http.sql_endpoint_mounted"
+    SQL_ENDPOINT_FAILED = "loom.http.sql_endpoint_failed"
+    SQL_ENDPOINT_UNHANDLED = "loom.http.sql_endpoint_unhandled"
 
 
 class HttpKey(LogKey):
-    """The fields of an HTTP error record."""
+    """The fields of an HTTP record."""
 
-    ERROR_CLASS = "loom.rest.error_class"
+    ERROR_CLASS = "loom.http.error_class"
+    ROLES_BOUND = "loom.http.roles_bound", ValueKind.BOOLEAN
