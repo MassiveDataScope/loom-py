@@ -1,9 +1,14 @@
 """Postgres fixtures for the row-scoped schema integration tests.
 
-Every test module gets its own database so bootstraps, guards and event
-triggers never leak between modules. The ``scoped_database`` factory applies a
-``BootstrapConfig`` for one schema and returns the connection URLs of the
-users that bootstrap created, so tests connect exactly as the product would.
+Every test gets its own database, so bootstraps, guards and event triggers
+never leak between tests. A guard's event triggers fire on every DDL of their
+database, so a database shared by many bootstraps makes each one slower than
+the last. Only a module fixture that bootstraps once, for tests that read it,
+uses ``module_database_uri``.
+
+The ``scoped_database`` factory applies a ``BootstrapConfig`` for one schema
+and returns the connection URLs of the users that bootstrap created, so tests
+connect exactly as the product would.
 """
 
 from __future__ import annotations
@@ -106,7 +111,7 @@ def _admin_uri(env_var: str, compose_command: str) -> str:
     return uri
 
 
-def _module_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
+def _fresh_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
     """Create a database on the server of *admin_uri*; drop it and *created_roles* after."""
     name = f"loom_rls_{secrets.token_hex(4)}"
     asyncio.run(_run(admin_uri, f'CREATE DATABASE "{name}"', autocommit=True))
@@ -137,26 +142,40 @@ def pg_admin_uri_b() -> str:
     return _admin_uri(URI_ENV_VAR_B, COMPOSE_COMMAND_B)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def created_roles() -> set[str]:
-    """Roles are cluster-wide: every role a module creates is dropped after its database."""
+    """Roles are cluster-wide: every role a test creates is dropped after its database."""
     return set()
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def created_roles_b() -> set[str]:
-    """The roles a module creates on server B, whose cluster is not server A's."""
+    """The roles a test creates on server B, whose cluster is not server A's."""
+    return set()
+
+
+@pytest.fixture
+def database_uri(pg_admin_uri: str, created_roles: set[str]) -> Iterator[str]:
+    """The test's own database on server A; dropped with its roles after the test."""
+    yield from _fresh_database(pg_admin_uri, created_roles)
+
+
+@pytest.fixture
+def database_uri_b(pg_admin_uri_b: str, created_roles_b: set[str]) -> Iterator[str]:
+    """The test's own database on server B; dropped with its roles after the test."""
+    yield from _fresh_database(pg_admin_uri_b, created_roles_b)
+
+
+@pytest.fixture(scope="module")
+def module_created_roles() -> set[str]:
+    """The roles a module fixture creates, dropped after the module's database."""
     return set()
 
 
 @pytest.fixture(scope="module")
-def module_database_uri(pg_admin_uri: str, created_roles: set[str]) -> Iterator[str]:
-    yield from _module_database(pg_admin_uri, created_roles)
-
-
-@pytest.fixture(scope="module")
-def module_database_uri_b(pg_admin_uri_b: str, created_roles_b: set[str]) -> Iterator[str]:
-    yield from _module_database(pg_admin_uri_b, created_roles_b)
+def module_database_uri(pg_admin_uri: str, module_created_roles: set[str]) -> Iterator[str]:
+    """One database for a module fixture that bootstraps once for every test of its module."""
+    yield from _fresh_database(pg_admin_uri, module_created_roles)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,19 +201,19 @@ BootstrapFactory = Callable[..., Coroutine[Any, Any, ScopedDatabase]]
 
 
 @pytest.fixture
-def scoped_database(module_database_uri: str, created_roles: set[str]) -> BootstrapFactory:
+def scoped_database(database_uri: str, created_roles: set[str]) -> BootstrapFactory:
     """Apply a product bootstrap for ``schema`` and return its user URLs."""
-    return bootstrap_factory(module_database_uri, created_roles)
+    return bootstrap_factory(database_uri, created_roles)
 
 
 @pytest.fixture
-def scoped_database_b(module_database_uri_b: str, created_roles_b: set[str]) -> BootstrapFactory:
+def scoped_database_b(database_uri_b: str, created_roles_b: set[str]) -> BootstrapFactory:
     """:func:`scoped_database` on server B."""
-    return bootstrap_factory(module_database_uri_b, created_roles_b)
+    return bootstrap_factory(database_uri_b, created_roles_b)
 
 
-def bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> BootstrapFactory:
-    """The factory applying a bootstrap in *module_database_uri*, recording its roles.
+def bootstrap_factory(database_uri: str, created_roles: set[str]) -> BootstrapFactory:
+    """The factory applying a bootstrap in *database_uri*, recording its roles.
 
     The factory imports the bootstrap API lazily so this module stays
     importable while the mechanism is still red.
@@ -241,11 +260,11 @@ def bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> Boot
             }
         )
         await apply_bootstrap(
-            DatabaseConfig(url=Dsn(module_database_uri)), config, passwords, revisions=revisions
+            DatabaseConfig(url=Dsn(database_uri)), config, passwords, revisions=revisions
         )
         base = ScopedDatabase(
             schema=schema,
-            superuser=module_database_uri,
+            superuser=database_uri,
             migrator="",
             read="",
             write="",
@@ -253,7 +272,7 @@ def bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> Boot
         )
         return ScopedDatabase(
             schema=schema,
-            superuser=module_database_uri,
+            superuser=database_uri,
             migrator=base.as_user(f"{schema}_migrator", passwords[f"{schema}_migrator"]),
             read=base.as_user(f"{schema}_ro", passwords[f"{schema}_ro"]),
             write=base.as_user(f"{schema}_rw", passwords[f"{schema}_rw"]),
@@ -264,8 +283,8 @@ def bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> Boot
 
 
 @pytest.fixture
-async def admin_connection(module_database_uri: str) -> AsyncIterator[Any]:
-    engine = create_async_engine(module_database_uri, poolclass=NullPool)
+async def admin_connection(database_uri: str) -> AsyncIterator[Any]:
+    engine = create_async_engine(database_uri, poolclass=NullPool)
     try:
         async with engine.connect() as conn:
             yield conn
@@ -472,10 +491,12 @@ async def upgraded_trees(
 
 @pytest.fixture(scope="module")
 def rosters_upgraded(
-    module_database_uri: str, created_roles: set[str], tmp_path_factory: pytest.TempPathFactory
+    module_database_uri: str,
+    module_created_roles: set[str],
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> tuple[ScopedDatabase, Trees]:
     """The ``rosters`` database and trees, bootstrapped and upgraded once per module."""
-    bootstrap = bootstrap_factory(module_database_uri, created_roles)
+    bootstrap = bootstrap_factory(module_database_uri, module_created_roles)
     database = asyncio.run(bootstrap("rosters_auto"))
     tmp_path = tmp_path_factory.mktemp("rosters_auto")
     return database, asyncio.run(upgraded_trees(database, rosters, tmp_path, schema="rosters_auto"))

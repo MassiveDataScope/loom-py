@@ -153,7 +153,7 @@ class TestGuardReview:
     async def test_n1_a_bootstrap_never_adopts_a_role_of_another_schema(
         self,
         scoped_database: BootstrapFactory,
-        module_database_uri: str,
+        database_uri: str,
         created_roles: set[str],
         stolen: str,
     ) -> None:
@@ -174,7 +174,7 @@ class TestGuardReview:
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
             await apply_bootstrap(
-                DatabaseConfig(url=Dsn(module_database_uri)), config, {foreign: "taken-over"}
+                DatabaseConfig(url=Dsn(database_uri)), config, {foreign: "taken-over"}
             )
 
         assert await scalar(victim_url, "SELECT 1") == 1
@@ -190,7 +190,7 @@ class TestGuardReview:
             await scoped_database(database.schema)
 
     async def test_n1_a_rerun_never_adopts_a_foreign_existing_role(
-        self, scoped_database: BootstrapFactory, module_database_uri: str, created_roles: set[str]
+        self, scoped_database: BootstrapFactory, database_uri: str, created_roles: set[str]
     ) -> None:
         database = await scoped_database(_name())
         foreign = f"{database.schema}_foreign"
@@ -202,7 +202,7 @@ class TestGuardReview:
         )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
-            await apply_bootstrap(DatabaseConfig(url=Dsn(module_database_uri)), config, {})
+            await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), config, {})
 
     async def test_n2_unprotect_and_a_hand_policy_fail_at_commit(
         self,
@@ -324,7 +324,7 @@ class TestGuardReview:
         assert waited
 
     async def test_arch4_removing_a_declared_user_revokes_what_it_held(
-        self, module_database_uri: str, created_roles: set[str]
+        self, database_uri: str, created_roles: set[str]
     ) -> None:
         schema = _name()
         writer, bypass = f"{schema}_gone_rw", f"{schema}_gone_ops"
@@ -332,20 +332,20 @@ class TestGuardReview:
         created_roles.update({f"{schema}_{s}" for s in ("readers", "writers", "ro", "rw", "ops")})
         extra = {writer: DatabaseUser(True, "write"), bypass: DatabaseUser(True, "bypass")}
         await apply_bootstrap(
-            DatabaseConfig(url=Dsn(module_database_uri)),
+            DatabaseConfig(url=Dsn(database_uri)),
             _config(schema, database_users=_users(schema, **extra)),
             {},
         )
 
-        await apply_bootstrap(DatabaseConfig(url=Dsn(module_database_uri)), _config(schema), {})
+        await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), _config(schema), {})
 
         held = (
             f"SELECT pg_has_role('{writer}', '{schema}_readers', 'MEMBER') "
             f"OR pg_has_role('{writer}', '{schema}_writers', 'MEMBER') "
             f"OR has_schema_privilege('{bypass}', '{schema}', 'USAGE')"
         )
-        assert await scalar(module_database_uri, held) is False
-        await _drop_event_triggers(module_database_uri, schema)
+        assert await scalar(database_uri, held) is False
+        await _drop_event_triggers(database_uri, schema)
 
     async def test_arch8_startup_refuses_an_owner_trigger_outside_the_guard(
         self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
@@ -395,7 +395,7 @@ class TestGuardReview:
         assert "guard.revision" in started
 
     async def test_bootstrap_verifies_the_guard_against_the_revisions_it_was_given(
-        self, module_database_uri: str, created_roles: set[str]
+        self, database_uri: str, created_roles: set[str]
     ) -> None:
         schema = _name()
         created_roles.update({f"{schema}_{s}" for s in ("owner", "migrator", "readers", "writers")})
@@ -404,14 +404,14 @@ class TestGuardReview:
 
         with pytest.raises(ConfigError, match="guard.revision"):
             await apply_bootstrap(
-                DatabaseConfig(url=Dsn(module_database_uri)),
+                DatabaseConfig(url=Dsn(database_uri)),
                 _config(schema),
                 {f"{schema}_ro": secrets.token_urlsafe(12)},
                 revisions=needs_a_newer_guard,
             )
 
     async def test_n7_scram_iterations_reach_the_stored_verifier(
-        self, module_database_uri: str, created_roles: set[str]
+        self, database_uri: str, created_roles: set[str]
     ) -> None:
         schema = _name()
         created_roles.update({f"{schema}_{s}" for s in ("owner", "migrator", "readers", "writers")})
@@ -419,16 +419,16 @@ class TestGuardReview:
         password = secrets.token_urlsafe(12)
 
         await apply_bootstrap(
-            DatabaseConfig(url=Dsn(module_database_uri)),
+            DatabaseConfig(url=Dsn(database_uri)),
             _config(schema, scram_iterations=8192),
             {f"{schema}_ro": password},
         )
 
         stored = f"SELECT rolpassword FROM pg_authid WHERE rolname = '{schema}_ro'"
-        assert str(await scalar(module_database_uri, stored)).startswith("SCRAM-SHA-256$8192:")
-        login = make_url(module_database_uri).set(username=f"{schema}_ro", password=password)
+        assert str(await scalar(database_uri, stored)).startswith("SCRAM-SHA-256$8192:")
+        login = make_url(database_uri).set(username=f"{schema}_ro", password=password)
         assert await scalar(login.render_as_string(hide_password=False), "SELECT 1") == 1
-        await _drop_event_triggers(module_database_uri, schema)
+        await _drop_event_triggers(database_uri, schema)
 
     async def test_n7_the_bootstrap_quiets_logging_before_anything_else(
         self,
@@ -448,7 +448,7 @@ class TestGuardReview:
         assert statements[0] == QUIET_LOGS
 
     async def test_n10_a_rerun_with_another_version_table_is_refused(
-        self, scoped_database: BootstrapFactory, module_database_uri: str
+        self, scoped_database: BootstrapFactory, database_uri: str
     ) -> None:
         database = await scoped_database(_name())
         names = SchemaNames.derived(database.schema)
@@ -464,4 +464,4 @@ class TestGuardReview:
         )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="configured for another"):
-            await apply_bootstrap(DatabaseConfig(url=Dsn(module_database_uri)), config, {})
+            await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), config, {})
