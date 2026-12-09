@@ -33,7 +33,7 @@ from loom.core.observability.observability import Observability
 from loom.core.stores import LAMBDA_PROFILE
 from loom.core.stores.sql import SqlConfig
 from loom.http.auth.abc import Authenticator
-from loom.http.fastapi.auth.exclusions import verify_exclusion_paths
+from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.rest.router import RouteBinding, RouteHandler
 from loom.http.fastapi.runtime import CompiledApi, RestDeclaration
@@ -181,7 +181,7 @@ class LambdaHTTPHandler:
         )
         register_error_handlers(app)
         declared.mount_request_stack(app)
-        verify_exclusion_paths(app, declared.auth.exclude_paths)
+        AuthExclusions(app).verify()
         return cls(app, application)
 
     def __call__(self, event: dict[str, Any], context: Any) -> dict[str, Any]:

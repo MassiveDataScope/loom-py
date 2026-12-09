@@ -50,9 +50,7 @@ from loom.http.fastapi.a2a.binding import (
     DEFAULT_AGENTS_PREFIX,
     PublishedAgent,
     announce_publication,
-    mounted_exclusions,
     published_agents,
-    register_card_exclusions,
     require_usable_authenticator,
     verify_exclusions,
 )
@@ -67,6 +65,7 @@ from loom.http.fastapi.a2a.rpc import (
     unexpected_error,
 )
 from loom.http.fastapi.agents.response import error_response as flat_error_response
+from loom.http.fastapi.auth.exclusions import AuthExclusions
 
 _logger = logging.getLogger(__name__)
 
@@ -191,14 +190,15 @@ def mount_a2a_endpoints(
     for agent in agents:
         require_usable_authenticator(agent, authenticator)
     cards = [card_path(agent.name, prefix=prefix) for agent in agents]
+    exclusions = AuthExclusions(app)
     verify_exclusions(
-        (*exclude_paths, *mounted_exclusions(app)),
+        (*exclude_paths, *exclusions.paths),
         frozenset(cards),
         prefix=prefix,
         agents_prefix=agents_prefix,
     )
     if authenticator is not None:
-        register_card_exclusions(app, cards)
+        exclusions.add(cards)
     handlers = make_handlers(
         host,
         config,

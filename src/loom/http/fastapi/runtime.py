@@ -59,13 +59,8 @@ from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import RestAuthConfig
 from loom.http.cors import CorsConfig
 from loom.http.fastapi.agents.publication import _bind_agent_surfaces
-from loom.http.fastapi.auth.exclusions import verify_exclusion_paths
-from loom.http.fastapi.auth.wiring import (
-    ResolvedAuth,
-    _mount_authentication,
-    _require_deployed_jwt_claims,
-    _resolve_authentication,
-)
+from loom.http.fastapi.auth.exclusions import AuthExclusions
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.health import HEALTH_PATH, mount_health, reject_health_collision
 from loom.http.fastapi.rest.router import FastAPIRouter
@@ -375,7 +370,7 @@ class RestDeclaration:
         """
         for middleware in reversed(self.middleware):
             app.add_middleware(middleware)
-        _mount_authentication(app, self.auth)
+        self.auth.mount(app)
         app.add_middleware(BodySizeLimitMiddleware, max_bytes=self.rest.max_body_bytes)
         app.add_middleware(TraceIdMiddleware)
         if scrape_app is not None:
@@ -453,12 +448,12 @@ class RestDeclaration:
         auth_cfg = (
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
         )
-        auth = _resolve_authentication(
+        auth = ResolvedAuth.from_config(
             auth_cfg,
             authenticator,
             rest_cfg.default_auth_exclusions(metrics) if serves_documentation else (),
         )
-        _require_deployed_jwt_claims(ctx, project.environment, auth.jwt_config)
+        auth.require_deployed_claims(ctx, project.environment)
         _check_sql_section(ctx, auth)
         routes = discovery.RestRoutes(project)
         declared = cls(
@@ -575,6 +570,6 @@ class FastAPIRuntime:
             declared.build_introspection(application.ai),
         )
         reject_health_collision(app)
-        verify_exclusion_paths(app, auth.exclude_paths)
+        AuthExclusions(app).verify()
         declared.warn_anonymous_schema()
         return app
