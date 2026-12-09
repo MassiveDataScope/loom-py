@@ -268,7 +268,8 @@ jobs:
         if: ${{ needs.integration.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: coverage-integration
+          pattern: coverage-integration-*
+          merge-multiple: true
 
       - name: Combine the results of every lane
         shell: bash
@@ -278,9 +279,8 @@ jobs:
             --junit junit-fast.xml --junit junit-slow.xml --junit junit-spark.xml \
             --junit-output junit.xml
           coverage_files=(.coverage.fast .coverage.slow .coverage.spark .coverage.model)
-          if [ -f .coverage.integration ]; then
-            coverage_files+=(.coverage.integration)
-          fi
+          shopt -s nullglob
+          coverage_files+=(.coverage.integration-*)
           uv run --frozen --with "pytest-cov==7.1.0" coverage combine "${coverage_files[@]}"
           uv run --frozen --with "pytest-cov==7.1.0" coverage json -o coverage.json
           uv run --frozen --with "pytest-cov==7.1.0" coverage xml -o coverage.xml
@@ -797,10 +797,31 @@ jobs:
   # purely as an offset store (assign, never subscribe), and that is exactly the
   # area where broker implementations legitimately diverge — a green Redpanda run
   # is not evidence that Apache Kafka agrees.
+  #
+  # Two legs run in parallel, so the lane takes as long as the slower one. The
+  # postgres leg holds the RLS and repository suites, which need only the two
+  # Postgres servers; the services leg runs everything else, so a new suite
+  # always lands in one of them.
   # ---------------------------------------------------------------------------
   integration:
+    name: integration (${{ matrix.suite }})
     if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: postgres
+            services: postgres postgres-b
+            paths: tests/integration/rls tests/integration/core/repository/sqlalchemy/postgres
+          - suite: services
+            services: redpanda kafka clickhouse mongo postgres postgres-b localstack
+            paths: >-
+              --ignore=tests/integration/rls
+              --ignore=tests/integration/core/repository/sqlalchemy/postgres
+    env:
+      SERVICES: ${{ matrix.services }}
+      SUITE_PATHS: ${{ matrix.paths }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -824,27 +845,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker compose -f docker-compose.local.yaml up -d redpanda kafka clickhouse mongo postgres postgres-b localstack
+          read -ra services <<< "$SERVICES"
+          docker compose -f docker-compose.local.yaml up -d --wait --wait-timeout 180 "${services[@]}"
 
-      - name: Wait for services to report healthy
-        shell: bash
-        run: |
-          set -euo pipefail
-          for service in redpanda kafka clickhouse mongo postgres postgres-b localstack; do
-            container="$(docker compose -f docker-compose.local.yaml ps -q "$service")"
-            for _ in $(seq 1 60); do
-              status="$(docker inspect -f '{{.State.Health.Status}}' "$container")"
-              [ "$status" = "healthy" ] && break
-              sleep 2
-            done
-            if [ "$(docker inspect -f '{{.State.Health.Status}}' "$container")" != "healthy" ]; then
-              echo "::error::$service never became healthy"
-              docker compose -f docker-compose.local.yaml logs "$service"
-              exit 1
-            fi
-          done
-
-      - name: Integration tests (Redpanda)
+      - name: Integration tests (${{ matrix.suite }}; Kafka suites on Redpanda)
         shell: bash
         env:
           LOOM_KAFKA_IT_BOOTSTRAP: localhost:19092
@@ -855,13 +859,16 @@ jobs:
           AWS_ACCESS_KEY_ID: test
           AWS_SECRET_ACCESS_KEY: test
           AWS_DEFAULT_REGION: us-east-1
-          COVERAGE_FILE: .coverage.integration
+          COVERAGE_FILE: .coverage.integration-${{ matrix.suite }}
+          SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
-          uv run --frozen pytest -m integration -ra \
-            --cov=src/loom --cov-report=xml:coverage-integration.xml
+          read -ra suite_paths <<< "$SUITE_PATHS"
+          uv run --frozen pytest -m integration -ra --durations=20 "${suite_paths[@]}" \
+            --cov=src/loom --cov-report="xml:coverage-integration-${SUITE}.xml"
 
       - name: Integration tests (Apache Kafka fidelity check)
+        if: ${{ matrix.suite == 'services' }}
         shell: bash
         env:
           LOOM_KAFKA_IT_BOOTSTRAP: localhost:19093
@@ -872,8 +879,8 @@ jobs:
       - name: Store integration coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-integration
-          path: .coverage.integration
+          name: coverage-integration-${{ matrix.suite }}
+          path: .coverage.integration-${{ matrix.suite }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
@@ -882,7 +889,7 @@ jobs:
         if: always()
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         with:
-          files: coverage-integration.xml
+          files: coverage-integration-${{ matrix.suite }}.xml
           flags: postgres
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
