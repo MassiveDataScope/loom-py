@@ -456,6 +456,30 @@ Keep a separate counter alias for any multi-process deployment: with one alias
 the counters share the data serializer and lose the atomic increment.
 `max_size` and `max_bytes` have no effect on Redis.
 
+## Taking a value once
+
+`CacheGateway.take(key)` returns the value stored under a key and deletes the
+key, for entries that may be used a single time — a refresh token, an
+authorization code, a pending login. Of several concurrent calls on one key,
+one gets the value and the rest get `None`, the same answer as for a key that
+is missing or expired. `type=` converts the value exactly as `get_value` does.
+
+```python
+gateway = CacheGateway(alias="data")
+await gateway.set_value(f"refresh:{token_id}", grant, ttl=3600)
+
+grant = await gateway.take(f"refresh:{token_id}", type=RefreshGrant)
+if grant is None:
+    raise InvalidRefreshToken
+```
+
+On Redis this is one `GETDEL` (Redis 6.2 or later), atomic across processes.
+On any other backend it is a read followed by a delete, and only the caller
+whose delete removed the key keeps the value. That is safe for a key written
+once; rewriting a key while it is being taken can lose the new value. If the
+stored value does not match `type`, the call raises and the key is gone all the
+same.
+
 ## Failures
 
 On an alias configured with

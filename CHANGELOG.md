@@ -859,6 +859,14 @@
 
 - **discovery:** a group of `app.entry_points` can be declared optional: each item is a string (required, as before) or `{group: <name>, optional: true}`. An empty optional group gives no `loom.discovery.W001`, so silencing it no longer hides a typo in another group; an empty required group still warns, and an optional group with installed entry points is scanned. The item is decoded once into `EntryPointGroup` (`loom.core.config.entry_points`), which `AppConfig.entry_points`, `PackageScanner(entry_points=...)`, the W001 check and `loom check` share; a key other than `group` and `optional` is a `ConfigError` naming it. `PackageScanner` takes `EntryPointGroup` items instead of strings.
 
+- **cache:** `CacheGateway.take(key, type=...)` returns a stored value and
+  deletes its key, so that of several concurrent calls one gets the value and
+  the rest get `None`: the read for single-use entries such as a refresh token
+  or an authorization code. On Redis it is one `GETDEL` (Redis 6.2 or later),
+  atomic across processes; on any other backend it is a read followed by a
+  delete, and only the caller whose delete removed the key keeps the value.
+  `type=` converts as in `get_value`.
+
 ## Changed
 
 - **http:** The names that cross modules in `loom.http.fastapi` and
