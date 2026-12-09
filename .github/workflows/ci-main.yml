@@ -121,6 +121,8 @@ jobs:
 
       - name: Run pytest with coverage and JUnit output
         shell: bash
+        env:
+          COVERAGE_CORE: sysmon
         run: |
           set -euo pipefail
           uv run --frozen --group mcp-tests --with "pytest-cov==7.1.0" \
