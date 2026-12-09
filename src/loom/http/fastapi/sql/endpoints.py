@@ -5,7 +5,7 @@ route per connection that opted in with ``sql_endpoint.enabled`` **and** an
 explicit ``sql_endpoint.auth`` value. The request body only admits
 ``{sql, roles?, parameters?, limit?, offset?}`` — backend settings are rejected
 by schema — and the response is the single :class:`SqlQueryResult` envelope
-encoded in one pass by a module-level ``msgspec`` encoder.
+encoded in one pass by the encoder of :mod:`loom.http.json`.
 
 Roles are bound to the authenticated identity: when the configured
 authentication mechanism binds roles to the caller, the effective roles are the
@@ -19,11 +19,9 @@ runtime does.
 
 from __future__ import annotations
 
-import base64
 import logging
 from collections.abc import Callable, Coroutine
 from http import HTTPStatus
-from ipaddress import IPv4Address, IPv6Address
 from typing import Any
 
 import msgspec
@@ -49,6 +47,7 @@ from loom.http.asgi import (
 from loom.http.auth.abc import Authenticator
 from loom.http.errors import HttpErrorMapper
 from loom.http.fastapi.response import MsgspecJSONResponse
+from loom.http.json import ENCODER
 from loom.rest.event import RestEvent, RestKey
 
 _logger = logging.getLogger(__name__)
@@ -71,30 +70,15 @@ class _SqlQueryRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
     offset: int = 0
 
 
-def _encode_exotic(obj: Any) -> str:
-    """Encode backend types msgspec does not handle natively.
-
-    msgspec natively covers datetime/date/UUID/Decimal; this hook adds
-    IPv4/IPv6 → str, bytes → base64, and a documented ``str()`` fallback so an
-    exotic backend type never produces a bodyless 500.
-    """
-    if isinstance(obj, (IPv4Address, IPv6Address)):
-        return str(obj)
-    if isinstance(obj, bytes):
-        return base64.b64encode(obj).decode("ascii")
-    return str(obj)
-
-
 _REQUEST_DECODER = msgspec.json.Decoder(_SqlQueryRequest)
-_RESULT_ENCODER = msgspec.json.Encoder(enc_hook=_encode_exotic)
 
 
 class _SqlJSONResponse(MsgspecJSONResponse):
-    """Envelope response encoded once by the module-level SQL encoder."""
+    """Envelope response encoded once by the shared HTTP encoder."""
 
     def render(self, content: object) -> bytes:
         """Encode *content* to JSON bytes in a single pass."""
-        return _RESULT_ENCODER.encode(content)
+        return ENCODER.encode(content)
 
 
 def _invalid_request(field: str, message: str) -> HTTPException:

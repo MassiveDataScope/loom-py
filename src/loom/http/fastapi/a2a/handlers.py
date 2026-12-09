@@ -52,7 +52,8 @@ from loom.http.fastapi.a2a.rpc import (
     task_not_found_error,
     unsupported_error,
 )
-from loom.http.fastapi.agents.response import ENCODER, AgentJSONResponse
+from loom.http.fastapi.agents.response import AgentJSONResponse
+from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
 

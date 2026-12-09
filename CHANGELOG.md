@@ -2,6 +2,10 @@
 
 ## 💥 Breaking
 
+- **http:** One encoder hook, `loom.http.json.encode_exotic`, and its `ENCODER`
+  serve the SQL and agent surfaces. Responses are byte-identical.
+  **Migration:** `loom.http.fastapi.agents.response.encode_exotic` and `ENCODER`
+  are gone; import `ENCODER` from `loom.http.json`.
 - **http:** The FastAPI adapter for REST, SQL, agents and A2A moves to
   `loom.http.fastapi`, one folder per surface. Behaviour, responses, log event
   values and config keys are unchanged. `loom.rest.fastapi` and `loom.ai.fastapi`
