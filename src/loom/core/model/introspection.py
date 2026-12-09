@@ -141,8 +141,7 @@ class ColumnFieldInfo:
     @property
     def is_json(self) -> bool:
         """Whether the column holds a JSON document or a list of items."""
-        kind = self.kind
-        return kind is not None and kind in ColumnKind and ColumnKind(kind).is_json
+        return self.kind in _JSON_KINDS
 
     @property
     def is_scalar(self) -> bool:
@@ -156,13 +155,9 @@ class ColumnFieldInfo:
         return None if column_type is None else column_type.kind
 
 
+_JSON_KINDS: frozenset[ColumnKind] = frozenset(kind for kind in ColumnKind if kind.is_json)
 _NON_SCALAR_KINDS: frozenset[ColumnKind | None] = frozenset(
-    {
-        None,
-        ColumnKind.POSTGRES_TSVECTOR,
-        ColumnKind.POSTGRES_ARRAY,
-        *(kind for kind in ColumnKind if kind.is_json),
-    }
+    {None, ColumnKind.POSTGRES_TSVECTOR, ColumnKind.POSTGRES_ARRAY, *_JSON_KINDS}
 )
 
 

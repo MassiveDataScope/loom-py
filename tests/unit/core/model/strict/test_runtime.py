@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from typing import override
-
 import msgspec
 import pytest
+from typing_extensions import override
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import LoomFrozenStruct, StrictStruct
