@@ -21,8 +21,8 @@
       async def execute(self, order_id: UUID) -> Order: ...
   ```
   Composition now raises `CompilationError: GetOrder.execute annotations
-  cannot be resolved; import the names they use at runtime, not only under
-  TYPE_CHECKING`.
+  cannot be resolved (name 'UUID' is not defined); import the names they use at
+  runtime, not only under TYPE_CHECKING`.
   **Migration:** move the import out of the `TYPE_CHECKING` block. To keep ruff
   from moving it back, list the module under
   `[tool.ruff.lint.flake8-type-checking] exempt-modules`, or add
@@ -42,6 +42,15 @@
   **Migration:** import `CompilationError` from `loom.core.engine.errors` and
   `ExecuteSignature` from `loom.core.engine.signature`; catch `CompilationError`
   where you caught `InterfaceCompilationError` for those two faults.
+- **core:** The use-case compiler and the Lambda event-trigger check read
+  `execute` through `ExecuteSignature`. An annotation that cannot be resolved,
+  for any reason, is refused with `CompilationError` by the kernel, REST and the
+  job-trigger check alike; the compiler no longer binds every parameter as `Any`
+  when one name is missing, which silently skipped coercion and published empty
+  agent tool schemas. A use case defined inside a function whose `execute`
+  annotates a type local to that function stops compiling for the same reason.
+  **Migration:** import the names `execute` annotates at runtime, and define use
+  cases and the types they annotate at module level.
 - **http:** One encoder, `loom.http.json.ENCODER`, serves the SQL and agent
   surfaces; values `msgspec` does not encode natively are written as their `str()`.
   Responses are byte-identical.

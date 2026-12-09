@@ -32,10 +32,25 @@ class ExecuteParameter:
     annotation: Any
     default: object
 
+    @property
+    def binding_annotation(self) -> Any:
+        """The type the executor binds it as: its annotation, or ``Any`` when it declares none."""
+        return Any if self.annotation is inspect.Parameter.empty else self.annotation
+
+    @property
+    def is_required(self) -> bool:
+        """Whether a caller must supply it: no default and no marker."""
+        return self.default is inspect.Parameter.empty
+
 
 @dataclass(frozen=True)
 class ExecuteSignature:
-    """The ``execute`` signature of a use case or job, resolved once."""
+    """The ``execute`` signature of a use case or job, resolved once.
+
+    The only place loom resolves the annotations of ``execute``. Every
+    composition that compiles or exposes the class reads it, so an annotation
+    that cannot be resolved refuses start-up everywhere, with one message.
+    """
 
     use_case: type[Compilable]
 
@@ -111,10 +126,10 @@ class ExecuteSignature:
         """
         try:
             return typing.get_type_hints(self.use_case.execute)
-        except (NameError, AttributeError) as error:
+        except Exception as error:
             raise CompilationError(
-                f"{self.use_case.__qualname__}.execute annotations cannot be resolved; "
-                "import the names they use at runtime, not only under TYPE_CHECKING"
+                f"{self.use_case.__qualname__}.execute annotations cannot be resolved "
+                f"({error}); import the names they use at runtime, not only under TYPE_CHECKING"
             ) from error
 
 

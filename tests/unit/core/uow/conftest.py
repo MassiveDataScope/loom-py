@@ -10,10 +10,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import ClassVar
 
 import pytest
 
-from loom.core.stores.catalog import StoreKey
+from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.executor import UseCaseExecutor
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.coordinator import OrderedCommits, Participant
 from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.testing import make
@@ -27,6 +30,65 @@ EnlistScope = Callable[
     [tuple[StoreKey, ...]], Awaitable[tuple[InvocationScope, dict[StoreKey, PhasedStore]]]
 ]
 LookupInChildTask = Callable[[InvocationScope, StoreKey, bool], Awaitable[list[Participant | None]]]
+
+
+class RecordingUnitOfWork:
+    """A unit of work that records how the executor drives it."""
+
+    is_transactional: ClassVar[bool] = True
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.exits: list[tuple[object, object, object]] = []
+
+    async def begin(self) -> None:
+        self.calls.append("begin")
+
+    async def commit(self) -> None:
+        self.calls.append("commit")
+
+    async def rollback(self) -> None:
+        self.calls.append("rollback")
+
+    async def __aenter__(self) -> RecordingUnitOfWork:
+        self.calls.append("enter")
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.calls.append("exit")
+        self.exits.append((exc[0], exc[1], exc[2]))
+
+
+class RecordingUnitOfWorkFactory:
+    """A factory that keeps every unit of work it creates."""
+
+    def __init__(self) -> None:
+        self.created: list[RecordingUnitOfWork] = []
+
+    def create(self) -> RecordingUnitOfWork:
+        uow = RecordingUnitOfWork()
+        self.created.append(uow)
+        return uow
+
+
+@pytest.fixture
+def uow_factory() -> RecordingUnitOfWorkFactory:
+    """The unit-of-work factory of the default store, recording what it creates."""
+    return RecordingUnitOfWorkFactory()
+
+
+@pytest.fixture
+def executor(uow_factory: RecordingUnitOfWorkFactory) -> UseCaseExecutor:
+    """An executor whose default store opens units of work from :func:`uow_factory`."""
+    return UseCaseExecutor(
+        UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: uow_factory})
+    )
+
+
+@pytest.fixture
+def executor_without_stores() -> UseCaseExecutor:
+    """An executor with no coordinator: it runs every use case outside a unit of work."""
+    return UseCaseExecutor(UseCaseCompiler())
 
 
 @dataclass(frozen=True)

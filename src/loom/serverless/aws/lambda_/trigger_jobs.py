@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from loom.core.config import ConfigError
+from loom.core.engine.signature import ExecuteSignature
 from loom.core.use_case.markers import marks_input
 from loom.serverless.aws.lambda_.functions import EventTrigger, JobsTrigger, declared_lambda
 
@@ -25,36 +25,22 @@ def trigger_job(
         ConfigError: When no job of *jobs* is called so, or its ``execute``
             declares no ``Input()`` command or requires another parameter,
             which an event cannot give.
+        CompilationError: An annotation of its ``execute`` cannot be resolved.
     """
     where = f"lambda.functions.{name}.trigger.job"
     job_type = jobs.get(trigger.job)
     if job_type is None:
         raise ConfigError(f"{where} names {trigger.job!r}, which is no discovered Job")
-    has_input, required = _execute_parameters(job_type)
-    if not has_input:
+    parameters = ExecuteSignature(job_type).parameters
+    if not any(marks_input(parameter.default) for parameter in parameters):
         raise ConfigError(f"{where}: {trigger.job}.execute declares no Input() command")
+    required = [parameter.name for parameter in parameters if parameter.is_required]
     if required:
         raise ConfigError(
             f"{where}: {trigger.job}.execute requires {', '.join(required)}, "
             "which an event cannot give"
         )
     return job_type
-
-
-def _execute_parameters(job_type: type[Job[Any]]) -> tuple[bool, list[str]]:
-    """Whether ``execute`` declares an ``Input()`` command, and its other required parameters."""
-    has_input, required = False, []
-    for parameter in inspect.signature(job_type.execute).parameters.values():
-        if parameter.name == "self" or parameter.kind in (
-            parameter.VAR_POSITIONAL,
-            parameter.VAR_KEYWORD,
-        ):
-            continue
-        if marks_input(parameter.default):
-            has_input = True
-        elif parameter.default is parameter.empty:
-            required.append(parameter.name)
-    return has_input, required
 
 
 def check_triggers(project: Project | CheckedProject) -> None:
@@ -66,6 +52,7 @@ def check_triggers(project: Project | CheckedProject) -> None:
     Raises:
         ConfigError: When ``lambda.functions`` is misdeclared, the jobs
             cannot be discovered, or :func:`trigger_job` refuses one.
+        CompilationError: When :func:`trigger_job` cannot resolve a job's annotations.
     """
     functions = declared_lambda(project.config).functions
     events = {
