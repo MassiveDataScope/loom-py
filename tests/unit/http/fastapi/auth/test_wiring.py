@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from fastapi import FastAPI
 
@@ -16,7 +18,9 @@ class TestJwtClaimSettings:
     def test_a_blank_audience_or_issuer_is_refused(
         self, field: str, hmac_config: HmacConfig
     ) -> None:
-        with pytest.raises(ConfigError, match="must not be blank"):
+        with pytest.raises(
+            ConfigError, match=re.escape(f"JWT auth {field!r} must not be blank when set.")
+        ):
             hmac_config(**{field: "  "})
 
 
@@ -24,14 +28,20 @@ class TestDeployedClaims:
     """The composed environment, never ``LOOM_ENV``, decides whether the app is deployed."""
 
     @pytest.mark.parametrize(
-        "environment", ["production", "staging"], ids=["production", "staging"]
+        ("environment", "claim", "check"),
+        [("production", "audience", "loom.rest.E002"), ("staging", "issuer", "loom.rest.E003")],
+        ids=["audience", "issuer"],
     )
-    def test_claims_resolved_to_nothing_refuse_a_deployed_start(
-        self, environment: str, unresolved_claims_project: UnresolvedClaimsProject
+    def test_a_claim_resolved_to_nothing_refuses_a_deployed_start(
+        self,
+        environment: str,
+        claim: str,
+        check: str,
+        unresolved_claims_project: UnresolvedClaimsProject,
     ) -> None:
-        config = unresolved_claims_project()
+        config = unresolved_claims_project(unresolved=(claim,))
 
-        with pytest.raises(ConfigError, match=r"loom\.rest\.E002"):
+        with pytest.raises(ConfigError, match=re.escape(f"{check}: 'jwt.{claim}' resolved")):
             create_app(config, environment=environment)
 
     @pytest.mark.parametrize(
@@ -45,6 +55,7 @@ class TestDeployedClaims:
         silenced: tuple[str, ...],
         unresolved_claims_project: UnresolvedClaimsProject,
     ) -> None:
+        """Composing without a raise is the claim."""
         config = unresolved_claims_project(silenced)
 
         app = create_app(config, environment=environment)

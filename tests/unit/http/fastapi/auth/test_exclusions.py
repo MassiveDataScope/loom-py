@@ -92,6 +92,26 @@ class TestAuthExclusionsVerify:
         ):
             AuthExclusions(tenant_route_app).verify()
 
+    def test_a_templated_route_of_another_method_captures_the_exclusion(
+        self, excluding_app: ExcludingApp
+    ) -> None:
+        """The middleware excludes a path for every method, so a partial match captures it."""
+        app = excluding_app(METRICS_PATH)
+
+        @app.post("/{tenant}")
+        async def tenant(tenant: str) -> dict[str, str]:
+            return {"tenant": tenant}
+
+        with pytest.raises(
+            ConfigError,
+            match=re.escape(
+                "Authentication excludes '/metrics', but that path is served by the route "
+                "'/{tenant}': the exclusion would answer a business route without any "
+                "credentials."
+            ),
+        ):
+            AuthExclusions(app).verify()
+
     def test_an_exclusion_matching_only_its_own_literal_route_is_accepted(
         self, excluding_app: ExcludingApp
     ) -> None:

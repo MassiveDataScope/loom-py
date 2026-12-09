@@ -17,6 +17,8 @@ class ExcludingApp(Protocol):
 
 
 class UnresolvedClaimsProject(Protocol):
-    """A project whose JWT audience and issuer resolve to nothing, with *silenced* deploy checks."""
+    """A project whose *unresolved* JWT claims resolve to nothing, with *silenced* deploy checks."""
 
-    def __call__(self, silenced: tuple[str, ...] = ...) -> str: ...
+    def __call__(
+        self, silenced: tuple[str, ...] = ..., unresolved: tuple[str, ...] = ...
+    ) -> str: ...
