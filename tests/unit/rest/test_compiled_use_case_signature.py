@@ -98,7 +98,10 @@ class TestCompiledUseCaseSignature:
         with pytest.raises(InterfaceCompilationError) as error:
             compile_route(GetParcelByReference)
 
-        assert str(error.value) == "GetParcelByReference.execute annotations cannot be resolved"
+        assert str(error.value) == (
+            "GetParcelByReference.execute annotations cannot be resolved; "
+            "import the names they use at runtime, not only under TYPE_CHECKING"
+        )
 
     def test_a_created_result_keeps_every_other_member(self, compile_route: CompileRoute) -> None:
         route = compile_route(PutParcel)

@@ -141,7 +141,8 @@ class ExecuteSignature:
             return typing.get_type_hints(self.use_case.execute)
         except Exception as error:
             raise InterfaceCompilationError(
-                f"{self.use_case.__qualname__}.execute annotations cannot be resolved"
+                f"{self.use_case.__qualname__}.execute annotations cannot be resolved; "
+                "import the names they use at runtime, not only under TYPE_CHECKING"
             ) from error
 
 
