@@ -32,6 +32,7 @@ from tests.helpers.loggers import CapturedLog
 from tests.unit.http.auth.doubles import (
     KID,
     Bearer,
+    FailingCodec,
     IssuerConfig,
     KeyMaterial,
     Verifier,
@@ -236,22 +237,38 @@ class TestKeyMaterialStaysOut:
             JwtPublicKey(alg="EdDSA", pem=_CURRENT.private_pem)
 
     async def test_an_unverifiable_token_logs_its_error_type_only(
-        self, caplog: pytest.LogCaptureFixture, sign: SignToken, verifier: Verifier, bearer: Bearer
+        self, jwt_log: CapturedLog, sign: SignToken, verifier: Verifier, bearer: Bearer
     ) -> None:
         """Fail closed, logging the error type only: a traceback would hold the key."""
         expired = sign(_CURRENT.private_key, "EdDSA", expires_in=-3600)
 
-        with caplog.at_level(logging.DEBUG):
-            identity = await verifier({KID: _CURRENT.public_pem}).authenticate(bearer(expired))
+        identity = await verifier({KID: _CURRENT.public_pem}).authenticate(bearer(expired))
 
-        refusal = (
-            HttpEvent.TOKEN_INVALID,
-            logging.DEBUG,
-            {LogField.ERROR_TYPE: "jwt.exceptions.ExpiredSignatureError"},
-        )
-        assert (identity, CapturedLog(caplog, "loom.http.auth.jwt").entries) == (
+        assert (identity, jwt_log.entries) == (
             None,
-            [(*refusal, "")],
+            [
+                (
+                    HttpEvent.TOKEN_INVALID,
+                    logging.DEBUG,
+                    {LogField.ERROR_TYPE: "jwt.exceptions.ExpiredSignatureError"},
+                    "",
+                )
+            ],
+        )
+
+    async def test_a_codec_failure_refuses_and_logs_its_type_only(
+        self, jwt_log: CapturedLog, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
+    ) -> None:
+        """An error outside pyjwt's family still refuses, and its text reaches no log."""
+        authenticator = JwtAuthenticator(
+            hmac_config(), codec=FailingCodec(RuntimeError("backend detail"))
+        )
+
+        identity = await authenticator.authenticate(bearer(sign()))
+
+        assert (identity, jwt_log.entries) == (
+            None,
+            [(HttpEvent.TOKEN_INVALID, logging.DEBUG, {LogField.ERROR_TYPE: "RuntimeError"}, "")],
         )
 
 

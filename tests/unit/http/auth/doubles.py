@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any, Protocol, cast
 
 import httpx
@@ -33,6 +34,9 @@ OPEN_PATH = "/health"
 
 AUTH_LOGGER = "loom.http.auth.middleware"
 """The logger the authentication middleware writes its refusals and outages to."""
+
+JWT_LOGGER = "loom.http.auth.jwt"
+"""The logger the JWT authenticator writes the tokens it refuses to."""
 
 OUTAGE = "https://idp.internal/jwks unreachable"
 """The reason an unavailable mechanism gives, which only the operator's log may show."""
@@ -187,3 +191,16 @@ class Verifier(Protocol):
     def __call__(
         self, public_keys: Mapping[str, str | JwtPublicKey], /, algorithms: tuple[str, ...] = ...
     ) -> JwtAuthenticator: ...
+
+
+class FailingCodec(ModuleType):
+    """A token codec whose ``decode`` raises *error*, as a broken backend would."""
+
+    PyJWTError = pyjwt.PyJWTError
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__("failing_codec")
+        self._error = error
+
+    def decode(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+        raise self._error

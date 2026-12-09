@@ -32,6 +32,7 @@ from tests.helpers.loggers import CapturedLog
 from tests.unit.http.auth.doubles import (
     AUTH_LOGGER,
     GUARDED_PATH,
+    JWT_LOGGER,
     KID,
     OPEN_PATH,
     OUTAGE,
@@ -136,6 +137,13 @@ def auth_log(caplog: pytest.LogCaptureFixture) -> CapturedLog:
     """What the authentication middleware logged, from DEBUG up, while the test ran."""
     caplog.set_level(logging.DEBUG, logger=AUTH_LOGGER)
     return CapturedLog(caplog, AUTH_LOGGER)
+
+
+@pytest.fixture
+def jwt_log(caplog: pytest.LogCaptureFixture) -> CapturedLog:
+    """What the JWT authenticator logged, from DEBUG up, while the test ran."""
+    caplog.set_level(logging.DEBUG, logger=JWT_LOGGER)
+    return CapturedLog(caplog, JWT_LOGGER)
 
 
 @pytest.fixture

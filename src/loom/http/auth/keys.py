@@ -186,7 +186,8 @@ class JwtKeyMaterial:
     Every rule on key text lives here, shared by the verifier and the issuer.
     A refusal names the setting, the key type or the size, never the text, and
     the text stays out of the repr. Parser errors are dropped, never chained
-    nor kept as context.
+    nor kept as context. An instance lives only while a rule runs and is never
+    stored or encoded; ``repr=False`` hides the text from reprs and nothing more.
 
     Attributes:
         text: The key as configured: a shared secret, or PEM or OpenSSH text.
