@@ -7,6 +7,15 @@
   Responses are byte-identical.
   **Migration:** `loom.http.fastapi.agents.response.encode_exotic` and `ENCODER`
   are gone; import `ENCODER` from `loom.http.json`.
+- **http:** The events of the HTTP layer are named `loom.http.*`. Every `HttpEvent`
+  and `HttpKey` value changes from `loom.rest.<name>` to `loom.http.<name>`, and
+  the SQL endpoint events (`SQL_ENDPOINT_MOUNTED`, `SQL_ENDPOINT_FAILED`,
+  `SQL_ENDPOINT_UNHANDLED`) and the `ROLES_BOUND` key move from `RestEvent` and
+  `RestKey` to `HttpEvent` and `HttpKey`. Only `COLUMNS_ALL_EXPOSED` stays in
+  `RestEvent`; `RestKey` is gone.
+  **Migration:** search logs and alerts for `loom.rest.<name>` and use
+  `loom.http.<name>` for the names in `docs/reference/log-contract.txt`; import the
+  SQL events and `ROLES_BOUND` from `loom.http.event`.
 - **http:** The FastAPI adapter for REST, SQL, agents and A2A moves to
   `loom.http.fastapi`, one folder per surface. Behaviour, responses, log event
   values and config keys are unchanged. `loom.rest.fastapi` and `loom.ai.fastapi`

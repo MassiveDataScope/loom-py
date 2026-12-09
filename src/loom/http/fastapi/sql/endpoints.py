@@ -46,9 +46,9 @@ from loom.http.asgi import (
 )
 from loom.http.auth.abc import Authenticator
 from loom.http.errors import HttpErrorMapper
+from loom.http.event import HttpEvent, HttpKey
 from loom.http.fastapi.response import MsgspecJSONResponse
 from loom.http.json import ENCODER
-from loom.rest.event import RestEvent, RestKey
 
 _logger = logging.getLogger(__name__)
 _error_mapper = HttpErrorMapper()
@@ -161,13 +161,13 @@ def _make_sql_handler(
             http_error = response.to_exception(HTTPException)
             if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 _logger.error(
-                    RestEvent.SQL_ENDPOINT_FAILED,
+                    HttpEvent.SQL_ENDPOINT_FAILED,
                     extra={StoresKey.CONNECTION: name},
                     exc_info=exc,
                 )
             raise http_error from exc
         except Exception:
-            _logger.exception(RestEvent.SQL_ENDPOINT_UNHANDLED, extra={StoresKey.CONNECTION: name})
+            _logger.exception(HttpEvent.SQL_ENDPOINT_UNHANDLED, extra={StoresKey.CONNECTION: name})
             return MsgspecJSONResponse.internal_error()
 
     _handler.__name__ = handler_name
@@ -211,11 +211,11 @@ def _mount_endpoint(
         include_in_schema=endpoint.include_in_schema,
     )
     _logger.warning(
-        RestEvent.SQL_ENDPOINT_MOUNTED,
+        HttpEvent.SQL_ENDPOINT_MOUNTED,
         extra={
             LogField.HTTP_ROUTE: path,
             StoresKey.CONNECTION: name,
-            RestKey.ROLES_BOUND: bound_mechanism is not None,
+            HttpKey.ROLES_BOUND: bound_mechanism is not None,
         },
     )
 

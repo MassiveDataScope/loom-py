@@ -144,6 +144,21 @@ event loom.etl.unity_catalog_create_unregistered
 event loom.etl.write_produced_no_rows
 event loom.etl.yaml_loaded
 event loom.execution.context_closed
+event loom.http.authentication_refused
+event loom.http.authentication_unavailable
+event loom.http.authorization_denied
+event loom.http.http_error_misdeclared
+event loom.http.http_error_served
+event loom.http.request_unhandled
+event loom.http.sql_endpoint_failed
+event loom.http.sql_endpoint_mounted
+event loom.http.sql_endpoint_unhandled
+event loom.http.token_invalid
+event loom.http.token_issued
+event loom.http.token_key_unknown
+event loom.http.token_roles_claim_missing
+event loom.http.token_signing_failed
+event loom.http.token_type_refused
 event loom.identity.caller_switched
 event loom.identity.delegation_expired
 event loom.job.delivery_abandoned
@@ -175,22 +190,7 @@ event loom.prefect.schedules_pause_failed
 event loom.prefect.schedules_paused
 event loom.prefect.step_event_failed
 event loom.prefect.step_event_received
-event loom.rest.authentication_refused
-event loom.rest.authentication_unavailable
-event loom.rest.authorization_denied
 event loom.rest.columns_all_exposed
-event loom.rest.http_error_misdeclared
-event loom.rest.http_error_served
-event loom.rest.request_unhandled
-event loom.rest.sql_endpoint_failed
-event loom.rest.sql_endpoint_mounted
-event loom.rest.sql_endpoint_unhandled
-event loom.rest.token_invalid
-event loom.rest.token_issued
-event loom.rest.token_key_unknown
-event loom.rest.token_roles_claim_missing
-event loom.rest.token_signing_failed
-event loom.rest.token_type_refused
 event loom.runner.flush_failed
 event loom.runner.shutdown_failed
 event loom.serverless.agent_endpoint_ignored
@@ -319,6 +319,8 @@ key loom.etl.value_type string
 key loom.etl.version number
 key loom.event_kind string
 key loom.execution.read string
+key loom.http.error_class string
+key loom.http.roles_bound boolean
 key loom.identity.attributes_changed boolean
 key loom.identity.previous_user.hash string
 key loom.identity.roles_from array
@@ -354,8 +356,6 @@ key loom.prefect.flow string
 key loom.prefect.run string
 key loom.prefect.window string
 key loom.reason string
-key loom.rest.error_class string
-key loom.rest.roles_bound boolean
 key loom.runner.type string
 key loom.runtime string
 key loom.scope string

@@ -35,8 +35,8 @@ from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.config import JwtAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.event import HttpEvent, HttpKey
 from loom.http.fastapi.sql.endpoints import mount_sql_endpoints
-from loom.rest.event import RestEvent, RestKey
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
 from tests.unit.core.sql._fakes import FakeSqlExecutor
@@ -445,11 +445,11 @@ class TestMountNotice:
         """A shared role serves every caller with the same privileges; the notice says so."""
         build(FakeSqlExecutor())
 
-        assert CapturedLog(caplog).named(RestEvent.SQL_ENDPOINT_MOUNTED) == [
+        assert CapturedLog(caplog).named(HttpEvent.SQL_ENDPOINT_MOUNTED) == [
             {
                 LogField.HTTP_ROUTE: _SQL_PATH,
                 StoresKey.CONNECTION: "analytics",
-                RestKey.ROLES_BOUND: roles_bound,
+                HttpKey.ROLES_BOUND: roles_bound,
             }
         ]
 
