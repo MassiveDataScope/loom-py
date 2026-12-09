@@ -7,9 +7,8 @@ placeholder appears by the name of the secret or parameter.
 
 from __future__ import annotations
 
-import contextlib
 import re
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any, Final
 
 import msgspec
@@ -19,8 +18,6 @@ from loom.core.config import ConfigError
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.config.resolver import fetched_name, referenced
-from loom.core.engine.errors import CompilationError
-from loom.core.errors import InvalidUse, InvalidValue
 from loom.jobs.aws.queue import QueueConfig
 from loom.serverless.aws.lambda_.functions import (
     DEFAULT_MAXIMUM_EVENT_AGE_S,
@@ -30,6 +27,7 @@ from loom.serverless.aws.lambda_.functions import (
     JobsTrigger,
     LambdaFunction,
     SnsTrigger,
+    UncomposableDeclaration,
     declared_lambda,
     source_of,
 )
@@ -133,7 +131,7 @@ class _ManifestBuilder:
         self._functions = functions
         self._document = project.config.document()
         self._queues = queues
-        with self._composed("app.rest declarations"):
+        with UncomposableDeclaration.reported_at("app.rest declarations"):
             self._routes = RestRoutes(project)
 
     def function(self, name: str, function: LambdaFunction) -> FunctionManifest:
@@ -143,7 +141,7 @@ class _ManifestBuilder:
         trigger = function.trigger
         event: dict[str, Any]
         if isinstance(trigger, HttpTrigger):
-            with self._composed(f"lambda.functions.{name}"):
+            with UncomposableDeclaration.reported_at(f"lambda.functions.{name}"):
                 event = self._http_event(name)
         elif isinstance(trigger, EventTrigger) and not trigger.is_queued:
             event = self._direct_event(trigger)
@@ -204,16 +202,6 @@ class _ManifestBuilder:
                 "maximum_event_age_s": DEFAULT_MAXIMUM_EVENT_AGE_S if age is None else age,
             },
         }
-
-    @contextlib.contextmanager
-    def _composed(self, where: str) -> Generator[None]:
-        """Report what startup would refuse as a ``ConfigError`` naming *where*."""
-        from loom.rest.selection import InterfaceCompilationError
-
-        try:
-            yield
-        except (CompilationError, InterfaceCompilationError, InvalidUse, InvalidValue) as exc:
-            raise ConfigError(f"{where} cannot be composed: {exc}") from exc
 
     def _http_event(self, name: str) -> dict[str, Any]:
         """Publish the routes and authentication the HTTP function serves."""

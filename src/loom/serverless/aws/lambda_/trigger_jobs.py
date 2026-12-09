@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, Any
 from loom.core.config import ConfigError
 from loom.core.engine.signature import ExecuteSignature
 from loom.core.use_case.markers import marks_input
-from loom.serverless.aws.lambda_.functions import EventTrigger, JobsTrigger, declared_lambda
+from loom.serverless.aws.lambda_.functions import (
+    EventTrigger,
+    JobsTrigger,
+    UncomposableDeclaration,
+    declared_lambda,
+)
 
 if TYPE_CHECKING:
     from loom.composition.checked import CheckedProject
@@ -51,8 +56,8 @@ def check_triggers(project: Project | CheckedProject) -> None:
 
     Raises:
         ConfigError: When ``lambda.functions`` is misdeclared, the jobs
-            cannot be discovered, or :func:`trigger_job` refuses one.
-        CompilationError: When :func:`trigger_job` cannot resolve a job's annotations.
+            cannot be discovered, or :func:`trigger_job` refuses one; an
+            :class:`UncomposableDeclaration` when a job does not compile.
     """
     functions = declared_lambda(project.config).functions
     events = {
@@ -65,4 +70,5 @@ def check_triggers(project: Project | CheckedProject) -> None:
         return
     jobs = {job.__qualname__: job for job in project.discovered.jobs}
     for name, trigger in events.items():
-        trigger_job(name, trigger, jobs)
+        with UncomposableDeclaration.reported_at(f"lambda.functions.{name}"):
+            trigger_job(name, trigger, jobs)

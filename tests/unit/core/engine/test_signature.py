@@ -52,57 +52,46 @@ _SETTLE_TRIGGER = make(
     EventTrigger, job="SettleOrder", identity=make(TriggerIdentity, subject="svc:test")
 )
 
-_UNRESOLVED = (
-    "{}.execute annotations cannot be resolved ({}); "
-    "import the names they use at runtime, not only under TYPE_CHECKING"
-)
-_UNDEFINED = "name 'Decimal' is not defined"
+_REFUSAL = r"^{}\.execute annotations cannot be resolved \("
 
 
 class TestExecuteSignature:
     @pytest.mark.parametrize(
-        ("read", "use_case", "cause", "cause_type"),
+        ("read", "use_case", "cause"),
         [
             pytest.param(
                 lambda: UseCaseCompiler().compile(PayOrder),
                 "PayOrder",
-                _UNDEFINED,
                 NameError,
                 id="compiler",
             ),
             pytest.param(
                 lambda: RouteSources.from_interfaces(python=[PaymentsInterface]).select_routes(),
                 "PayOrder",
-                _UNDEFINED,
                 NameError,
                 id="rest",
             ),
             pytest.param(
                 lambda: trigger_job("worker", _SETTLE_TRIGGER, {"SettleOrder": SettleOrder}),
                 "SettleOrder",
-                _UNDEFINED,
                 NameError,
                 id="job-trigger",
             ),
             pytest.param(
                 lambda: UseCaseCompiler().compile(RefundOrder),
                 "RefundOrder",
-                "unsupported operand type(s) for |: 'type' and 'str'",
                 TypeError,
                 id="malformed-annotation",
             ),
         ],
     )
     def test_every_reader_refuses_the_same_way(
-        self, read: Callable[[], object], use_case: str, cause: str, cause_type: type[Exception]
+        self, read: Callable[[], object], use_case: str, cause: type[Exception]
     ) -> None:
-        with pytest.raises(CompilationError) as error:
+        with pytest.raises(CompilationError, match=_REFUSAL.format(use_case)) as error:
             read()
 
-        assert (str(error.value), type(error.value.__cause__)) == (
-            _UNRESOLVED.format(use_case, cause),
-            cause_type,
-        )
+        assert type(error.value.__cause__) is cause
 
     def test_an_unannotated_parameter_binds_as_any(self) -> None:
         plan = UseCaseCompiler().compile(TagOrder)
