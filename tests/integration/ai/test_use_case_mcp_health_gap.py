@@ -8,6 +8,12 @@ connected — ``AgentHost.probe_health`` walks compiled agent plans only
 (``_lifecycle.py``), so a use-case-only server's key never reaches
 ``AgentHealth.checks``. The outage surfaces only on the first call, as
 ``TOOL_UNAVAILABLE``.
+
+The call goes through ``McpMarkerResolver``, imported from
+``loom.ai.execution._handle``: loom publishes no constructor for it, and the
+composition root (``loom.composition._ai``) builds it over the host just as
+this test does, so no public surface reaches one marker resolved against one
+host without composing a whole application.
 """
 
 from __future__ import annotations

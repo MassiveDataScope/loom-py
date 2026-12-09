@@ -5,24 +5,48 @@ from __future__ import annotations
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from loom.ai.abc import AgentEngine
-from loom.ai.compiler import CompiledMcpCapability
+from loom.ai.compiler import AgentCompiler, AgentPlan, CompiledMcpCapability
+from loom.ai.config import AiConfig, McpServerConfig
+from loom.ai.declarative import AgentSpecV1, JsonSchemaOutput, McpCapability
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.errors import AgentCompilationError, AgentCompilationIssue
 from loom.ai.execution import AgentHost
+from loom.ai.inference import InferenceTarget
+from loom.core.di import LoomContainer
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
+from loom.core.model.redaction import RedactedMap
+from loom.core.use_case.registry import UseCaseRegistry
 from loom.http.fastapi.app import create_app
 from loom.testing import make
-from tests.helpers.agent_apps import AgentHostFactory, EngineHostFactory
+from tests.helpers.agent_apps import (
+    AgentHostFactory,
+    EngineHostFactory,
+    RemoteHostFactory,
+    StdioHostFactory,
+)
 from tests.helpers.agent_entry_points import AiProjectWriter, JwtRestSection, StartIssues
-from tests.helpers.agents import AGENT, MarkerExecutor, scripted_plan
+from tests.helpers.agents import (
+    AGENT,
+    CANARY,
+    STDIO_AGENT,
+    STDIO_SERVER_NAME,
+    CapabilityDepsFactory,
+    MarkerExecutor,
+    ScriptedToolModel,
+    StubClients,
+    make_mcp_servers,
+    scripted_plan,
+)
 from tests.helpers.ai import make_ai_config
 
 
@@ -38,8 +62,45 @@ def engine_host(agent_host: AgentHostFactory) -> EngineHostFactory:
 
 
 @pytest.fixture
+def remote_host(agent_host: AgentHostFactory) -> RemoteHostFactory:
+    """Build hosts, not entered, over one plan and local stub remote clients only."""
+    no_clients: StubClients = MappingProxyType({})
+
+    def build(
+        plan: AgentPlan,
+        *,
+        mcp_clients: StubClients | None = no_clients,
+        a2a_clients: StubClients | None = no_clients,
+        remote_clients: str = "required",
+        startup_timeout_ms: int = 500,
+    ) -> AgentHost:
+        config = make_ai_config(
+            mcp_servers=make_mcp_servers(*(mcp_clients or {})),
+            remote_clients=remote_clients,
+            startup_timeout_ms=startup_timeout_ms,
+        )
+        return agent_host(
+            config=config, plans=(plan,), mcp_clients=mcp_clients, a2a_clients=a2a_clients
+        )
+
+    return build
+
+
+_STDIO_SERVER = str(Path(__file__).parent / "mcp_stdio_server.py")
+
+_ANSWER_SCHEMA: Mapping[str, Any] = MappingProxyType(
+    {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["answer"],
+        "properties": {"answer": {"type": "string"}},
+    }
+)
+
+
+@pytest.fixture
 def stdio_server_pid(tmp_path: Path) -> Path:
-    """File the stdio MCP server of :func:`stdio_server` writes its pid to before serving."""
+    """File the stdio MCP server writes its pid to before it serves."""
     return tmp_path / "server.pid"
 
 
@@ -47,16 +108,72 @@ def stdio_server_pid(tmp_path: Path) -> Path:
 def stdio_server(stdio_server_pid: Path) -> CompiledMcpCapability:
     """An MCP capability served by ``mcp_stdio_server.py``, spawned as a child process."""
     return CompiledMcpCapability(
-        server="orders",
+        server=STDIO_SERVER_NAME,
         transport="stdio",
         command=sys.executable,
-        args=(
-            str(Path(__file__).parent / "mcp_stdio_server.py"),
-            str(stdio_server_pid),
-            "recovery",
-        ),
+        args=(_STDIO_SERVER, str(stdio_server_pid), "recovery"),
         timeout_ms=5_000,
     )
+
+
+@pytest.fixture
+def stdio_host(stdio_server_pid: Path, container: LoomContainer) -> StdioHostFactory:
+    """Build hosts, not entered, as the composition root does, over the stdio MCP server.
+
+    The real compiler compiles the agent, and the MCP client factory is read off
+    the pydantic-ai provider, as ``create_app`` does, so the start-up session and
+    the run's toolset are one shared connection per server.
+    """
+
+    def build(
+        capability: McpCapability,
+        model: ScriptedToolModel,
+        *,
+        command: str = sys.executable,
+        env: Mapping[str, str] | None = None,
+        remote_clients: str = "required",
+    ) -> AgentHost:
+        config = AiConfig(
+            engine="pydantic-ai",
+            specs=(),
+            models={"default": InferenceTarget(provider="fake", model="fake-model")},
+            mcp_servers={
+                STDIO_SERVER_NAME: McpServerConfig(
+                    transport="stdio",
+                    command=command,
+                    args=(_STDIO_SERVER, str(stdio_server_pid), CANARY),
+                    env=None if env is None else RedactedMap(env),
+                )
+            },
+            remote_clients=remote_clients,
+            startup_timeout_ms=30000,
+            health_cache_ttl_ms=5000,
+        )
+        provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
+        spec = AgentSpecV1(
+            spec_version=1,
+            name=STDIO_AGENT,
+            description="Reads the order server on behalf of the caller.",
+            instructions="Answer using only the granted tools.",
+            output=JsonSchemaOutput(schema=dict(_ANSWER_SCHEMA)),
+            capabilities=(capability,),
+        )
+        compiler = AgentCompiler(
+            config=config,
+            registry=UseCaseRegistry.build([]),
+            supported_kinds=provider.supported_capability_kinds(),
+        )
+        plan = compiler.compile(spec, source_path=f"ai/agents/{STDIO_AGENT}/agent.yaml")
+        return AgentHost(
+            plans=[plan],
+            config=config,
+            engine_plugin=provider,
+            deps=CapabilityDepsFactory(),
+            container=container,
+            mcp_client_factory=provider.mcp_client_factory,
+        )
+
+    return build
 
 
 @pytest.fixture

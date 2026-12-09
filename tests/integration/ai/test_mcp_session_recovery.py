@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from loom.ai.compiler import CompiledMcpCapability
-from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 
 pytest.importorskip("fastmcp", reason="fastmcp is not installed: uv sync --group mcp-tests")
 
@@ -33,9 +33,9 @@ class TestASessionThatDiedAfterOpening:
     async def test_the_call_after_the_failed_one_is_served_by_a_new_session(
         self, stdio_server_pid: Path, stdio_server: CompiledMcpCapability
     ) -> None:
-        shared = SharedMcpToolsets()
+        provider = PydanticAIEnginePlugin()
 
-        async with shared.open(stdio_server) as session:
+        async with provider.mcp_client_factory(stdio_server) as session:
             first = await session.call_tool("read_orders", {"customer": "acme"})
             assert first.ok
 

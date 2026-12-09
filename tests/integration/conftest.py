@@ -38,7 +38,7 @@ if TYPE_CHECKING:
         ServedAgents,
     )
     from tests.helpers.agent_entry_points import AiProjectWriter
-    from tests.helpers.agents import StubMcpClient
+    from tests.helpers.agents import StubClients, StubMcpClient
     from tests.helpers.ai import StubDepsFactory
     from tests.helpers.composition import ProjectFactory
     from tests.helpers.package_writer import EntryPointInstaller
@@ -181,12 +181,22 @@ def agent_host(
     mcp_clients: Mapping[str, StubMcpClient],
     use_case_grants: Sequence[UseCaseMcpGrant],
 ) -> AgentHostFactory:
-    """Build hosts, not entered, over scripted engines and the stub MCP clients."""
+    """Build hosts, not entered, over scripted engines and the stub MCP clients.
+
+    ``None`` for ``mcp_clients`` or ``a2a_clients`` builds the host with no
+    factory of that kind, as a deployment whose engine supplies none.
+    """
     from loom.ai.execution import AgentHost
-    from tests.helpers.agents import AGENT, CountingMcpClientFactory, scripted_plan
+    from tests.helpers.agents import (
+        AGENT,
+        CountingMcpClientFactory,
+        StubA2AClientFactory,
+        scripted_plan,
+    )
     from tests.helpers.ai import CountingEngineProvider
 
     default_deps = deps
+    default_mcp_clients = mcp_clients
 
     def build(
         *,
@@ -194,6 +204,8 @@ def agent_host(
         plans: Sequence[AgentPlan] = (scripted_plan(AGENT),),
         engines: Mapping[str, AgentEngine] = MappingProxyType({}),
         deps: DepsFactory = default_deps,
+        mcp_clients: StubClients | None = default_mcp_clients,
+        a2a_clients: StubClients | None = None,
     ) -> AgentHost:
         return AgentHost(
             plans=list(plans),
@@ -201,7 +213,10 @@ def agent_host(
             engine_plugin=CountingEngineProvider(engines=engines),
             deps=deps,
             container=container,
-            mcp_client_factory=CountingMcpClientFactory(mcp_clients),
+            mcp_client_factory=None
+            if mcp_clients is None
+            else CountingMcpClientFactory(mcp_clients),
+            a2a_client_factory=None if a2a_clients is None else StubA2AClientFactory(a2a_clients),
             use_case_mcp=use_case_grants,
         )
 
