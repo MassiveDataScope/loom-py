@@ -29,7 +29,6 @@ from loom.core.plugins.entrypoints import (
     ApiVersionRequirement,
     DuplicateEntryPointError,
     EntryPointNotFoundError,
-    check_api_version,
     load_entry_point,
 )
 from loom.core.plugins.optional import MissingExtraError, import_optional
@@ -138,7 +137,7 @@ def require_provider_setting(provider: str, setting: str, value: object | None) 
 def _verify_engine_api(name: str, provider: object) -> None:
     """Check the handshake attribute on the constructed provider, fail-closed."""
     try:
-        check_api_version(provider, _ENGINE_API_REQUIREMENT)
+        _ENGINE_API_REQUIREMENT.check(provider)
     except ApiVersionMismatchError as exc:
         found = exc.declared if type(exc.declared) is int else 0
         raise AgentCompilationError(

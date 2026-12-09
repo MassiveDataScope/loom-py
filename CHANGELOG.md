@@ -2,6 +2,9 @@
 
 ## 💥 Breaking
 
+- **plugins:** `check_api_version(obj, requirement)` is now the method
+  `ApiVersionRequirement.check(obj)`, with the same contract.
+  **Migration:** call `requirement.check(plugin)`.
 - **http:** One encoder, `loom.http.json.ENCODER`, serves the SQL and agent
   surfaces; values `msgspec` does not encode natively are written as their `str()`.
   Responses are byte-identical.
@@ -787,6 +790,14 @@
 - **core (model):** the repr of every Loom struct masks secret-named entries of mapping fields as `***`. `LoomStruct`, `LoomFrozenStruct` and `StrictStruct` share one display, used by `repr` and by rich's `__rich_repr__`: each field goes through `mask_structure`, so a plain `dict` field such as a job payload no longer prints a password, token or API key, at any depth of mappings, lists, tuples and nested Loom structs; a struct outside the Loom family shows its own repr. A container that holds itself shows the cycle as builtins do (`{...}`, `[...]`, `(...)`), and a struct met again inside its own fields as `...`, as msgspec does. A struct with nothing to mask shows exactly as msgspec shows it, and a `Secret`, `Dsn` or `RedactedMap` field as before. What changes for a test that pins a repr: a `Secret` or `Dsn` inside a mapping, list or tuple field shows as the quoted string `'***'` or the quoted masked address. `mask_structure` keeps keys as written and returns a value with nothing to mask as it is, so `repr`, `str` and `format` of a `RedactedMap` and `dump_config` keep a non-string key such as `{1: 'http'}`, where they showed `{'1': 'http'}`.
 
 ## ✨ Features
+
+- **plugins:** `InstalledEntryPoints` (`loom.core.plugins.entrypoints`) holds a
+  set of entry points grouped once and resolves plugins from it with the loader's
+  policy: `select`, `load`, `names` and `in_group`. `InstalledEntryPoints.read()`
+  reads the installed distributions; `with_entries(...)` returns a copy where an
+  entry with the same group and name replaces the held one in its place. An
+  object built by hand is the whole set. `select_entry_point`, `load_entry_point`
+  and `registered_names` delegate to it and behave as before.
 
 - `loom deploy verify [--function NAME]` loads the project as a function does and
   composes each function of `lambda.functions`, resolving the placeholders it reads,
