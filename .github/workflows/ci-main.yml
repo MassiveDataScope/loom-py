@@ -361,7 +361,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai -q
+          uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai tests/unit/http/fastapi/agents tests/integration/http/fastapi -q
 
       # Always reports, pass or fail: the version tested is as useful as the
       # verdict, because it is what pins the upgrade when the verdict is red.
