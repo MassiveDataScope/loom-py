@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from decimal import Decimal
 from typing import Any, ClassVar
 
@@ -23,6 +23,7 @@ from loom.ai.abc import (
 from loom.ai.config import A2AAgentConfig, A2AConfig, AgentEndpointConfig, AiConfig, McpServerConfig
 from loom.ai.engines.pydantic_ai import create_a2a_client, create_mcp_client
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
+from loom.ai.execution import A2AClientFactory, McpClientFactory
 from loom.ai.inference import InferenceTarget
 from loom.composition._ai import MarkerDeclarations
 from loom.core.di import LoomContainer
@@ -72,6 +73,8 @@ class ScriptedEngine:
         health_status: Status reported by :meth:`health`.
         health_gate: When set, :meth:`health` waits on it before answering, so
             a test can hold the background probe open indefinitely.
+        health_failures: Number of first probes that raise, as a provider that
+            is briefly down would, before :meth:`health` answers again.
     """
 
     def __init__(
@@ -81,6 +84,7 @@ class ScriptedEngine:
         delays_ms: Sequence[int] = (),
         health_status: HealthState = HealthState.OK,
         health_gate: asyncio.Event | None = None,
+        health_failures: int = 0,
     ) -> None:
         self.script: tuple[AgentEvent, ...] = tuple(
             script if script is not None else default_script()
@@ -88,6 +92,9 @@ class ScriptedEngine:
         self.delays_ms = tuple(delays_ms)
         self.health_status = health_status
         self.health_gate = health_gate
+        self.health_failures = health_failures
+        self.probes = 0
+        self._probed = asyncio.Condition()
         self.emitted: list[AgentEvent] = []
         self.cancelled = False
         self.started = asyncio.Event()
@@ -119,14 +126,14 @@ class ScriptedEngine:
         identity: Identity,
         conversation: Conversation | None = None,
         state: object | None = None,
-    ) -> Any:  # AbstractAsyncContextManager[AsyncIterator[AgentEvent]]
+    ) -> AbstractAsyncContextManager[AsyncIterator[AgentEvent]]:
         """Replay the script as an event stream, recording the conversation."""
         del prompt, identity, state
         self.stream_count += 1
         self.conversations.append(conversation)
 
         @asynccontextmanager
-        async def _stream() -> AsyncIterator[AsyncIterator[AgentEvent]]:
+        async def _stream() -> AsyncGenerator[AsyncIterator[AgentEvent]]:
             iterator = self._iterate()
             try:
                 yield iterator
@@ -155,10 +162,25 @@ class ScriptedEngine:
         raise AssertionError("scripted run did not end in a FinalEvent")
 
     async def health(self) -> HealthStatus:
-        """Report the scripted health, optionally blocking on the gate."""
+        """Report the scripted health, optionally blocking on the gate.
+
+        Raises:
+            RuntimeError: For each of the first ``health_failures`` probes, with
+                a message naming a provider endpoint.
+        """
+        async with self._probed:
+            self.probes += 1
+            self._probed.notify_all()
+        if self.probes <= self.health_failures:
+            raise RuntimeError("the provider endpoint https://vendor.internal/v1 refused")
         if self.health_gate is not None:
             await self.health_gate.wait()
         return HealthStatus(status=self.health_status)
+
+    async def probed(self, times: int) -> None:
+        """Return once :meth:`health` was called *times* times, failing after two seconds."""
+        async with asyncio.timeout(2), self._probed:
+            await self._probed.wait_for(lambda: self.probes >= times)
 
 
 class CountingEngineProvider:
@@ -199,8 +221,8 @@ class CountingEngineProvider:
     # deployment must instead read 'mcp_client_factory' off the very provider
     # instance that builds its engines, which 'SharedMcpToolsets.for_build'
     # now refuses to let a deployment get wrong.
-    mcp_client_factory = staticmethod(create_mcp_client)
-    a2a_client_factory = staticmethod(create_a2a_client)
+    mcp_client_factory: McpClientFactory = staticmethod(create_mcp_client)
+    a2a_client_factory: A2AClientFactory = staticmethod(create_a2a_client)
 
 
 class StubDepsFactory:

@@ -21,11 +21,13 @@ from starlette.middleware import Middleware
 from loom.ai.abc import AgentEngine, DepsFactory
 from loom.ai.compiler import AgentPlan
 from loom.ai.config import A2AConfig, AgentEndpointConfig, AiConfig, McpServerConfig
+from loom.ai.declarative import McpCapability
 from loom.ai.execution import AgentHost
 from loom.core.observability.observability import Observability
 from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.a2a.server import mount_a2a_endpoints
 from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
+from tests.helpers.agents import ScriptedToolModel, StubClients
 
 AGENTS_PREFIX = "/agents"
 """Prefix the HTTP agent surface is mounted under."""
@@ -133,10 +135,11 @@ AgentSurface = AgentsSurface | A2ASurface
 
 @dataclass(frozen=True, slots=True)
 class ServedAgents:
-    """An app serving an entered host, and the in-process client that calls it."""
+    """An app serving an entered host, the in-process client that calls it, and the host."""
 
     app: FastAPI
     client: httpx.AsyncClient
+    host: AgentHost
 
 
 class AgentConfigFields(TypedDict, total=False):
@@ -169,8 +172,60 @@ class AgentHostFactory(Protocol):
         plans: Sequence[AgentPlan] = ...,
         engines: Mapping[str, AgentEngine] = ...,
         deps: DepsFactory = ...,
+        mcp_clients: StubClients | None = ...,
+        a2a_clients: StubClients | None = ...,
     ) -> AgentHost:
-        """Return a host running *plans* with *engines*; unnamed agents get a default script."""
+        """Return a host running *plans* with *engines*; unnamed agents get a default script.
+
+        ``None`` for *mcp_clients* or *a2a_clients* leaves that client factory out.
+        """
+        ...
+
+
+class RemoteHostFactory(Protocol):
+    """Builds one host, not entered, over one plan and local stub remote clients only."""
+
+    def __call__(
+        self,
+        plan: AgentPlan,
+        *,
+        mcp_clients: StubClients | None = ...,
+        a2a_clients: StubClients | None = ...,
+        remote_clients: str = ...,
+        startup_timeout_ms: int = ...,
+    ) -> AgentHost:
+        """Return a host registering one MCP server per entry of *mcp_clients*.
+
+        ``None`` for *mcp_clients* or *a2a_clients* leaves that client factory out.
+        """
+        ...
+
+
+class StdioHostFactory(Protocol):
+    """Builds one host, not entered, as the composition root does, over the stdio MCP server."""
+
+    def __call__(
+        self,
+        capability: McpCapability,
+        model: ScriptedToolModel,
+        *,
+        command: str = ...,
+        env: Mapping[str, str] | None = ...,
+        remote_clients: str = ...,
+    ) -> AgentHost:
+        """Return a host running :data:`STDIO_AGENT` with *capability*, answered by *model*.
+
+        *command* replaces the interpreter that runs the server; *env* is the
+        server's declared environment, ``None`` declaring none.
+        """
+        ...
+
+
+class EngineHostFactory(Protocol):
+    """Builds one host, not entered, serving each engine as the agent of its name."""
+
+    def __call__(self, engines: Mapping[str, AgentEngine]) -> AgentHost:
+        """Return a host with one scripted plan per entry of *engines*."""
         ...
 
 

@@ -10,7 +10,7 @@ needs a fake.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from types import TracebackType
@@ -33,6 +33,7 @@ from loom.ai.abc import (
 )
 from loom.ai.compiler import (
     AgentPlan,
+    CompiledA2ACapability,
     CompiledCapability,
     CompiledConversation,
     CompiledInstruction,
@@ -193,6 +194,11 @@ class StubMcpClient:
         self.connect_delay_ms = connect_delay_ms
         self.never_connects = never_connects
 
+    @classmethod
+    def hanging(cls, label: str, log: list[str]) -> StubMcpClient:
+        """Return a client whose connection never completes, as an unreachable server's."""
+        return cls(label=label, session=RecordingMcpSession(), log=log, never_connects=True)
+
     async def __aenter__(self) -> McpSession:
         """Connect the stub and record the open in the shared log."""
         if self.never_connects:
@@ -233,6 +239,27 @@ class RefusingMcpClient:
         tb: TracebackType | None,
     ) -> None:
         """Nothing to close: the connection never opened."""
+
+
+StubClients = Mapping[str, AbstractAsyncContextManager[McpSession]]
+"""Stub client per server or remote agent name, as a client factory resolves them."""
+
+
+@dataclass(frozen=True, slots=True)
+class StubA2AClientFactory:
+    """``A2AClientFactory`` returning the stub client registered under the remote agent's name.
+
+    Args:
+        clients: Stub client per remote agent name.
+    """
+
+    clients: StubClients
+
+    def __call__(
+        self, capability: CompiledA2ACapability
+    ) -> AbstractAsyncContextManager[McpSession]:
+        """Return the stub client registered for the capability's agent."""
+        return self.clients[capability.agent]
 
 
 @dataclass
@@ -471,6 +498,12 @@ def make_mcp_servers(*servers: str) -> dict[str, McpServerConfig]:
 CANARY = "canary-9d41-order-payload"
 """Marker the served payload carries; no stream event may ever contain it."""
 
+STDIO_SERVER_NAME = "orders"
+"""Name the stdio MCP server test child is registered under."""
+
+STDIO_AGENT = "order-clerk"
+"""Agent the stdio MCP tests compile over the stdio server."""
+
 
 @dataclass(frozen=True)
 class CapabilityDeps:
@@ -565,14 +598,6 @@ class ScriptedToolModel:
                 if isinstance(part, ToolReturnPart) and part.tool_call_id not in self._seen:
                     self._seen.add(part.tool_call_id)
                     self.tool_returns.append(str(part.content))
-
-
-class Until(Protocol):
-    """Polls a predicate until it holds, failing the test if it never does."""
-
-    async def __call__(self, predicate: Callable[[], bool]) -> None:
-        """Return once *predicate* holds."""
-        ...
 
 
 class TurnRecorded(msgspec.Struct, frozen=True):

@@ -4,10 +4,16 @@ Pins the operational consequence ``docs/ai/mcp.md`` now states in those words:
 under ``ai.remote_clients: optional``, a deployment whose only MCP server is
 reached through ``Mcp()`` alone, never through a compiled agent's own ``mcp``
 capability, boots successfully and reports ``ok`` even when that server never
-connected — ``_probe_forever`` walks compiled agent plans only
+connected — ``AgentHost.probe_health`` walks compiled agent plans only
 (``_lifecycle.py``), so a use-case-only server's key never reaches
 ``AgentHealth.checks``. The outage surfaces only on the first call, as
 ``TOOL_UNAVAILABLE``.
+
+The call goes through ``McpMarkerResolver``, imported from
+``loom.ai.execution._handle``: loom publishes no constructor for it, and the
+composition root (``loom.composition._ai``) builds it over the host just as
+this test does, so no public surface reaches one marker resolved against one
+host without composing a whole application.
 """
 
 from __future__ import annotations
@@ -25,7 +31,6 @@ from loom.core.use_case import Mcp
 from tests.helpers.agents import (
     CountingMcpClientFactory,
     RefusingMcpClient,
-    Until,
     make_mcp_capability,
     make_mcp_servers,
     scripted_plan,
@@ -41,7 +46,6 @@ class TestAUseCaseOnlyServerIsLeftOutOfTheProbe:
 
     async def test_startup_reports_ok_and_the_server_does_not_appear_in_the_checks(
         self,
-        until: Until,
         deps: StubDepsFactory,
         container: LoomContainer,
         identity: Identity,
@@ -53,11 +57,10 @@ class TestAUseCaseOnlyServerIsLeftOutOfTheProbe:
             parameter="gateway",
         )
         host = AgentHost(
-            plans=[scripted_plan(_AGENT)],  # declares no 'mcp' capability at all
+            plans=[scripted_plan(_AGENT)],
             config=make_ai_config(
                 mcp_servers=make_mcp_servers(_SERVER),
                 remote_clients="optional",
-                health_cache_ttl_ms=5,
             ),
             engine_plugin=CountingEngineProvider(),
             deps=deps,
@@ -67,7 +70,7 @@ class TestAUseCaseOnlyServerIsLeftOutOfTheProbe:
         )
 
         async with host:
-            await until(lambda: host._health.get(_AGENT) is not None)
+            await host.probe_health()
             health = await host.health(_AGENT)
 
             assert health.status == "ok"

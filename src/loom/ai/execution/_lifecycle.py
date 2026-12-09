@@ -98,8 +98,8 @@ class AgentHealth(LoomFrozenStruct, frozen=True, kw_only=True):
             ``"a2a:<agent>"`` or ``"sql:<connection>"``, always by the name the
             deployment registered rather than by URL. Internal topology: only
             an authenticated caller ever sees it.
-        detail: Optional explanation, ``"probing"`` until the first probe of
-            the background refresher completes.
+        detail: Optional explanation, ``"probing"`` until the first probe round
+            completes.
     """
 
     status: HealthState
@@ -108,6 +108,11 @@ class AgentHealth(LoomFrozenStruct, frozen=True, kw_only=True):
 
 
 _PROBING = AgentHealth(status=HealthState.DEGRADED, detail="probing")
+
+_NOT_ENTERED = (
+    "AgentHost must be entered before use: wrap it in "
+    "'async with host:' to open its clients and build its engines"
+)
 
 _PROBE_FAILED = "the health probe failed; the detail is recorded server-side"
 """Detail of an agent whose engine probe raised. No exception text: the probe
@@ -128,11 +133,17 @@ class _AgentSlot:
 
 @dataclass(frozen=True, slots=True)
 class _OpenedClient:
-    """One live client, in the order its connection actually completed."""
+    """One live client, in the order its connection actually completed.
+
+    Attributes:
+        key: Dependency key the client serves, such as ``"mcp:<server>"``.
+        client: The entered client, closed when the host exits.
+        mcp_session: The session of an MCP client; ``None`` for an A2A one.
+    """
 
     key: str
     client: AbstractAsyncContextManager[Any]
-    session: object
+    mcp_session: McpSession | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,14 +484,30 @@ class AgentHost:
             name: Agent to report on.
 
         Returns:
-            The last state the background probe recorded, or a ``degraded``
-            health with ``detail="probing"`` before its first pass completes.
+            The last state :meth:`probe_health` recorded, or a ``degraded``
+            health with ``detail="probing"`` before its first round completes.
 
         Raises:
             KeyError: When no agent is named *name*.
         """
         self._require_plan(name)
         return self._health.get(name, _PROBING)
+
+    async def probe_health(self) -> None:
+        """Probe every agent once and record what each answered for :meth:`health`.
+
+        The background probe runs one round per ``health_cache_ttl_ms``; a caller
+        runs one now. It reaches each engine, so it does I/O. An agent whose
+        probe raises is recorded as ``unavailable``. Rounds that overlap may
+        interleave; the last to finish is what :meth:`health` reads.
+
+        Raises:
+            InvalidUse: When the host was not entered.
+        """
+        if self._stack is None:
+            raise InvalidUse(_NOT_ENTERED)
+        for name, slot in tuple(self._slots.items()):
+            self._health[name] = await self._probe_or_unavailable(name, slot)
 
     def _admit_sql_grants(self) -> None:
         """Mark every SQL grant live, aborting start-up when one's read-only state drifted.
@@ -638,7 +665,9 @@ class AgentHost:
                 )
             )
             return
-        opened.append(_OpenedClient(key=capability.dependency_key, client=client, session=session))
+        opened.append(
+            _OpenedClient(key=capability.dependency_key, client=client, mcp_session=session)
+        )
 
     async def _open_a2a(
         self,
@@ -657,7 +686,7 @@ class AgentHost:
             return
         client = factory(capability)
         try:
-            session = await client.__aenter__()
+            await client.__aenter__()
         except Exception as exc:
             unreachable.append(
                 AgentErrorCode.A2A_AGENT_UNREACHABLE.issue(
@@ -665,15 +694,14 @@ class AgentHost:
                 )
             )
             return
-        opened.append(_OpenedClient(key=capability.dependency_key, client=client, session=session))
+        opened.append(_OpenedClient(key=capability.dependency_key, client=client))
 
     def _register_opened(self, stack: AsyncExitStack, opened: Sequence[_OpenedClient]) -> None:
         for entry in opened:
             stack.push_async_exit(entry.client)
             self._live.add(entry.key)
-            if entry.key.startswith("mcp:"):
-                session: McpSession = entry.session  # type: ignore[assignment]
-                self._sessions[entry.key] = mcp_session_for(session, label=entry.key)
+            if entry.mcp_session is not None:
+                self._sessions[entry.key] = mcp_session_for(entry.mcp_session, label=entry.key)
 
     def _timeout_issues(
         self,
@@ -791,26 +819,21 @@ class AgentHost:
         stack.push_async_callback(cancel_task, probe)
 
     async def _probe_forever(self) -> None:
-        """Refresh the health cache forever; only cancellation ends this task.
-
-        An agent whose probe fails is recorded as ``unavailable``.
-        """
+        """Run :meth:`probe_health` every period; only cancellation ends this task."""
         period = max(self._config.health_cache_ttl_ms, 1) / 1000
         while True:
-            for name in tuple(self._slots):
-                self._health[name] = await self._probe_or_unavailable(name)
+            await self.probe_health()
             await asyncio.sleep(period)
 
-    async def _probe_or_unavailable(self, name: str) -> AgentHealth:
+    async def _probe_or_unavailable(self, name: str, slot: _AgentSlot) -> AgentHealth:
         """Probe one agent, reporting a failing probe as ``unavailable``."""
         try:
-            return await self._probe(name)
+            return await self._probe(slot)
         except Exception:
             _logger.exception(AiEvent.HEALTH_PROBE_FAILED, extra={AiKey.AGENT: name})
             return AgentHealth(status=HealthState.UNAVAILABLE, detail=_PROBE_FAILED)
 
-    async def _probe(self, name: str) -> AgentHealth:
-        slot = self._slots[name]
+    async def _probe(self, slot: _AgentSlot) -> AgentHealth:
         engine_status = await slot.engine.health()
         checks: dict[str, HealthState] = {"model": engine_status.status}
         for capability in slot.plan.capabilities:
@@ -1110,10 +1133,7 @@ class AgentHost:
         self._require_plan(name)
         slot = self._slots.get(name)
         if slot is None:
-            raise InvalidUse(
-                "AgentHost must be entered before use: wrap it in "
-                "'async with host:' to open its clients and build its engines"
-            )
+            raise InvalidUse(_NOT_ENTERED)
         return slot
 
 

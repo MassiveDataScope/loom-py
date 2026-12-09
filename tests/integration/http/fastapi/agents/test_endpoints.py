@@ -807,7 +807,7 @@ class TestErrorMapping:
         assert len(body.pop("interaction_id")) == _INTERACTION_ID_LENGTH
         assert (response.status_code, body) == (status, {"code": str(code), "message": message})
         [record] = [r for r in caplog.records if r.levelname == "ERROR"]
-        assert record.exc_info is not None
+        assert record.exc_info
         assert str(record.exc_info[1]) == leaky
 
 
@@ -1112,19 +1112,6 @@ class TestUsageOnTheAgentSpan:
 class TestHealth:
     """``GET /health`` is cached, redacted for anonymous callers (T093/T094)."""
 
-    @staticmethod
-    async def _wait_for_status(
-        client: httpx.AsyncClient, path: str, expected: str, *, budget_s: float = 0.5
-    ) -> httpx.Response:
-        """Poll the cached health until the background probe reports ``expected``."""
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + budget_s
-        response = await client.get(path)
-        while loop.time() < deadline and response.json().get("status") != expected:
-            await asyncio.sleep(0.005)
-            response = await client.get(path)
-        return response
-
     async def test_omits_checks_when_the_caller_is_anonymous(
         self, agent_app: AgentAppFactory
     ) -> None:
@@ -1152,9 +1139,8 @@ class TestHealth:
         """A verified caller gets the per-dependency breakdown."""
         plan = scripted_plan(AGENT, capabilities=(make_mcp_capability(DEFAULT_MCP_SERVER),))
         async with agent_app(plans=(plan,)) as served:
-            response = await self._wait_for_status(
-                served.client, f"{AGENTS_PREFIX}/{AGENT}/health", "ok"
-            )
+            await served.host.probe_health()
+            response = await served.client.get(f"{AGENTS_PREFIX}/{AGENT}/health")
 
             assert "checks" in response.json()
 
@@ -1164,9 +1150,8 @@ class TestHealth:
         """An ``unavailable`` aggregate is reported with a 503 status."""
         engine = ScriptedEngine(health_status=HealthState.UNAVAILABLE)
         async with agent_app(engines={AGENT: engine}) as served:
-            response = await self._wait_for_status(
-                served.client, f"{AGENTS_PREFIX}/{AGENT}/health", "unavailable"
-            )
+            await served.host.probe_health()
+            response = await served.client.get(f"{AGENTS_PREFIX}/{AGENT}/health")
 
             assert response.status_code == 503
 

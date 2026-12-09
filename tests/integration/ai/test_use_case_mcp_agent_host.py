@@ -18,6 +18,7 @@ from contextlib import AbstractAsyncContextManager
 import pytest
 
 from loom.ai.abc import McpSession
+from loom.ai.compiler import AgentPlan
 from loom.ai.errors import AgentCompilationError, AgentErrorCode, AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.ai.execution._grants import McpGrantView
@@ -61,7 +62,7 @@ def _grant(
 
 def _host(
     *,
-    plans: tuple[object, ...] = (),
+    plans: tuple[AgentPlan, ...] = (),
     clients: Mapping[str, AbstractAsyncContextManager[McpSession]],
     use_case_mcp: tuple[UseCaseMcpGrant, ...],
     deps: StubDepsFactory,
@@ -69,7 +70,7 @@ def _host(
     remote_clients: str = "required",
 ) -> AgentHost:
     return AgentHost(
-        plans=list(plans),  # type: ignore[arg-type]
+        plans=list(plans),
         config=make_ai_config(
             mcp_servers=make_mcp_servers(*clients), remote_clients=remote_clients
         ),
@@ -393,8 +394,7 @@ class TestUseCaseGrantsAreClearedOnExit:
     """H5: ``__aexit__`` empties ``_use_case_grants`` (T203), not only ``_grants``.
 
     White-box: ``use_case_mcp_grant`` never observes this through its own
-    guard (``_stack is None``), so the private dict is read directly, exactly
-    as ``test_agent_host_remote_clients.py`` already reads ``host._health``.
+    guard (``_stack is None``), so the private dict is read directly.
     Without this clearing, a re-entered runtime would hand out, during the
     window between ``__aexit__`` and a subsequent ``__aenter__`` that failed
     before rebuilding it, grants pointing at already-closed sessions.
