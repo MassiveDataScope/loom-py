@@ -31,6 +31,7 @@ jobs:
   build:
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # contents: read is scoped here — build does not need pages or id-token.
     permissions:
       contents: read
@@ -43,10 +44,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: false
 
       # --frozen forces the committed uv.lock resolution and the documentation
       # toolchain is pinned to exact versions.
@@ -80,6 +81,7 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Only deploy on push to master, not on PRs.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     # pages: write + id-token: write are required for OIDC-based Pages deployment.
