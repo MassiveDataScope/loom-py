@@ -7,7 +7,6 @@ import sys
 import types
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from pathlib import Path
-from typing import Protocol
 
 import pytest
 import pytest_asyncio
@@ -17,8 +16,6 @@ from loom.composition import Project
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
 from loom.rest.model import RestInterface
-from loom.serverless.aws.lambda_ import LambdaRuntime
-from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient
 from tests.helpers.composition import (
     ProjectFactory,
@@ -28,6 +25,7 @@ from tests.helpers.composition import (
 )
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
+from tests.helpers.package_writer import PackageWriter
 
 __all__ = ["application_openings", "event_loops", "fixture_project"]
 
@@ -190,28 +188,23 @@ class TallyJob(Job[int]):
 """
 
 
-class MountFunction(Protocol):
-    def __call__(self, function: str) -> LambdaTestClient: ...
-
-
 @pytest.fixture
-def mount_function(catalogue_project: Project) -> Iterator[MountFunction]:
-    """Compose and mount one HTTP function of the catalogue; close each one after the test."""
-    handlers: list[LambdaHTTPHandler] = []
+def mount_function(catalogue_config: str) -> Iterator[Callable[[str], LambdaTestClient]]:
+    """Serve one HTTP function of the catalogue through its client; close each after the test."""
+    clients: list[LambdaTestClient] = []
 
     def mount(function: str) -> LambdaTestClient:
-        runtime = LambdaRuntime(function=function)
-        handlers.append(runtime.mount(catalogue_project.compose(runtime)))
-        return LambdaTestClient(handlers[-1])
+        clients.append(LambdaTestClient(catalogue_config, function=function, environment="test"))
+        return clients[-1]
 
     yield mount
-    for handler in handlers:
-        handler.close()
+    for client in clients:
+        client.close()
 
 
 @pytest.fixture
-def catalogue_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Project]:
-    """Load an application whose compositions all read the same declarations.
+def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
+    """The configuration of an application whose compositions all read the same declarations.
 
     Orders writes its route, Customers generates every operation and has its
     list disabled, Products generates only list and get, ``ping`` is declared
@@ -219,10 +212,7 @@ def catalogue_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterat
     jobs are discovered. Lambda declares one HTTP function per grouping, a
     ``jobs`` function and an event function.
     """
-    package = tmp_path / "catalogue_app"
-    package.mkdir()
-    package.joinpath("__init__.py").write_text(_CATALOGUE_SOURCE, encoding="utf-8")
-    monkeypatch.syspath_prepend(str(tmp_path))
+    write_package("catalogue_app", {"__init__.py": _CATALOGUE_SOURCE})
     document = {
         "app": {
             "name": "catalogue",
@@ -268,5 +258,10 @@ def catalogue_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterat
     }
     config = tmp_path / "app.yaml"
     config.write_text(yaml.safe_dump(document), encoding="utf-8")
-    yield Project.load(str(config), environment="test")
-    sys.modules.pop("catalogue_app", None)
+    return str(config)
+
+
+@pytest.fixture
+def catalogue_project(catalogue_config: str) -> Project:
+    """The catalogue application, loaded once for the test."""
+    return Project.load(catalogue_config, environment="test")

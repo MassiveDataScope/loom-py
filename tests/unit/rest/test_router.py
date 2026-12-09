@@ -43,11 +43,11 @@ from loom.core.use_case.use_case import UseCase
 from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.router import path_param_annotation
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
-from loom.rest.selection import InterfaceCompilationError, RouteSelection, RouteSources
+from loom.rest.selection import InterfaceCompilationError, RouteSelection
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.testing import HttpTestHarness, Override, make
-from tests.unit.rest.doubles import MountedApp
+from tests.unit.rest.doubles import MountedApp, SelectRoutes
 
 # ---------------------------------------------------------------------------
 # Dummy use cases
@@ -1116,9 +1116,9 @@ class TestCompiledApi:
         with pytest.raises(TypeError, match="RouteSelection"):
             CompiledApi.from_kernel(kernel, cast(RouteSelection, [_PingInterface]))
 
-    def test_an_uncompiled_use_case_raises(self) -> None:
+    def test_an_uncompiled_use_case_raises(self, select_routes: SelectRoutes) -> None:
         kernel = _FakeConfig.build_kernel()
-        routes = RouteSources.from_interfaces(python=[_PingInterface]).select_routes()
+        routes = select_routes(_PingInterface)
 
         with pytest.raises(InterfaceCompilationError, match="not been compiled"):
             CompiledApi.from_kernel(kernel, routes)

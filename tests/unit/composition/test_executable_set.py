@@ -12,7 +12,7 @@ from loom.core.stores.repository.query import QuerySpec
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from tests.unit.composition.conftest import MountFunction
+from loom.testing import LambdaTestClient
 
 _REGISTRY_KEYS = (
     "catalogue-stock",
@@ -59,7 +59,7 @@ class TestExecutableSet:
 
     @pytest.mark.parametrize("function", list(_MOUNTS))
     def test_an_http_function_mounts_only_its_interfaces(
-        self, mount_function: MountFunction, function: str
+        self, mount_function: Callable[[str], LambdaTestClient], function: str
     ) -> None:
         client = mount_function(function)
 
@@ -94,7 +94,10 @@ class TestExecutableSet:
         ids=["orders-first", "catalogue-first"],
     )
     def test_two_groupings_in_one_process_share_keys_and_mount_apart(
-        self, catalogue_project: Project, mount_function: MountFunction, functions: tuple[str, str]
+        self,
+        catalogue_project: Project,
+        mount_function: Callable[[str], LambdaTestClient],
+        functions: tuple[str, str],
     ) -> None:
         clients = {function: mount_function(function) for function in functions}
         keys = [
