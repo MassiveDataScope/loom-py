@@ -12,7 +12,6 @@ exclusion reaches.
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from typing import cast
 
 from starlette.applications import Starlette
 from starlette.routing import Match
@@ -27,9 +26,10 @@ _PROBE_METHOD = "GET"
 class AuthExclusions:
     """The request paths one HTTP application serves without credentials.
 
-    Built once at composition from the operator's ``exclude_paths``. Each
-    surface adds the public paths it mounts. The authentication middleware is
-    given this object and copies it when the ASGI stack is built. :meth:`verify`
+    Built once at composition from the operator's ``exclude_paths``, with the
+    default paths opened there too. A surface that mounts a public route of its
+    own opens it here (the agent cards). The authentication middleware is given
+    this object and copies it when the ASGI stack is built. :meth:`verify`
     checks it against the mounted routes and closes it.
 
     An explicit ``exclude_paths`` is honoured as written: paths opened by
@@ -108,12 +108,12 @@ class AuthExclusions:
         business route, so startup aborts instead of shipping an unauthenticated hole.
 
         Raises:
-            ConfigError: When the ASGI stack of *app* is already built, when *app*
-                mounts an ``AuthenticationMiddleware`` that was not given this
-                object, or when an exclusion matches a route declared with a
-                different path template.
+            ConfigError: When the ASGI stack of *app* is already built, for any
+                reason :meth:`require_served_by` refuses *app*, or when an
+                exclusion matches a route declared with a different path template.
         """
-        self._require_mounted_on(app)
+        self._refuse_built_stack(app)
+        self.require_served_by(app)
         for path in self._paths:
             captured = _templates_capturing(app, path)
             if not captured:
@@ -127,28 +127,43 @@ class AuthExclusions:
             )
         self._is_closed = True
 
-    def _require_mounted_on(self, app: Starlette) -> None:
-        """Refuse an *app* whose authentication may not serve exactly these exclusions.
+    def require_served_by(self, app: Starlette) -> None:
+        """Refuse an *app* whose authentication does not serve this very object.
 
-        The middleware copies the exclusions when the ASGI stack is built, so a
-        stack built before the check may run with fewer. ``Middleware.cls`` is
-        typed as a generic ASGI factory protocol, so the identity test needs the
-        cast to be expressible at all.
+        Read-only: the middleware entries Starlette recorded are inspected, never
+        rewritten. A subclass of ``AuthenticationMiddleware`` counts as one.
+
+        Raises:
+            ConfigError: When *app* mounts an authentication middleware given
+                anything but this object, or mounts none while this object
+                excludes paths.
         """
+        given = [
+            entry.kwargs.get("exclude_paths")
+            for entry in app.user_middleware
+            if isinstance(entry.cls, type) and issubclass(entry.cls, AuthenticationMiddleware)
+        ]
+        if any(exclusions is not self for exclusions in given):
+            raise ConfigError(
+                "The mounted 'AuthenticationMiddleware' was not given the application's "
+                "AuthExclusions, so the paths it serves without credentials are not the "
+                "ones verified. Mount it through create_app(), or pass that object as "
+                "its 'exclude_paths'."
+            )
+        if not given and self._paths:
+            raise ConfigError(
+                "No 'AuthenticationMiddleware' is mounted on the application, so "
+                f"{list(self._paths)!r} cannot be excluded from authentication. Mount it "
+                "through create_app() before adding exclusions."
+            )
+
+    def _refuse_built_stack(self, app: Starlette) -> None:
+        """Refuse an *app* whose middleware already copied the exclusions it runs with."""
         if app.middleware_stack is not None:
             raise ConfigError(
                 "Authentication exclusions must be verified before the ASGI middleware "
                 "stack is built: the authentication middleware has already copied them."
             )
-        for entry in app.user_middleware:
-            is_authentication = cast(object, entry.cls) is AuthenticationMiddleware
-            if is_authentication and entry.kwargs.get("exclude_paths") is not self:
-                raise ConfigError(
-                    "The mounted 'AuthenticationMiddleware' was not given the application's "
-                    "AuthExclusions, so the paths it serves without credentials are not the "
-                    "ones verified. Mount it through create_app(), or pass that object as "
-                    "its 'exclude_paths'."
-                )
 
     def _refuse_when_closed(self, paths: tuple[str, ...]) -> None:
         """Refuse opening *paths* once :meth:`verify` has run."""

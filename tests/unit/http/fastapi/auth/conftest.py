@@ -45,11 +45,23 @@ def tenant_route_app(guarded_app: FastAPI) -> FastAPI:
 
 
 @pytest.fixture
-def copied_list_app() -> FastAPI:
+def authentication_class() -> type[AuthenticationMiddleware]:
+    """The authentication middleware class a hand-built application mounts."""
+    return AuthenticationMiddleware
+
+
+@pytest.fixture
+def unguarded_app() -> FastAPI:
+    """An application that mounts no authentication middleware."""
+    return FastAPI()
+
+
+@pytest.fixture
+def copied_list_app(authentication_class: type[AuthenticationMiddleware]) -> FastAPI:
     """An application whose authentication was given a copy of the paths, not the object."""
     app = FastAPI()
     app.add_middleware(
-        AuthenticationMiddleware,
+        authentication_class,
         authenticator=RefusingAuthenticator(),
         exclude_paths=(METRICS_PATH,),
     )

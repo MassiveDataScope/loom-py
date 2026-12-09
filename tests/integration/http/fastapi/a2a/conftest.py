@@ -16,6 +16,7 @@ from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.auth.exclusions import AuthExclusions
 from tests.helpers.agent_apps import (
     A2A_BASE_URL,
+    A2A_PREFIX,
     A2ASurface,
     AgentAppFactory,
     AgentConfigFactory,
@@ -65,6 +66,18 @@ def agent_middleware(agent_exclusions: AuthExclusions) -> Sequence[Middleware]:
             AuthenticationMiddleware,
             authenticator=HeaderAuthenticator(),
             exclude_paths=agent_exclusions,
+        ),
+    )
+
+
+@pytest.fixture
+def copied_list_middleware() -> Sequence[Middleware]:
+    """Authentication given its own list opening an invocation path, not the app's exclusions."""
+    return (
+        Middleware(
+            AuthenticationMiddleware,
+            authenticator=HeaderAuthenticator(),
+            exclude_paths=AuthExclusions((f"{A2A_PREFIX}/{AGENT}",)),
         ),
     )
 

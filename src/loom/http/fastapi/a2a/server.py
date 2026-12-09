@@ -166,8 +166,10 @@ def mount_a2a_endpoints(
         AgentCompilationError: With ``AUTH_EXCLUSION_OVERLAPS_AGENTS`` when an
             exclusion covers an invocation path.
         ConfigError: When an agent is published without a usable authenticator
-            and without an explicit anonymous opt-out, or when the card paths
-            are opened after the exclusions were verified.
+            and without an explicit anonymous opt-out, when the card paths
+            are opened after the exclusions were verified, or when *app*'s
+            authentication middleware does not serve *exclusions* (see
+            :meth:`AuthExclusions.require_served_by`).
 
     Example::
 
@@ -189,14 +191,15 @@ def mount_a2a_endpoints(
     for agent in agents:
         require_usable_authenticator(agent, authenticator)
     cards = [card_path(agent.name, prefix=prefix) for agent in agents]
+    if authenticator is not None:
+        exclusions.open(*cards)
+    exclusions.require_served_by(app)
     verify_exclusions(
         tuple(exclusions),
         frozenset(cards),
         prefix=prefix,
         agents_prefix=agents_prefix,
     )
-    if authenticator is not None:
-        exclusions.open(*cards)
     handlers = make_handlers(
         host,
         config,

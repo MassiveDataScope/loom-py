@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import Any, cast
 
 import msgspec
 import pytest
 from a2a.compat.v0_3.types import AgentCard
 from fastapi import FastAPI
+from starlette.middleware import Middleware
 from starlette.types import ASGIApp
 
 from loom.ai.a2a.card import card_path
@@ -88,6 +89,7 @@ from tests.helpers.ai import (
     make_ai_config,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
+from tests.helpers.authenticators import FOREIGN_EXCLUSIONS_REFUSAL
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.openapi import AppSurface
@@ -1046,6 +1048,31 @@ class TestEffectiveExclusions:
                 pass  # pragma: no cover
 
         assert raised.value.issues[0].code is AgentErrorCode.AUTH_EXCLUSION_OVERLAPS_AGENTS
+
+    async def test_fails_to_start_when_the_middleware_holds_another_list(
+        self, agent_app: AgentAppFactory, copied_list_middleware: Sequence[Middleware]
+    ) -> None:
+        """The guard reads what the middleware serves, so a list it was not given opens nothing."""
+        with pytest.raises(ConfigError, match=f"^{re.escape(FOREIGN_EXCLUSIONS_REFUSAL)}$"):
+            async with agent_app(middleware=copied_list_middleware):
+                pass  # pragma: no cover
+
+    async def test_fails_to_start_without_an_authentication_middleware(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """A card cannot be served without credentials by a middleware nobody mounted."""
+        with pytest.raises(
+            ConfigError,
+            match="^"
+            + re.escape(
+                "No 'AuthenticationMiddleware' is mounted on the application, so "
+                "['/a2a/analyst/.well-known/agent-card.json'] cannot be excluded from "
+                "authentication. Mount it through create_app() before adding exclusions."
+            )
+            + "$",
+        ):
+            async with agent_app(middleware=()):
+                pass  # pragma: no cover
 
     @pytest.mark.parametrize(
         ("excluded_paths", "surface"),

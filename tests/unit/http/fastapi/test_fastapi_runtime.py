@@ -95,6 +95,23 @@ class TestFastApiRuntime:
             compose(second, runtime=adapter, environment="test")
         assert raised.value.issue.code is CompositionErrorCode.RUNTIME_ALREADY_COMPOSED
 
+    def test_a_second_mount_on_the_same_adapter_is_refused(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        """The authentication exclusions are verified and closed by the first mount."""
+        adapter = FastAPIRuntime()
+        application = Project.load(fixture_project("first"), environment="test").compose(adapter)
+        adapter.mount(application)
+
+        with pytest.raises(
+            CompositionStateError,
+            match=(
+                "^FastAPIRuntime.mount serves one application per recipe; create another runtime$"
+            ),
+        ) as raised:
+            adapter.mount(application)
+        assert raised.value.issue.code is CompositionErrorCode.RUNTIME_ALREADY_MOUNTED
+
 
 class TestCompiledApi:
     @pytest.mark.parametrize(

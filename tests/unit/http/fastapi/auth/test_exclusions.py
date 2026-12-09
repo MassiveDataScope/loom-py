@@ -9,8 +9,14 @@ import pytest
 from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
+from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.auth.exclusions import AuthExclusions
-from tests.unit.http.fastapi.auth.doubles import CARD_PATH, METRICS_PATH
+from tests.helpers.authenticators import FOREIGN_EXCLUSIONS_REFUSAL
+from tests.unit.http.fastapi.auth.doubles import (
+    CARD_PATH,
+    METRICS_PATH,
+    ExtendedAuthentication,
+)
 
 
 class TestAuthExclusions:
@@ -19,7 +25,7 @@ class TestAuthExclusions:
         [(None, ["/health", CARD_PATH]), (("/docs",), ["/docs", CARD_PATH])],
         ids=["default", "explicit"],
     )
-    def test_an_explicit_list_ignores_defaults_and_keeps_opened_paths(
+    def test_opened_paths_follow_the_operator_list(
         self, configured: tuple[str, ...] | None, expected: list[str]
     ) -> None:
         exclusions = AuthExclusions(configured)
@@ -52,18 +58,32 @@ class TestAuthExclusions:
         ):
             opening(exclusions, CARD_PATH)
 
+    @pytest.mark.parametrize(
+        "authentication_class",
+        [AuthenticationMiddleware, ExtendedAuthentication],
+        ids=["mounted", "subclass"],
+    )
     def test_a_middleware_given_another_list_aborts_startup(
         self, exclusions: AuthExclusions, copied_list_app: FastAPI
     ) -> None:
         """An equal tuple is still a copy: the object verified is not the one served."""
+        with pytest.raises(ConfigError, match=f"^{re.escape(FOREIGN_EXCLUSIONS_REFUSAL)}$"):
+            exclusions.verify(copied_list_app)
+
+    def test_exclusions_no_middleware_serves_abort_startup(
+        self, exclusions: AuthExclusions, unguarded_app: FastAPI
+    ) -> None:
         with pytest.raises(
             ConfigError,
-            match=re.escape(
-                "The mounted 'AuthenticationMiddleware' was not given the application's "
-                "AuthExclusions"
-            ),
+            match="^"
+            + re.escape(
+                "No 'AuthenticationMiddleware' is mounted on the application, so ['/metrics'] "
+                "cannot be excluded from authentication. Mount it through create_app() "
+                "before adding exclusions."
+            )
+            + "$",
         ):
-            exclusions.verify(copied_list_app)
+            exclusions.verify(unguarded_app)
 
     def test_verifying_after_the_stack_is_built_aborts_startup(
         self, exclusions: AuthExclusions, guarded_app: FastAPI

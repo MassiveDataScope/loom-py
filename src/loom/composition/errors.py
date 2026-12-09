@@ -62,6 +62,10 @@ class CompositionErrorCode(IssueCode):
         "RUNTIME_ALREADY_COMPOSED",
         Template("one runtime instance composes one application; create another runtime"),
     )
+    RUNTIME_ALREADY_MOUNTED = (
+        "RUNTIME_ALREADY_MOUNTED",
+        Template("{component}.mount serves one application per recipe; create another runtime"),
+    )
     RUNTIME_RECIPE_MISSING = (
         "RUNTIME_RECIPE_MISSING",
         Template("{component}.mount needs the recipe it declared; call recipe first"),

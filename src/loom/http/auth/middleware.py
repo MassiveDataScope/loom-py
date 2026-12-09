@@ -135,7 +135,9 @@ class JwtAuthMiddleware:
 
     Thin composition over :class:`AuthenticationMiddleware` and
     :class:`~loom.http.auth.jwt.JwtAuthenticator`: it exists so applications
-    that only need JWT wire one class instead of two.
+    that only need JWT wire one class instead of two. A standalone helper for
+    hand-built applications: loom compositions do not mount it, and
+    ``AuthExclusions.verify`` does not see the exclusions it holds.
 
     Args:
         app: The ASGI application to wrap.

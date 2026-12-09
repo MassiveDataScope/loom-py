@@ -498,6 +498,7 @@ class FastAPIRuntime:
         self._metrics_registry = metrics_registry
         self._authenticator = authenticator
         self._declared: RestDeclaration | None = None
+        self._is_mounted = False
 
     def recipe(self, project: Project) -> Recipe:
         """Validate ``app.rest`` and discover the served routes and their use cases.
@@ -527,12 +528,18 @@ class FastAPIRuntime:
         """Mount routes, authentication, health, SQL and agent endpoints on *application*.
 
         Raises:
-            CompositionStateError: When :meth:`recipe` has not run on this instance.
+            CompositionStateError: When :meth:`recipe` has not run on this
+                instance, or when this instance already mounted its application.
         """
         if self._declared is None:
             raise CompositionStateError(
                 CompositionErrorCode.RUNTIME_RECIPE_MISSING.issue(component="FastAPIRuntime")
             )
+        if self._is_mounted:
+            raise CompositionStateError(
+                CompositionErrorCode.RUNTIME_ALREADY_MOUNTED.issue(component="FastAPIRuntime")
+            )
+        self._is_mounted = True
         declared = self._declared
         rest_cfg, auth = declared.rest, declared.auth
 
