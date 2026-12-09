@@ -18,7 +18,7 @@ from loom.core.stores.profile import SERVER_PROFILE
 from loom.http.fastapi.app import create_app
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.stores.sqlalchemy.session_manager import SessionManager
-from tests.unit.rest._fixture_app import write_project
+from tests.helpers.composition import write_project
 
 _LABELS = {"application": "shop", "entrypoint": "server", "database": "default"}
 

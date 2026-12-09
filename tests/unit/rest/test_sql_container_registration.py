@@ -11,7 +11,7 @@ from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
 from loom.core.stores.sql import CallerBoundSql, NullSqlQueryService, SqlQueryService
 from loom.core.stores.sql.abc import RolesNotBoundError
-from tests.unit.core.sql._fakes import FakeSqlExecutor, make_connection_config, make_sql_config
+from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
 
 
 class RecordingAuditObserver:

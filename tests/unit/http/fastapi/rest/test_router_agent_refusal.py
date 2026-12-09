@@ -5,9 +5,7 @@ from __future__ import annotations
 from http import HTTPStatus
 from typing import Any
 
-import httpx
 import pytest
-from fastapi import FastAPI
 
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.core.identity import ANONYMOUS, Identity
@@ -15,6 +13,7 @@ from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.compiled_routes import MountedApp
+from tests.unit.http.doubles import AsgiClient
 
 ANA = make(Identity, subject="ana", mechanism="test")
 
@@ -34,12 +33,6 @@ class RefusedRunInterface(RestInterface[str]):
 
 
 class TestAnAgentRunRefusal:
-    async def _get(self, app: FastAPI) -> httpx.Response:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
-        ) as client:
-            return await client.get("/runs/")
-
     @pytest.mark.parametrize(
         ("caller", "status"),
         [
@@ -48,10 +41,10 @@ class TestAnAgentRunRefusal:
         ],
     )
     async def test_answers_the_caller_denial(
-        self, mounted_app: MountedApp, caller: Identity, status: HTTPStatus
+        self, mounted_app: MountedApp, caller: Identity, status: HTTPStatus, asgi_client: AsgiClient
     ) -> None:
-        app = mounted_app(RefusedRunInterface, identity=caller)
-        response = await self._get(app)
+        async with asgi_client(mounted_app(RefusedRunInterface, identity=caller)) as client:
+            response = await client.get("/runs/")
 
         assert response.status_code == status
         assert "triage" not in response.text
@@ -60,10 +53,15 @@ class TestAnAgentRunRefusal:
         "code", [AgentRunErrorCode.RUN_TIMEOUT, AgentRunErrorCode.MCP_GRANT_UNKNOWN]
     )
     async def test_leaves_any_other_run_failure_a_500(
-        self, mounted_app: MountedApp, monkeypatch: pytest.MonkeyPatch, code: AgentRunErrorCode
+        self,
+        mounted_app: MountedApp,
+        monkeypatch: pytest.MonkeyPatch,
+        code: AgentRunErrorCode,
+        asgi_client: AsgiClient,
     ) -> None:
         monkeypatch.setattr(RefusedRunUseCase, "code", code)
 
-        app = mounted_app(RefusedRunInterface, identity=ANONYMOUS)
+        async with asgi_client(mounted_app(RefusedRunInterface, identity=ANONYMOUS)) as client:
+            response = await client.get("/runs/")
 
-        assert (await self._get(app)).status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR

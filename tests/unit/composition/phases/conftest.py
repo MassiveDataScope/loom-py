@@ -13,11 +13,11 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.graph import DependencyGraph, GraphAnalysis
 from loom.core.stores.repository import Listable
 from loom.testing.overrides import Override
-from tests.helpers.composition import Serving, composition_project, executors, fixture_project
+from tests.helpers.composition import Serving, composition_project
 from tests.unit.composition.phases.components import AcmeJob, AcmePing, AcmeRecord
 from tests.unit.composition.phases.paths import SQLITE
 
-__all__ = ["executors", "fixture_project", "overridden"]
+__all__ = ["overridden"]
 
 Module = Callable[[LoomContainer], None]
 

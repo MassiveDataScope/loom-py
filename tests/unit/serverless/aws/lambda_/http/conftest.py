@@ -18,7 +18,6 @@ from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import HttpTestHarness, make
 from tests.helpers.aws import REGION, build_moto_client
-from tests.helpers.composition import application_openings
 from tests.helpers.dynamodb import MotoTable
 from tests.unit.serverless.aws.lambda_.http._clients import (
     Client,
@@ -41,8 +40,6 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     Serve,
     ServeOptions,
 )
-
-__all__ = ["application_openings"]
 
 
 @pytest.fixture(scope="module")

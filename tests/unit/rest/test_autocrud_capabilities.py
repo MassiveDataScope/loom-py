@@ -3,38 +3,28 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import loom.core.stores.repository as repository_package
 from loom.core.bootstrap import BootstrapError
-from loom.core.di.container import LoomContainer, ResolutionError
+from loom.core.di.container import ResolutionError
 from loom.core.di.graph import DependencyGraphError
-from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import UseCaseExecutor
-from loom.core.errors import UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField
-from loom.core.observability.observability import Observability
 from loom.core.stores.repository import Listable
-from loom.core.stores.repository.registration import classify_key
-from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.runtime import FastAPIRuntime
-from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
-from tests.helpers.compiled_routes import SelectRoutes
-from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
-from tests.unit.rest._fixture_app import write_project
-
-if TYPE_CHECKING:
-    from tests.unit.rest.conftest import ComposeRest, InstallCapabilityDiscovery, RestrictedRecord
+from tests.helpers.composition import SQLITE_STORE, dynamodb_store, write_project
+from tests.unit.rest.doubles import (
+    ComposeRest,
+    InstallCapabilityDiscovery,
+    RestrictedRecord,
+)
 
 _DYNAMODB_STORE = dynamodb_store("capability_records")
 _LIST_REFUSAL = (
@@ -92,7 +82,7 @@ class TestGeneratedContracts:
     def test_default_dynamodb_crud_refuses_the_list_contract(
         self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
-        discover(RecordInterface)
+        discover(RecordInterface, models=(CapabilityRecord,))
 
         with pytest.raises(BootstrapError, match=_LIST_REFUSAL):
             compose_rest(_DYNAMODB_STORE)
@@ -102,7 +92,7 @@ class TestCompositionsAreIndependent:
     def test_sql_serves_all_routes_after_dynamodb_refuses(
         self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
-        discover(RecordInterface)
+        discover(RecordInterface, models=(CapabilityRecord,))
 
         with pytest.raises(BootstrapError, match=_LIST_REFUSAL):
             compose_rest(_DYNAMODB_STORE)
@@ -140,7 +130,7 @@ class TestHandWrittenCapabilityDependency:
     def test_fails_at_create_app_on_a_backend_without_it(
         self, tmp_path: Path, discover: InstallCapabilityDiscovery, capability_scan_config: str
     ) -> None:
-        discover(_CountInterface)
+        discover(_CountInterface, models=(CapabilityRecord,))
         config_path = write_project(tmp_path, store=_DYNAMODB_STORE)
 
         with pytest.raises(BootstrapError, match="_CountRecords") as exc_info:
@@ -152,7 +142,7 @@ class TestHandWrittenCapabilityDependency:
     def test_boots_on_a_backend_that_binds_it(
         self, tmp_path: Path, discover: InstallCapabilityDiscovery, capability_scan_config: str
     ) -> None:
-        discover(_CountInterface)
+        discover(_CountInterface, models=(CapabilityRecord,))
         config_path = write_project(tmp_path, store=SQLITE_STORE)
 
         assert create_app(config_path, capability_scan_config) is not None
@@ -170,27 +160,13 @@ class _EchoInterface(RestInterface[str]):
     routes = (make(RestRoute, use_case=_EchoRecord, method="GET", path="/"),)
 
 
-class _LookupByName(UseCase[Any, str]):
-    read_only = True
-
-    async def execute(self) -> str:
-        raise UnsupportedQuery(
-            "only the key 'id' can be queried", backend="dynamodb", model="CapabilityRecord"
-        )
-
-
-class _LookupInterface(RestInterface[str]):
-    prefix = "/lookups"
-    routes = (make(RestRoute, use_case=_LookupByName, method="GET", path="/"),)
-
-
 class TestModelBoundUseCaseWithoutARepository:
     def test_model_bound_use_case_on_backend_none_fails_at_create_app(
         self, tmp_path: Path, discover: InstallCapabilityDiscovery, capability_scan_config: str
     ) -> None:
         """The implicit ``main_repo`` has no provider on ``none``; refuse at boot, not per
         request."""
-        discover(_EchoInterface)
+        discover(_EchoInterface, models=(CapabilityRecord,))
         config_path = write_project(tmp_path, store={"backend": "none"})
 
         with pytest.raises(ResolutionError, match="_EchoRecord") as exc_info:
@@ -199,32 +175,6 @@ class TestModelBoundUseCaseWithoutARepository:
         message = str(exc_info.value)
         assert "main_repo" in message
         assert "CapabilityRecord" in message
-
-
-class TestUnsupportedQueryResponse:
-    def test_unsupported_query_answers_400_with_its_code(self, select_routes: SelectRoutes) -> None:
-        compiler = UseCaseCompiler()
-        compiler.compile(_LookupByName)
-        factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
-        factory.register(_LookupByName)
-        app = FastAPI()
-        register_error_handlers(app)
-        routes = select_routes(_LookupInterface)
-        FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-            RestInterfaceCompiler(compiler, defaults=make(RestApiDefaults)).compile_selection(
-                routes
-            )
-        )
-        client = TestClient(app, raise_server_exceptions=False)
-
-        response = client.get("/lookups/")
-
-        assert response.status_code == 400
-        body = response.json()["detail"]
-        assert body["code"] == "unsupported_query"
-        # Which store serves a model is not the client's business.
-        assert "dynamodb" not in body["message"]
-        assert "CapabilityRecord" in body["message"]
 
 
 class TestRepositoryPackageNeverRaisesNotImplemented:

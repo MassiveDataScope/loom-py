@@ -1,7 +1,8 @@
+"""The FastAPI request stack: trace, metrics and CORS middleware, logging left alone."""
+
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
@@ -22,7 +23,7 @@ from loom.http.fastapi.runtime import (
 from loom.prometheus.middleware import PrometheusMiddleware
 from loom.rest.selection import RouteSelection
 from loom.testing import make
-from tests.unit.rest._fixture_app import write_project
+from tests.helpers.composition import ProjectFactory
 
 
 class TestRequestObservabilityStack:
@@ -38,18 +39,14 @@ class TestRequestObservabilityStack:
             routes=make(RouteSelection),
         )
 
-    def test_the_request_stack_always_mounts_the_trace_middleware(
-        self,
-    ) -> None:
+    def test_the_request_stack_always_mounts_the_trace_middleware(self) -> None:
         app = FastAPI()
 
         self._declaration().mount_request_stack(app)
 
         assert TraceIdMiddleware in [m.cls for m in app.user_middleware]
 
-    def test_the_request_stack_mounts_metrics_between_cors_and_tracing(
-        self,
-    ) -> None:
+    def test_the_request_stack_mounts_metrics_between_cors_and_tracing(self) -> None:
         app = FastAPI()
         declared = self._declaration(make(CorsConfig, allow_origins=("https://app.example",)))
 
@@ -63,17 +60,20 @@ class TestRequestObservabilityStack:
             BodySizeLimitMiddleware,
         ]
 
-    def test_log_disabled_leaves_the_root_handlers_alone(self, tmp_path: Path) -> None:
-        config_path = write_project(tmp_path, observability={"log": {"enabled": False}})
+    def test_log_disabled_leaves_the_root_handlers_alone(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        config_path = fixture_project(observability={"log": {"enabled": False}})
         root_handlers = list(logging.getLogger().handlers)
 
         create_app(config_path, environment="development")
 
         assert logging.getLogger().handlers == root_handlers
 
-    def test_metrics_publish_the_declared_route_template(self, tmp_path: Path) -> None:
-        config_path = write_project(
-            tmp_path,
+    def test_metrics_publish_the_declared_route_template(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        config_path = fixture_project(
             observability={"log": {"enabled": False}, "prometheus": {"enabled": True}},
             prefix="/records",
             route_path="/{record_id}",

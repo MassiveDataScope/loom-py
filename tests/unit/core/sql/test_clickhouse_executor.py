@@ -17,7 +17,7 @@ from loom.stores.clickhouse import ClickHouseConnectionRegistry, ClickHouseSqlEx
 from loom.testing import make
 from tests.helpers.driver_errors import is_raised_unchained
 from tests.helpers.extras import CLICKHOUSE_ISLAND
-from tests.unit.core.sql._fakes import (
+from tests.helpers.sql import (
     FakeClickHouseClient,
     RecordingClientFactory,
     make_connection_config,

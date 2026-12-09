@@ -21,13 +21,13 @@ from loom.core.job.outcome import JobPostponement
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
 from loom.core.use_case import Input
-from loom.http.auth.abc import RequestCredentials
 from loom.jobs.aws.queue import ABANDONMENT_REASON_ATTRIBUTE
 from loom.serverless.aws.lambda_ import LambdaRuntime, S3Object
 from loom.serverless.aws.lambda_.triggers import eventbridge, s3, schedule, sns
 from loom.serverless.event import ServerlessEvent
 from loom.testing import LambdaEvent
 from loom.testing.serverless import QueueableEvent
+from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws import ACCOUNT
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
@@ -507,14 +507,6 @@ class TestQueued:
         assert len(sqs.entries("send_message_batch", _DEAD)) == dead_lettered
 
 
-class _Authenticator:
-    name = "test"
-    provides_roles = True
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        return None
-
-
 class TestTriggerBoundaries:
     def test_the_same_job_binds_the_same_command_from_a_queue_and_an_event(
         self, serve: Serve, ran: list[tuple[Any, Identity]]
@@ -537,7 +529,7 @@ class TestTriggerBoundaries:
 
     def test_startup_refuses_an_authenticator_for_an_event_trigger(self, serve: Serve) -> None:
         document = _events()
-        authenticator = _Authenticator()
+        authenticator = HeaderAuthenticator()
 
         with pytest.raises(ConfigError, match="applies to an http function only"):
             serve(document, authenticator=authenticator)

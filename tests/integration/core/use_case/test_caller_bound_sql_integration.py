@@ -21,7 +21,7 @@ from loom.core.stores.sql import CallerBoundSql, SqlQueryResult, SqlQueryService
 from loom.core.stores.sql.abc import RolesNotBoundError
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
-from tests.unit.core.sql._fakes import FakeSqlExecutor, make_connection_config, make_sql_config
+from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
 
 _VERIFIED = Identity(subject="alice", roles=("role_viz_sales",), mechanism="jwt")
 _FORGED = Identity(subject="root", roles=("role_viz_reader",), mechanism="jwt")

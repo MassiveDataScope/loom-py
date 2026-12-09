@@ -12,9 +12,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from loom.composition import Runtime
 from loom.core.config import ConfigResolver
-from loom.core.identity import Identity, current_identity
-from loom.http.auth.abc import RequestCredentials
-from loom.testing import make
+from loom.core.identity import current_identity
+from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
 from tests.unit.serverless.aws.lambda_.http._clients import LambdaProject
 from tests.unit.serverless.aws.lambda_.http._contract_app import ListItems
@@ -99,18 +98,6 @@ class ServeOptions(TypedDict, total=False):
 
 class Serve(Protocol):
     def __call__(self, path: str, **options: Unpack[ServeOptions]) -> object: ...
-
-
-class HeaderAuthenticator:
-    """Authenticates exactly the requests carrying ``x-test: ok``."""
-
-    name = "test"
-    provides_roles = True
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        if credentials.headers.get("x-test") != "ok":
-            return None
-        return make(Identity, subject="tester", mechanism=self.name)
 
 
 class RecordingMiddleware:
@@ -248,7 +235,7 @@ PUBLIC_AND_ADMIN = {
     "admin_api": NamedProject.http("OpsInterface"),
 }
 ITEM_ONLY = {"public_api": ITEM_HTTP}
-OK_HEADERS = {"x-test": "ok"}
+OK_HEADERS = {SUBJECT_HEADER: "tester"}
 
 
 REST_DEFAULTS = {

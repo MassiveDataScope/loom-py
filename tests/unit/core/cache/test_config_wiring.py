@@ -15,8 +15,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.config.keys import ConfigSection
 from loom.core.model.redaction import RedactedMap
-
-from ._doubles import MEMORY_BACKEND
+from tests.helpers.composition import MEMORY_BACKEND
 
 
 def _named_aliases() -> CacheConfig:

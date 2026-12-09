@@ -26,7 +26,7 @@ from loom.stores.clickhouse._client import (
     enable_repeated_query_params,
     supports_repeated_query_params,
 )
-from tests.unit.core.sql._fakes import (
+from tests.helpers.sql import (
     RecordingClientFactory,
     make_connection_config,
     make_sql_config,

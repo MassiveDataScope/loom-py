@@ -21,15 +21,13 @@ from loom.rest.model import RestInterface
 from loom.testing import LambdaTestClient
 from tests.helpers.composition import (
     ProjectFactory,
-    application_openings,
     composition_project,
-    fixture_project,
 )
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import PackageWriter
 
-__all__ = ["application_openings", "event_loops", "fixture_project"]
+__all__ = ["event_loops"]
 
 
 @pytest.fixture

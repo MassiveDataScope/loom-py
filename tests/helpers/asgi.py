@@ -1,4 +1,4 @@
-"""ASGI seams for tests: a transport failing mid-read and exception handlers that observe."""
+"""ASGI seams for tests: a raw driver, identity middlewares, failing transports and handlers."""
 
 from __future__ import annotations
 
@@ -9,9 +9,134 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
+from loom.core.identity import Identity, reset_identity, set_identity
 from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge
+from loom.testing import make
+from tests.helpers.authenticators import SUBJECT_HEADER
 
 _ASGIApp = Callable[[Any, Any, Any], Awaitable[None]]
+
+TRACE_ID = "trace-0001"
+"""The trace id a test serves its requests under, so an expected body is a literal."""
+
+
+def http_scope(**overrides: Any) -> dict[str, Any]:
+    """An HTTP ``GET /`` scope without headers, with *overrides* on top."""
+    return {"type": "http", "method": "GET", "path": "/", "headers": [], **overrides}
+
+
+class RecordingApp:
+    """ASGI app that keeps every scope it serves and starts a *status* response for each.
+
+    Args:
+        status: The status every response starts with.
+    """
+
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+        self.scopes: list[dict[str, Any]] = []
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Keep *scope* and start the response."""
+        self.scopes.append(scope)
+        await send({"type": "http.response.start", "status": self.status, "headers": []})
+
+
+class AsgiRecorder:
+    """Drives an ASGI app directly and keeps every message it sends.
+
+    Args:
+        body: The whole request body ``receive`` delivers; without one it
+            reports the client gone, for apps that read no body.
+    """
+
+    def __init__(self, body: bytes | None = None) -> None:
+        self.sent: list[dict[str, Any]] = []
+        self._body = body
+
+    async def receive(self) -> dict[str, Any]:
+        """Deliver the request body in one message, or report the client gone."""
+        if self._body is None:
+            return {"type": "http.disconnect"}
+        return {"type": "http.request", "body": self._body, "more_body": False}
+
+    async def send(self, message: dict[str, Any]) -> None:
+        """Keep *message*."""
+        self.sent.append(message)
+
+    async def call(self, app: _ASGIApp, scope: dict[str, Any]) -> list[dict[str, Any]]:
+        """Serve *scope* through *app* and return the messages sent so far."""
+        await app(scope, self.receive, self.send)
+        return self.sent
+
+    @property
+    def statuses(self) -> list[int | None]:
+        """The status of each sent message, ``None`` for the messages that carry none."""
+        return [message.get("status") for message in self.sent]
+
+    @property
+    def start_headers(self) -> dict[bytes, bytes]:
+        """The headers of the first ``http.response.start`` message sent."""
+        start = next(m for m in self.sent if m["type"] == "http.response.start")
+        return dict(start["headers"])
+
+
+class FixedIdentityMiddleware:
+    """Publishes *identity* for every HTTP request, standing in for any mechanism.
+
+    Args:
+        app: The application to wrap.
+        identity: The caller every request is served as.
+    """
+
+    def __init__(self, app: _ASGIApp, *, identity: Identity) -> None:
+        self._app = app
+        self._identity = identity
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Serve *scope* as the fixed caller, resetting the identity afterwards."""
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        token = set_identity(self._identity)
+        try:
+            await self._app(scope, receive, send)
+        finally:
+            reset_identity(token)
+
+
+class HeaderIdentityMiddleware:
+    """Publishes the subject a request's :data:`SUBJECT_HEADER` names; anonymous without it.
+
+    Args:
+        app: The application to wrap.
+    """
+
+    header = SUBJECT_HEADER.encode()
+
+    def __init__(self, app: _ASGIApp) -> None:
+        self._app = app
+
+    def subject_of(self, scope: Any) -> str | None:
+        """The subject the scope's header names, ``None`` when it names none."""
+        return next(
+            (
+                value.decode()
+                for key, value in scope.get("headers", [])
+                if key.lower() == self.header
+            ),
+            None,
+        )
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Serve *scope* as the subject its header names, resetting the identity afterwards."""
+        subject = self.subject_of(scope)
+        if scope["type"] != "http" or subject is None:
+            await self._app(scope, receive, send)
+            return
+        await FixedIdentityMiddleware(
+            self._app, identity=make(Identity, subject=subject, mechanism="header")
+        )(scope, receive, send)
 
 
 class RaisingReceive:

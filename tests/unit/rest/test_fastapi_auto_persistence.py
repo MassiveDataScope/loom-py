@@ -32,9 +32,14 @@ from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.stores.mongo.uow import MongoUnitOfWorkFactory
 from loom.stores.sqlalchemy.event import SqlalchemyEvent
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from tests.helpers.composition import composition_project, uow_factory
-from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
-from tests.unit.rest._fixture_app import UUID4_ID_FIELD, write_project
+from tests.helpers.composition import (
+    SQLITE_STORE,
+    UUID4_ID_FIELD,
+    composition_project,
+    dynamodb_store,
+    uow_factory,
+    write_project,
+)
 
 DiscoveryProject = Callable[[Mapping[str, object] | None, str], Project]
 

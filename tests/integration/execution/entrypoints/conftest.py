@@ -18,8 +18,7 @@ from loom.core.use_case.factory import UseCaseFactory
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient
-from tests.helpers.composition import WithOverrides
-from tests.unit.rest._fixture_app import write_project
+from tests.helpers.composition import WithOverrides, write_project
 
 from .doubles import (
     ALICE,

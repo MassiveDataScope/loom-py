@@ -8,7 +8,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from loom.core.config.errors import ConfigError
 from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.stores.clickhouse import ClickHouseConnectionRegistry
-from tests.unit.core.sql._fakes import (
+from tests.helpers.sql import (
     FakeClickHouseClient,
     RecordingClientFactory,
     make_connection_config,

@@ -35,10 +35,10 @@ from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.errors import InvalidType
 from loom.core.stores.repository import RepositoryDecorator
 from loom.core.stores.repository.capabilities import Listable, Readable
+from tests.helpers.composition import SERIALIZED_BACKEND
 from tests.helpers.loggers import CapturedLog
 
 from ._doubles import (
-    SERIALIZED_BACKEND,
     AcmeCacheWidget,
     CachedWidgetRepository,
     CodeWidget,

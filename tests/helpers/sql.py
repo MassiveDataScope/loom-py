@@ -1,4 +1,4 @@
-"""Typed fakes and builders shared by the SQL subsystem unit tests.
+"""Typed fakes and builders shared by the SQL subsystem tests, in core and at the HTTP edge.
 
 The contracts consumed here (``loom.core.stores.sql.abc``, ``loom.core.stores.sql.config``)
 are the ones defined in ``specs/sql_api_clickhouse_spec.md`` §3. This module
@@ -18,9 +18,12 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.sql.abc import SqlColumn, SqlExecutionOptions, SqlQueryResult
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.testing import make
 
 DEFAULT_URL = "http://clickhouse.test:8123"
-DEFAULT_ROLES: tuple[str, ...] = ("role_viz_reader", "role_viz_sales")
+READER_ROLE = "role_viz_reader"
+SALES_ROLE = "role_viz_sales"
+DEFAULT_ROLES: tuple[str, ...] = (READER_ROLE, SALES_ROLE)
 
 
 def make_connection_config(**overrides: Any) -> SqlConnectionConfig:
@@ -34,7 +37,7 @@ def make_connection_config(**overrides: Any) -> SqlConnectionConfig:
         "backend": "clickhouse",
         "url": DEFAULT_URL,
         "allowed_roles": DEFAULT_ROLES,
-        "default_role": "role_viz_reader",
+        "default_role": READER_ROLE,
     }
     params.update(overrides)
     if "max_limit" in overrides and "default_limit" not in overrides:
@@ -48,20 +51,20 @@ def make_connection_config(**overrides: Any) -> SqlConnectionConfig:
     settings = params.get("settings")
     if isinstance(settings, dict):
         params["settings"] = RedactedMap(settings)
-    return SqlConnectionConfig(**params)
+    return make(SqlConnectionConfig, **params)
 
 
 def make_sql_config(**connections: SqlConnectionConfig) -> SqlConfig:
     """Build a ``SqlConfig`` from named connections."""
-    return SqlConfig(connections=dict(connections))
+    return make(SqlConfig, connections=dict(connections))
 
 
 def make_query_result(**overrides: Any) -> SqlQueryResult:
     """Build a reference ``SqlQueryResult`` for the fakes."""
     params: dict[str, Any] = {
         "columns": (
-            SqlColumn(name="id", type="UInt64"),
-            SqlColumn(name="name", type="String"),
+            make(SqlColumn, name="id", type="UInt64"),
+            make(SqlColumn, name="name", type="String"),
         ),
         "rows": ((1, "alpha"), (2, "beta")),
         "row_count": 2,
@@ -71,7 +74,7 @@ def make_query_result(**overrides: Any) -> SqlQueryResult:
         "elapsed_ms": 1.5,
     }
     params.update(overrides)
-    return SqlQueryResult(**params)
+    return make(SqlQueryResult, **params)
 
 
 @dataclass(frozen=True)

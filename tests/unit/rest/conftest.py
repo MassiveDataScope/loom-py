@@ -2,29 +2,24 @@
 
 from __future__ import annotations
 
-import asyncio
 import sys
 import types
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
-from typing import TYPE_CHECKING, Any, Protocol, Unpack
+from typing import TYPE_CHECKING, Any, Unpack
 
-import pydantic
 import pytest
-from fastapi import FastAPI, Request
+import yaml
 from fastapi.testclient import TestClient
 from httpx2 import Response as ClientResponse
 
 from loom.composition import Application, Project
 from loom.core.command import Command
-from loom.core.di.container import LoomContainer
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
-from loom.core.observability.observability import Observability
 from loom.core.stores.repository.capabilities import (
     Creatable,
     Deletable,
@@ -32,66 +27,45 @@ from loom.core.stores.repository.capabilities import (
     Readable,
     Updatable,
 )
-from loom.core.stores.repository.query import QuerySpec
-from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.repository.registry import repository_for
-from loom.core.tracing import get_trace_id
-from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
-from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.config import RestRouteConfig
-from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.compiled_routes import (
     CompileColumns,
     MountedApp,
-    SelectRoutes,
-    compile_columns,
-    mounted_app,
-    select_routes,
 )
 from tests.helpers.composition import (
-    application_openings,
+    NO_DOCS,
     composition_project,
-    fixture_project,
+    store_context,
+    write_project,
 )
-from tests.helpers.served_error import served_error
-from tests.unit.rest._composition import store_context
-from tests.unit.rest._fixture_app import write_project
 from tests.unit.rest.doubles import (
     BUILDS,
     Book,
     CompileBooks,
     CompileRoute,
+    ComposeRest,
     CreateUserUseCase,
     GetReport,
     GetUserUseCase,
-    ItemsClient,
+    InstallCapabilityDiscovery,
     ListUsersUseCase,
     PrepareRoute,
     ReportUseCase,
     RestInterfaceFactory,
     RestInterfaceOptions,
+    RestrictedRecord,
 )
 
 if TYPE_CHECKING:
     from tests.unit.rest.test_fastapi_auto_persistence import _RecordingBackend
-
-
-__all__ = [
-    "application_openings",
-    "compile_columns",
-    "fixture_project",
-    "mounted_app",
-    "select_routes",
-    "served_error",
-]
 
 
 @pytest.fixture
@@ -193,20 +167,13 @@ def compile_route(
 _CAPABILITY_SCAN = "rest_capability_scan"
 
 
-class InstallCapabilityDiscovery(Protocol):
-    def __call__(self, *interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> None: ...
-
-
 @pytest.fixture
 def discover(monkeypatch: pytest.MonkeyPatch) -> InstallCapabilityDiscovery:
     """Provide the capability tests with an explicit discovery result."""
-    from tests.unit.rest.test_autocrud_capabilities import CapabilityRecord
 
-    def install(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> None:
+    def install(*interfaces: type, models: tuple[type[BaseModel], ...]) -> None:
         module = types.ModuleType(interfaces[0].__module__)
-        module.__dict__.update(
-            {cls.__name__: cls for cls in (*interfaces, *(models or (CapabilityRecord,)))}
-        )
+        module.__dict__.update({cls.__name__: cls for cls in (*interfaces, *models)})
         monkeypatch.setitem(sys.modules, _CAPABILITY_SCAN, module)
 
     return install
@@ -220,12 +187,6 @@ def capability_scan_config(tmp_path: Path) -> str:
     return str(path)
 
 
-class ComposeRest(Protocol):
-    def __call__(
-        self, store: Mapping[str, object], *, runtime: FastAPIRuntime | None = None
-    ) -> Application: ...
-
-
 @pytest.fixture
 def compose_rest() -> ComposeRest:
     """Compose the capability test app with the selected default store."""
@@ -237,9 +198,6 @@ def compose_rest() -> ComposeRest:
         return composition_project(config).compose(runtime or FastAPIRuntime())
 
     return compose
-
-
-RestrictedRecord = Callable[[str], tuple[type[BaseModel], type[RestInterface[Any]]]]
 
 
 @pytest.fixture
@@ -337,128 +295,6 @@ def recording_store(tmp_path: Path) -> type[_RecordingBackend]:
 
 
 @pytest.fixture
-def tenant_route_app() -> FastAPI:
-    app = FastAPI()
-
-    @app.get("/{tenant}")
-    async def tenant(tenant: str) -> dict[str, str]:
-        return {"tenant": tenant}
-
-    return app
-
-
-@pytest.fixture
-def echo_app() -> Callable[[int], FastAPI]:
-    def build(max_bytes: int) -> FastAPI:
-        app = FastAPI()
-
-        @app.post("/echo")
-        async def echo(payload: dict[str, Any]) -> dict[str, int]:
-            return {"size": len(payload.get("blob", ""))}
-
-        app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_bytes)
-        return app
-
-    return build
-
-
-@pytest.fixture
-def streamed_request() -> Callable[[list[bytes], str], tuple[Request, list[dict[str, Any]]]]:
-    """Deliver request chunks and expose the messages that remain unread."""
-
-    def build(chunks: list[bytes], content_length: str) -> tuple[Request, list[dict[str, Any]]]:
-        unread: list[dict[str, Any]] = [
-            {"type": "http.request", "body": chunk, "more_body": True} for chunk in chunks
-        ]
-        unread.append({"type": "http.request", "body": b"", "more_body": False})
-
-        async def receive() -> dict[str, Any]:
-            return unread.pop(0)
-
-        headers = [(b"content-length", content_length.encode())]
-        return Request({"type": "http", "headers": headers}, receive), unread
-
-    return build
-
-
-@pytest.fixture
-def unused_receive() -> Callable[[], Awaitable[dict[str, Any]]]:
-    async def receive() -> dict[str, Any]:
-        return {"type": "lifespan.startup"}
-
-    return receive
-
-
-@pytest.fixture
-def unused_send() -> Callable[[dict[str, Any]], Awaitable[None]]:
-    async def send(message: dict[str, Any]) -> None:
-        """Discard outbound ASGI messages."""
-
-    return send
-
-
-@pytest.fixture
-def items_client(select_routes: SelectRoutes) -> ItemsClient:
-    class ListItemsUseCase(UseCase[Any, dict[str, int]]):
-        """Report the pagination the router resolved."""
-
-        read_only = True
-
-        async def execute(self, query: QuerySpec) -> dict[str, int]:
-            await asyncio.sleep(0)
-            return {"limit": query.limit, "page": query.page}
-
-    class ItemsInterface(RestInterface[str]):
-        prefix = "/items"
-        routes = (make(RestRoute, use_case=ListItemsUseCase, method="GET", path="/"),)
-
-    def build(*, max_limit: int = 1000) -> TestClient:
-        compiler = UseCaseCompiler()
-        compiler.compile(ListItemsUseCase)
-        factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
-        factory.register(ListItemsUseCase)
-        app = FastAPI()
-        register_error_handlers(app)
-        defaults = make(RestApiDefaults, max_limit=max_limit)
-        FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-            RestInterfaceCompiler(compiler, defaults=defaults).compile_selection(
-                select_routes(ItemsInterface)
-            )
-        )
-        return TestClient(app, raise_server_exceptions=False)
-
-    return build
-
-
-class _Payload(pydantic.BaseModel):
-    name: str
-
-
-@pytest.fixture
-def validated_body_client() -> TestClient:
-    app = FastAPI()
-    register_error_handlers(app)
-
-    @app.post("/payload")
-    async def payload(body: _Payload) -> dict[str, str]:
-        return {"name": body.name}
-
-    return TestClient(app)
-
-
-@pytest.fixture
-def trace_client() -> TestClient:
-    app = FastAPI()
-
-    @app.get("/trace")
-    async def trace() -> dict[str, str | None]:
-        return {"trace_id": get_trace_id()}
-
-    app.add_middleware(TraceIdMiddleware)
-    return TestClient(app)
-
-
-@pytest.fixture
 def get_report(mounted_app: MountedApp) -> GetReport:
     """Request a report with independently declared route and interface roles."""
 
@@ -486,3 +322,14 @@ def get_report(mounted_app: MountedApp) -> GetReport:
         return TestClient(app, raise_server_exceptions=False).get("/reports/")
 
     return get
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path) -> Path:
+    """The fixture project as ``base.yaml`` plus a development overlay renaming its API."""
+    base = Path(write_project(tmp_path, rest={**NO_DOCS, "title": "Base API"}))
+    base.rename(tmp_path / "base.yaml")
+    (tmp_path / "development.yaml").write_text(
+        yaml.safe_dump({"app": {"rest": {"title": "Local API"}}}), encoding="utf-8"
+    )
+    return tmp_path

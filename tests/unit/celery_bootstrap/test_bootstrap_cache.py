@@ -20,7 +20,7 @@ from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import repository_for
 from loom.stores.sqlalchemy import SQLAlchemyRepository
-from tests.unit.core.cache._doubles import SERIALIZED_BACKEND
+from tests.helpers.composition import SERIALIZED_BACKEND
 
 
 class _NoopJob(Job[None]):

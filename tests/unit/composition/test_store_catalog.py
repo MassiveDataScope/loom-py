@@ -20,10 +20,9 @@ from loom.composition import AppConfig, Project
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreSpec
 from loom.http.fastapi.runtime import FastAPIRuntime
-from tests.helpers.composition import ProjectFactory, composition_project
+from tests.helpers.composition import UUID4_ID_FIELD, ProjectFactory, composition_project
 from tests.helpers.persistence import record_catalogs
 from tests.unit.core.repository.mongo._fake import FakeMongoClient
-from tests.unit.rest._fixture_app import UUID4_ID_FIELD
 
 _CELERY = {"broker_url": "memory://", "result_backend": "cache+memory://"}
 

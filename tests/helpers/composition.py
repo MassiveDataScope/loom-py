@@ -1,19 +1,24 @@
-"""Fixtures for tests that compose an application: a project on disk, and its openings."""
+"""Pieces for tests that compose an application: a project on disk, its config, and its openings."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+import base64
+import re
+import secrets
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import msgspec
 import pytest
+import yaml
 
 from loom.composition import AppConfig, Application, Project, Recipe
+from loom.core.checks import run_deploy_checks
 from loom.core.config import ConfigContext, ConfigSection
 from loom.core.di.container import LoomContainer
 from loom.core.discovery.base import AppComponents
@@ -28,9 +33,263 @@ from loom.core.stores import SERVER_PROFILE
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.abc import UnitOfWorkFactory
 from loom.testing.jobs import RecordingJobTransport
-from tests.unit.rest._fixture_app import write_project
 
-ProjectFactory = Callable[..., str]
+NO_DOCS: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
+"""An ``app.rest`` section publishing no schema and no docs, as a deployed API does."""
+
+MEMORY_BACKEND: dict[str, Any] = {"cache": "aiocache.SimpleMemoryCache"}
+"""aiocache entry for a raw memory alias: no serializer, native increment."""
+
+SERIALIZED_BACKEND: dict[str, Any] = {
+    **MEMORY_BACKEND,
+    "serializer": {"class": "loom.core.cache.serializer.MsgspecSerializer"},
+}
+"""aiocache entry for a memory alias that carries entity data, msgpack-encoded."""
+
+SQLITE_STORE: dict[str, object] = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}
+"""An in-memory SQLite default store."""
+
+
+def dynamodb_store(table: str) -> dict[str, object]:
+    """A DynamoDB default store on a local endpoint, serving *table*."""
+    return {
+        "backend": "dynamodb",
+        "region": "eu-west-1",
+        "table": table,
+        "url": "http://localhost:8000",
+    }
+
+
+def store_context(store: Mapping[str, object] | None = None, **sections: object) -> ConfigContext:
+    """An application ``demo`` on the default store *store*, SQLite when ``None``."""
+    return ConfigContext.from_dict(
+        {
+            "app": {"name": "demo"},
+            "stores": {
+                "default": dict(store or SQLITE_STORE),
+                "settings": {"cursors": {"signing": "ephemeral"}},
+            },
+            **sections,
+        }
+    )
+
+
+def signed_cursors(directory: Path) -> dict[str, Any]:
+    """A ``stores.settings`` section signing cursors with a key mounted in *directory*."""
+    key = directory / "cursor.key"
+    key.write_text(base64.b64encode(secrets.token_bytes(32)).decode(), encoding="utf-8")
+    keys = {"k1": {"path": str(key)}}
+    return {"cursors": {"signing": "signed", "current_key_id": "k1", "keys": keys}}
+
+
+def rest_check_ids(app: dict[str, Any], **sections: Any) -> list[str]:
+    """The ids of the ``loom.rest.*`` deploy checks an ``app`` section, beside *sections*, fails."""
+    report = run_deploy_checks(ConfigContext.from_dict({"app": app, **sections}))
+    return [result.id for result in report.results if result.id.startswith("loom.rest.")]
+
+
+_MODULE_PREFIX = "loom_config_fixture_app"
+_NON_IDENTIFIER = re.compile(r"\W", re.ASCII)
+_AUTOINCREMENT_ID_FIELD = "id: int = ColumnField(primary_key=True, autoincrement=True)"
+UUID4_ID_FIELD = "id: str = ColumnField(primary_key=True, server_default=ServerDefault.UUID4)"
+"""Primary key a backend without sequences (Mongo) accepts."""
+CACHED_RECORDS_PREFIX = "/cached-records"
+"""Prefix of the auto-CRUD routes of the ``@cached`` fixture model."""
+
+
+class ReadCounter:
+    """Counts the reads the ``@cached`` fixture repository serves itself."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def record(self) -> None:
+        self.calls += 1
+
+    def reset(self) -> None:
+        self.calls = 0
+
+
+CACHED_READS = ReadCounter()
+"""Shared by every generated fixture module; reset it before each test."""
+
+_APP_SOURCE = '''\
+"""Minimal discoverable app used by the create_app configuration tests."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from loom.core.model import BaseModel, ColumnField
+from loom.core.model.enums import ServerDefault
+from loom.core.use_case.use_case import UseCase
+from loom.rest.model import RestInterface, RestRoute
+
+
+class ConfigRecord(BaseModel):
+    __tablename__ = "config_records_fixture"
+
+    {id_field}
+    name: str = ColumnField(length=50)
+
+
+class ConfigPingUseCase(UseCase[ConfigRecord, str]):
+    """About ``ConfigRecord`` (so discovery finds the model) but needs no repository."""
+
+    def __init__(self) -> None:
+        super().__init__()
+
+    async def execute(self, **kwargs: Any) -> str:
+        return "pong"
+
+
+class ConfigPingInterface(RestInterface[str]):
+    prefix = "{prefix}"
+    routes = (RestRoute(use_case=ConfigPingUseCase, method="GET", path="{route_path}"),)
+'''
+
+_CACHED_MODEL_SOURCE = '''
+
+from loom.core.cache import cached
+from loom.core.stores.repository import RepositoryBuildContext, repository_for
+from loom.core.stores.repository import CursorCodec
+from loom.stores.sqlalchemy import SQLAlchemyRepository, SessionManager
+from tests.helpers.composition import CACHED_READS
+
+
+class CachedRecord(BaseModel):
+    __tablename__ = "cached_records_fixture"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=50)
+
+
+def _build_cached_record_repository(context: RepositoryBuildContext) -> Any:
+    assert context.container is not None
+    return CachedRecordRepository(
+        context.container.resolve(SessionManager),
+        CachedRecord,
+        cursor_codec=context.container.resolve(CursorCodec),
+    )
+
+
+@cached
+@repository_for(CachedRecord, builder=_build_cached_record_repository)
+class CachedRecordRepository(SQLAlchemyRepository[CachedRecord, int]):
+    """Counts every read that reaches the database."""
+
+    async def get_by_id(self, obj_id: int, profile: str = "default") -> CachedRecord | None:
+        CACHED_READS.record()
+        return await super().get_by_id(obj_id, profile)
+
+
+class CachedRecordInterface(RestInterface[CachedRecord]):
+    prefix = "{cached_prefix}"
+    auto = True
+'''
+
+
+def write_project(
+    tmp_path: Path,
+    *,
+    rest: dict[str, Any] | None = None,
+    sql: dict[str, Any] | None = None,
+    observability: dict[str, Any] | None = None,
+    settings: dict[str, Any] | None = None,
+    store: Mapping[str, object] | None = SQLITE_STORE,
+    cache: dict[str, Any] | None = None,
+    identity: dict[str, Any] | None = None,
+    prefix: str = "/ping",
+    route_path: str = "/",
+    id_field: str = _AUTOINCREMENT_ID_FIELD,
+    with_cached_model: bool = False,
+    source: str | None = None,
+    sections: Mapping[str, Any] | None = None,
+) -> str:
+    """Write the fixture module plus a YAML config and return the config path.
+
+    The module name derives from *tmp_path* and its parent: the interpreter caches imports by
+    name, so a shared name would serve the first test's routes to every later one.
+
+    Args:
+        tmp_path: Directory owning the generated project.
+        rest: Contents of the ``app.rest`` section.
+        sql: Contents of the ``sql`` section.
+        observability: Contents of the ``observability`` section.
+        settings: Contents of the ``stores.settings`` section, on top of an
+            explicit ``cursors.signing: ephemeral``.
+        store: Contents of the ``stores.default`` section; ``None`` omits it.
+        cache: Contents of the ``cache`` section; ``None`` omits it.
+        identity: Contents of the ``identity`` section; ``None`` omits it.
+        prefix: Prefix of the generated REST interface.
+        route_path: Path of its single route, relative to *prefix*.
+        id_field: Source line declaring the fixture model's primary key.
+        with_cached_model: Add a second model served by a ``@cached``
+            SQLAlchemy repository that counts its reads in ``CACHED_READS``,
+            with auto-CRUD routes under ``CACHED_RECORDS_PREFIX``.
+        source: The module source to write instead of the generated fixture app.
+        sections: Further top-level sections, such as ``checks`` or ``celery``.
+
+    Returns:
+        Path of the written YAML config file.
+    """
+    module = (
+        f"{_MODULE_PREFIX}_{_NON_IDENTIFIER.sub('_', f'{tmp_path.parent.name}_{tmp_path.name}')}"
+    )
+    if source is None:
+        source = _APP_SOURCE.format(prefix=prefix, route_path=route_path, id_field=id_field)
+    if with_cached_model:
+        source += _CACHED_MODEL_SOURCE.format(cached_prefix=CACHED_RECORDS_PREFIX)
+    package = tmp_path / module
+    package.mkdir()
+    (package / "__init__.py").write_text(source, encoding="utf-8")
+    config: dict[str, Any] = {
+        "app": {
+            "name": "config-demo",
+            "code_path": ".",
+            "packages": [module],
+        },
+    }
+    config["stores"] = {"settings": {"cursors": {"signing": "ephemeral"}, **(settings or {})}}
+    if store is not None:
+        config["stores"]["default"] = dict(store)
+    if cache is not None:
+        config["cache"] = dict(cache)
+    if identity is not None:
+        config["identity"] = dict(identity)
+    if rest is not None:
+        config["app"]["rest"] = rest
+    if sql is not None:
+        config["sql"] = sql
+    if observability is not None:
+        config["observability"] = observability
+    config.update(sections or {})
+    config_path = tmp_path / "app.yaml"
+    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    return str(config_path)
+
+
+class ProjectFactory(Protocol):
+    """Write a fixture project in its own directory *name*; see :func:`write_project`."""
+
+    def __call__(
+        self,
+        name: str = ...,
+        *,
+        rest: dict[str, Any] | None = ...,
+        sql: dict[str, Any] | None = ...,
+        observability: dict[str, Any] | None = ...,
+        settings: dict[str, Any] | None = ...,
+        store: Mapping[str, object] | None = ...,
+        cache: dict[str, Any] | None = ...,
+        identity: dict[str, Any] | None = ...,
+        prefix: str = ...,
+        route_path: str = ...,
+        id_field: str = ...,
+        with_cached_model: bool = ...,
+        source: str | None = ...,
+        sections: Mapping[str, Any] | None = ...,
+    ) -> str: ...
 
 
 def composition_project(
@@ -136,7 +395,7 @@ def fixture_project(tmp_path: Path) -> ProjectFactory:
 
     Each name gets its own directory and module, so one test can compose
     several applications side by side. Keyword arguments go to
-    :func:`tests.unit.rest._fixture_app.write_project`.
+    :func:`write_project`.
     """
 
     def write(name: str = "app", **options: Any) -> str:

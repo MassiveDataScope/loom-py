@@ -11,8 +11,8 @@ import pytest
 from loom.core.config import ConfigError
 from loom.core.identity import DEFAULT_MAX_DELEGATION_SECONDS, Identity, captured_delegation
 from loom.http.fastapi.app import create_app
+from tests.helpers.composition import write_project
 from tests.helpers.delegation import acting_as, assert_new_delegation
-from tests.unit.rest._fixture_app import write_project
 
 _ALICE = Identity(subject="acme-alice", mechanism="test")
 

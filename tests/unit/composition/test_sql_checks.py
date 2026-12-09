@@ -19,7 +19,7 @@ from loom.core.discovery.base import AppComponents
 from loom.core.stores.profile import WORKER_PROFILE
 from loom.stores.clickhouse import registry as clickhouse_registry
 from tests.helpers.composition import composition_project
-from tests.unit.core.sql._fakes import (
+from tests.helpers.sql import (
     DEFAULT_ROLES,
     DEFAULT_URL,
     FakeClickHouseClient,
