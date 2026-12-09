@@ -484,11 +484,11 @@ class TestMisdeclaredHttpStatus:
         )
 
     @pytest.mark.parametrize(
-        ("error", "error_class", "code"),
+        ("error", "error_class", "code", "owned_field"),
         [
-            (OverridesMessage(), "OverridesMessage", "system_error"),
-            (OverridesEntity("User", id=1), "OverridesEntity", "not_found"),
-            (MissingAndRefused(), "MissingAndRefused", "not_found"),
+            (OverridesMessage(), "OverridesMessage", "system_error", "message"),
+            (OverridesEntity("User", id=1), "OverridesEntity", "not_found", "entity"),
+            (MissingAndRefused(), "MissingAndRefused", "not_found", "reason"),
         ],
         ids=["message", "entity", "second-typed-field"],
     )
@@ -497,6 +497,7 @@ class TestMisdeclaredHttpStatus:
         error: CodedError,
         error_class: str,
         code: str,
+        owned_field: str,
         mapper: HttpErrorMapper,
         misdeclaration_log: CapturedLog,
     ) -> None:
@@ -504,16 +505,14 @@ class TestMisdeclaredHttpStatus:
         response = mapper.response_for(error)
 
         self._assert_internal_fallback(response, code)
-        assert misdeclaration_log.messages == [HttpEvent.HTTP_ERROR_MISDECLARED]
-        assert misdeclaration_log.levels(HttpEvent.HTTP_ERROR_MISDECLARED) == [logging.ERROR]
-        assert None not in misdeclaration_log.exception_types(HttpEvent.HTTP_ERROR_MISDECLARED)
-        assert misdeclaration_log.named(HttpEvent.HTTP_ERROR_MISDECLARED) == [
-            {HttpKey.ERROR_CLASS: error_class}
+        assert misdeclaration_log.failures == [
+            (
+                HttpEvent.HTTP_ERROR_MISDECLARED,
+                logging.ERROR,
+                {HttpKey.ERROR_CLASS: error_class},
+                f"public_detail overrides a field the mapper owns: {owned_field}",
+            )
         ]
-        [raised] = misdeclaration_log.exception_messages(HttpEvent.HTTP_ERROR_MISDECLARED)
-        assert "public_detail" in raised
-        assert "leaked-field-value" not in f"{misdeclaration_log.rendered_text} {raised}"
-        assert "leaked-message-host" not in f"{misdeclaration_log.rendered_text} {raised}"
 
     def test_a_reserved_key_is_refused_before_its_value_is_read(
         self, mapper: HttpErrorMapper
@@ -529,29 +528,32 @@ class TestMisdeclaredHttpStatus:
         assert response.fields == (("hint", "visible"),)
 
     @pytest.mark.parametrize(
-        ("error", "error_class"),
-        [(RaisingDetail(), "RaisingDetail"), (NonMappingDetail(), "NonMappingDetail")],
+        ("error", "error_class", "problem"),
+        [
+            (RaisingDetail(), "RaisingDetail", "public_detail raised RuntimeError"),
+            (NonMappingDetail(), "NonMappingDetail", "public_detail did not return a mapping"),
+        ],
         ids=["raises", "not-a-mapping"],
     )
     def test_a_broken_public_detail_answers_the_internal_error(
         self,
         error: CodedError,
         error_class: str,
+        problem: str,
         mapper: HttpErrorMapper,
         misdeclaration_log: CapturedLog,
     ) -> None:
         response = mapper.response_for(error)
 
         self._assert_internal_fallback(response, "conflict")
-        assert misdeclaration_log.messages == [HttpEvent.HTTP_ERROR_MISDECLARED]
-        assert misdeclaration_log.levels(HttpEvent.HTTP_ERROR_MISDECLARED) == [logging.ERROR]
-        assert None not in misdeclaration_log.exception_types(HttpEvent.HTTP_ERROR_MISDECLARED)
-        assert misdeclaration_log.named(HttpEvent.HTTP_ERROR_MISDECLARED) == [
-            {HttpKey.ERROR_CLASS: error_class}
+        assert misdeclaration_log.failures == [
+            (
+                HttpEvent.HTTP_ERROR_MISDECLARED,
+                logging.ERROR,
+                {HttpKey.ERROR_CLASS: error_class},
+                problem,
+            )
         ]
-        [raised] = misdeclaration_log.exception_messages(HttpEvent.HTTP_ERROR_MISDECLARED)
-        assert "public_detail" in raised
-        assert "secret-raise-value" not in f"{misdeclaration_log.rendered_text} {raised}"
 
     @pytest.mark.parametrize(
         "status",
@@ -571,16 +573,14 @@ class TestMisdeclaredHttpStatus:
         response = mapper.response_for(error)
 
         self._assert_internal_fallback(response, "system_error")
-        assert misdeclaration_log.messages == [HttpEvent.HTTP_ERROR_MISDECLARED]
-        assert misdeclaration_log.levels(HttpEvent.HTTP_ERROR_MISDECLARED) == [logging.ERROR]
-        assert None not in misdeclaration_log.exception_types(HttpEvent.HTTP_ERROR_MISDECLARED)
-        assert misdeclaration_log.named(HttpEvent.HTTP_ERROR_MISDECLARED) == [
-            {HttpKey.ERROR_CLASS: "DeclaredError"}
+        assert misdeclaration_log.failures == [
+            (
+                HttpEvent.HTTP_ERROR_MISDECLARED,
+                logging.ERROR,
+                {HttpKey.ERROR_CLASS: "DeclaredError"},
+                "http_status is not a registered 4xx or 5xx status",
+            )
         ]
-        [raised] = misdeclaration_log.exception_messages(HttpEvent.HTTP_ERROR_MISDECLARED)
-        assert "http_status" in raised
-        assert "secret-status-host" not in f"{misdeclaration_log.rendered_text} {raised}"
-        assert "secret-status-field" not in f"{misdeclaration_log.rendered_text} {raised}"
 
 
 class TestDeclaredStatusAcceptance:

@@ -194,12 +194,17 @@ class CapturedLog:
             if record.getMessage() == event
         ]
 
-    def exception_messages(self, event: str) -> list[str]:
-        """The message of the exception each record logged exactly as *event* carries, in order."""
+    @property
+    def failures(self) -> list[tuple[str, int, dict[str, Any], str]]:
+        """Each record as event, level, fields and the message of the exception it carries."""
         return [
-            str(record.exc_info[1]) if record.exc_info else ""
+            (
+                record.getMessage(),
+                record.levelno,
+                logged_fields(record),
+                str(record.exc_info[1]) if record.exc_info else "",
+            )
             for record in self._records()
-            if record.getMessage() == event
         ]
 
     def _records(self) -> list[logging.LogRecord]:

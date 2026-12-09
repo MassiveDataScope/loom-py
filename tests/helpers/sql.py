@@ -37,7 +37,7 @@ def make_connection_config(**overrides: Any) -> SqlConnectionConfig:
         "backend": "clickhouse",
         "url": DEFAULT_URL,
         "allowed_roles": DEFAULT_ROLES,
-        "default_role": "role_viz_reader",
+        "default_role": READER_ROLE,
     }
     params.update(overrides)
     if "max_limit" in overrides and "default_limit" not in overrides:
@@ -63,8 +63,8 @@ def make_query_result(**overrides: Any) -> SqlQueryResult:
     """Build a reference ``SqlQueryResult`` for the fakes."""
     params: dict[str, Any] = {
         "columns": (
-            SqlColumn(name="id", type="UInt64"),
-            SqlColumn(name="name", type="String"),
+            make(SqlColumn, name="id", type="UInt64"),
+            make(SqlColumn, name="name", type="String"),
         ),
         "rows": ((1, "alpha"), (2, "beta")),
         "row_count": 2,

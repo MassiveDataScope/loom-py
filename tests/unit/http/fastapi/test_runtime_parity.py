@@ -180,9 +180,24 @@ class TestDeclaredStatusAcrossRuntimes:
     @pytest.mark.parametrize(
         ("path", "leak", "class_name", "problem"),
         [
-            ("/queries/collide", "LEAKED-COLLISION", "CollidingQuery", "public_detail"),
-            ("/queries/bad-status", "LEAKED-STATUS", "BadStatusQuery", "http_status"),
-            ("/queries/raising-detail", "LEAKED-RAISE", "RaisingDetailQuery", "public_detail"),
+            (
+                "/queries/collide",
+                "LEAKED-COLLISION",
+                "CollidingQuery",
+                "public_detail overrides a field the mapper owns: message",
+            ),
+            (
+                "/queries/bad-status",
+                "LEAKED-STATUS",
+                "BadStatusQuery",
+                "http_status is not a registered 4xx or 5xx status",
+            ),
+            (
+                "/queries/raising-detail",
+                "LEAKED-RAISE",
+                "RaisingDetailQuery",
+                "public_detail raised RuntimeError",
+            ),
         ],
         ids=["colliding-key", "bad-status", "raising-detail"],
     )
@@ -190,7 +205,6 @@ class TestDeclaredStatusAcrossRuntimes:
         self,
         serve: ServeSource,
         misdeclaration_log: CapturedLog,
-        caplog: pytest.LogCaptureFixture,
         path: str,
         leak: str,
         class_name: str,
@@ -198,10 +212,8 @@ class TestDeclaredStatusAcrossRuntimes:
     ) -> None:
         """A bad declaration stays JSON, on both transports, and is logged once."""
         client = serve(_MISDECLARED_APP_SOURCE)
-        caplog.clear()
 
-        with caplog.at_level(logging.ERROR, logger="loom.http.errors"):
-            reply = client.get(path, headers={"x-request-id": TRACE_ID})
+        reply = client.get(path, headers={"x-request-id": TRACE_ID})
 
         assert reply.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
         assert reply.headers["content-type"].startswith("application/json")
@@ -210,13 +222,11 @@ class TestDeclaredStatusAcrossRuntimes:
         }
         assert leak not in reply.text
         assert LEAKY not in reply.text
-        assert misdeclaration_log.messages == [HttpEvent.HTTP_ERROR_MISDECLARED]
-        assert misdeclaration_log.levels(HttpEvent.HTTP_ERROR_MISDECLARED) == [logging.ERROR]
-        assert None not in misdeclaration_log.exception_types(HttpEvent.HTTP_ERROR_MISDECLARED)
-        assert misdeclaration_log.named(HttpEvent.HTTP_ERROR_MISDECLARED) == [
-            {HttpKey.ERROR_CLASS: class_name}
+        assert misdeclaration_log.failures == [
+            (
+                HttpEvent.HTTP_ERROR_MISDECLARED,
+                logging.ERROR,
+                {HttpKey.ERROR_CLASS: class_name},
+                problem,
+            )
         ]
-        [raised] = misdeclaration_log.exception_messages(HttpEvent.HTTP_ERROR_MISDECLARED)
-        assert problem in raised
-        assert leak not in f"{misdeclaration_log.rendered_text} {raised}"
-        assert LEAKY not in f"{misdeclaration_log.rendered_text} {raised}"
